@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import { ChevronDown } from "lucide-react";
 
 import { DataTable } from "@/components/shared/DataTable";
 import { CurrencyDisplay, FormField, SearchInput } from "@/components/shared/FormControls";
@@ -80,6 +81,8 @@ const ADMIN_TEXT = {
   en: {
     roleAccess: "Roles & access",
     roleAccessDesc: "Set up the people who can use each part of the hospital workspace.",
+    expand: "Expand",
+    collapse: "Collapse",
     accountActivity: "Account activity",
     accountActivityDesc: "Successful application logins recorded by the authentication service.",
     hospitalSetup: "Hospital setup",
@@ -117,6 +120,8 @@ const ADMIN_TEXT = {
   te: {
     roleAccess: "పాత్రలు & యాక్సెస్",
     roleAccessDesc: "ఆసుపత్రి వర్క్‌స్పేస్‌లోని భాగాలను ఉపయోగించే వ్యక్తులను ఏర్పాటు చేయండి.",
+    expand: "విస్తరించు",
+    collapse: "మూసివేయి",
     accountActivity: "ఖాతా కార్యకలాపం",
     accountActivityDesc: "ప్రమాణీకరణ సేవ నమోదు చేసిన విజయవంతమైన లాగిన్‌లు.",
     hospitalSetup: "ఆసుపత్రి సెటప్",
@@ -154,6 +159,8 @@ const ADMIN_TEXT = {
   hi: {
     roleAccess: "भूमिकाएँ और पहुँच",
     roleAccessDesc: "अस्पताल कार्यक्षेत्र के प्रत्येक भाग का उपयोग करने वाले लोगों को व्यवस्थित करें।",
+    expand: "विस्तार करें",
+    collapse: "संक्षिप्त करें",
     accountActivity: "खाता गतिविधि",
     accountActivityDesc: "प्रमाणीकरण सेवा द्वारा दर्ज सफल लॉगिन।",
     hospitalSetup: "अस्पताल सेटअप",
@@ -167,6 +174,8 @@ const ADMIN_TEXT = {
   ur: {
     roleAccess: "کردار اور رسائی",
     roleAccessDesc: "ہسپتال ورک اسپیس کے حصوں کو استعمال کرنے والے افراد ترتیب دیں۔",
+    expand: "کھولیں",
+    collapse: "سمیٹیں",
     accountActivity: "اکاؤنٹ سرگرمی",
     accountActivityDesc: "تصدیقی سروس کے درج کردہ کامیاب لاگ اِن۔",
     hospitalSetup: "ہسپتال سیٹ اپ",
@@ -194,6 +203,7 @@ export function AdministrationWorkspace({
   const { lang: preferenceLang } = usePreferences();
   const lang = (["en", "te", "hi", "ur"][preferenceLang] ?? language ?? ctxLang) as DashboardLanguage;
   const t = ADMIN_TEXT[lang];
+  const [roleAccessExpanded, setRoleAccessExpanded] = useState(true);
   const [configSection, setConfigSection] = useState<ConfigSection>("departments");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -562,45 +572,65 @@ export function AdministrationWorkspace({
           ) : (
             <>
               <Card className="space-y-4">
-                <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_260px_auto] lg:items-end">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-lg font-semibold">{t.roleAccess}</h2>
                     <p className="text-xs text-muted">
                       {t.roleAccessDesc}
                     </p>
                   </div>
-                  <div>
-                    <SearchInput
-                      value={roleSearch}
-                      onChange={setRoleSearch}
-                      placeholder="Filter role code or name"
-                      ariaLabel="Filter roles"
-                    />
+                  <div className="flex flex-wrap items-center gap-2">
+                    {roleAccessExpanded && (
+                      <div className="w-full sm:w-[260px]">
+                        <SearchInput
+                          value={roleSearch}
+                          onChange={setRoleSearch}
+                          placeholder="Filter role code or name"
+                          ariaLabel="Filter roles"
+                        />
+                      </div>
+                    )}
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="rounded-full border-primary/20 bg-primary/5 px-4 py-2 text-primary shadow-sm transition-all duration-200 hover:border-primary/40 hover:bg-primary/10 hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+                      aria-expanded={roleAccessExpanded}
+                      aria-controls="role-access-content"
+                      onClick={() => setRoleAccessExpanded((expanded) => !expanded)}
+                    >
+                      {roleAccessExpanded ? t.collapse : t.expand}
+                      <ChevronDown
+                        aria-hidden="true"
+                        className={`ml-1 h-4 w-4 transition-transform duration-200 ${roleAccessExpanded ? "rotate-180" : ""}`}
+                      />
+                    </Button>
                   </div>
                 </div>
-                {filteredRoles.length === 0 ? (
-                  <EmptyState title="No matching roles" description="Adjust your search filter." />
-                ) : (
-                  <DataTable
-                    columns={[
-                      { key: "code", header: "Code", render: (r) => <code>{r.code}</code> },
-                      { key: "name", header: "Role Name", render: (r) => r.name },
-                      { key: "desc", header: "Description", render: (r) => r.description },
-                      {
-                        key: "status",
-                        header: "Status",
-                        render: (r) => (
-                          <StatusBadge
-                            label={r.is_active ? "Active" : "Inactive"}
-                            tone={r.is_active ? "ok" : "warn"}
-                          />
-                        ),
-                      },
-                    ]}
-                    rows={filteredRoles}
-                    rowKey={(r) => r.id}
-                  />
-                )}
+                <div id="role-access-content" hidden={!roleAccessExpanded}>
+                  {filteredRoles.length === 0 ? (
+                    <EmptyState title="No matching roles" description="Adjust your search filter." />
+                  ) : (
+                    <DataTable
+                      columns={[
+                        { key: "code", header: "Code", render: (r) => <code>{r.code}</code> },
+                        { key: "name", header: "Role Name", render: (r) => r.name },
+                        { key: "desc", header: "Description", render: (r) => r.description },
+                        {
+                          key: "status",
+                          header: "Status",
+                          render: (r) => (
+                            <StatusBadge
+                              label={r.is_active ? "Active" : "Inactive"}
+                              tone={r.is_active ? "ok" : "warn"}
+                            />
+                          ),
+                        },
+                      ]}
+                      rows={filteredRoles}
+                      rowKey={(r) => r.id}
+                    />
+                  )}
+                </div>
               </Card>
 
               <Card className="space-y-4">

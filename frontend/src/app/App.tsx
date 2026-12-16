@@ -65,6 +65,7 @@ function RoutedApplication() {
         <Route path="/portal/:slug/modules/:moduleId" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/portal/:slug/modules" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/portal/:slug/consultation/:encounterId" element={<WorkspaceView language={preferredLanguage} />} />
+        <Route path="/portal/:slug/appointments/:appointmentId" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/portal/:slug/patients/:patientProfileId" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/portal/:slug" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/workspace/:slug" element={<LegacyWorkspaceRedirect />} />

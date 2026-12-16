@@ -13,6 +13,7 @@ import { AmbulanceWorkspace } from "@/features/ambulance/AmbulanceWorkspace";
 import { AssetWorkspace } from "@/features/assets/AssetWorkspace";
 import { AttendanceWorkspace } from "@/features/attendance/AttendanceWorkspace";
 import { AppointmentsWorkspace } from "@/features/appointments/AppointmentsWorkspace";
+import { DoctorAppointmentDetail } from "@/features/appointments/DoctorAppointmentDetail";
 import { BillingWorkspace } from "@/features/billing/BillingWorkspace";
 import { CssdWorkspace } from "@/features/cssd/CssdWorkspace";
 import { DiagnosticsWorkspace } from "@/features/diagnostics/DiagnosticsWorkspace";
@@ -73,7 +74,7 @@ export function WorkspaceView({
 }: {
   language?: PreferredLanguage;
 } = {}) {
-  const { slug, moduleId, encounterId, patientProfileId } = useParams();
+  const { slug, moduleId, encounterId, patientProfileId, appointmentId } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const { loading, user, activeWorkspace, grants, switchWorkspace } = useAuth();
@@ -98,6 +99,7 @@ export function WorkspaceView({
   const selectedModule = moduleId ? MODULE_BY_CODE.get(moduleId.toUpperCase()) : undefined;
   const isModuleRoute = Boolean(moduleId);
   const isModuleDirectory = !moduleId && location.pathname.endsWith("/modules");
+  const isAppointmentRoute = Boolean(appointmentId);
 
   const authorizedGrant = portal?.requiresGrant
     ? grants.find((g) => g.workspace_slug === portal.slug)
@@ -145,7 +147,7 @@ export function WorkspaceView({
     return <main className="mx-auto w-full max-w-4xl p-6"><LoadingState message={getCoreText(language, "verifyingSession")} /></main>;
   }
 
-  const routeTab = isModuleRoute || isModuleDirectory ? "Overview" : activeTab;
+  const routeTab = isModuleRoute || isModuleDirectory || isAppointmentRoute ? "Overview" : activeTab;
   const safeActiveTab = portal.tabs.includes(routeTab) ? routeTab : "Overview";
 
   const handleSwitchGrant = async (grantId: string) => {
@@ -236,6 +238,13 @@ export function WorkspaceView({
           portal={portal}
           language={language}
           onNavigateTab={setActiveTab}
+        />
+      ) : portal.slug === "doctor" &&
+        appointmentId ? (
+        <DoctorAppointmentDetail
+          appointmentId={appointmentId}
+          language={dashboardLanguage}
+          onBack={() => navigate("/portal/doctor")}
         />
       ) : portal.slug === "doctor" &&
         (safeActiveTab === "Overview" ||

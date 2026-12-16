@@ -79,6 +79,17 @@ function isSafeInternalPath(path: string): boolean {
   return Boolean(path && path.startsWith("/") && !path.startsWith("//"));
 }
 
+function resolveNotificationPath(item: NotificationItem): string {
+  if (
+    item.resource_type === "appointment" &&
+    item.workspace_slug === "doctor" &&
+    item.resource_id
+  ) {
+    return `/portal/doctor/appointments/${encodeURIComponent(item.resource_id)}`;
+  }
+  return item.action_path;
+}
+
 function formatNotificationTime(iso: string): string {
   return (
     new Date(iso).toLocaleString("en-IN", {
@@ -396,7 +407,7 @@ export function NotificationBell({
                               type="button"
                               onClick={() => {
                                 setOpen(false);
-                                onNavigatePath(item.action_path);
+                                onNavigatePath(resolveNotificationPath(item));
                               }}
                               className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
                             >
