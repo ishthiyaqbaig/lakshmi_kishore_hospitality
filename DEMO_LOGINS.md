@@ -2,7 +2,7 @@
 
 Use these synthetic accounts with the local demo app at <http://127.0.0.1:8088/login>.
 
-The shared demo password is intentionally not published in this public repository. It is available in the local-only credentials file at `docs/LOCAL_DEMO_CREDENTIALS.md`.
+The shared demo password is intentionally not published in this public repository. Contact the repository owner for the local demo password.
 
 | Username | Role | Dashboard access |
 | --- | --- | --- |
@@ -23,3 +23,4 @@ The shared demo password is intentionally not published in this public repositor
 | `demo.auditor` | Auditor | Management (read-only audit role) |
 | `demo.itadmin` | IT Administrator | Administration |
 | `demo.bloodbank` | Blood Bank Officer | Blood Bank |
+
