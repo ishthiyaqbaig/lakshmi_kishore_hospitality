@@ -48,7 +48,13 @@ Reception layout changes use consistent checkbox sizing, label alignment and res
 
 ## Publication record
 
-This report is prepared before the final documentation/layout commits. Record resulting commit IDs, safe push result, remote feature SHA and pull request URL here after publication. PR base: `integration/full-stack-44-modules`; leave it unmerged pending owner review and required checks.
+- PAT reception layout commit: `20e642e` (`fix(pat): align reception registration fields`).
+- Verification documentation commit: `0fa5446` (`docs(intern5): record final integration verification`).
+- A normal fast-forward push succeeded. The remote feature branch advanced from `a6baf9aa5ae0606ee494d285d554116c633702dd` to `0fa544665ccc057d8a3348383fa72f9e017a7780`; no force push was used.
+- The feature branch at `0fa5446` is eight commits ahead of `origin/integration/full-stack-44-modules` and contains the fetched shared integration tip.
+- Pull request creation was attempted for base `integration/full-stack-44-modules` and head `feature/patient-opd-integration`. The GitHub connector returned HTTP 403 (`Resource not accessible by integration`). The local `gh` CLI has an invalid saved token and cannot reach the GitHub API from this shell; the signed-in browser helper could not initialize. **No pull request was created or merged.**
+- Compare/create-PR page: https://github.com/ishthiyaqbaig/lakshmi_kishore_hospitality/compare/integration/full-stack-44-modules...feature/patient-opd-integration
+- This report update will be committed and pushed as a documentation-only follow-up. The final branch SHA is reported in the session handoff.
 
 ## Resume steps
 
