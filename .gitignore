@@ -56,3 +56,4 @@ test-results/
 *.docx
 private_data/
 patient_data/
+.neon

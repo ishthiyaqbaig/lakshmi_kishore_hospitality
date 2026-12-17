@@ -2,8 +2,8 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
-from django.utils.decorators import method_decorator
 from django.utils import timezone
+from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect
 from drf_spectacular.utils import extend_schema
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -513,7 +513,7 @@ class UserListView(APIView):
         return paginate_queryset(queryset, request, UserSummarySerializer)
 
     @extend_schema(
-        summary="Create an invited IAM staff identity",
+        summary="Provision an active IAM staff identity with role and workspace access",
         request=UserCreateSerializer,
         responses={201: UserSummarySerializer, 400: dict, 401: dict, 403: dict, 409: dict},
         tags=["IAM"],
@@ -521,18 +521,52 @@ class UserListView(APIView):
     def post(self, request):
         serializer = UserCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data.copy()
+        initial_password = values.pop("initial_password")
+        role = values.pop("role")
+        workspace = values.pop("workspace")
+        department = values.pop("department")
+        values.pop("role_id")
+        values.pop("workspace_id")
+        values.pop("department_id", None)
         target_user = User(
-            **serializer.validated_data,
+            **values,
             identity_type="staff",
-            account_state=AccountState.INVITED,
-            is_active=False,
+            account_state=AccountState.ACTIVE,
+            is_active=True,
         )
-        target_user.set_unusable_password()
+        target_user.set_password(initial_password)
+        target_user.password_changed_at = timezone.now()
         try:
             with transaction.atomic():
                 created = admin_save_user_state(
                     actor_user=request.user,
                     target_user=target_user,
+                    change=False,
+                    active_grant=getattr(request, "active_grant", None),
+                    request=request,
+                )
+                assignment = admin_save_user_role(
+                    actor_user=request.user,
+                    user_role=UserRole(
+                        user=created,
+                        role=role,
+                        department=department,
+                        valid_from=timezone.now(),
+                        is_active=True,
+                        assigned_by=request.user,
+                    ),
+                    active_grant=getattr(request, "active_grant", None),
+                    request=request,
+                )
+                admin_save_workspace_grant(
+                    actor_user=request.user,
+                    grant=WorkspaceGrant(
+                        user_role=assignment,
+                        workspace=workspace,
+                        valid_from=timezone.now(),
+                        approved_by=request.user,
+                    ),
                     change=False,
                     active_grant=getattr(request, "active_grant", None),
                     request=request,

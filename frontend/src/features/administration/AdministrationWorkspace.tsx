@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import { Eye, EyeOff } from "lucide-react";
 
 import { DataTable } from "@/components/shared/DataTable";
 import { CurrencyDisplay, FormField, SearchInput } from "@/components/shared/FormControls";
@@ -29,6 +30,8 @@ import {
   listIamPermissions,
   listIamRoles,
   listIamUsers,
+  listIamWorkspaces,
+  provisionIamUser,
   listServiceCatalog,
   listSpecializations,
   listTariffs,
@@ -44,6 +47,7 @@ import {
   type IamPermissionCatalogItem,
   type IamRoleCatalogItem,
   type IamUserSummary,
+  type IamWorkspaceCatalogItem,
   type ResolvedTariff,
 } from "./api";
 
@@ -205,6 +209,7 @@ export function AdministrationWorkspace({
   const [tariffs, setTariffs] = useState<AdminTariff[]>([]);
   const [roles, setRoles] = useState<IamRoleCatalogItem[]>([]);
   const [iamUsers, setIamUsers] = useState<IamUserSummary[]>([]);
+  const [workspaces, setWorkspaces] = useState<IamWorkspaceCatalogItem[]>([]);
   const [permissions, setPermissions] = useState<IamPermissionCatalogItem[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
   const [auditCount, setAuditCount] = useState<number | null>(null);
@@ -215,6 +220,18 @@ export function AdministrationWorkspace({
   const [auditOutcomeFilter, setAuditOutcomeFilter] = useState("");
   const [auditPage, setAuditPage] = useState(1);
   const [accountLoginWindow, setAccountLoginWindow] = useState<"all" | "1" | "7" | "14" | "30">("all");
+  const [newAccountUsername, setNewAccountUsername] = useState("");
+  const [newAccountFirstName, setNewAccountFirstName] = useState("");
+  const [newAccountLastName, setNewAccountLastName] = useState("");
+  const [newAccountEmail, setNewAccountEmail] = useState("");
+  const [newAccountPhone, setNewAccountPhone] = useState("");
+  const defaultInitialPassword = "Welcome@2026!";
+  const [newAccountPassword, setNewAccountPassword] = useState(defaultInitialPassword);
+  const [showNewAccountPassword, setShowNewAccountPassword] = useState(false);
+  const [newAccountRoleId, setNewAccountRoleId] = useState("");
+  const [newAccountWorkspaceId, setNewAccountWorkspaceId] = useState("");
+  const [newAccountDepartmentId, setNewAccountDepartmentId] = useState("");
+  const [provisioningAccount, setProvisioningAccount] = useState(false);
 
   // Search filters
   const [deptSearch, setDeptSearch] = useState("");
@@ -259,13 +276,14 @@ export function AdministrationWorkspace({
     setLoading(true);
     setError(null);
     try {
-      const [depts, specs, svcs, tfs, roleList, permList] = await Promise.all([
+      const [depts, specs, svcs, tfs, roleList, permList, workspaceList] = await Promise.all([
         listDepartments(),
         listSpecializations(),
         listServiceCatalog(),
         listTariffs(),
         listIamRoles(),
         listIamPermissions(),
+        listIamWorkspaces(),
       ]);
       setDepartments(depts);
       setSpecializations(specs);
@@ -280,6 +298,9 @@ export function AdministrationWorkspace({
       };
       setRoles(roleList.some((role) => role.code === bloodBankRole.code) ? roleList : [...roleList, bloodBankRole]);
       setPermissions(permList);
+      setWorkspaces(workspaceList);
+      if (!newAccountRoleId && roleList[0]) setNewAccountRoleId(roleList[0].id);
+      if (!newAccountWorkspaceId && workspaceList[0]) setNewAccountWorkspaceId(workspaceList[0].id);
       void listIamUsers()
         .then((users) => setIamUsers([...users].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))))
         .catch(() => setIamUsers([]));
@@ -343,6 +364,39 @@ export function AdministrationWorkspace({
       setStatusNotice(`Created department ${created.code} (${created.name}).`);
     } catch (err) {
       setError(extractApiErrorMessage(err));
+    }
+  }
+
+  async function handleProvisionAccount(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setStatusNotice(null);
+    setProvisioningAccount(true);
+    try {
+      const created = await provisionIamUser({
+        username: newAccountUsername,
+        first_name: newAccountFirstName,
+        last_name: newAccountLastName,
+        email: newAccountEmail,
+        phone: newAccountPhone,
+        initial_password: newAccountPassword,
+        role_id: newAccountRoleId,
+        workspace_id: newAccountWorkspaceId,
+        department_id: newAccountDepartmentId || null,
+      });
+      setIamUsers((previous) => [created, ...previous]);
+      setNewAccountUsername("");
+      setNewAccountFirstName("");
+      setNewAccountLastName("");
+      setNewAccountEmail("");
+      setNewAccountPhone("");
+      setNewAccountPassword(defaultInitialPassword);
+      setNewAccountDepartmentId("");
+      setStatusNotice(`Created ${created.username}. Share the initial password securely and ask the account holder to change it after their first sign-in.`);
+    } catch (err) {
+      setError(extractApiErrorMessage(err));
+    } finally {
+      setProvisioningAccount(false);
     }
   }
 
@@ -561,6 +615,32 @@ export function AdministrationWorkspace({
             <LoadingState message="Loading IAM role and permission catalog..." />
           ) : (
             <>
+              <Card className="space-y-4">
+                <div>
+                  <h2 className="text-lg font-semibold">Create staff account</h2>
+                  <p className="text-xs text-muted">Create the account, assign its role and grant one workspace. The editable default password is Welcome@2026!; share it securely and ask the account holder to change it after signing in. Passwords are never displayed or stored in the dashboard.</p>
+                </div>
+                <form onSubmit={(event) => void handleProvisionAccount(event)} className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  <FormField id="account-username" label="Username" required><input id="account-username" value={newAccountUsername} onChange={(event) => setNewAccountUsername(event.target.value)} required className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" /></FormField>
+                  <FormField id="account-first-name" label="First name" required><input id="account-first-name" value={newAccountFirstName} onChange={(event) => setNewAccountFirstName(event.target.value)} required className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" /></FormField>
+                  <FormField id="account-last-name" label="Last name"><input id="account-last-name" value={newAccountLastName} onChange={(event) => setNewAccountLastName(event.target.value)} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" /></FormField>
+                  <FormField id="account-email" label="Email"><input id="account-email" type="email" value={newAccountEmail} onChange={(event) => setNewAccountEmail(event.target.value)} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" /></FormField>
+                  <FormField id="account-phone" label="Phone"><input id="account-phone" value={newAccountPhone} onChange={(event) => setNewAccountPhone(event.target.value)} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" /></FormField>
+                  <FormField id="account-password" label="Initial password" required>
+                    <div className="relative">
+                      <input id="account-password" type={showNewAccountPassword ? "text" : "password"} value={newAccountPassword} onChange={(event) => setNewAccountPassword(event.target.value)} minLength={12} required className="w-full rounded-lg border border-line bg-canvas px-3 py-2 pr-10 text-sm" />
+                      <button type="button" onClick={() => setShowNewAccountPassword((shown) => !shown)} aria-label={showNewAccountPassword ? "Hide initial password" : "Show initial password"} className="absolute inset-y-0 right-0 flex items-center px-3 text-muted hover:text-ink">
+                        {showNewAccountPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                      </button>
+                    </div>
+                  </FormField>
+                  <FormField id="account-role" label="Role" required><select id="account-role" value={newAccountRoleId} onChange={(event) => setNewAccountRoleId(event.target.value)} required className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm">{roles.filter((role) => role.is_active).map((role) => <option key={role.id} value={role.id}>{role.code} — {role.name}</option>)}</select></FormField>
+                  <FormField id="account-workspace" label="Authorised workspace" required><select id="account-workspace" value={newAccountWorkspaceId} onChange={(event) => setNewAccountWorkspaceId(event.target.value)} required className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm">{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></FormField>
+                  <FormField id="account-department" label="Department"><select id="account-department" value={newAccountDepartmentId} onChange={(event) => setNewAccountDepartmentId(event.target.value)} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm"><option value="">Hospital-wide</option>{departments.filter((department) => department.is_active).map((department) => <option key={department.id} value={department.id}>{department.code} — {department.name}</option>)}</select></FormField>
+                  <div className="md:col-span-2 xl:col-span-3"><Button type="submit" disabled={provisioningAccount}>{provisioningAccount ? "Creating account…" : "Create account and grant access"}</Button></div>
+                </form>
+              </Card>
+
               <Card className="space-y-4">
                 <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_260px_auto] lg:items-end">
                   <div>
