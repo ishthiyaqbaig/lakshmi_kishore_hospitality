@@ -763,14 +763,15 @@ export function PatientRegistrationForm({
               />
             </FormField>
 
-            <div className="flex min-h-[42px] items-center rounded-lg border border-line bg-canvas px-3 md:col-span-2">
-              <label className="flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+            <div className="md:col-span-3">
+              <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-medium text-ink">
                 <input
                   type="checkbox"
+                  className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
                   checked={values.isAssistedRegistration}
                   onChange={(e) => updateField("isAssistedRegistration", e.target.checked)}
                 />
-                <span>
+                <span className="min-w-0 break-words leading-6">
                   {language === "te"
                     ? "సహాయక నమోదు (స్మార్ట్‌ఫోన్ / ఇమెయిల్ లేదు)"
                     : "Assisted registration (patient has no mobile/smartphone/email)"}
@@ -845,16 +846,17 @@ export function PatientRegistrationForm({
         </section>
 
         <section className="space-y-3 border-t border-line pt-4">
-          <label className="grid w-full grid-cols-[20px_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold leading-5 text-ink cursor-pointer">
+          <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
               checked={values.includeGuardian}
               onChange={(e) => updateField("includeGuardian", e.target.checked)}
             />
             <span>Add guardian / attendant (optional — created only if supplied)</span>
           </label>
           {values.includeGuardian && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pl-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <FormField
                 id="pat-guardian-name"
                 label="Guardian full name"
@@ -893,9 +895,10 @@ export function PatientRegistrationForm({
                   className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
                 />
               </FormField>
-              <label className="flex items-center gap-2 text-xs text-ink md:col-span-3">
+              <label className="flex w-full cursor-pointer items-start gap-3 rounded-lg border border-line bg-canvas px-3 py-3 text-sm text-ink sm:col-span-2 xl:col-span-3">
                 <input
                   type="checkbox"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
                   checked={values.isLegalGuardian}
                   onChange={(e) => updateField("isLegalGuardian", e.target.checked)}
                 />
@@ -904,9 +907,10 @@ export function PatientRegistrationForm({
             </div>
           )}
 
-          <label className="grid w-full grid-cols-[20px_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold leading-5 text-ink cursor-pointer">
+          <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
               checked={values.includeEmergencyContact}
               onChange={(e) => updateField("includeEmergencyContact", e.target.checked)}
             />
@@ -915,7 +919,7 @@ export function PatientRegistrationForm({
             </span>
           </label>
           {values.includeEmergencyContact && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pl-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <FormField
                 id="pat-ec-name"
                 label="Emergency contact name"
@@ -954,9 +958,10 @@ export function PatientRegistrationForm({
             </div>
           )}
 
-          <label className="grid w-full grid-cols-[20px_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold leading-5 text-ink cursor-pointer">
+          <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
               checked={values.includeConsent}
               onChange={(e) => updateField("includeConsent", e.target.checked)}
             />

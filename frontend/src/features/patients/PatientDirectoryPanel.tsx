@@ -958,17 +958,17 @@ export function PatientDirectoryPanel({
                       />
                     </FormField>
                     <div className="md:col-span-3">
-                      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-medium text-ink">
+                      <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-medium text-ink">
                         <input
                           id="edit-assisted-reg"
                           type="checkbox"
-                          className="mt-0.5 shrink-0"
+                          className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
                           checked={editValues.isAssistedRegistration}
                           onChange={(e) =>
                             updateEditField("isAssistedRegistration", e.target.checked)
                           }
                         />
-                        <span>
+                        <span className="min-w-0 break-words leading-6">
                           {language === "te"
                             ? "సహాయక నమోదు (స్మార్ట్‌ఫోన్ / ఇమెయిల్ లేదు)"
                             : "Assisted registration (patient has no mobile/smartphone/email)"}
@@ -978,17 +978,17 @@ export function PatientDirectoryPanel({
                   </div>
 
                   <div className="space-y-3 border-t border-line pt-4">
-                    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold text-ink">
+                    <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold text-ink">
                       <input
                         type="checkbox"
-                        className="mt-0.5 shrink-0"
+                        className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
                         checked={editValues.includeGuardian}
                         onChange={(e) => updateEditField("includeGuardian", e.target.checked)}
                       />
-                      <span>Active guardian / attendant details</span>
+                      <span className="min-w-0 break-words leading-6">Active guardian / attendant details</span>
                     </label>
                     {editValues.includeGuardian && (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pl-6">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         <FormField
                           id="edit-guardian-name"
                           label="Guardian full name"
@@ -1029,19 +1029,21 @@ export function PatientDirectoryPanel({
                       </div>
                     )}
 
-                    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold text-ink">
+                    <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold text-ink">
                       <input
                         type="checkbox"
-                        className="mt-0.5 shrink-0"
+                        className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
                         checked={editValues.includeEmergencyContact}
                         onChange={(e) =>
                           updateEditField("includeEmergencyContact", e.target.checked)
                         }
                       />
-                      <span>Emergency contact (notification only, never grants consent)</span>
+                      <span className="min-w-0 break-words leading-6">
+                        Emergency contact (notification only, never grants consent)
+                      </span>
                     </label>
                     {editValues.includeEmergencyContact && (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pl-6">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         <FormField
                           id="edit-ec-name"
                           label="Emergency contact name"

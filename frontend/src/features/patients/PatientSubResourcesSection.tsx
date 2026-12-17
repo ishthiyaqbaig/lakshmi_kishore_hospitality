@@ -397,7 +397,7 @@ export function PatientSubResourcesSection({
         )}
 
         {showAddGuardian && !isMerged && (
-          <form onSubmit={handleAddGuardian} className="grid grid-cols-1 md:grid-cols-3 gap-3 border-t border-line pt-3">
+          <form onSubmit={handleAddGuardian} className="grid grid-cols-1 gap-4 border-t border-line pt-3 sm:grid-cols-2 xl:grid-cols-3">
             <FormField id="sub-g-name" label="New guardian name" required>
               <input
                 id="sub-g-name"
@@ -447,25 +447,27 @@ export function PatientSubResourcesSection({
                 className="w-full rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm text-ink"
               />
             </FormField>
-            <div className="flex flex-col justify-center gap-1.5 text-xs">
-              <label className="flex items-center gap-2">
+            <div className="flex flex-col justify-center gap-2 sm:col-span-2 xl:col-span-1">
+              <label className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2.5 text-sm text-ink">
                 <input
                   type="checkbox"
+                  className="h-4 w-4 shrink-0 accent-primary"
                   checked={gPrimary}
                   onChange={(e) => setGPrimary(e.target.checked)}
                 />
                 <span>Make primary guardian</span>
               </label>
-              <label className="flex items-center gap-2">
+              <label className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2.5 text-sm text-ink">
                 <input
                   type="checkbox"
+                  className="h-4 w-4 shrink-0 accent-primary"
                   checked={gLegal}
                   onChange={(e) => setGLegal(e.target.checked)}
                 />
                 <span>Legal guardian verified</span>
               </label>
             </div>
-            <div className="md:col-span-3">
+            <div className="sm:col-span-2 xl:col-span-3">
               <Button type="submit" disabled={busy}>
                 Save guardian
               </Button>
