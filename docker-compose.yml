@@ -6,6 +6,7 @@
 
 services:
   db:
+    profiles: ["local-db"]
     image: postgres:18-alpine
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-nextcare_dev}
@@ -57,8 +58,6 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/2
       CHANNEL_LAYERS_URL: redis://redis:6379/3
     depends_on:
-      db:
-        condition: service_healthy
       redis:
         condition: service_healthy
 
@@ -84,8 +83,6 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/2
       CHANNEL_LAYERS_URL: redis://redis:6379/3
     depends_on:
-      db:
-        condition: service_healthy
       redis:
         condition: service_healthy
 
@@ -113,8 +110,6 @@ services:
       NEXTCARE_OUTBOX_RECOVERY_INTERVAL_SECONDS: ${NEXTCARE_OUTBOX_RECOVERY_INTERVAL_SECONDS:-30}
       NEXTCARE_OUTBOX_RECOVERY_BATCH_SIZE: ${NEXTCARE_OUTBOX_RECOVERY_BATCH_SIZE:-50}
     depends_on:
-      db:
-        condition: service_healthy
       redis:
         condition: service_healthy
 
@@ -142,8 +137,6 @@ services:
       NEXTCARE_OUTBOX_RECOVERY_BATCH_SIZE: ${NEXTCARE_OUTBOX_RECOVERY_BATCH_SIZE:-50}
       CELERY_BEAT_SCHEDULE_FILENAME: /tmp/celerybeat-schedule
     depends_on:
-      db:
-        condition: service_healthy
       redis:
         condition: service_healthy
 

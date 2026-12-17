@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Eye, EyeOff } from "lucide-react";
 
 import { usePreferences } from "@/app/usePreferences";
 import { extractApiErrorMessage, useAuth } from "./authContextHelpers";
@@ -170,6 +171,7 @@ export function PortalLogin() {
   const isUnifiedLogin = !slug;
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -359,13 +361,18 @@ export function PortalLogin() {
               </label>
               <label className="block text-sm font-extrabold text-[#d4eaff]">
                 {copy.password}
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  className="mt-2 w-full rounded-lg border border-[#a8c1d4] bg-transparent px-4 py-3 text-base text-white outline-none focus:border-[#56cbd0]"
-                />
+                <span className="relative mt-2 block">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    className="w-full rounded-lg border border-[#a8c1d4] bg-transparent px-4 py-3 pr-12 text-base text-white outline-none focus:border-[#56cbd0]"
+                  />
+                  <button type="button" onClick={() => setShowPassword((shown) => !shown)} aria-label={showPassword ? "Hide password" : "Show password"} className="absolute inset-y-0 right-0 flex items-center px-4 text-[#b8e9ff] hover:text-white">
+                    {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                  </button>
+                </span>
               </label>
               {errorMsg ? (
                 <p role="alert" className="auth-login__error">

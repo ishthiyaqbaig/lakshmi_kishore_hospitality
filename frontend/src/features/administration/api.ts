@@ -24,6 +24,8 @@ export interface AdminServiceCatalogItem {
   service_category: string;
   department_id: string | null;
   department_name?: string | null;
+  department_ids?: string[];
+  department_names?: string[];
   tax_code: string;
   is_active: boolean;
 }
@@ -90,6 +92,32 @@ export interface IamWorkspaceCatalogItem {
   name: string;
   audience: "staff" | "patient" | "public";
   requires_grant: boolean;
+}
+
+export interface IamUserRoleAssignment {
+  id: string;
+  role: string;
+  role_code: string;
+  role_name: string;
+  department: string | null;
+  department_name: string | null;
+  valid_from: string;
+  valid_until: string | null;
+  is_active: boolean;
+  assigned_by: string | null;
+  created_at: string;
+}
+
+export interface IamWorkspaceGrant {
+  id: string;
+  workspace: string;
+  workspace_slug: string;
+  workspace_name: string;
+  valid_from: string;
+  valid_until: string | null;
+  approved_by: string | null;
+  revoked_at: string | null;
+  created_at: string;
 }
 
 export interface AuditEventItem {
@@ -182,6 +210,7 @@ export async function patchDepartment(
     is_clinical?: boolean;
     allows_appointments?: boolean;
     is_active?: boolean;
+    specialization_ids?: string[];
   },
 ): Promise<AdminDepartment> {
   const res = await apiRequest<AdminDepartment>(`/admin/departments/${id}/`, {
@@ -225,6 +254,7 @@ export async function createServiceCatalogItem(payload: {
   name: string;
   service_category: string;
   department_id?: string | null;
+  department_ids?: string[];
   tax_code?: string;
 }): Promise<AdminServiceCatalogItem> {
   const res = await apiRequest<AdminServiceCatalogItem>("/admin/service-catalog/", {
@@ -250,6 +280,11 @@ export async function patchServiceCatalogItem(
   return res.data;
 }
 
+export async function getServiceCatalogItem(id: string): Promise<AdminServiceCatalogItem> {
+  const res = await apiRequest<AdminServiceCatalogItem>(`/admin/service-catalog/${id}/`);
+  return res.data;
+}
+
 export async function listTariffs(search?: string): Promise<AdminTariff[]> {
   const res = await apiRequest<AdminTariff[]>(
     withQuery("/admin/tariffs/", { search, page_size: "100" }),
@@ -272,7 +307,7 @@ export async function createTariff(payload: {
 
 export async function patchTariff(
   id: string,
-  payload: { unit_price?: string; is_active?: boolean },
+  payload: { unit_price?: string; effective_to?: string | null; is_active?: boolean },
 ): Promise<AdminTariff> {
   const res = await apiRequest<AdminTariff>(`/admin/tariffs/${id}/`, {
     method: "PATCH",
@@ -341,6 +376,57 @@ export async function listIamUsers(search?: string): Promise<IamUserSummary[]> {
     withQuery("/iam/users/", { search, page_size: "100" }),
   );
   return asArray<IamUserSummary>(res.data);
+}
+
+export async function patchIamUser(id: string, payload: Partial<Pick<IamUserSummary, "first_name" | "last_name" | "email" | "phone" | "account_state">>): Promise<IamUserSummary> {
+  const res = await apiRequest<IamUserSummary>(`/iam/users/${id}/`, { method: "PATCH", body: JSON.stringify(payload) });
+  return res.data;
+}
+
+export async function getIamUser(id: string): Promise<IamUserSummary> {
+  const res = await apiRequest<IamUserSummary>(`/iam/users/${id}/`);
+  return res.data;
+}
+
+export async function listIamUserRoles(userId: string): Promise<IamUserRoleAssignment[]> {
+  const res = await apiRequest<IamUserRoleAssignment[]>(`/iam/users/${userId}/roles/?page_size=100`);
+  return asArray<IamUserRoleAssignment>(res.data);
+}
+
+export async function assignIamUserRole(userId: string, payload: {
+  role_id: string;
+  department_id?: string | null;
+    department_ids?: string[];
+  valid_from: string;
+}): Promise<IamUserRoleAssignment> {
+  const res = await apiRequest<IamUserRoleAssignment>(`/iam/users/${userId}/roles/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function revokeIamUserRole(userId: string, userRoleId: string): Promise<IamUserRoleAssignment> {
+  const res = await apiRequest<IamUserRoleAssignment>(`/iam/users/${userId}/roles/${userRoleId}/`, { method: "DELETE" });
+  return res.data;
+}
+
+export async function listIamWorkspaceGrants(userId: string, userRoleId: string): Promise<IamWorkspaceGrant[]> {
+  const res = await apiRequest<IamWorkspaceGrant[]>(`/iam/users/${userId}/roles/${userRoleId}/workspaces/?page_size=100`);
+  return asArray<IamWorkspaceGrant>(res.data);
+}
+
+export async function grantIamWorkspace(userId: string, userRoleId: string, workspaceId: string): Promise<IamWorkspaceGrant> {
+  const res = await apiRequest<IamWorkspaceGrant>(`/iam/users/${userId}/roles/${userRoleId}/workspaces/`, {
+    method: "POST",
+    body: JSON.stringify({ workspace_id: workspaceId, valid_from: new Date().toISOString() }),
+  });
+  return res.data;
+}
+
+export async function revokeIamWorkspace(userId: string, userRoleId: string, grantId: string): Promise<IamWorkspaceGrant> {
+  const res = await apiRequest<IamWorkspaceGrant>(`/iam/users/${userId}/roles/${userRoleId}/workspaces/${grantId}/`, { method: "DELETE" });
+  return res.data;
 }
 
 export async function listIamWorkspaces(): Promise<IamWorkspaceCatalogItem[]> {

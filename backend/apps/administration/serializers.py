@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import (
@@ -204,6 +205,8 @@ class ServiceCatalogSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(
         source="department.name", allow_null=True, default=None, read_only=True
     )
+    department_ids = serializers.SerializerMethodField()
+    department_names = serializers.SerializerMethodField()
 
     class Meta:
         model = ServiceCatalog
@@ -214,9 +217,19 @@ class ServiceCatalogSerializer(serializers.ModelSerializer):
             "service_category",
             "department_id",
             "department_name",
+            "department_ids",
+            "department_names",
             "tax_code",
             "is_active",
         ]
+
+    @extend_schema_field(serializers.ListField(child=serializers.UUIDField()))
+    def get_department_ids(self, obj):
+        return [str(item.id) for item in obj.departments.all()]
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_department_names(self, obj):
+        return [item.name for item in obj.departments.all()]
 
 
 class ServiceCatalogCreateSerializer(serializers.Serializer):
@@ -224,6 +237,7 @@ class ServiceCatalogCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=200)
     service_category = serializers.CharField(max_length=40)
     department_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    department_ids = serializers.ListField(child=serializers.UUIDField(), required=False, default=list)
     tax_code = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     is_active = serializers.BooleanField(required=False, default=True)
 
@@ -251,6 +265,7 @@ class ServiceCatalogPatchSerializer(serializers.Serializer):
         "name",
         "service_category",
         "department_id",
+        "department_ids",
         "tax_code",
         "is_active",
     }
@@ -258,6 +273,7 @@ class ServiceCatalogPatchSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=200, required=False)
     service_category = serializers.CharField(max_length=40, required=False)
     department_id = serializers.UUIDField(required=False, allow_null=True)
+    department_ids = serializers.ListField(child=serializers.UUIDField(), required=False)
     tax_code = serializers.CharField(max_length=40, required=False, allow_blank=True)
     is_active = serializers.BooleanField(required=False)
 
