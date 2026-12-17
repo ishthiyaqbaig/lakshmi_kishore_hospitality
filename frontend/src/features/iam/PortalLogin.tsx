@@ -281,7 +281,7 @@ export function PortalLogin() {
           method: "POST",
           body: JSON.stringify({ full_name: registrationName, phone: registrationPhone, otp: DEMO_OTP }),
         });
-      } catch (error) {
+      } catch {
         // Keep the local demo flow usable when the optional persistence endpoint
         // is not exposed by an older backend process. The OTP itself is still
         // verified locally for the demonstration account.
