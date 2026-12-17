@@ -134,6 +134,59 @@ def _enforce_r03_department_scope(
         raise PermissionDenied("Cross-department appointment access is not permitted.")
 
 
+def _reception_hospital_id(request) -> uuid.UUID | None:
+    """Derive the R-05 hospital boundary from its assigned Reception department."""
+    role_code, grant_dept_id = _caller_role_and_dept(request)
+    if role_code != "R-05":
+        return None
+    if grant_dept_id is None:
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=role_code,
+            action="auth.permission_denied",
+            module_code="FR-APT",
+            resource_type="HospitalScope",
+            outcome=AuditOutcome.DENIED,
+            reason="reception_grant_missing_department",
+        )
+        raise PermissionDenied("Reception access requires a hospital-associated department grant.")
+    hospital_id = Department.objects.filter(id=grant_dept_id).values_list(
+        "hospital_id", flat=True
+    ).first()
+    if hospital_id is None:
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=role_code,
+            action="auth.permission_denied",
+            module_code="FR-APT",
+            resource_type="HospitalScope",
+            outcome=AuditOutcome.DENIED,
+            reason="reception_department_missing_hospital",
+        )
+        raise PermissionDenied("Reception department has no hospital scope.")
+    return hospital_id
+
+
+def _enforce_reception_hospital_scope(request, hospital_id: uuid.UUID) -> None:
+    scoped_hospital_id = _reception_hospital_id(request)
+    if scoped_hospital_id is None or str(scoped_hospital_id) == str(hospital_id):
+        return
+    role_code, _ = _caller_role_and_dept(request)
+    record_audit_event(
+        request=request,
+        actor_user=request.user,
+        actor_role_code=role_code,
+        action="auth.permission_denied",
+        module_code="FR-APT",
+        resource_type="HospitalScope",
+        outcome=AuditOutcome.DENIED,
+        reason=f"cross_hospital_appointment_access:{hospital_id}",
+    )
+    raise PermissionDenied("Cross-hospital appointment access is not permitted.")
+
+
 def _validate_consultation_service_candidate(
     *,
     service: ServiceCatalog | None,
@@ -425,6 +478,13 @@ def _assert_bookable_patient_and_department(
             status_code=409,
         )
 
+    if patient.hospital_id != department.hospital_id:
+        raise NextCareApiError(
+            code="APPOINTMENT_INVALID_CONTEXT",
+            message="Patient and appointment department belong to different hospitals.",
+            status_code=409,
+        )
+
     return patient, department
 
 
@@ -436,11 +496,6 @@ def create_telemedicine_appointment(
     patient, department = _assert_bookable_patient_and_department(
         patient_id=patient.pk, doctor=doctor, department_id=department.pk
     )
-    if patient.hospital_id != department.hospital_id:
-        raise NextCareApiError(
-            code="APPOINTMENT_INVALID_CONTEXT", message="Patient and department hospital mismatch.",
-            status_code=409,
-        )
     if booking_source == BookingSource.ASSISTED:
         schedule = None
         ist_date = start_at.astimezone(IST_ZONE).date()
@@ -738,6 +793,8 @@ def list_bookable_doctors(request):
     role_code, grant_dept_id = _caller_role_and_dept(request)
     if role_code == "R-03":
         queryset = queryset.filter(department_id=grant_dept_id)
+    elif role_code == "R-05":
+        queryset = queryset.filter(department__hospital_id=_reception_hospital_id(request))
 
     dept_id_raw = (request.query_params.get("department_id") or "").strip()
     if dept_id_raw:
@@ -802,6 +859,9 @@ def get_doctor_availability(request) -> dict[str, Any]:
 
     _enforce_r03_department_scope(
         request, target_department_id=doctor.department_id, resource_type="DoctorProfile"
+    )
+    _enforce_reception_hospital_scope(
+        request, hospital_id=doctor.department.hospital_id
     )
 
     if dept_raw:
@@ -876,6 +936,8 @@ def list_appointments_queryset(request):
     role_code, grant_dept_id = _caller_role_and_dept(request)
     if role_code == "R-03":
         queryset = queryset.filter(department_id=grant_dept_id)
+    elif role_code == "R-05":
+        queryset = queryset.filter(department__hospital_id=_reception_hospital_id(request))
 
     date_raw = (request.query_params.get("date") or "").strip()
     if date_raw:
@@ -931,6 +993,7 @@ def get_appointment_detail_or_404(request, appointment_id_raw: str) -> Appointme
             status_code=404,
         )
     _enforce_r03_department_scope(request, target_department_id=appt.department_id)
+    _enforce_reception_hospital_scope(request, hospital_id=appt.department.hospital_id)
     return appt
 
 
@@ -984,6 +1047,10 @@ def book_appointment(
                     message="Doctor profile was not found.",
                     status_code=404,
                 )
+
+            _enforce_reception_hospital_scope(
+                request, hospital_id=doctor.department.hospital_id
+            )
 
             patient, department = _assert_bookable_patient_and_department(
                 patient_id=validated_data["patient_id"],
@@ -1119,6 +1186,7 @@ def reschedule_appointment(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
 
@@ -1348,6 +1416,7 @@ def cancel_appointment(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
 
@@ -1655,6 +1724,7 @@ def create_doctor_profile(
                     message="Department was not found or is inactive.",
                     status_code=404,
                 )
+            _enforce_reception_hospital_scope(request, hospital_id=dept.hospital_id)
             if not dept.is_clinical:
                 raise NextCareApiError(
                     code="VALIDATION_ERROR",
@@ -1784,6 +1854,10 @@ def update_doctor_profile(
                 status_code=404,
             )
 
+        _enforce_reception_hospital_scope(
+            request, hospital_id=profile.department.hospital_id
+        )
+
         before_snapshot = {
             "registration_number": profile.registration_number,
             "department_id": str(profile.department_id),
@@ -1826,6 +1900,7 @@ def update_doctor_profile(
                     message="Department was not found or is inactive.",
                     status_code=404,
                 )
+            _enforce_reception_hospital_scope(request, hospital_id=dept.hospital_id)
             if not dept.is_clinical:
                 raise NextCareApiError(
                     code="VALIDATION_ERROR",
@@ -1944,6 +2019,9 @@ def list_doctor_schedules(request, doctor_id_raw: str):
     _enforce_r03_department_scope(
         request, target_department_id=doctor.department_id, resource_type="DoctorSchedule"
     )
+    _enforce_reception_hospital_scope(
+        request, hospital_id=doctor.department.hospital_id
+    )
     qs = DoctorSchedule.objects.filter(doctor=doctor).order_by("weekday", "start_time")
     active_only = parse_bool_param(request, "active_only")
     if active_only is not None:
@@ -2004,6 +2082,9 @@ def create_doctor_schedule(
                     message="Doctor profile was not found.",
                     status_code=404,
                 )
+            _enforce_reception_hospital_scope(
+                request, hospital_id=doctor.department.hospital_id
+            )
             _assert_no_overlapping_doctor_schedule(
                 doctor=doctor,
                 weekday=validated_data["weekday"],
@@ -2104,6 +2185,9 @@ def update_doctor_schedule(
                 message="Doctor schedule was not found.",
                 status_code=404,
             )
+        _enforce_reception_hospital_scope(
+            request, hospital_id=sched.department.hospital_id
+        )
 
         before_snapshot = {
             "weekday": sched.weekday,
@@ -2193,6 +2277,7 @@ def approve_appointment(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
     remarks_in = (validated_data.get("remarks") or "").strip()
@@ -2374,6 +2459,7 @@ def reject_appointment(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
 
@@ -2499,6 +2585,7 @@ def mark_no_show_appointment(
 
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
     reason_clean = (validated_data.get("reason") or "").strip()
@@ -2609,6 +2696,7 @@ def queue_appointment_reminder(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
 

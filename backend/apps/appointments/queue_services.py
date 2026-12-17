@@ -62,6 +62,7 @@ from .services import (
     _appointment_detail_queryset,
     _caller_role_and_dept,
     _enforce_r03_department_scope,
+    _enforce_reception_hospital_scope,
     _parse_uuid_or_404,
     _run_with_pg_retry,
 )
@@ -376,6 +377,10 @@ def check_in_appointment(
                     message="Appointment was not found.",
                     status_code=404,
                 )
+
+            _enforce_reception_hospital_scope(
+                request, hospital_id=appt.department.hospital_id
+            )
 
             DoctorProfile.objects.select_for_update(of=("self",)).get(id=appt.doctor_id)
 
