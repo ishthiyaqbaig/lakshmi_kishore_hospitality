@@ -29,6 +29,11 @@ export default defineConfig({
       },
     },
   },
+  preview: {
+    host: "0.0.0.0",
+    // Lets a temporary review tunnel reach `vite preview`; production traffic is not served by Vite.
+    allowedHosts: true,
+  },
   test: {
     environment: "jsdom",
     setupFiles: "./src/app/testSetup.ts",

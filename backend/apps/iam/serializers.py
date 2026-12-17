@@ -131,13 +131,23 @@ class UserProfilePatchSerializer(serializers.Serializer):
 
 
 class UserCreateSerializer(serializers.Serializer):
-    """Create an invited, credential-free staff identity; onboarding is separate."""
+    """Provision a staff identity, role assignment, and workspace grant as one unit."""
 
     username = serializers.CharField(max_length=150, trim_whitespace=True)
     first_name = serializers.CharField(max_length=100, allow_blank=False)
     last_name = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
     email = serializers.EmailField(max_length=254, required=False, allow_blank=True, allow_null=True)
     phone = serializers.CharField(max_length=20, required=False, allow_blank=True, allow_null=True)
+    initial_password = serializers.CharField(
+        write_only=True,
+        trim_whitespace=False,
+        min_length=12,
+        max_length=256,
+        style={"input_type": "password"},
+    )
+    role_id = serializers.UUIDField()
+    workspace_id = serializers.UUIDField()
+    department_id = serializers.UUIDField(required=False, allow_null=True)
 
     def to_internal_value(self, data):
         allowed = set(self.fields)
@@ -164,6 +174,43 @@ class UserCreateSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"email": "A user with this email already exists."})
         if attrs.get("phone") is not None:
             attrs["phone"] = attrs["phone"].strip()
+        if not any(char.isalpha() for char in attrs["initial_password"]) or not any(
+            char.isdigit() for char in attrs["initial_password"]
+        ):
+            raise serializers.ValidationError(
+                {"initial_password": "Use at least one letter and one number."}
+            )
+
+        role = Role.objects.filter(id=attrs["role_id"], is_active=True).first()
+        if role is None:
+            raise serializers.ValidationError({"role_id": "Active role not found."})
+        attrs["role"] = role
+
+        workspace = Workspace.objects.filter(
+            id=attrs["workspace_id"],
+            is_enabled=True,
+            requires_grant=True,
+            audience="staff",
+        ).first()
+        if workspace is None:
+            raise serializers.ValidationError(
+                {"workspace_id": "Enabled staff workspace not found."}
+            )
+        attrs["workspace"] = workspace
+
+        if attrs.get("department_id"):
+            from apps.administration.models import Department
+
+            department = Department.objects.filter(
+                id=attrs["department_id"], is_active=True
+            ).first()
+            if department is None:
+                raise serializers.ValidationError(
+                    {"department_id": "Active department not found."}
+                )
+            attrs["department"] = department
+        else:
+            attrs["department"] = None
         return attrs
 
 
