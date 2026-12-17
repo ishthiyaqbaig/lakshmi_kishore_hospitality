@@ -2,7 +2,7 @@
 
 ## Scope and source
 
-This branch implements the 44 FR module entries in the supplied NextCare frontend specification. The route and screen ownership register in `docs/design/nextcare_v4_revised.html` is the in-repository screen reference. The user supplied `LAKSHMI KISHORE SUPER SPECIALITY HOSPITAL.docx` with the BRD/FRD/SRS and a consolidated role-dashboard UX document. Screen and workflow coverage must be traced to those sources; clinical, financial, regulatory, and operational rules are not inferred where no approved backend contract exists.
+This branch implements the 44 FR module entries in the supplied NextCare frontend specification. The frontend route registry and module dashboard entries are the in-repository references for screen ownership. The user supplied `LAKSHMI KISHORE SUPER SPECIALITY HOSPITAL.docx` with the BRD/FRD/SRS and a consolidated role-dashboard UX document. Screen and workflow coverage must be traced to those sources; clinical, financial, regulatory, and operational rules are not inferred where no approved backend contract exists.
 
 The branch starts at the approved frontend baseline `52ec501` (`origin/approved_frontend_baseline`). The named `feature/frontend-complete-mock-workspaces` branch was not available. The unmerged development branch was not used as a base.
 

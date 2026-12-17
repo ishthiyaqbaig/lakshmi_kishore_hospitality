@@ -7,17 +7,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DESIGN_BASELINE_PATH = ROOT / "docs" / "design" / "nextcare_v4_revised.html"
 OPENAPI_SCHEMA_PATH = ROOT / "contracts" / "openapi" / "nextcare-v1.yaml"
 
 LINK_PATTERN = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
 
 def validate_module_register() -> list[str]:
-    """Verify V4 design baseline and OpenAPI specification files exist."""
+    """Verify the OpenAPI specification file exists."""
     errors: list[str] = []
-    if not DESIGN_BASELINE_PATH.exists():
-        errors.append(f"Missing V4 design baseline: {DESIGN_BASELINE_PATH}")
     if not OPENAPI_SCHEMA_PATH.exists():
         errors.append(f"Missing OpenAPI schema: {OPENAPI_SCHEMA_PATH}")
     return errors
@@ -53,7 +50,7 @@ def main() -> int:
         for err in errors:
             print(f" - {err}")
         return 1
-    print("VALIDATION PASSED: V4 design baseline, OpenAPI schema, and README links verified.")
+    print("VALIDATION PASSED: OpenAPI schema and README links verified.")
     return 0
 
 

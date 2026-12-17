@@ -1,7 +1,7 @@
 # NextCare Hospital Management & ERP Platform
 
 **Lakshmi Kishore Super Speciality Hospital (`LKSH`)** — Centralized Single-Hospital Modular Monolith<br>
-**UI/UX Baseline:** NextCare V4 (`ADR-001` — [nextcare_v4_revised.html](docs/design/nextcare_v4_revised.html)) · **Currency:** `INR` · **Timezone:** `Asia/Kolkata` (`IST`) · **License:** [MIT](LICENSE) (`OD-10`)
+**UI/UX Baseline:** NextCare V4 (`ADR-001`) · **Currency:** `INR` · **Timezone:** `Asia/Kolkata` (`IST`) · **License:** [MIT](LICENSE) (`OD-10`)
 
 > **Repository Status Summary (Synthetic Development Only — `dev complete != hospital production UAT`):**
 > - **Accepted Sprint 1 Baseline:** `integration/sprint-01` (`37f48d9`) closed via PR `#31` (`12 / 44` core modules, `384` dual-environment test runs, owner acceptance `G7`/`G8`).
@@ -16,7 +16,7 @@
 NextCare is a centralized, single-hospital **Hospital Management System (HMS)** and **Enterprise Resource Planning (ERP)** modular monolith designed for **Lakshmi Kishore Super Speciality Hospital (`LKSH`, Andhra Pradesh, India)**. The target specification spans **44 FRD modules** (`FRD §§9–52`) and **24 NextCare V4 portal experiences** (`0..23`) unified behind one Django IAM identity store and PostgreSQL database:
 
 - **V4 Department-Specific Portals (`ADR-001`, `ADR-002`):** Staff portals authenticate through `/login/<slug>` against one `iam.User` ledger (`POST /api/v1/auth/login/`) with server-enforced role, department, workspace grant, action, and patient scope (`401`/`403`/`404`/`409`). Patient Portal (`FR-POR`, `/portal/patient`) and Public Website (`FR-WEB`, `/public` / `/`) remain strictly isolated from staff workspaces.
-- **UI Baseline & Localization:** Follows [nextcare_v4_revised.html](docs/design/nextcare_v4_revised.html) design tokens (`#F8FAFC` / `#087F80` / `#102D43`), light/dark theme toggle, OS `prefers-reduced-motion` support, and English (`en`) / Telugu (`te`) interface support.
+- **UI Baseline & Localization:** Uses design tokens (`#F8FAFC` / `#087F80` / `#102D43`), light/dark theme toggle, OS `prefers-reduced-motion` support, and English (`en`) / Telugu (`te`) interface support.
 - **Safety & Governance Controls:** Unapproved hospital policies (`[POL]`/`[COND]`) and external vendor adapters (payment gateway, SMS/WhatsApp/Email, telemedicine video, PACS/analyzers, biometric devices) fail closed (`424` / explicit guards) rather than fabricating clinical or financial behavior.
 
 ---
@@ -157,7 +157,7 @@ Nextcare/
 │   ├── events/               # billing.charge_requested.v1.schema.json, realtime.envelope.v1.schema.json
 │   └── openapi/              # nextcare-v1.yaml (drf-spectacular OpenAPI schema)
 ├── docs/
-│   ├── design/               # nextcare_v4_revised.html (V4 UI baseline), FRD/SRS reference DOCX
+│   ├── design/               # FRD/SRS reference DOCX
 │   └── *.md                  # blood-bank-workflow.md, emr-radiology.md, pharmacy-workflow.md, prescription-workflow.md
 ├── infra/                    # Dockerfiles and Nginx configuration
 ├── scripts/                  # validate_repo.py, check_env.ps1
@@ -262,7 +262,7 @@ npm run build
 
 ## 11. Artifact & Documentation Links
 
-- **V4 Design Baseline:** [nextcare_v4_revised.html](docs/design/nextcare_v4_revised.html)
+- **V4 Design Baseline:** Design tokens and interface conventions are summarized above.
 - **OpenAPI & Event Contracts:** [nextcare-v1.yaml](contracts/openapi/nextcare-v1.yaml) · [billing.charge_requested.v1.schema.json](contracts/events/billing.charge_requested.v1.schema.json) · [realtime.envelope.v1.schema.json](contracts/events/realtime.envelope.v1.schema.json)
 - **Module Workflow Notes:** [blood-bank-workflow.md](docs/blood-bank-workflow.md) · [emr-radiology.md](docs/emr-radiology.md) · [pharmacy-workflow.md](docs/pharmacy-workflow.md) · [prescription-workflow.md](docs/prescription-workflow.md)
 - **Project Configuration:** [LICENSE](LICENSE) · [.env.example](.env.example) · [docker-compose.yml](docker-compose.yml)
