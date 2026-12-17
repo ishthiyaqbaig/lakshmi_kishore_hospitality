@@ -425,6 +425,11 @@ class ServiceCatalogDetailPatchView(APIView):
     audit_module_code = "FR-ADM"
     audit_resource_type = "ServiceCatalog"
 
+    @extend_schema(
+        summary="Retrieve master service catalog entry",
+        responses={200: ServiceCatalogSerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Administration"],
+    )
     def get(self, request, pk):
         svc = _get_object_or_404(ServiceCatalog.objects.select_related("department").prefetch_related("departments"), pk, resource_name="ServiceCatalog")
         return api_success(ServiceCatalogSerializer(svc).data, request=request)

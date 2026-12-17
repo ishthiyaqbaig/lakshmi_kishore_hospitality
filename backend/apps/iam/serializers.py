@@ -11,6 +11,12 @@ from .models import (
 )
 
 
+class DemoPatientRegistrationRequestSerializer(serializers.Serializer):
+    otp = serializers.CharField()
+    full_name = serializers.CharField()
+    phone = serializers.CharField()
+
+
 class LoginRequestSerializer(serializers.Serializer):
     username = serializers.CharField(max_length=150)
     password = serializers.CharField(write_only=True, style={"input_type": "password"})

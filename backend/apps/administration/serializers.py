@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import (
@@ -222,9 +223,11 @@ class ServiceCatalogSerializer(serializers.ModelSerializer):
             "is_active",
         ]
 
+    @extend_schema_field(serializers.ListField(child=serializers.UUIDField()))
     def get_department_ids(self, obj):
         return [str(item.id) for item in obj.departments.all()]
 
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
     def get_department_names(self, obj):
         return [item.name for item in obj.departments.all()]
 
