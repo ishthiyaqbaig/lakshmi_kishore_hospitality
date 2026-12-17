@@ -148,3 +148,9 @@ The isolated PostgreSQL service used for testing was stopped after verification;
 | Final verdict | PARTIALLY INTEGRATED |
 
 External/policy blockers overlap the seven partial and one missing requirement statuses. “Requirements still needing broader runtime/UAT” means production role-switched behavior was not tested; isolated automated tests provide only the coverage listed in section 3. No completion percentage is asserted.
+
+## Final synchronized verification supplement — 2026-12-18
+
+The current feature branch selected PAT/APT/QUE/OPD backend regression set passed **59 tests** against isolated local PostgreSQL with `DATABASE_URL` explicitly empty. The OpenAPI/walk-in test that failed in an earlier synchronized run passed separately (**1 passed**) against that local test database. The focused PAT/APT/QUE frontend suite passed **25 tests**. The full frontend suite reported **161 passed and 4 failures in shared login/Administration render expectations**; none were in PAT test files. Django system check, migration consistency, OpenAPI validation, targeted ESLint, TypeScript/build and `git diff --check` passed. Full evidence and failure descriptions are recorded in `INTERN5_FINAL_VERIFICATION_HANDOFF.md`.
+
+The application remains connected to approved Neon; a sanitized read-only connection check showed the Neon pooler and TLS. No tests, migrations or seed operations targeted Neon. The user reports manual PAT/APT/QUE verification; no individual manual results are inferred. PAT's full FR specification remains partial, with photograph storage, generic permanent merge, EMR visit history and optional ABHA linkage tracked in `FR_PAT_PENDING_TASKS.md`.
