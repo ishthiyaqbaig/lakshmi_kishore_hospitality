@@ -2520,6 +2520,15 @@ class Command(BaseCommand):
             is_active=True,
             is_staff=True,
         )
+        admin_test_user = _ensure_user(
+            username="admin.test",
+            first_name="Test",
+            last_name="Administrator",
+            identity_type=IdentityType.STAFF,
+            account_state=AccountState.ACTIVE,
+            is_active=True,
+            is_staff=True,
+        )
 
         demo_director_user = _ensure_user(
             username="demo.director",
@@ -2579,6 +2588,16 @@ class Command(BaseCommand):
             is_active=True,
         )
         staff_accounts = [
+            (
+                admin_test_user,
+                "R-01",
+                None,
+                [
+                    portal["slug"]
+                    for portal in V4_PORTALS
+                    if portal["audience"] == "staff" and portal["requires_grant"]
+                ],
+            ),
             (admin_user, "R-01", None, ["administration", "management", "facilities", "ipd", "emergency", "operation-theatre", "icu", "maternity", "medical-records", "supply-chain", "blood-bank"]),
             (demo_blood_bank_user, "R-17", None, ["blood-bank"]),
             (demo_director_user, "R-02", None, ["management"]),

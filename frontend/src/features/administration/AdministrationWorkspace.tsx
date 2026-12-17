@@ -225,7 +225,8 @@ export function AdministrationWorkspace({
   const [newAccountLastName, setNewAccountLastName] = useState("");
   const [newAccountEmail, setNewAccountEmail] = useState("");
   const [newAccountPhone, setNewAccountPhone] = useState("");
-  const [newAccountPassword, setNewAccountPassword] = useState("");
+  const defaultInitialPassword = "Welcome@2026!";
+  const [newAccountPassword, setNewAccountPassword] = useState(defaultInitialPassword);
   const [showNewAccountPassword, setShowNewAccountPassword] = useState(false);
   const [newAccountRoleId, setNewAccountRoleId] = useState("");
   const [newAccountWorkspaceId, setNewAccountWorkspaceId] = useState("");
@@ -389,9 +390,9 @@ export function AdministrationWorkspace({
       setNewAccountLastName("");
       setNewAccountEmail("");
       setNewAccountPhone("");
-      setNewAccountPassword("");
+      setNewAccountPassword(defaultInitialPassword);
       setNewAccountDepartmentId("");
-      setStatusNotice(`Created ${created.username}. The account can now sign in to its assigned workspace.`);
+      setStatusNotice(`Created ${created.username}. Share the initial password securely and ask the account holder to change it after their first sign-in.`);
     } catch (err) {
       setError(extractApiErrorMessage(err));
     } finally {
@@ -617,7 +618,7 @@ export function AdministrationWorkspace({
               <Card className="space-y-4">
                 <div>
                   <h2 className="text-lg font-semibold">Create staff account</h2>
-                  <p className="text-xs text-muted">Create the account, assign its role and grant one workspace. The password is never displayed or stored in the dashboard.</p>
+                  <p className="text-xs text-muted">Create the account, assign its role and grant one workspace. The editable default password is Welcome@2026!; share it securely and ask the account holder to change it after signing in. Passwords are never displayed or stored in the dashboard.</p>
                 </div>
                 <form onSubmit={(event) => void handleProvisionAccount(event)} className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                   <FormField id="account-username" label="Username" required><input id="account-username" value={newAccountUsername} onChange={(event) => setNewAccountUsername(event.target.value)} required className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" /></FormField>
