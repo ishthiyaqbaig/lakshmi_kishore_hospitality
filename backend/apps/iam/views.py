@@ -35,6 +35,7 @@ from .permissions import PortalPermission
 from .serializers import (
     AdminWorkspaceCatalogSerializer,
     AdminWorkspaceGrantSummarySerializer,
+    DemoPatientRegistrationRequestSerializer,
     LoginRequestSerializer,
     PermissionCatalogSerializer,
     PortalSummarySerializer,
@@ -136,6 +137,12 @@ class DemoPatientRegistrationView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
 
+    @extend_schema(
+        summary="Register a demo patient",
+        request=DemoPatientRegistrationRequestSerializer,
+        responses={201: dict, 400: dict},
+        tags=["Auth"],
+    )
     def post(self, request):
         if str(request.data.get("otp", "")) != "123456":
             return api_error(code="INVALID_DEMO_OTP", message="Use the demo OTP 123456.", status_code=400, request=request)
