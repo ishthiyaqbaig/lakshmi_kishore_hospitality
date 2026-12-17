@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.views import APIView
@@ -17,6 +19,7 @@ from .portal_serializers import (
     PatientPortalResultStatusSerializer,
 )
 from .portal_services import staff_reactivate_portal_access, verify_portal_delegation
+from .models import Patient, PatientPortalDelegation, PortalDelegationStatus
 from .serializers import (
     ConsentInputSerializer,
     ConsentOutputSerializer,
@@ -544,7 +547,10 @@ class PatientDelegationStaffVerifyView(APIView):
     """Authorized staff verification of guardian relationship & consent for portal delegation (FR-POR)."""
 
     permission_classes = [PortalPermission]
-    required_permissions = [("FR-POR", "delegation", PermissionAction.APPROVE)]
+    permission_map = {
+        "GET": [("FR-POR", "delegation", PermissionAction.APPROVE)],
+        "POST": [("FR-POR", "delegation", PermissionAction.APPROVE)],
+    }
     allowed_workspaces = ("reception", "administration")
     allowed_role_codes = ("R-01", "R-05")
     audit_module_code = "FR-POR"
@@ -564,6 +570,49 @@ class PatientDelegationStaffVerifyView(APIView):
             request, delegation_id, validated_data=ser.validated_data
         )
         return api_success(PatientPortalDelegationSerializer(delegation).data, request=request)
+
+    @extend_schema(
+        summary="List pending patient portal delegation requests for one authorized patient (FR-POR)",
+        parameters=[OpenApiParameter(name="patient_id", required=True, type=str)],
+        responses={200: PatientPortalDelegationSerializer(many=True), 400: dict, 403: dict},
+        tags=["Patients"],
+    )
+    def get(self, request):
+        patient_id = request.query_params.get("patient_id", "").strip()
+        if not patient_id:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"patient_id": "This query parameter is required."})
+        try:
+            patient_uuid = UUID(patient_id)
+        except ValueError as exc:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError({"patient_id": "Must be a valid UUID."}) from exc
+        from .services import _resolve_active_hospital
+
+        try:
+            patient = Patient.objects.get(id=patient_uuid, hospital=_resolve_active_hospital())
+        except (Patient.DoesNotExist, ValueError):
+            return api_success([], request=request)
+        delegations = PatientPortalDelegation.objects.select_related(
+            "patient", "guardian_user", "guardian_record", "consent_record"
+        ).filter(
+            hospital=patient.hospital,
+            patient=patient,
+            status=PortalDelegationStatus.PENDING_CONSENT,
+        ).order_by("created_at", "id")
+        from apps.common.audit import record_audit_event
+
+        record_audit_event(
+            request=request,
+            action="fr_por.delegation.pending_list_viewed",
+            module_code="FR-POR",
+            resource_type="PatientPortalDelegation",
+            resource_id=patient.id,
+            after_snapshot={"pending_count": delegations.count()},
+        )
+        return paginate_queryset(delegations, request, PatientPortalDelegationSerializer)
 
 
 class PatientPortalStaffReactivateView(APIView):

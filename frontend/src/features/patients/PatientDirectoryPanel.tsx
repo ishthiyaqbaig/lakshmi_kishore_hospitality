@@ -16,6 +16,9 @@ import {
   patchPatientApi,
 } from "./api";
 import { PatientSubResourcesSection } from "./PatientSubResourcesSection";
+import { PatientIdCard } from "./PatientIdCard";
+import { PatientCoverageReadOnlyPanel } from "./PatientCoverageReadOnlyPanel";
+import { PatientDelegationReviewPanel } from "./PatientDelegationReviewPanel";
 import type {
   AdvisoryDuplicateCandidate,
   PatientDetail,
@@ -624,6 +627,7 @@ export function PatientDirectoryPanel({
             selectedDetail &&
             editValues && (
               <div className="space-y-4">
+                <PatientIdCard patient={selectedDetail} />
                 {selectedDetail.identity_status === "merged" && (
                   <div
                     role="alert"
@@ -1109,6 +1113,15 @@ export function PatientDirectoryPanel({
                   language={language}
                   onUpdated={() => openPatientDetail(selectedDetail.id)}
                 />
+                {selectedDetail.identity_status !== "merged" && (
+                  <PatientDelegationReviewPanel
+                    key={selectedDetail.id}
+                    patientId={selectedDetail.id}
+                    guardians={selectedDetail.guardians}
+                    onUpdated={() => openPatientDetail(selectedDetail.id)}
+                  />
+                )}
+                <PatientCoverageReadOnlyPanel key={selectedDetail.id} patientId={selectedDetail.id} />
               </div>
             )
           )}

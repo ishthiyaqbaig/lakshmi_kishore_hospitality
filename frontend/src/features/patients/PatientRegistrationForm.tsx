@@ -8,11 +8,16 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { ApiErrorEnvelope } from "@/lib/api/client";
 
-import { createIdempotencyKey, registerPatientApi } from "./api";
+import {
+  createIdempotencyKey,
+  getDuplicateCandidatesApi,
+  registerPatientApi,
+} from "./api";
 import type {
   PatientRegistrationPayload,
   PatientRegistrationResult,
   PatientSex,
+  AdvisoryDuplicateCandidate,
   PreferredLanguage,
   ReferralSourceType,
   RegistrationSourceInput,
@@ -236,6 +241,10 @@ export function PatientRegistrationForm({
   const [submitting, setSubmitting] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [registered, setRegistered] = useState<PatientRegistrationResult | null>(null);
+  const [duplicateReview, setDuplicateReview] = useState<{
+    signature: string;
+    candidates: AdvisoryDuplicateCandidate[];
+  } | null>(null);
 
   // Preserve the same Idempotency-Key across unchanged retries; rotate only when payload changes.
   const idempotencyRef = useRef<{ key: string; payloadSignature: string | null }>({
@@ -246,6 +255,7 @@ export function PatientRegistrationForm({
   const updateField = <K extends keyof FormValues>(field: K, val: FormValues[K]) => {
     setValues((prev) => ({ ...prev, [field]: val }));
     setApiError(null);
+    setDuplicateReview(null);
   };
 
   const handleReset = () => {
@@ -253,25 +263,17 @@ export function PatientRegistrationForm({
     setFieldErrors({});
     setApiError(null);
     setRegistered(null);
+    setDuplicateReview(null);
     idempotencyRef.current = {
       key: createIdempotencyKey(),
       payloadSignature: null,
     };
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (submitting) return;
-
-    setApiError(null);
-    const localErrs = validateClientValues(values);
-    setFieldErrors(localErrs);
-    if (Object.keys(localErrs).length > 0) {
-      return;
-    }
-
-    const payload = buildPayload(values);
-    const signature = JSON.stringify(payload);
+  const submitRegistration = async (
+    payload: PatientRegistrationPayload,
+    signature: string,
+  ) => {
     if (
       idempotencyRef.current.payloadSignature !== null &&
       idempotencyRef.current.payloadSignature !== signature
@@ -288,6 +290,7 @@ export function PatientRegistrationForm({
     try {
       const response = await registerPatientApi(payload, idempotencyRef.current.key);
       setRegistered(response.data);
+      setDuplicateReview(null);
       onRegistered?.(response.data);
     } catch (err) {
       const env = err as ApiErrorEnvelope;
@@ -308,6 +311,63 @@ export function PatientRegistrationForm({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+
+    setApiError(null);
+    const localErrs = validateClientValues(values);
+    setFieldErrors(localErrs);
+    if (Object.keys(localErrs).length > 0) {
+      return;
+    }
+
+    const payload = buildPayload(values);
+    const signature = JSON.stringify(payload);
+    if (duplicateReview?.signature === signature) {
+      await submitRegistration(payload, signature);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const duplicateResponse = await getDuplicateCandidatesApi({
+        name: [values.firstName, values.middleName, values.lastName]
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .join(" "),
+        phone: values.phone,
+        date_of_birth: values.dateOfBirth,
+      });
+      if (duplicateResponse.data.length > 0) {
+        setDuplicateReview({ signature, candidates: duplicateResponse.data });
+        return;
+      }
+      await submitRegistration(payload, signature);
+    } catch (err) {
+      const env = err as ApiErrorEnvelope;
+      setApiError(
+        env?.error
+          ? `${env.error.code}: ${env.error.message}`
+          : "Could not check for possible duplicate patients. Retry before registering.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleContinueAfterDuplicateReview = async () => {
+    if (!duplicateReview || submitting) return;
+    const payload = buildPayload(values);
+    const signature = JSON.stringify(payload);
+    if (duplicateReview.signature !== signature) {
+      setDuplicateReview(null);
+      setApiError("Registration details changed. Check for possible duplicates again.");
+      return;
+    }
+    await submitRegistration(payload, signature);
   };
 
   if (registered) {
@@ -396,6 +456,55 @@ export function PatientRegistrationForm({
 
       {submitting && <LoadingState message={t.submitting} />}
       {apiError && <ErrorState title="Registration rejected" message={apiError} />}
+
+      {duplicateReview && (
+        <Card role="alert" className="space-y-3 border-amber-300 bg-amber-50/70 dark:bg-amber-950/30">
+          <div>
+            <h3 className="font-semibold text-amber-950 dark:text-amber-100">
+              Potential matching patient records found
+            </h3>
+            <p className="text-sm text-muted">
+              Review these records before continuing. This advisory check does not confirm identity or merge records.
+            </p>
+          </div>
+          <ul className="space-y-2 text-sm">
+            {duplicateReview.candidates.map((candidate) => (
+              <li key={candidate.patient_id} className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-semibold">{candidate.uhid}</span>
+                <span>{candidate.full_name}</span>
+                {candidate.phone_masked && <span className="text-muted">({candidate.phone_masked})</span>}
+                {onOpenPatient && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={submitting}
+                    onClick={() => onOpenPatient(candidate.patient_id)}
+                  >
+                    Inspect record
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleContinueAfterDuplicateReview()}
+            >
+              Continue registration after review
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setDuplicateReview(null)}
+            >
+              Cancel registration
+            </Button>
+          </div>
+        </Card>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
         <section className="space-y-3">

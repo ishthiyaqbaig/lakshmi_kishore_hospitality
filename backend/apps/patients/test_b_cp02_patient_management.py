@@ -5,7 +5,7 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.administration.models import Department
+from apps.administration.models import Department, HospitalProfile
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.iam.models import (
     AccountState,
@@ -58,6 +58,7 @@ def test_patient_search_filter_ordering_pagination_and_detail():
         },
         "cp02-p1",
     )
+    assert p1["hospital_name"] == fx["hospital"].hospital_name
     p2 = _register_via_api(
         client,
         {
@@ -132,6 +133,36 @@ def test_patient_search_filter_ordering_pagination_and_detail():
 
     assert client.get(f"/api/v1/patients/{uuid.uuid4()}/").status_code == 404
     assert client.get("/api/v1/patients/not-a-valid-uuid/").status_code == 404
+
+
+@pytest.mark.django_db
+def test_patient_directory_and_direct_lookup_exclude_other_hospital_records():
+    fx = _seed_iam_patient_fixtures()
+    client = APIClient()
+    _attach_session(client, fx["rec_user"], fx["rec_grant"])
+
+    in_scope = _register_via_api(
+        client,
+        {"first_name": "InScope", "approximate_age": 30},
+        "cp02-hospital-in-scope",
+    )
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"OTHER-{uuid.uuid4().hex[:8]}",
+        hospital_name="Other synthetic hospital",
+        is_active=False,
+    )
+    outside_scope = Patient.objects.create(
+        hospital=other_hospital,
+        uhid=f"OTHER-{uuid.uuid4().hex[:10]}",
+        first_name="OutOfScope",
+        age_years_estimate=30,
+    )
+
+    listing = client.get("/api/v1/patients/?search=InScope")
+    assert listing.status_code == 200
+    assert [row["id"] for row in listing.json()["data"]] == [in_scope["id"]]
+    assert client.get(f"/api/v1/patients/{in_scope['id']}/").status_code == 200
+    assert client.get(f"/api/v1/patients/{outside_scope.id}/").status_code == 404
 
 
 @pytest.mark.django_db
