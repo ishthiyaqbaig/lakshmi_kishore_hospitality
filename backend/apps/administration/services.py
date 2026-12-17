@@ -532,6 +532,7 @@ def create_specialization(*, request, validated_data: dict) -> Specialization:
 def create_service(*, request, validated_data: dict) -> ServiceCatalog:
     actor = request.user
     department_id = validated_data.pop("department_id", None)
+    department_ids = validated_data.pop("department_ids", [])
     department = None
     if department_id is not None:
         department = Department.objects.filter(id=department_id).first()
@@ -552,6 +553,12 @@ def create_service(*, request, validated_data: dict) -> ServiceCatalog:
         )
         svc.full_clean()
         svc.save()
+        departments = list(Department.objects.filter(id__in=department_ids))
+        if len(departments) != len(set(department_ids)):
+            raise ValidationError({"department_ids": "One or more referenced departments do not exist."})
+        if department is not None and department not in departments:
+            departments.append(department)
+        svc.departments.set(departments)
         record_audit_event(
             request=request,
             actor_user=actor,
@@ -580,6 +587,13 @@ def update_service(*, request, svc: ServiceCatalog, validated_data: dict) -> Ser
                         {"department_id": "Referenced department does not exist."}
                     )
                 locked.department = dept
+        if "department_ids" in validated_data:
+            department_ids = validated_data.pop("department_ids")
+            departments = list(Department.objects.filter(id__in=department_ids))
+            if len(departments) != len(set(department_ids)):
+                raise ValidationError({"department_ids": "One or more referenced departments do not exist."})
+            locked.departments.set(departments)
+            locked.department = departments[0] if departments else None
         for field_name in ("name", "service_category", "tax_code", "is_active"):
             if field_name in validated_data:
                 setattr(locked, field_name, validated_data[field_name])

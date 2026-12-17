@@ -361,7 +361,7 @@ class ServiceCatalogListCreateView(APIView):
         tags=["Administration"],
     )
     def get(self, request):
-        queryset = ServiceCatalog.objects.select_related("department").all()
+        queryset = ServiceCatalog.objects.select_related("department").prefetch_related("departments").all()
         search = (request.query_params.get("search") or "").strip()
         if search:
             queryset = queryset.filter(
@@ -378,7 +378,7 @@ class ServiceCatalogListCreateView(APIView):
                 raise ValidationError(
                     {"department_id": "Must be a valid UUID."}
                 ) from exc
-            queryset = queryset.filter(department_id=parsed_dept)
+            queryset = queryset.filter(Q(department_id=parsed_dept) | Q(departments__id=parsed_dept)).distinct()
         active_only = parse_bool_param(request, "active_only")
         if active_only:
             queryset = queryset.filter(is_active=True)
@@ -424,6 +424,10 @@ class ServiceCatalogDetailPatchView(APIView):
     allowed_role_codes = ("R-01", "R-16")
     audit_module_code = "FR-ADM"
     audit_resource_type = "ServiceCatalog"
+
+    def get(self, request, pk):
+        svc = _get_object_or_404(ServiceCatalog.objects.select_related("department").prefetch_related("departments"), pk, resource_name="ServiceCatalog")
+        return api_success(ServiceCatalogSerializer(svc).data, request=request)
 
     @extend_schema(
         summary="Update master service catalog entry",
