@@ -1,4 +1,5 @@
 from django.urls import include, path
+from django.views.generic import RedirectView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from apps.blood_bank.views import BloodBankQueueView, EncounterBloodRequestsView
@@ -11,6 +12,7 @@ from apps.prescriptions.pharmacy import (
 )
 
 urlpatterns = [
+    path("", RedirectView.as_view(url="/api/docs/", permanent=False), name="api-root"),
     path(
         "api/v1/blood-bank/requests/",
         BloodBankQueueView.as_view(),
