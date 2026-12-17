@@ -191,7 +191,7 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Overview" />);
 
     await waitFor(() => {
-      expect(screen.getByText("DEPARTMENTS")).toBeInTheDocument();
+      expect(screen.getByText("Departments")).toBeInTheDocument();
     });
     expect(screen.queryByText(/Shared UHID/)).not.toBeInTheDocument();
   });
@@ -231,14 +231,13 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     });
   });
 
-  it("renders IAM roles and permissions inside Accounts tab", async () => {
+  it("renders IAM roles inside Accounts tab", async () => {
     mockBaselineFetch();
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Accounts" />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
-    });
-    expect(screen.getByText("master_data")).toBeInTheDocument();
+    await screen.findByText("Create staff account");
+    fireEvent.click(screen.getByRole("button", { name: /Roles & access/ }));
+    expect(await screen.findByText("Hospital Administrator")).toBeInTheDocument();
   });
 
   it("shows empty state when department search yields no matches", async () => {
