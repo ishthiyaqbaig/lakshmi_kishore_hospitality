@@ -1,7 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AuthContext, type AuthContextValue } from "@/features/iam/authContextHelpers";
+import {
+  AuthContext,
+  type AuthContextValue,
+} from "@/features/iam/authContextHelpers";
 import { findPortalBySlug } from "@/features/iam/portals";
 
 import { FinanceWorkspace } from "./FinanceWorkspace";
@@ -26,9 +29,14 @@ vi.mock("./api", async () => {
     listRefundsPage: mockPaymentsApi.listRefundsPage,
     approveRefund: mockPaymentsApi.approveRefund,
     rejectRefund: mockPaymentsApi.rejectRefund,
-    downloadRefundAcknowledgementPdf: mockPaymentsApi.downloadRefundAcknowledgementPdf,
+    downloadRefundAcknowledgementPdf:
+      mockPaymentsApi.downloadRefundAcknowledgementPdf,
   };
 });
+
+vi.mock("./FinanceJournalPanel", () => ({
+  FinanceJournalPanel: () => "Finance accounting panel",
+}));
 
 const financePortal = findPortalBySlug("finance")!;
 
@@ -196,15 +204,28 @@ describe("FinanceWorkspace (Portal 16)", () => {
     expect(screen.getByText("RCP-2026-000001")).toBeInTheDocument();
 
     // Billing-only actions never shown in Finance
-    expect(screen.queryByRole("button", { name: "Request Refund" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Record Completion" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Request Refund" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Record Completion" }),
+    ).not.toBeInTheDocument();
 
     // Independent approval workflow
-    fireEvent.change(screen.getByRole("combobox", { name: "Refund actions for RFD-2026-001001" }), {
-      target: { value: "approve" },
-    });
-    expect(await screen.findByText(/Approve Refund RFD-2026-001001\?/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Approve Refund" }));
+    fireEvent.change(
+      screen.getByRole("combobox", {
+        name: "Refund actions for RFD-2026-001001",
+      }),
+      {
+        target: { value: "approve" },
+      },
+    );
+    expect(
+      await screen.findByText(/Approve Refund RFD-2026-001001\?/i),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm Approve Refund" }),
+    );
     await waitFor(() => {
       expect(mockPaymentsApi.approveRefund).toHaveBeenCalledWith(
         "ref-1111",
@@ -216,15 +237,33 @@ describe("FinanceWorkspace (Portal 16)", () => {
     // Receipt & Refund Acknowledgement PDF downloads
     fireEvent.click(screen.getByRole("button", { name: "Receipt PDF" }));
     await waitFor(() => {
-      expect(mockPaymentsApi.downloadPaymentReceiptPdf).toHaveBeenCalledWith("pay-1111", true);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Refund PDF" }));
-    await waitFor(() => {
-      expect(mockPaymentsApi.downloadRefundAcknowledgementPdf).toHaveBeenCalledWith(
-        "ref-1111",
+      expect(mockPaymentsApi.downloadPaymentReceiptPdf).toHaveBeenCalledWith(
+        "pay-1111",
         true,
       );
     });
+    fireEvent.click(screen.getByRole("button", { name: "Refund PDF" }));
+    await waitFor(() => {
+      expect(
+        mockPaymentsApi.downloadRefundAcknowledgementPdf,
+      ).toHaveBeenCalledWith("ref-1111", true);
+    });
+  });
+
+  it("mounts the Finance accounting panel on the standalone Finance portal path", async () => {
+    render(
+      <AuthContext.Provider value={makeAuthValue("usr-finance-1")}>
+        <FinanceWorkspace
+          portal={financePortal}
+          activeTab="Overview"
+          onNavigateTab={() => undefined}
+        />
+      </AuthContext.Provider>,
+    );
+
+    expect(
+      await screen.findByText("Finance accounting panel"),
+    ).toBeInTheDocument();
   });
 
   it("hides Approve/Reject buttons for self-requested refund (SoD) and requires reason when rejecting", async () => {
@@ -234,8 +273,14 @@ describe("FinanceWorkspace (Portal 16)", () => {
         <FinanceWorkspace portal={financePortal} activeTab="Overview" />
       </AuthContext.Provider>,
     );
-    expect(await screen.findByText("Self-approval blocked")).toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Refund actions for RFD-2026-001001" })).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("Self-approval blocked"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", {
+        name: "Refund actions for RFD-2026-001001",
+      }),
+    ).not.toBeInTheDocument();
 
     // Independent accountant rejects with mandatory non-blank reason
     rerender(
@@ -243,17 +288,28 @@ describe("FinanceWorkspace (Portal 16)", () => {
         <FinanceWorkspace portal={financePortal} activeTab="Overview" />
       </AuthContext.Provider>,
     );
-    fireEvent.change(await screen.findByRole("combobox", { name: "Refund actions for RFD-2026-001001" }), {
-      target: { value: "reject" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Reject Refund" }));
-    expect(await screen.findByText("Rejection reason is required.")).toBeInTheDocument();
+    fireEvent.change(
+      await screen.findByRole("combobox", {
+        name: "Refund actions for RFD-2026-001001",
+      }),
+      {
+        target: { value: "reject" },
+      },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm Reject Refund" }),
+    );
+    expect(
+      await screen.findByText("Rejection reason is required."),
+    ).toBeInTheDocument();
     expect(mockPaymentsApi.rejectRefund).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText(/Rejection Reason/i), {
       target: { value: "Invalid claim" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Reject Refund" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm Reject Refund" }),
+    );
     await waitFor(() => {
       expect(mockPaymentsApi.rejectRefund).toHaveBeenCalledWith(
         "ref-1111",
@@ -264,8 +320,12 @@ describe("FinanceWorkspace (Portal 16)", () => {
   });
 
   it("applies Ledger filters, Reports range with net breakdown, and keeps Expenses inactive", async () => {
-    const { rerender } = render(<FinanceWorkspace portal={financePortal} activeTab="Ledger" />);
-    expect(await screen.findByText(/Payments & Receipts Ledger/i)).toBeInTheDocument();
+    const { rerender } = render(
+      <FinanceWorkspace portal={financePortal} activeTab="Ledger" />,
+    );
+    expect(
+      await screen.findByText(/Payments & Receipts Ledger/i),
+    ).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Method"), {
       target: { value: "card" },
@@ -287,7 +347,9 @@ describe("FinanceWorkspace (Portal 16)", () => {
     });
 
     rerender(<FinanceWorkspace portal={financePortal} activeTab="Reports" />);
-    expect(await screen.findByText(/Collections Breakdown Report \(IST\)/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Collections Breakdown Report \(IST\)/i),
+    ).toBeInTheDocument();
     expect(screen.getByText("Completed Refunds (INR)")).toBeInTheDocument();
     expect(screen.getByText("Net Collected (INR)")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/From \(IST\)/i), {
@@ -301,8 +363,12 @@ describe("FinanceWorkspace (Portal 16)", () => {
     });
 
     rerender(<FinanceWorkspace portal={financePortal} activeTab="Expenses" />);
-    expect(await screen.findByText("Expenses API unavailable")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add expense unavailable" })).toBeDisabled();
+    expect(
+      await screen.findByText("Expenses API unavailable"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Add expense unavailable" }),
+    ).toBeDisabled();
   });
 
   it("renders a single v4-hero banner only on Overview", async () => {
