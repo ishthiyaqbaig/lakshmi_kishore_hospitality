@@ -222,10 +222,10 @@ class ServiceCatalogSerializer(serializers.ModelSerializer):
             "is_active",
         ]
 
-    def get_department_ids(self, obj):
+    def get_department_ids(self, obj) -> list[str]:
         return [str(item.id) for item in obj.departments.all()]
 
-    def get_department_names(self, obj):
+    def get_department_names(self, obj) -> list[str]:
         return [item.name for item in obj.departments.all()]
 
 

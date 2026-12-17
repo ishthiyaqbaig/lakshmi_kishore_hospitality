@@ -27,6 +27,12 @@ class UnifiedLoginRequestSerializer(serializers.Serializer):
     )
 
 
+class DemoPatientRegistrationRequestSerializer(serializers.Serializer):
+    otp = serializers.CharField(max_length=6)
+    full_name = serializers.CharField()
+    phone = serializers.CharField(max_length=10)
+
+
 class WorkspaceSelectSerializer(serializers.Serializer):
     grant_id = serializers.UUIDField()
 
