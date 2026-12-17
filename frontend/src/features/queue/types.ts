@@ -54,6 +54,25 @@ export interface QueueDisplayBoard {
   tokens: QueueDisplayTokenItem[];
 }
 
+export interface PublicQueueDisplayTokenItem {
+  display_token: string;
+  status: QueueTokenStatus;
+  counter_label: string;
+}
+
+export interface PublicQueueDisplayBoard {
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  queue_date: string;
+  timezone: string;
+  departments: Array<{ id: string; code: string; name: string }>;
+  now_serving: PublicQueueDisplayTokenItem[];
+  waiting_next: PublicQueueDisplayTokenItem[];
+  summary: Record<string, number>;
+  tokens: PublicQueueDisplayTokenItem[];
+}
+
 export interface AppointmentCheckInResponse {
   appointment_id: string;
   encounter_id: string;

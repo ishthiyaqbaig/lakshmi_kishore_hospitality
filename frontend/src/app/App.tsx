@@ -8,6 +8,7 @@ import { PortalLogin } from "@/features/iam/PortalLogin";
 import { WorkspaceView } from "@/features/iam/WorkspaceView";
 import { PhoneBooking } from "@/app/PhoneBooking";
 import { PublicCare } from "@/app/PublicCare";
+import { PublicQueueDisplay } from "@/features/queue/PublicQueueDisplay";
 import { PreferencesProvider } from "@/app/preferences";
 import { usePreferences } from "@/app/usePreferences";
 import type { PreferredLanguage } from "@/features/patients/types";
@@ -28,7 +29,7 @@ function RoutedApplication() {
   const { preference, setPreference } = useTheme();
   const location = useLocation();
   const preferredLanguage: PreferredLanguage = lang === 1 ? "te" : "en";
-  const isPublicRoute = location.pathname === "/" || location.pathname === "/public";
+  const isPublicRoute = location.pathname === "/" || location.pathname === "/public" || location.pathname === "/queue-display";
   const isWorkspaceRoute = (
     location.pathname === "/portal" ||
     location.pathname.startsWith("/portal/") ||
@@ -57,6 +58,7 @@ function RoutedApplication() {
       <Routes>
         <Route path="/" element={<PublicCare />} />
         <Route path="/public" element={<PublicCare />} />
+        <Route path="/queue-display" element={<PublicQueueDisplay language={preferredLanguage} />} />
         <Route path="/login" element={<PortalLogin />} />
         <Route path="/login/:slug" element={<PortalLogin />} />
         <Route path="/staff-login" element={<PortalLogin />} />

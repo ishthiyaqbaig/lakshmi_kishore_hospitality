@@ -29,6 +29,7 @@ import {
   listQueueTokensApi,
   recallQueueTokenApi,
   skipQueueTokenApi,
+  updateQueueTokenPriorityApi,
 } from "./api";
 import type { QueueDisplayBoard, QueueTokenItem, QueueTokenStatus } from "./types";
 
@@ -113,6 +114,7 @@ export function QueueWorkspace({
 
   const [doctors, setDoctors] = useState<DoctorProfileItem[]>([]);
   const [patients, setPatients] = useState<PatientSummary[]>([]);
+  const [patientQuery, setPatientQuery] = useState("");
   const [selectedPatientId, setSelectedPatientId] = useState("");
   const [selectedDoctorId, setSelectedDoctorId] = useState("");
   const [selectedCounterLabel, setSelectedCounterLabel] = useState("");
@@ -134,6 +136,9 @@ export function QueueWorkspace({
   const [linkVisitType, setLinkVisitType] = useState<"new" | "follow_up" | "urgent">("new");
   const [linkReason, setLinkReason] = useState("");
   const [linkingEncounter, setLinkingEncounter] = useState(false);
+  const [priorityTarget, setPriorityTarget] = useState<QueueTokenItem | null>(null);
+  const [priorityValue, setPriorityValue] = useState(3);
+  const [savingPriority, setSavingPriority] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -265,6 +270,23 @@ export function QueueWorkspace({
     }
   };
 
+  const handleSearchPatients = async () => {
+    const query = patientQuery.trim();
+    if (!query) {
+      setError("Enter a patient name, UHID, or phone number to search.");
+      return;
+    }
+    setError(null);
+    try {
+      const response = await listPatientsApi({ search: query, page_size: 20 });
+      setPatients(response.data);
+      setSelectedPatientId(response.data[0]?.id || "");
+      if (response.data.length === 0) setNotice("No matching patients found.");
+    } catch (err) {
+      setError(extractErr(err));
+    }
+  };
+
   const handleCall = async (token: QueueTokenItem) => {
     setError(null);
     setNotice(null);
@@ -315,6 +337,26 @@ export function QueueWorkspace({
       await loadQueueAndBoard();
     } catch (err) {
       setError(extractErr(err));
+    }
+  };
+
+  const handleConfirmPriority = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!priorityTarget) return;
+    setError(null);
+    setSavingPriority(true);
+    try {
+      const res = await updateQueueTokenPriorityApi(priorityTarget.id, {
+        priority: priorityValue,
+        expected_version: priorityTarget.version,
+      });
+      setPriorityTarget(null);
+      setNotice(`Token ${res.data.display_token} priority updated.`);
+      await loadQueueAndBoard();
+    } catch (err) {
+      setError(extractErr(err));
+    } finally {
+      setSavingPriority(false);
     }
   };
 
@@ -395,6 +437,21 @@ export function QueueWorkspace({
       <Card className="space-y-4">
         <h3 className="text-base font-semibold text-ink">{t.issueTitle}</h3>
         <form onSubmit={(e) => void handleIssueToken(e)} className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <FormField id="que-patient-search" label="Search patient (UHID / name / phone)">
+            <div className="flex gap-2">
+              <input
+                id="que-patient-search"
+                type="search"
+                value={patientQuery}
+                onChange={(event) => setPatientQuery(event.target.value)}
+                placeholder="UHID or patient name"
+                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
+              />
+              <Button type="button" variant="secondary" onClick={() => void handleSearchPatients()}>
+                Find
+              </Button>
+            </div>
+          </FormField>
           <FormField id="que-patient-id" label={t.patientLabel} required>
             <select
               id="que-patient-id"
@@ -402,6 +459,7 @@ export function QueueWorkspace({
               onChange={(e) => setSelectedPatientId(e.target.value)}
               className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
             >
+              {patients.length === 0 && <option value="">No active patients found</option>}
               {patients.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.uhid} — {p.full_name}
@@ -562,6 +620,41 @@ export function QueueWorkspace({
         </Card>
       )}
 
+      {priorityTarget && (
+        <Card className="space-y-3 border-primary">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-semibold text-ink">
+              Adjust priority for {priorityTarget.display_token}
+            </h3>
+            <Button type="button" variant="secondary" onClick={() => setPriorityTarget(null)}>
+              Close
+            </Button>
+          </div>
+          <form onSubmit={(e) => void handleConfirmPriority(e)} className="space-y-3">
+            <FormField id="que-token-priority" label={t.priorityLabel} required>
+              <select
+                id="que-token-priority"
+                aria-label="New token priority"
+                value={priorityValue}
+                onChange={(e) => setPriorityValue(Number(e.target.value))}
+                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
+              >
+                <option value={1}>1 — Emergency</option>
+                <option value={2}>2 — Urgent</option>
+                <option value={3}>3 — Normal</option>
+                <option value={4}>4 — Follow-up</option>
+                <option value={5}>5 — Routine</option>
+              </select>
+            </FormField>
+            <div className="flex justify-end">
+              <Button type="submit" disabled={savingPriority}>
+                {savingPriority ? "Saving..." : "Save priority"}
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
+
       <Card className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-semibold text-ink">
@@ -653,6 +746,10 @@ export function QueueWorkspace({
                         setSkipTarget(r);
                         setSkipReason("");
                       }
+                      if (action === "priority") {
+                        setPriorityTarget(r);
+                        setPriorityValue(r.priority);
+                      }
                     }}
                   >
                     <option value="" disabled>Choose action</option>
@@ -660,6 +757,7 @@ export function QueueWorkspace({
                     {r.status === "waiting" && <option value="call">{t.callAction}</option>}
                     {(r.status === "called" || r.status === "skipped") && <option value="recall">{t.recallAction}</option>}
                     {(r.status === "waiting" || r.status === "called" || r.status === "recalled") && <option value="skip">{t.skipAction}</option>}
+                    {(r.status === "waiting" || r.status === "called" || r.status === "recalled" || r.status === "skipped") && <option value="priority">Adjust priority</option>}
                   </select>
                 ),
               },

@@ -176,7 +176,7 @@ class PatientDetailView(APIView):
         tags=["Patients"],
     )
     def get(self, request, patient_id: str):
-        patient = get_patient_detail_or_404(patient_id)
+        patient = get_patient_detail_or_404(patient_id, request)
         enforce_doctor_department_patient_scope(request, patient)
         return api_success(PatientDetailSerializer(patient).data, request=request)
 
@@ -592,7 +592,9 @@ class PatientDelegationStaffVerifyView(APIView):
         from .services import _resolve_active_hospital
 
         try:
-            patient = Patient.objects.get(id=patient_uuid, hospital=_resolve_active_hospital())
+            patient = Patient.objects.get(
+                id=patient_uuid, hospital=_resolve_active_hospital(request)
+            )
         except (Patient.DoesNotExist, ValueError):
             return api_success([], request=request)
         delegations = PatientPortalDelegation.objects.select_related(

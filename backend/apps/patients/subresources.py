@@ -61,7 +61,7 @@ def _actor_context(request):
 
 def _lock_mutable_patient(request, patient_id_raw: str):
     patient_uuid = _parse_patient_uuid(patient_id_raw)
-    hospital = _resolve_active_hospital()
+    hospital = _resolve_active_hospital(request)
     patient = (
         Patient.objects.select_for_update()
         .filter(id=patient_uuid, hospital=hospital)
@@ -155,7 +155,7 @@ def _run_idempotent_subresource_post(
 
 
 def list_patient_guardians(request, patient_id_raw: str) -> list[dict[str, Any]]:
-    patient = get_patient_detail_or_404(patient_id_raw)
+    patient = get_patient_detail_or_404(patient_id_raw, request)
     enforce_doctor_department_patient_scope(request, patient)
     qs = PatientGuardian.objects.filter(patient=patient)
     if not _include_inactive_flag(request):
@@ -284,7 +284,7 @@ def update_patient_guardian(
 
 
 def list_patient_emergency_contacts(request, patient_id_raw: str) -> list[dict[str, Any]]:
-    patient = get_patient_detail_or_404(patient_id_raw)
+    patient = get_patient_detail_or_404(patient_id_raw, request)
     enforce_doctor_department_patient_scope(request, patient)
     qs = PatientEmergencyContact.objects.filter(patient=patient)
     if not _include_inactive_flag(request):
@@ -381,7 +381,7 @@ def update_patient_emergency_contact(
 
 
 def list_patient_identifiers(request, patient_id_raw: str) -> list[dict[str, Any]]:
-    patient = get_patient_detail_or_404(patient_id_raw)
+    patient = get_patient_detail_or_404(patient_id_raw, request)
     enforce_doctor_department_patient_scope(request, patient)
     qs = PatientIdentifier.objects.filter(patient=patient)
     if not _include_inactive_flag(request):
@@ -536,7 +536,7 @@ def update_patient_identifier(
 
 
 def list_patient_consents(request, patient_id_raw: str) -> list[dict[str, Any]]:
-    patient = get_patient_detail_or_404(patient_id_raw)
+    patient = get_patient_detail_or_404(patient_id_raw, request)
     enforce_doctor_department_patient_scope(request, patient)
     qs = PatientConsent.objects.filter(patient=patient).order_by("-captured_at")
     return ConsentOutputSerializer(qs, many=True).data
