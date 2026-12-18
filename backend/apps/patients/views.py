@@ -13,13 +13,13 @@ from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission
 
 from .dependencies import validate_idempotency_key_header
+from .models import Patient, PatientPortalDelegation, PortalDelegationStatus
 from .portal_serializers import (
     PatientPortalDelegationSerializer,
     PatientPortalDelegationVerifySerializer,
     PatientPortalResultStatusSerializer,
 )
 from .portal_services import staff_reactivate_portal_access, verify_portal_delegation
-from .models import Patient, PatientPortalDelegation, PortalDelegationStatus
 from .serializers import (
     ConsentInputSerializer,
     ConsentOutputSerializer,

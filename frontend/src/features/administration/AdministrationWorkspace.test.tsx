@@ -191,7 +191,7 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Overview" />);
 
     await waitFor(() => {
-      expect(screen.getByText("DEPARTMENTS")).toBeInTheDocument();
+      expect(screen.getByText("Departments")).toBeInTheDocument();
     });
     expect(screen.queryByText(/Shared UHID/)).not.toBeInTheDocument();
   });
@@ -235,6 +235,7 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     mockBaselineFetch();
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Accounts" />);
 
+    fireEvent.click(await screen.findByRole("button", { name: /Roles & access/ }));
     await waitFor(() => {
       expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
     });
