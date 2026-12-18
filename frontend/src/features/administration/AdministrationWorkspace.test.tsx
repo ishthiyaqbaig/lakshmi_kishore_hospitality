@@ -237,10 +237,9 @@ describe("AdministrationWorkspace (Portal 0)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Roles & access/ }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Roles & access/i })).toBeInTheDocument();
+      expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
+      expect(screen.getByText("master_data")).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole("button", { name: /Roles & access/i }));
-    expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
   });
 
   it("shows empty state when department search yields no matches", async () => {
