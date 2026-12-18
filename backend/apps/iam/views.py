@@ -5,6 +5,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
@@ -108,6 +109,11 @@ class CsrfBootstrapView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
 
+    @extend_schema(
+        summary="Issue CSRF bootstrap cookie",
+        responses={200: OpenApiTypes.OBJECT},
+        tags=["Auth"],
+    )
     def get(self, request):
         return api_success({"csrf_token": get_token(request)}, request=request)
 
