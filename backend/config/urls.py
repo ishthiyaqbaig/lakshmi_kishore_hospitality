@@ -8,6 +8,7 @@ from apps.prescriptions.pharmacy import (
     PharmacyDispenseReturnView,
     PharmacyDispenseView,
     PharmacyQueueView,
+    PharmacyStockView,
 )
 
 urlpatterns = [
@@ -61,6 +62,7 @@ urlpatterns = [
     path("api/v1/nursing/", include("apps.nursing.urls")),
     path("api/v1/prescriptions/", include("apps.prescriptions.urls")),
     path("api/v1/pharmacy/queue/", PharmacyQueueView.as_view(), name="pharmacy-queue"),
+    path("api/v1/pharmacy/stock/", PharmacyStockView.as_view(), name="pharmacy-stock"),
     path(
         "api/v1/pharmacy/prescriptions/<uuid:prescription_id>/dispense/",
         PharmacyDispenseView.as_view(),

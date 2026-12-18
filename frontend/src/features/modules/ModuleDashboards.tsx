@@ -22,7 +22,7 @@ import { PatientDirectoryPanel } from "@/features/patients/PatientDirectoryPanel
 import { PatientRegistrationForm } from "@/features/patients/PatientRegistrationForm";
 import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
 import { FinanceJournalPanel } from "@/features/payments/FinanceJournalPanel";
-import { PharmacyQueue } from "@/features/pharmacy/PharmacyQueue";
+import { PharmacyQueue, type PharmacySubView } from "@/features/pharmacy/PharmacyQueue";
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import { DoctorWorkspace } from "@/features/opd/DoctorWorkspace";
@@ -147,6 +147,8 @@ export function ModuleDashboard({
 }) {
   const [patientRevision, setPatientRevision] = useState(0);
   const [selectedPatient, setSelectedPatient] = useState<string | null>(null);
+  const [phmView, setPhmView] = useState<PharmacySubView>("dispense");
+  const [phmNavNonce, setPhmNavNonce] = useState(0);
   if (!moduleRouteIsAuthorized(module.code, portal.slug, [portal.slug], effectivePermissions)) {
     return (
       <Card className="space-y-2">
@@ -251,12 +253,19 @@ export function ModuleDashboard({
           <PharmacyOverviewPanel
             portal={portal}
             language={language}
-            onNavigateTab={() =>
-              onNavigatePath(`/portal/${portal.slug}/modules/RX`)
-            }
+            onNavigateTab={(tab) => {
+              if (tab === "Prescriptions") {
+                onNavigatePath(`/portal/${portal.slug}/modules/RX`);
+              } else if (tab === "Stock") {
+                setPhmView("dispense");
+                setPhmNavNonce((n) => n + 1);
+              }
+            }}
           />
           <PharmacyQueue
             language={language}
+            initialView={phmView}
+            navigationNonce={phmNavNonce}
             onOpenPrescriptions={() =>
               onNavigatePath(`/portal/${portal.slug}/modules/RX`)
             }
