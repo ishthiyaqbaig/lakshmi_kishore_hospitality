@@ -48,15 +48,13 @@ services:
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,nginx,api-web
       CSRF_TRUSTED_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:8080,http://127.0.0.1:8080
       CORS_ALLOWED_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:8080,http://127.0.0.1:8080
-      POSTGRES_HOST: db
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: ${POSTGRES_DB:-nextcare_dev}
-      POSTGRES_USER: ${POSTGRES_USER:-nextcare_dev}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nextcare_isolated_dev}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
       CHANNEL_LAYERS_URL: redis://redis:6379/3
+      FINANCE_ATTACHMENT_SCANNER: ${FINANCE_ATTACHMENT_SCANNER:-}
+    volumes:
+      - nextcare_private_media:/app/backend/media
     depends_on:
       redis:
         condition: service_healthy
@@ -73,11 +71,6 @@ services:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-isolated-dev-secret-change-me}
       DJANGO_DEBUG: "true"
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,nginx,realtime-asgi
-      POSTGRES_HOST: db
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: ${POSTGRES_DB:-nextcare_dev}
-      POSTGRES_USER: ${POSTGRES_USER:-nextcare_dev}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nextcare_isolated_dev}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
@@ -97,11 +90,6 @@ services:
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.docker
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-isolated-dev-secret-change-me}
-      POSTGRES_HOST: db
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: ${POSTGRES_DB:-nextcare_dev}
-      POSTGRES_USER: ${POSTGRES_USER:-nextcare_dev}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nextcare_isolated_dev}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
@@ -109,6 +97,9 @@ services:
       CELERY_TASK_DEFAULT_QUEUE: ${CELERY_TASK_DEFAULT_QUEUE:-celery}
       NEXTCARE_OUTBOX_RECOVERY_INTERVAL_SECONDS: ${NEXTCARE_OUTBOX_RECOVERY_INTERVAL_SECONDS:-30}
       NEXTCARE_OUTBOX_RECOVERY_BATCH_SIZE: ${NEXTCARE_OUTBOX_RECOVERY_BATCH_SIZE:-50}
+      FINANCE_ATTACHMENT_SCANNER: ${FINANCE_ATTACHMENT_SCANNER:-}
+    volumes:
+      - nextcare_private_media:/app/backend/media
     depends_on:
       redis:
         condition: service_healthy
@@ -123,11 +114,6 @@ services:
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.docker
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-isolated-dev-secret-change-me}
-      POSTGRES_HOST: db
-      POSTGRES_PORT: "5432"
-      POSTGRES_DB: ${POSTGRES_DB:-nextcare_dev}
-      POSTGRES_USER: ${POSTGRES_USER:-nextcare_dev}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nextcare_isolated_dev}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
@@ -141,9 +127,17 @@ services:
         condition: service_healthy
 
   frontend:
-    build:
-      context: .
-      dockerfile: infra/docker/frontend.Dockerfile
+    image: node:24-alpine
+    working_dir: /app/frontend
+    command: ["sh", "-c", "npm ci && npm run dev -- --host 0.0.0.0 --port 5173"]
+    environment:
+      CHOKIDAR_USEPOLLING: "true"
+      VITE_DEV_PROXY_TARGET: http://api-web:8000
+    volumes:
+      - ./frontend:/app/frontend
+      - frontend_node_modules:/app/frontend/node_modules
+    expose:
+      - "5173"
 
   nginx:
     image: nginx:1.27-alpine
@@ -199,3 +193,5 @@ services:
 
 volumes:
   nextcare_pg_data:
+  frontend_node_modules:
+  nextcare_private_media:
