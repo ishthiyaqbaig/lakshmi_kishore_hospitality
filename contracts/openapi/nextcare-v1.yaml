@@ -6629,6 +6629,35 @@ paths:
           type: string
           format: uuid
         required: true
+      - in: query
+        name: page
+        description: Optional 1-based page number for paginated blood request results.
+        schema:
+          type: integer
+          minimum: 1
+      - in: query
+        name: page_size
+        description: Optional number of records per page (default 20, maximum 100).
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - in: query
+        name: priority
+        description: Optional filter by blood request priority (routine or urgent).
+        schema:
+          type: string
+          enum:
+          - routine
+          - urgent
+      - in: query
+        name: search
+        description: Optional case-insensitive substring search against patient UHID,
+          encounter number, requested component, clinical indication, or requesting
+          clinician name.
+        schema:
+          type: string
       tags:
       - Blood Bank
       security:
@@ -6683,6 +6712,36 @@ paths:
   /api/v1/blood-bank/requests/:
     get:
       operationId: api_v1_blood_bank_requests_list
+      parameters:
+      - in: query
+        name: page
+        description: Optional 1-based page number for paginated blood request results.
+        schema:
+          type: integer
+          minimum: 1
+      - in: query
+        name: page_size
+        description: Optional number of records per page (default 20, maximum 100).
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - in: query
+        name: priority
+        description: Optional filter by blood request priority (routine or urgent).
+        schema:
+          type: string
+          enum:
+          - routine
+          - urgent
+      - in: query
+        name: search
+        description: Optional case-insensitive substring search against patient UHID,
+          encounter number, requested component, clinical indication, or requesting
+          clinician name.
+        schema:
+          type: string
       tags:
       - Blood Bank
       security:
