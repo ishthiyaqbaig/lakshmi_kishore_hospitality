@@ -78,8 +78,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       password: string;
       workspace_slug: string;
     }) => {
-      // Ensure CSRF cookie exists before POST
-      await apiRequest("/auth/portals/");
+      // Obtain the CSRF cookie before posting credentials.
+      await apiRequest("/auth/csrf/");
       const res = await apiRequest<LoginResponse>("/auth/login/", {
         method: "POST",
         body: JSON.stringify({ username, password, workspace_slug }),
@@ -97,7 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const unifiedLogin = useCallback(
     async ({ identifier, password, audience }: { identifier: string; password: string; audience?: "staff" | "patient" }) => {
-      await apiRequest("/auth/portals/");
+      await apiRequest("/auth/csrf/");
       const res = await apiRequest<LoginResponse>("/auth/unified-login/", {
         method: "POST",
         body: JSON.stringify({ identifier, password, ...(audience ? { audience } : {}) }),
