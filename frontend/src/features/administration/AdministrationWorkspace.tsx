@@ -723,6 +723,32 @@ export function AdministrationWorkspace({
 
               <Card className="space-y-4">
                 <div>
+                  <h2 className="text-lg font-semibold">Permission catalogue</h2>
+                  <p className="text-sm text-muted">
+                    Available module, resource, and action permissions enforced across hospital workspaces.
+                  </p>
+                </div>
+                {permissions.length === 0 ? (
+                  <EmptyState
+                    title="No permissions available"
+                    description="The IAM permission catalogue is empty."
+                  />
+                ) : (
+                  <DataTable
+                    columns={[
+                      { key: "module", header: "Module", render: (permission) => <code>{permission.module_code}</code> },
+                      { key: "resource", header: "Resource", render: (permission) => <code>{permission.resource_code}</code> },
+                      { key: "action", header: "Action", render: (permission) => permission.action },
+                      { key: "description", header: "Description", render: (permission) => permission.description || "—" },
+                    ]}
+                    rows={permissions}
+                    rowKey={(permission) => permission.id}
+                  />
+                )}
+              </Card>
+
+              <Card className="space-y-4">
+                <div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <button type="button" onClick={() => setAccountsExpanded((expanded) => !expanded)} aria-expanded={accountsExpanded} className="inline-flex items-center gap-2 rounded-lg text-left text-base font-semibold text-ink hover:text-primary">

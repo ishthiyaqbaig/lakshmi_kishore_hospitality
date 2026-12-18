@@ -175,11 +175,30 @@ def _patient_detail_queryset():
     )
 
 
-def _resolve_active_hospital() -> HospitalProfile:
-    hospital = HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
-    if hospital is None:
-        raise ValueError("No active HospitalProfile is configured.")
-    return hospital
+def _resolve_active_hospital(request=None) -> HospitalProfile:
+    """Resolve PAT tenant from the authenticated grant, never an arbitrary tenant."""
+    grant = getattr(request, "active_grant", None) if request is not None else None
+    department = getattr(getattr(grant, "user_role", None), "department", None)
+    if department is not None:
+        hospital = department.hospital
+        if hospital is not None and hospital.is_active:
+            return hospital
+        raise PermissionDenied("The active workspace grant has no active hospital scope.")
+
+    # Hospital-wide grants without a department are unambiguous only in a
+    # single-hospital deployment. Never silently choose the first active tenant.
+    hospitals = list(
+        HospitalProfile.objects.filter(is_active=True).order_by("created_at")[:2]
+    )
+    if len(hospitals) == 1:
+        return hospitals[0]
+    if not hospitals:
+        raise NextCareApiError(
+            code="HOSPITAL_NOT_CONFIGURED",
+            message="No active HospitalProfile is configured.",
+            status_code=403,
+        )
+    raise PermissionDenied("The active workspace grant has no hospital scope.")
 
 
 def _build_pre_replay_auth_check(
@@ -292,15 +311,27 @@ def register_patient(
             request_sha256=fingerprint,
         )
     if claim.replayed:
+        replay_payload = claim.response_body or {}
+        replay_patient_hospital_id = (
+            Patient.objects.filter(id=replay_payload.get("id"))
+            .values_list("hospital_id", flat=True)
+            .first()
+        )
+        if replay_patient_hospital_id != _resolve_active_hospital(request).id:
+            raise NextCareApiError(
+                code="RESOURCE_NOT_FOUND",
+                message="Patient was not found.",
+                status_code=404,
+            )
         return PatientRegistrationResult(
             status_code=200,
-            payload=claim.response_body or {},
+            payload=replay_payload,
         )
 
     now = timezone.now()
     try:
         with transaction.atomic():
-            hospital = _resolve_active_hospital()
+            hospital = _resolve_active_hospital(request)
             uhid = allocator.allocate_uhid(hospital=hospital)
 
             patient = Patient(
@@ -552,9 +583,9 @@ def _parse_patient_uuid(raw_id: str) -> uuid.UUID:
         ) from exc
 
 
-def get_patient_detail_or_404(patient_id_raw: str) -> Patient:
+def get_patient_detail_or_404(patient_id_raw: str, request=None) -> Patient:
     patient_uuid = _parse_patient_uuid(patient_id_raw)
-    hospital = _resolve_active_hospital()
+    hospital = _resolve_active_hospital(request)
     patient = _patient_detail_queryset().filter(id=patient_uuid, hospital=hospital).first()
     if patient is None:
         raise NextCareApiError(
@@ -631,7 +662,7 @@ def enforce_doctor_department_patient_scope(request, patient: Patient) -> None:
 
 
 def list_patients_queryset(request):
-    hospital = _resolve_active_hospital()
+    hospital = _resolve_active_hospital(request)
     qs = Patient.objects.filter(hospital=hospital)
 
     role_code, doc_dept_id = _doctor_department_context(request)
@@ -761,7 +792,7 @@ def update_patient(
     )
 
     with transaction.atomic():
-        hospital = _resolve_active_hospital()
+        hospital = _resolve_active_hospital(request)
         patient = (
             Patient.objects.select_for_update()
             .filter(id=patient_uuid, hospital=hospital)
@@ -900,7 +931,7 @@ def search_duplicate_candidates(request) -> list[dict[str, Any]]:
             {"filters": ["Provide at least one filter: name, phone, or date_of_birth."]}
         )
 
-    hospital = _resolve_active_hospital()
+    hospital = _resolve_active_hospital(request)
     return find_advisory_duplicates(
         hospital=hospital,
         first_name=name,

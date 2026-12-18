@@ -17,8 +17,6 @@ export default defineConfig({
   server: {
     host: "127.0.0.1",
     port: 5173,
-    // Lets a temporary review tunnel reach the local Vite development server.
-    allowedHosts: true,
     proxy: {
       "/api": {
         target: proxyTarget,

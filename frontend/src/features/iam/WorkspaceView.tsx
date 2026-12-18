@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { AppShell } from "@/components/shared/AppShell";
@@ -51,7 +51,7 @@ import {
   getPortalDisplayTagline,
   getTabDisplayLabel,
 } from "@/lib/i18n/translations";
-import { useAuth } from "./authContextHelpers";
+import { extractApiErrorMessage, useAuth } from "./authContextHelpers";
 import { PortalArt } from "./PortalArt";
 import { findPortalBySlug } from "./portals";
 
@@ -94,6 +94,8 @@ export function WorkspaceView({
   const [activeTab, setActiveTab] = useState("Overview");
   const [directoryRefreshKey, setDirectoryRefreshKey] = useState(0);
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
+  const [workspaceSwitchError, setWorkspaceSwitchError] = useState<string | null>(null);
+  const explicitWorkspaceSwitch = useRef(false);
 
   const selectedModule = moduleId ? MODULE_BY_CODE.get(moduleId.toUpperCase()) : undefined;
   const isModuleRoute = Boolean(moduleId);
@@ -104,7 +106,12 @@ export function WorkspaceView({
     : undefined;
   const authorizedGrantId = authorizedGrant?.grant_id;
   useEffect(() => {
-    if (!loading && authorizedGrantId && activeWorkspace?.grant_id !== authorizedGrantId) {
+    if (
+      !explicitWorkspaceSwitch.current &&
+      !loading &&
+      authorizedGrantId &&
+      activeWorkspace?.grant_id !== authorizedGrantId
+    ) {
       void switchWorkspace(authorizedGrantId).catch(() => undefined);
     }
   }, [activeWorkspace?.grant_id, authorizedGrantId, loading, switchWorkspace]);
@@ -149,11 +156,19 @@ export function WorkspaceView({
   const safeActiveTab = portal.tabs.includes(routeTab) ? routeTab : "Overview";
 
   const handleSwitchGrant = async (grantId: string) => {
-    await switchWorkspace(grantId);
     const target = grants.find((g) => g.grant_id === grantId);
-    if (target) {
+    if (!target || target.grant_id === authorizedGrant.grant_id) return;
+
+    setWorkspaceSwitchError(null);
+    explicitWorkspaceSwitch.current = true;
+    try {
+      await switchWorkspace(grantId);
       setActiveTab("Overview");
       navigate(`/portal/${target.workspace_slug}`);
+    } catch (error) {
+      setWorkspaceSwitchError(extractApiErrorMessage(error));
+    } finally {
+      explicitWorkspaceSwitch.current = false;
     }
   };
 
@@ -176,6 +191,11 @@ export function WorkspaceView({
       activeGrantId={authorizedGrant.grant_id}
       onSwitchGrant={handleSwitchGrant}
     >
+      {workspaceSwitchError && (
+        <Card role="alert" className="border-red-300 bg-red-50 text-red-800">
+          {workspaceSwitchError}
+        </Card>
+      )}
       {isModuleRoute && selectedModule ? (
         <ModuleDashboard
           key={selectedModule.code}
@@ -380,9 +400,9 @@ export function WorkspaceView({
           />
         </div>
       ) : portal.slug === "reception" && safeActiveTab === "Appointments" ? (
-        <AppointmentsWorkspace language={language} />
+        <AppointmentsWorkspace language={dashboardLanguage} />
       ) : portal.slug === "reception" && safeActiveTab === "Queue" ? (
-        <QueueWorkspace language={language} />
+        <QueueWorkspace language={dashboardLanguage} />
       ) : portal.slug === "doctor" && safeActiveTab === "Orders" ? (
         <DoctorPaperPrescriptionPanel language={language} />
       ) : portal.slug === "pharmacy" && safeActiveTab === "Stock" ? (

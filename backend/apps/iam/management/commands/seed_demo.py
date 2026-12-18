@@ -250,7 +250,7 @@ class Command(BaseCommand):
             code="GEN-MED", defaults={"name": "General Medicine", "is_active": True}
         )
 
-        # 4. All 16 Baseline Roles (exact source IDs and names)
+        # 4. All 17 Baseline Roles (exact source IDs and names)
         roles: dict[str, Role] = {}
         for code, name, desc in BASELINE_ROLES:
             role, _ = Role.objects.get_or_create(

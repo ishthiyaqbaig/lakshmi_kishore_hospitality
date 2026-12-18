@@ -2,7 +2,7 @@ import asyncio
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -13,7 +13,7 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.administration.models import SystemConfiguration
+from apps.administration.models import Department, HospitalProfile, SystemConfiguration
 from apps.appointments.models import (
     Appointment,
     AppointmentStatus,
@@ -28,14 +28,22 @@ from apps.appointments.tests import (
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.common.realtime import validate_realtime_envelope_async
 from apps.iam.models import (
+    AccountState,
+    IdentityType,
     Permission,
     PermissionAction,
     Role,
     RolePermission,
     ScopeType,
+    User,
+    UserRole,
+    Workspace,
+    WorkspaceGrant,
 )
 from apps.opd.models import Encounter, EncounterStatus
 from apps.opd.services import ensure_encounter
+from apps.patients.models import Patient
+from apps.patients.tests import _seed_iam_patient_fixtures
 from config.asgi import application
 
 
@@ -58,6 +66,23 @@ def _grant_que_permissions():
             RolePermission.objects.get_or_create(
                 role=r03, permission=p, scope_type=ScopeType.DEPARTMENT
             )
+
+
+def _grant_opd_encounter_permissions():
+    r03 = Role.objects.get(code="R-03")
+    for action in (
+        PermissionAction.VIEW,
+        PermissionAction.CREATE,
+        PermissionAction.UPDATE,
+    ):
+        permission, _ = Permission.objects.get_or_create(
+            module_code="FR-OPD", resource_code="encounter", action=action
+        )
+        RolePermission.objects.get_or_create(
+            role=r03,
+            permission=permission,
+            scope_type=ScopeType.DEPARTMENT,
+        )
 
 
 def _seed_approved_counters(opd_dept, rec_dept):
@@ -181,6 +206,332 @@ def test_ensure_encounter_and_atomic_checkin_idempotency_and_rollback():
     )
     assert repeat_diff.status_code == 409
     assert repeat_diff.json()["error"]["code"] == "APPOINTMENT_INVALID_TRANSITION"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_pat_registration_to_apt_queue_opd_live_api_integration():
+    """Exercise the real PAT -> APT -> QUE -> OPD APIs and persisted relationships."""
+    fx = seed_appointment_fixtures()
+    _seed_iam_patient_fixtures()
+    _grant_que_permissions()
+    _grant_opd_encounter_permissions()
+    _seed_approved_counters(fx["opd_dept"], fx["rec_dept"])
+
+    reception = APIClient()
+    _attach_session(reception, fx["rec_user"], fx["rec_grant"])
+    patient_name = f"QUEE2E{uuid.uuid4().hex[:10].upper()}"
+    registration_payload = {
+        "first_name": patient_name,
+        "last_name": "Integration",
+        "approximate_age": 37,
+        "sex": "female",
+        "phone": None,
+        "email": None,
+    }
+    registration_idempotency_key = f"que-e2e-pat-{uuid.uuid4().hex}"
+    registered = reception.post(
+        "/api/v1/patients/",
+        data=registration_payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=registration_idempotency_key,
+    )
+    assert registered.status_code == 201, registered.content
+    patient_data = registered.json()["data"]
+    patient_id = patient_data["id"]
+    patient = Patient.objects.get(id=patient_id)
+    assert patient.hospital_id == fx["hospital"].id
+    assert patient.mobile_primary is None
+    assert patient.email is None
+    print(
+        "QUE_E2E registration",
+        registered.status_code,
+        {key: patient_data[key] for key in ("id", "uhid", "first_name", "phone", "email")},
+    )
+
+    # Appointment Management uses listPatientsApi -> GET /patients/?search=... .
+    searched = reception.get(
+        "/api/v1/patients/",
+        {"search": patient_name, "page_size": 20},
+    )
+    assert searched.status_code == 200, searched.content
+    found = [row for row in searched.json()["data"] if row["id"] == patient_id]
+    assert len(found) == 1
+    assert found[0]["uhid"] == patient_data["uhid"]
+    assert Patient.objects.filter(uhid=patient_data["uhid"]).count() == 1
+    print(
+        "QUE_E2E patient_search",
+        searched.status_code,
+        [{key: row[key] for key in ("id", "uhid", "full_name")} for row in found],
+    )
+
+    # Book through the same collection API used by Appointment Management.
+    today = timezone.localdate()
+    days_to_monday = (7 - today.weekday()) % 7 or 7
+    appointment_date = today + timedelta(days=days_to_monday)
+    start_at = datetime.combine(appointment_date, time(9, 0), tzinfo=IST_ZONE)
+    end_at = datetime.combine(appointment_date, time(9, 15), tzinfo=IST_ZONE)
+    booking_payload = {
+        "patient_id": patient_id,
+        "doctor_id": str(fx["doc_profile_1"].id),
+        "department_id": str(fx["opd_dept"].id),
+        "start_at": start_at.isoformat(),
+        "end_at": end_at.isoformat(),
+        "visit_type": "new",
+        "booking_source": "counter",
+        "service_code": "CONS-OPD-GEN",
+    }
+    booked = reception.post(
+        "/api/v1/appointments/",
+        data=booking_payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"que-e2e-apt-{uuid.uuid4().hex}",
+    )
+    assert booked.status_code == 201, booked.content
+    appointment_data = booked.json()["data"]
+    appointment_id = appointment_data["id"]
+    assert appointment_data["patient_id"] == patient_id
+    assert Appointment.objects.get(id=appointment_id).patient_id == patient.id
+    print(
+        "QUE_E2E appointment_booking",
+        booked.status_code,
+        {key: appointment_data[key] for key in ("id", "patient_id", "doctor_id", "department_id", "status")},
+    )
+
+    # An invalid counter is rejected atomically before an Encounter or token persists.
+    rejected = reception.post(
+        f"/api/v1/appointments/{appointment_id}/check-in/",
+        data={"counter_label": "Not an approved counter"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"que-e2e-bad-checkin-{uuid.uuid4().hex}",
+    )
+    assert rejected.status_code == 400
+    appointment = Appointment.objects.get(id=appointment_id)
+    assert appointment.status == AppointmentStatus.CONFIRMED
+    assert not Encounter.objects.filter(appointment_id=appointment_id).exists()
+    assert not QueueToken.objects.filter(appointment_id=appointment_id).exists()
+
+    checked_in = reception.post(
+        f"/api/v1/appointments/{appointment_id}/check-in/",
+        data={"counter_label": "OPD Room 1"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"que-e2e-checkin-{uuid.uuid4().hex}",
+    )
+    assert checked_in.status_code == 200, checked_in.content
+    checkin_data = checked_in.json()["data"]
+    token_id = checkin_data["token_id"]
+    encounter_id = checkin_data["encounter_id"]
+    assert checkin_data["appointment_id"] == appointment_id
+    assert checkin_data["queue_token"]["patient_id"] == patient_id
+    assert checkin_data["queue_token"]["appointment_id"] == appointment_id
+    assert checkin_data["queue_token"]["encounter_id"] == encounter_id
+    assert checkin_data["queue_token"]["status"] == QueueTokenStatus.WAITING
+    print(
+        "QUE_E2E appointment_checkin",
+        checked_in.status_code,
+        {
+            "appointment_id": checkin_data["appointment_id"],
+            "encounter_id": checkin_data["encounter_id"],
+            "token_id": checkin_data["token_id"],
+            "patient_id": checkin_data["queue_token"]["patient_id"],
+            "queue_appointment_id": checkin_data["queue_token"]["appointment_id"],
+            "queue_encounter_id": checkin_data["queue_token"]["encounter_id"],
+            "display_token": checkin_data["queue_token"]["display_token"],
+            "status": checkin_data["queue_token"]["status"],
+        },
+    )
+
+    appointment.refresh_from_db()
+    token = QueueToken.objects.select_related("patient", "appointment", "encounter").get(
+        id=token_id
+    )
+    encounter = Encounter.objects.select_related("patient", "appointment").get(
+        id=encounter_id
+    )
+    assert appointment.status == AppointmentStatus.CHECKED_IN
+    assert token.patient_id == patient.id
+    assert token.appointment_id == appointment.id
+    assert token.encounter_id == encounter.id
+    assert encounter.patient_id == patient.id
+    assert encounter.appointment_id == appointment.id
+    assert QueueToken.objects.filter(appointment_id=appointment_id).count() == 1
+    assert Encounter.objects.filter(appointment_id=appointment_id).count() == 1
+    assert Patient.objects.filter(id=patient_id).count() == 1
+
+    doctor = APIClient()
+    _attach_session(doctor, fx["doc_user_1"], fx["doc1_grant"])
+    doctor_queue = doctor.get(
+        "/api/v1/queue/tokens/",
+        {
+            "department_id": str(fx["opd_dept"].id),
+            "doctor_id": str(fx["doc_profile_1"].id),
+            "patient_id": patient_id,
+        },
+    )
+    assert doctor_queue.status_code == 200, doctor_queue.content
+    doctor_tokens = doctor_queue.json()["data"]
+    assert [row["id"] for row in doctor_tokens] == [token_id]
+    assert doctor_tokens[0]["patient_id"] == patient_id
+    assert doctor_tokens[0]["appointment_id"] == appointment_id
+    print(
+        "QUE_E2E doctor_queue",
+        doctor_queue.status_code,
+        [{key: row[key] for key in ("id", "patient_id", "appointment_id", "encounter_id", "status")} for row in doctor_tokens],
+    )
+
+    other_doctor = APIClient()
+    _attach_session(other_doctor, fx["doc_user_2"], fx["doc2_grant"])
+    assert (
+        other_doctor.get(
+            "/api/v1/queue/tokens/",
+            {"department_id": str(fx["opd_dept"].id)},
+        ).status_code
+        == 403
+    )
+
+    opd_worklist = doctor.get(
+        "/api/v1/opd/worklist/",
+        {"patient_id": patient_id},
+    )
+    assert opd_worklist.status_code == 200, opd_worklist.content
+    worklist_rows = opd_worklist.json()["data"]
+    assert len(worklist_rows) == 1
+    worklist_item = worklist_rows[0]
+    assert worklist_item["id"] == encounter_id
+    assert worklist_item["patient_id"] == patient_id
+    assert worklist_item["appointment_id"] == appointment_id
+    assert worklist_item["queue_token_id"] == token_id
+    assert worklist_item["queue_token_status"] == QueueTokenStatus.WAITING
+    print(
+        "QUE_E2E opd_worklist",
+        opd_worklist.status_code,
+        {key: worklist_item[key] for key in ("id", "patient_id", "appointment_id", "queue_token_id", "queue_token_status")},
+    )
+
+    # Reception calls first; the authorized doctor then starts/completes through QUE's
+    # OPD-delegating APIs and the existing state transition contract.
+    called = reception.post(
+        f"/api/v1/queue/tokens/{token_id}/call/",
+        data={"counter_label": "OPD Room 1", "expected_version": token.version},
+        format="json",
+    )
+    assert called.status_code == 200, called.content
+    assert called.json()["data"]["status"] == QueueTokenStatus.CALLED
+    token.refresh_from_db()
+
+    started = doctor.post(
+        f"/api/v1/queue/tokens/{token_id}/start/",
+        data={"expected_version": token.version},
+        format="json",
+    )
+    assert started.status_code == 200, started.content
+    assert started.json()["data"]["status"] == QueueTokenStatus.IN_SERVICE
+    encounter.refresh_from_db()
+    appointment.refresh_from_db()
+    token.refresh_from_db()
+    assert encounter.status == EncounterStatus.IN_PROGRESS
+    assert appointment.status == AppointmentStatus.IN_CONSULTATION
+    assert token.status == QueueTokenStatus.IN_SERVICE
+
+    completed = doctor.post(
+        f"/api/v1/queue/tokens/{token_id}/complete/",
+        data={"expected_version": token.version},
+        format="json",
+    )
+    assert completed.status_code == 200, completed.content
+    assert completed.json()["data"]["status"] == QueueTokenStatus.COMPLETED
+    encounter.refresh_from_db()
+    appointment.refresh_from_db()
+    token.refresh_from_db()
+    assert encounter.status == EncounterStatus.COMPLETED
+    assert appointment.status == AppointmentStatus.COMPLETED
+    assert token.status == QueueTokenStatus.COMPLETED
+    assert token.patient_id == patient.id
+    assert token.appointment_id == appointment.id
+    assert token.encounter_id == encounter.id
+
+    # A receptionist scoped to another hospital cannot discover the patient or check in its visit.
+    suffix = uuid.uuid4().hex[:8].upper()
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"ITG-{suffix}",
+        hospital_name="Isolated Integration Test Hospital",
+        is_active=True,
+    )
+    other_reception_department = Department.objects.create(
+        hospital=other_hospital,
+        code=f"REC-{suffix}",
+        name="Other Hospital Reception",
+        is_clinical=False,
+        allows_appointments=False,
+        is_active=True,
+    )
+    other_reception_user = User.objects.create_user(
+        username=f"rec-{suffix.lower()}",
+        password="synthetic-dev-password-only",
+        first_name="Synthetic",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    other_role = UserRole.objects.create(
+        user=other_reception_user,
+        role=Role.objects.get(code="R-05"),
+        department=other_reception_department,
+        valid_from=timezone.now() - timedelta(minutes=1),
+        assigned_by=fx["rec_user"],
+        is_active=True,
+    )
+    other_grant = WorkspaceGrant.objects.create(
+        user_role=other_role,
+        workspace=Workspace.objects.get(slug="reception"),
+        valid_from=timezone.now() - timedelta(minutes=1),
+        approved_by=fx["rec_user"],
+    )
+    other_reception = APIClient()
+    _attach_session(other_reception, other_reception_user, other_grant)
+    cross_hospital_search = other_reception.get(
+        "/api/v1/patients/",
+        {"search": patient_name, "page_size": 20},
+    )
+    assert cross_hospital_search.status_code == 200
+    assert cross_hospital_search.json()["data"] == []
+    assert other_reception.get(f"/api/v1/patients/{patient_id}/").status_code == 404
+    assert (
+        other_reception.post(
+            f"/api/v1/appointments/{appointment_id}/check-in/",
+            data={},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"que-e2e-cross-hospital-{uuid.uuid4().hex}",
+        ).status_code
+        == 403
+    )
+
+    # The same staff identity may have a grant at another hospital. Replaying the
+    # original PAT idempotency key there must not disclose the cached patient body.
+    same_actor_other_role = UserRole.objects.create(
+        user=fx["rec_user"],
+        role=Role.objects.get(code="R-05"),
+        department=other_reception_department,
+        valid_from=timezone.now() - timedelta(minutes=1),
+        assigned_by=fx["rec_user"],
+        is_active=True,
+    )
+    same_actor_other_grant = WorkspaceGrant.objects.create(
+        user_role=same_actor_other_role,
+        workspace=Workspace.objects.get(slug="reception"),
+        valid_from=timezone.now() - timedelta(minutes=1),
+        approved_by=fx["rec_user"],
+    )
+    same_actor_other_hospital = APIClient()
+    _attach_session(same_actor_other_hospital, fx["rec_user"], same_actor_other_grant)
+    assert (
+        same_actor_other_hospital.post(
+            "/api/v1/patients/",
+            data=registration_payload,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=registration_idempotency_key,
+        ).status_code
+        == 404
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -694,6 +1045,8 @@ def test_queue_cancel_priority_ordering_departments_search_and_public_display():
     )
 
     # 4. Unauthenticated public display exposes zero PHI and rejects non-clinical depts
+    assert anon.get("/api/v1/queue/tokens/").status_code == 401
+    assert anon.get(f"/api/v1/queue/tokens/{tok_routine_id}/").status_code == 401
     assert (
         anon.get(f"/api/v1/queue/public-display/?department_id={fx['rec_dept'].id}").status_code
         == 404
@@ -709,12 +1062,9 @@ def test_queue_cancel_priority_ordering_departments_search_and_public_display():
     for section in ("now_serving", "waiting_next", "tokens"):
         for item in pub_data[section]:
             assert set(item.keys()) == {
-                "token_number",
                 "display_token",
                 "status",
-                "priority",
                 "counter_label",
-                "updated_at",
             }
     pub_dump = str(pub_data)
     for forbidden in (
@@ -778,5 +1128,11 @@ def test_queue_cancel_priority_ordering_departments_search_and_public_display():
         == 409
     )
     pub_after_cancel = anon.get(f"/api/v1/queue/public-display/?department_id={fx['opd_dept'].id}")
-    assert len(pub_after_cancel.json()["data"]["waiting_next"]) == 0
+    pub_after_cancel_data = pub_after_cancel.json()["data"]
+    assert len(pub_after_cancel_data["waiting_next"]) == 0
+    assert all(
+        item["display_token"] != cancel_res.json()["data"]["display_token"]
+        for section in ("now_serving", "waiting_next", "tokens")
+        for item in pub_after_cancel_data[section]
+    )
 

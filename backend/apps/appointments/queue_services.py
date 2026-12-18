@@ -62,6 +62,7 @@ from .services import (
     _appointment_detail_queryset,
     _caller_role_and_dept,
     _enforce_r03_department_scope,
+    _enforce_reception_hospital_scope,
     _parse_uuid_or_404,
     _run_with_pg_retry,
 )
@@ -376,6 +377,10 @@ def check_in_appointment(
                     message="Appointment was not found.",
                     status_code=404,
                 )
+
+            _enforce_reception_hospital_scope(
+                request, hospital_id=appt.department.hospital_id
+            )
 
             DoctorProfile.objects.select_for_update(of=("self",)).get(id=appt.doctor_id)
 
@@ -1916,16 +1921,26 @@ def get_public_queue_display_board(
         queue_date=today_ist,
         include_token_ids=False,
     )
+    # Public displays need only the visible token, operational status, and
+    # approved counter label. Keep triage priority and internal timestamps private.
+    public_tokens = [
+        {
+            "display_token": item["display_token"],
+            "status": item["status"],
+            "counter_label": item["counter_label"],
+        }
+        for item in tokens_projection
+    ]
 
     now_serving = [
         item
-        for item in tokens_projection
+        for item in public_tokens
         if item["status"]
         in (QueueTokenStatus.CALLED, QueueTokenStatus.RECALLED, QueueTokenStatus.IN_SERVICE)
     ]
     waiting_next = [
         item
-        for item in tokens_projection
+        for item in public_tokens
         if item["status"] in (QueueTokenStatus.WAITING, QueueTokenStatus.SKIPPED)
     ]
 
@@ -1941,5 +1956,5 @@ def get_public_queue_display_board(
         "now_serving": now_serving,
         "waiting_next": waiting_next,
         "summary": summary,
-        "tokens": tokens_projection,
+        "tokens": public_tokens,
     }

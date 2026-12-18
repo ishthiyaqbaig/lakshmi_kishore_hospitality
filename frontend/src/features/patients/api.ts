@@ -1,4 +1,4 @@
-import { apiRequest, type ApiSuccessEnvelope } from "@/lib/api/client";
+import { apiRequest, apiRequestLive, type ApiSuccessEnvelope } from "@/lib/api/client";
 
 import type {
   AdvisoryDuplicateCandidate,
@@ -78,6 +78,23 @@ export async function getDuplicateCandidatesApi(params: {
   const qs = query.toString();
   return apiRequest<AdvisoryDuplicateCandidate[]>(
     qs ? `/patients/duplicate-candidates/?${qs}` : "/patients/duplicate-candidates/",
+  );
+}
+
+export async function listPendingPatientDelegationsApi(
+  patientId: string,
+): Promise<ApiSuccessEnvelope<PatientDelegationReviewItem[]>> {
+  const query = new URLSearchParams({ patient_id: patientId, page_size: "50" });
+  return apiRequestLive<PatientDelegationReviewItem[]>(`/patients/delegations/?${query}`);
+}
+
+export async function verifyPatientDelegationApi(
+  delegationId: string,
+  payload: { decision: "approve" | "reject"; guardian_record_id?: string; witness_name?: string; reason?: string },
+): Promise<ApiSuccessEnvelope<PatientDelegationReviewItem>> {
+  return apiRequestLive<PatientDelegationReviewItem>(
+    `/patients/delegations/${encodeURIComponent(delegationId)}/verify/`,
+    { method: "POST", headers: { "Idempotency-Key": createIdempotencyKey() }, body: JSON.stringify(payload) },
   );
 }
 
@@ -252,4 +269,22 @@ export function createIdempotencyKey(): string {
     return crypto.randomUUID();
   }
   return `nc-pat-${Date.now()}-${Math.random().toString(16).slice(2, 12)}`;
+}
+
+export interface PatientDelegationReviewItem {
+  id: string;
+  patient: string;
+  patient_uhid: string;
+  patient_name: string;
+  guardian_user: string;
+  guardian_username: string;
+  guardian_record: string | null;
+  relationship: string;
+  verification_status: string;
+  status: string;
+  scope_clinical: boolean;
+  scope_appointments: boolean;
+  scope_billing: boolean;
+  valid_until: string | null;
+  created_at: string;
 }
