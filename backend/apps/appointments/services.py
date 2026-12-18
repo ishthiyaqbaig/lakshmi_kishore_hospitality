@@ -134,6 +134,63 @@ def _enforce_r03_department_scope(
         raise PermissionDenied("Cross-department appointment access is not permitted.")
 
 
+def _active_r03_doctor_profile(request) -> DoctorProfile:
+    """Resolve and validate the authenticated doctor's active scheduling scope."""
+    grant = getattr(request, "active_grant", None)
+    role_code, grant_dept_id = _caller_role_and_dept(request)
+    doctor = (
+        DoctorProfile.objects.select_related("department__hospital")
+        .filter(user_id=request.user.id)
+        .first()
+    )
+    if (
+        grant is None
+        or grant.workspace.slug != "doctor"
+        or role_code != "R-03"
+        or doctor is None
+        or grant_dept_id is None
+        or grant_dept_id != doctor.department_id
+        or not doctor.department.is_active
+        or not doctor.department.is_clinical
+        or not doctor.department.hospital.is_active
+    ):
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=role_code,
+            action="auth.permission_denied",
+            module_code="FR-APT",
+            resource_type="Appointment",
+            outcome=AuditOutcome.DENIED,
+            reason="doctor_profile_or_department_grant_mismatch",
+        )
+        raise PermissionDenied(
+            "Doctor appointment access requires an active profile and matching department grant."
+        )
+    return doctor
+
+
+def _enforce_r03_appointment_owner(request, *, doctor_profile_id) -> None:
+    role_code, _ = _caller_role_and_dept(request)
+    if role_code != "R-03":
+        return
+    doctor = _active_r03_doctor_profile(request)
+    if doctor.id == doctor_profile_id:
+        return
+    record_audit_event(
+        request=request,
+        actor_user=request.user,
+        actor_role_code=role_code,
+        action="auth.permission_denied",
+        module_code="FR-APT",
+        resource_type="Appointment",
+        resource_id=doctor_profile_id,
+        outcome=AuditOutcome.DENIED,
+        reason="doctor_requested_other_profile_appointments",
+    )
+    raise PermissionDenied("Doctors may only read appointments assigned to themselves.")
+
+
 def _reception_hospital_id(request) -> uuid.UUID | None:
     """Derive the R-05 hospital boundary from its assigned Reception department."""
     role_code, grant_dept_id = _caller_role_and_dept(request)
@@ -935,7 +992,24 @@ def list_appointments_queryset(request):
     queryset = _appointment_detail_queryset()
     role_code, grant_dept_id = _caller_role_and_dept(request)
     if role_code == "R-03":
-        queryset = queryset.filter(department_id=grant_dept_id)
+        doctor = _active_r03_doctor_profile(request)
+
+        requested_doctor_id = (request.query_params.get("doctor_id") or "").strip()
+        requested_doctor_uuid = (
+            _parse_uuid_or_404(requested_doctor_id, "DoctorProfile")
+            if requested_doctor_id
+            else None
+        )
+        if requested_doctor_uuid:
+            _enforce_r03_appointment_owner(
+                request, doctor_profile_id=requested_doctor_uuid
+            )
+
+        queryset = queryset.filter(
+            doctor_id=doctor.id,
+            department_id=doctor.department_id,
+            department__hospital_id=doctor.department.hospital_id,
+        )
     elif role_code == "R-05":
         queryset = queryset.filter(department__hospital_id=_reception_hospital_id(request))
 
@@ -993,6 +1067,7 @@ def get_appointment_detail_or_404(request, appointment_id_raw: str) -> Appointme
             status_code=404,
         )
     _enforce_r03_department_scope(request, target_department_id=appt.department_id)
+    _enforce_r03_appointment_owner(request, doctor_profile_id=appt.doctor_id)
     _enforce_reception_hospital_scope(request, hospital_id=appt.department.hospital_id)
     return appt
 

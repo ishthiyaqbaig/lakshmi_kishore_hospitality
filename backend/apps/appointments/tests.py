@@ -891,6 +891,64 @@ def test_rbac_department_isolation_and_unauthenticated_denials():
     assert own_list.status_code == 200
     assert [a["id"] for a in own_list.json()["data"]] == [opd_appt["id"]]
 
+    # A colleague in the same department must not be readable by this doctor.
+    peer_user = User.objects.create_user(
+        username=f"doc_peer_{uuid.uuid4().hex[:6]}",
+        password="synthetic-dev-password-only",
+        first_name="Peer",
+        last_name="Doctor",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    peer_role = UserRole.objects.create(
+        user=peer_user,
+        role=fx["doc1_grant"].user_role.role,
+        department=fx["opd_dept"],
+        valid_from=timezone.now(),
+        assigned_by=fx["doc_user_1"],
+        is_active=True,
+    )
+    peer_grant = WorkspaceGrant.objects.create(
+        user_role=peer_role,
+        workspace=fx["doc1_grant"].workspace,
+        valid_from=timezone.now(),
+        approved_by=fx["doc_user_1"],
+    )
+    peer_profile = DoctorProfile.objects.create(
+        user=peer_user,
+        registration_number=f"MED-PEER-{uuid.uuid4().hex[:8].upper()}",
+        department=fx["opd_dept"],
+        specialization=fx["doc_profile_1"].specialization,
+        default_service=fx["svc_gen"],
+    )
+    peer_appointment = Appointment.objects.create(
+        appointment_number=f"APT-PEER-{uuid.uuid4().hex[:8].upper()}",
+        patient=fx["patient_2"],
+        doctor=peer_profile,
+        department=fx["opd_dept"],
+        service=fx["svc_gen"],
+        service_code=fx["svc_gen"].service_code,
+        appointment_date=date(2027, 1, 4),
+        start_at=datetime(2027, 1, 4, 9, 0, tzinfo=IST_ZONE),
+        end_at=datetime(2027, 1, 4, 9, 15, tzinfo=IST_ZONE),
+        status=AppointmentStatus.CONFIRMED,
+    )
+    same_department_list = doc.get("/api/v1/appointments/?page_size=100")
+    assert same_department_list.status_code == 200
+    assert {a["id"] for a in same_department_list.json()["data"]} == {opd_appt["id"]}
+    assert (
+        doc.get(f"/api/v1/appointments/?doctor_id={peer_profile.id}").status_code
+        == 403
+    )
+    assert doc.get(f"/api/v1/appointments/{peer_appointment.id}/").status_code == 403
+    assert AuditEvent.objects.filter(
+        action="auth.permission_denied",
+        resource_id=peer_profile.id,
+        outcome=AuditOutcome.DENIED,
+    ).exists()
+    assert peer_appointment.status == AppointmentStatus.CONFIRMED
+
     assert doc.get(f"/api/v1/appointments/{opd_appt['id']}/").status_code == 200
     assert doc.get(f"/api/v1/appointments/{cardio_appt['id']}/").status_code == 403
     assert (
@@ -917,6 +975,19 @@ def test_rbac_department_isolation_and_unauthenticated_denials():
         ).status_code
         == 403
     )
+
+    original_department_id = fx["doc1_grant"].user_role.department_id
+    for mismatched_department_id in (None, fx["cardio_dept"].id):
+        fx["doc1_grant"].user_role.department_id = mismatched_department_id
+        fx["doc1_grant"].user_role.save(update_fields=["department"])
+        assert doc.get("/api/v1/appointments/").status_code == 403
+    fx["doc1_grant"].user_role.department_id = original_department_id
+    fx["doc1_grant"].user_role.save(update_fields=["department"])
+    fx["doc_user_1"].is_active = False
+    fx["doc_user_1"].save(update_fields=["is_active"])
+    assert doc.get("/api/v1/appointments/").status_code == 401
+    fx["doc_user_1"].is_active = True
+    fx["doc_user_1"].save(update_fields=["is_active"])
     assert (
         doc.post(
             f"/api/v1/appointments/{opd_appt['id']}/cancel/",

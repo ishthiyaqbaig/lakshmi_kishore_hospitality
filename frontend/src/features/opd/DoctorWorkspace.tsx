@@ -33,6 +33,9 @@ import { DoctorRadiologyOrderPanel } from "@/features/radiology/DoctorRadiologyO
 import { BloodRequests } from "@/features/blood-bank/BloodRequests";
 import { ConsultationPrescriptionSection } from "@/features/prescriptions/ConsultationPrescriptionSection";
 import { EncounterHistoryPanel } from "@/features/emr/EncounterHistoryPanel";
+import { DoctorOpdActionsPanel } from "./DoctorOpdActionsPanel";
+import { listAppointmentsApi } from "@/features/appointments/api";
+import type { AppointmentItem } from "@/features/appointments/types";
 import { PortalArt } from "@/features/iam/PortalArt";
 import {
   extractNursingApiError,
@@ -141,6 +144,17 @@ const LABELS = {
     completedByLabel: "Completed by",
     recordedAtLabel: "Recorded at",
     completedAtLabel: "Completed at",
+    upcomingAppointmentsTitle: "Upcoming Appointments",
+    upcomingAppointmentsDescription: "Confirmed appointments assigned to you. Patients awaiting check-in appear here; checked-in patients move to the consultation worklist below.",
+    appointmentsLoading: "Loading your upcoming appointments...",
+    appointmentsEmptyTitle: "No upcoming appointments",
+    appointmentsEmptyDescription: "Confirmed future appointments assigned to you will appear here until check-in.",
+    appointmentPatient: "Patient",
+    appointmentWhen: "Date and time",
+    appointmentDepartment: "Department",
+    appointmentStatus: "Status",
+    awaitingCheckIn: "Confirmed · awaiting check-in",
+    appointmentRefresh: "Refresh appointments",
   },
   te: {
     heading: "డాక్టర్ OPD కన్సల్టేషన్ వర్క్‌స్పేస్",
@@ -219,6 +233,17 @@ const LABELS = {
     completedByLabel: "పూర్తి చేసిన నర్స్",
     recordedAtLabel: "నమోదు సమయం",
     completedAtLabel: "పూర్తయిన సమయం",
+    upcomingAppointmentsTitle: "రాబోయే అపాయింట్‌మెంట్‌లు",
+    upcomingAppointmentsDescription: "మీకు కేటాయించిన నిర్ధారిత అపాయింట్‌మెంట్‌లు ఇక్కడ కనిపిస్తాయి. చెక్-ఇన్ కోసం వేచి ఉన్నవారు ఇక్కడ ఉంటారు; చెక్-ఇన్ అయినవారు దిగువ సంప్రదింపుల జాబితాకు వెళ్తారు.",
+    appointmentsLoading: "రాబోయే అపాయింట్‌మెంట్‌లు లోడ్ అవుతున్నాయి...",
+    appointmentsEmptyTitle: "రాబోయే అపాయింట్‌మెంట్‌లు లేవు",
+    appointmentsEmptyDescription: "చెక్-ఇన్ వరకు మీకు కేటాయించిన నిర్ధారిత భవిష్యత్ అపాయింట్‌మెంట్‌లు ఇక్కడ కనిపిస్తాయి.",
+    appointmentPatient: "రోగి",
+    appointmentWhen: "తేదీ మరియు సమయం",
+    appointmentDepartment: "విభాగం",
+    appointmentStatus: "స్థితి",
+    awaitingCheckIn: "నిర్ధారితం · చెక్-ఇన్ కోసం వేచి ఉంది",
+    appointmentRefresh: "అపాయింట్‌మెంట్‌లను రిఫ్రెష్ చేయండి",
   },
 };
 
@@ -275,6 +300,9 @@ export function DoctorWorkspace({
   const [searchTerm, setSearchTerm] = useState("");
 
   const [encounters, setEncounters] = useState<OpdEncounterItem[]>([]);
+  const [upcomingAppointments, setUpcomingAppointments] = useState<AppointmentItem[]>([]);
+  const [loadingAppointments, setLoadingAppointments] = useState(true);
+  const [appointmentsError, setAppointmentsError] = useState<string | null>(null);
   const [totalCount, setTotalCount] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(consultationId ?? null);
   const [selectedEncounter, setSelectedEncounter] =
@@ -321,6 +349,28 @@ export function DoctorWorkspace({
       setLoadingList(false);
     }
   }, [listMode, statusFilter, visitTypeFilter, searchTerm]);
+
+  const loadUpcomingAppointments = useCallback(async () => {
+    setLoadingAppointments(true);
+    setAppointmentsError(null);
+    try {
+      const res = await listAppointmentsApi({
+        status: "confirmed",
+        ordering: "start_at",
+        page_size: 100,
+      });
+      const now = Date.now();
+      setUpcomingAppointments(
+        res.items.filter(
+          (item) => item.status === "confirmed" && new Date(item.start_at).getTime() >= now,
+        ),
+      );
+    } catch (err) {
+      setAppointmentsError(extractErr(err));
+    } finally {
+      setLoadingAppointments(false);
+    }
+  }, []);
 
   const loadDetail = useCallback(async (encounterId: string) => {
     const reqSeq = ++detailReqSeqRef.current;
@@ -375,6 +425,16 @@ export function DoctorWorkspace({
   }, [loadWorklist]);
 
   useEffect(() => {
+    if (!isConsultationOnly) void loadUpcomingAppointments();
+  }, [isConsultationOnly, loadUpcomingAppointments]);
+
+  useEffect(() => {
+    if (isConsultationOnly || defaultMode !== "worklist" || portal?.slug !== "doctor") return;
+    const timer = window.setInterval(() => void loadUpcomingAppointments(), 30_000);
+    return () => window.clearInterval(timer);
+  }, [defaultMode, isConsultationOnly, loadUpcomingAppointments, portal?.slug]);
+
+  useEffect(() => {
     if (consultationId) setSelectedId(consultationId);
   }, [consultationId]);
 
@@ -401,6 +461,7 @@ export function DoctorWorkspace({
     socket.onopen = () => {
       setWsConnected(true);
       void loadWorklist();
+      void loadUpcomingAppointments();
     };
     socket.onmessage = (event) => {
       try {
@@ -410,9 +471,12 @@ export function DoctorWorkspace({
           msg.event_type === "appointment.status_changed"
         ) {
           void loadWorklist();
+          void loadUpcomingAppointments();
           if (selectedId) {
             void loadDetail(selectedId);
           }
+        } else if (msg.event_type?.startsWith("appointment.")) {
+          void loadUpcomingAppointments();
         } else if (msg.event_type === "nursing.assessment.completed") {
           if (selectedId) {
             void loadNursingVitals(selectedId);
@@ -429,7 +493,7 @@ export function DoctorWorkspace({
     return () => {
       socket?.close();
     };
-  }, [loadWorklist, loadDetail, loadNursingVitals, selectedId]);
+  }, [loadWorklist, loadUpcomingAppointments, loadDetail, loadNursingVitals, selectedId]);
 
   const handleSaveNotes = async (e: FormEvent) => {
     e.preventDefault();
@@ -557,6 +621,71 @@ export function DoctorWorkspace({
         <p className="text-sm text-muted">{t.subtitle}</p>
       </Card>
 
+      {!isConsultationOnly && defaultMode === "worklist" && portal?.slug === "doctor" && (
+        <Card className="space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-ink">{t.upcomingAppointmentsTitle}</h2>
+              <p className="mt-1 max-w-3xl text-sm text-muted">{t.upcomingAppointmentsDescription}</p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void loadUpcomingAppointments()}
+              disabled={loadingAppointments}
+            >
+              <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              {t.appointmentRefresh}
+            </Button>
+          </div>
+          {appointmentsError ? (
+            <ErrorState message={appointmentsError} onRetry={() => void loadUpcomingAppointments()} />
+          ) : loadingAppointments ? (
+            <LoadingState message={t.appointmentsLoading} />
+          ) : upcomingAppointments.length === 0 ? (
+            <EmptyState title={t.appointmentsEmptyTitle} description={t.appointmentsEmptyDescription} />
+          ) : (
+            <div className="grid gap-3 lg:grid-cols-2">
+              {upcomingAppointments.map((appointment) => (
+                <article key={appointment.id} className="rounded-xl border border-line bg-canvas p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-mono text-muted">{appointment.appointment_number}</p>
+                    </div>
+                    <StatusBadge label={t.awaitingCheckIn} tone="neutral" />
+                  </div>
+                  <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                    <div>
+                      <dt className="text-xs text-muted">{t.appointmentPatient}</dt>
+                      <dd className="font-medium text-ink">
+                        {appointment.patient_name} <span className="font-normal text-muted">· {appointment.uhid}</span>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted">{t.appointmentWhen}</dt>
+                      <dd className="font-medium text-ink">
+                        {new Date(appointment.start_at).toLocaleString(
+                          language === "te" ? "te-IN" : "en-IN",
+                          { dateStyle: "medium", timeStyle: "short" },
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted">{t.appointmentDepartment}</dt>
+                      <dd className="font-medium text-ink">{appointment.department_name}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted">{t.appointmentStatus}</dt>
+                      <dd className="font-medium capitalize text-ink">{appointment.status.replace(/_/g, " ")}</dd>
+                    </div>
+                  </dl>
+                </article>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+
       {error && <ErrorState message={error} onRetry={() => void loadWorklist()} />}
 
       {notice && (
@@ -635,6 +764,7 @@ export function DoctorWorkspace({
             variant="secondary"
             onClick={() => {
               void loadWorklist();
+              void loadUpcomingAppointments();
               if (selectedId) {
                 void loadNursingVitals(selectedId);
                 setHistoryRefreshKey((k) => k + 1);
@@ -1107,6 +1237,15 @@ export function DoctorWorkspace({
             language={language}
           />
           <ConsultationPrescriptionSection key={selectedEncounter.id} encounter={selectedEncounter} language={language} />
+          <DoctorOpdActionsPanel
+            key={`actions-${selectedEncounter.id}`}
+            encounter={selectedEncounter}
+            language={language}
+            onUpdated={() => {
+              void loadDetail(selectedEncounter.id);
+              setHistoryRefreshKey((key) => key + 1);
+            }}
+          />
         </div>
       ) : null}
 

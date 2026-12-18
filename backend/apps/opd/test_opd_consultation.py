@@ -194,6 +194,22 @@ def test_fr_opd_referral_workflow_validation_idempotency_rbac_and_acknowledge():
     peer_client = APIClient()
     _attach_session(peer_client, peer_user, peer_grant)
 
+    from apps.administration.models import Department, HospitalProfile
+
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"OTHER-{uuid.uuid4().hex[:8]}",
+        hospital_name="Other Test Hospital",
+        is_active=True,
+    )
+    foreign_department = Department.objects.create(
+        hospital=other_hospital,
+        code=f"OTHER-OPD-{uuid.uuid4().hex[:6]}",
+        name="External Hospital Medicine",
+        is_clinical=True,
+        allows_appointments=True,
+        is_active=True,
+    )
+
     # Validation: self-referral rejected
     self_res = doc_client.post(
         f"/api/v1/opd/encounters/{enc.id}/referrals/",
@@ -333,7 +349,28 @@ def test_fr_opd_referral_workflow_validation_idempotency_rbac_and_acknowledge():
     assert cancel_res.json()["data"]["cancel_reason"] == "Entered wrong specialty"
 
     # List incoming/outgoing targets
-    assert doc_client.get("/api/v1/opd/referral-targets/").status_code == 200
+    targets_res = doc_client.get("/api/v1/opd/referral-targets/")
+    assert targets_res.status_code == 200
+    assert foreign_department.id not in {
+        uuid.UUID(item["id"]) for item in targets_res.json()["data"]["departments"]
+    }
+
+    cross_hospital_referral = doc_client.post(
+        f"/api/v1/opd/encounters/{enc.id}/referrals/",
+        data={
+            "referral_type": "internal_department",
+            "target_department_id": str(foreign_department.id),
+            "reason": "Cross-hospital referral must be denied",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="ref-cross-hospital-1",
+    )
+    assert cross_hospital_referral.status_code == 403
+    assert AuditEvent.objects.filter(
+        action="auth.permission_denied",
+        resource_id=foreign_department.id,
+        reason="cross_hospital_clinical_target",
+    ).exists()
     inc_res = doc2_client.get("/api/v1/opd/referrals/?direction=incoming")
     assert inc_res.status_code == 200
     assert any(r["id"] == ref_id for r in inc_res.json()["data"])
@@ -342,6 +379,22 @@ def test_fr_opd_referral_workflow_validation_idempotency_rbac_and_acknowledge():
 @pytest.mark.django_db(transaction=True)
 def test_fr_opd_admission_recommendation_concurrency_and_handoff():
     fx, enc, _, rec_client, doc_client, doc2_client = _setup_in_progress_consultation()
+
+    from apps.administration.models import Department, HospitalProfile
+
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"OTHER-{uuid.uuid4().hex[:8]}",
+        hospital_name="Other Test Hospital",
+        is_active=True,
+    )
+    foreign_department = Department.objects.create(
+        hospital=other_hospital,
+        code=f"OTHER-OPD-{uuid.uuid4().hex[:6]}",
+        name="External Hospital Medicine",
+        is_clinical=True,
+        allows_appointments=True,
+        is_active=True,
+    )
 
     # Cross-doctor / reception denied creating admission advice
     assert (
@@ -358,6 +411,22 @@ def test_fr_opd_admission_recommendation_concurrency_and_handoff():
         == 403
     )
     assert rec_client.get(f"/api/v1/opd/encounters/{enc.id}/admission-recommendation/").status_code == 403
+    cross_hospital_admission = doc_client.post(
+        f"/api/v1/opd/encounters/{enc.id}/admission-recommendation/",
+        data={
+            "recommended_department_id": str(foreign_department.id),
+            "provisional_diagnosis": "Cross-hospital test",
+            "clinical_indication": "Must not create an external hospital admission",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="adm-cross-hospital-1",
+    )
+    assert cross_hospital_admission.status_code == 403
+    assert AuditEvent.objects.filter(
+        action="auth.permission_denied",
+        resource_id=foreign_department.id,
+        reason="cross_hospital_clinical_target",
+    ).exists()
 
     # Concurrency test: 3 simultaneous requests -> strictly 1 created, 2 rejected with 409
     def _worker(idx: int) -> int:
@@ -531,6 +600,24 @@ def test_fr_opd_medical_certificate_pdf_watermark_and_rbac():
 def test_fr_opd_structured_follow_up_and_summary_pdf_integration():
     fx, enc, _, rec_client, doc_client, doc2_client = _setup_in_progress_consultation()
     today = timezone.now().astimezone(IST_ZONE).date()
+    enc.follow_up = "Carry forward this free-text clinical instruction."
+    enc.save(update_fields=["follow_up"])
+
+    from apps.administration.models import Department, HospitalProfile
+
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"OTHER-{uuid.uuid4().hex[:8]}",
+        hospital_name="Other Test Hospital",
+        is_active=True,
+    )
+    foreign_department = Department.objects.create(
+        hospital=other_hospital,
+        code=f"OTHER-OPD-{uuid.uuid4().hex[:6]}",
+        name="External Hospital Medicine",
+        is_clinical=True,
+        allows_appointments=True,
+        is_active=True,
+    )
 
     # Reject past follow-up date
     past_res = doc_client.put(
@@ -560,6 +647,38 @@ def test_fr_opd_structured_follow_up_and_summary_pdf_integration():
     enc.refresh_from_db()
     assert str(fup_date) in enc.follow_up
     assert "Repeat CBC" in enc.follow_up
+    assert "Carry forward this free-text clinical instruction." in enc.follow_up
+
+    cross_hospital_follow_up = doc_client.put(
+        f"/api/v1/opd/encounters/{enc.id}/follow-up-plan/",
+        data={
+            "follow_up_date": str(today + timedelta(days=8)),
+            "follow_up_department_id": str(foreign_department.id),
+            "instructions": "Cross-hospital follow-up must be denied",
+        },
+        format="json",
+    )
+    assert cross_hospital_follow_up.status_code == 403
+    assert AuditEvent.objects.filter(
+        action="auth.permission_denied",
+        resource_id=foreign_department.id,
+        reason="cross_hospital_clinical_target",
+    ).exists()
+
+    update_res = doc_client.put(
+        f"/api/v1/opd/encounters/{enc.id}/follow-up-plan/",
+        data={
+            "follow_up_date": str(today + timedelta(days=8)),
+            "follow_up_department_id": str(fx["opd_dept"].id),
+            "instructions": "Review after eight days",
+            "warning_signs": "Return if symptoms worsen",
+        },
+        format="json",
+    )
+    assert update_res.status_code == 200
+    enc.refresh_from_db()
+    assert enc.follow_up.count("Carry forward this free-text clinical instruction.") == 1
+    assert "Review after eight days" in enc.follow_up
 
     # Cross-doctor & reception blocked from Summary PDF
     assert doc2_client.get(f"/api/v1/opd/encounters/{enc.id}/summary-pdf/").status_code == 403

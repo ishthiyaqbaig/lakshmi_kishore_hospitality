@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as emrApi from "@/features/emr/api";
 import * as nursingApi from "@/features/nursing/api";
+import * as appointmentApi from "@/features/appointments/api";
+import type { AppointmentItem } from "@/features/appointments/types";
+import { V4_PORTALS } from "@/features/iam/portals";
 import type { NursingAssessment } from "@/features/nursing/types";
 import * as opdApi from "./api";
 import { DoctorWorkspace } from "./DoctorWorkspace";
@@ -49,6 +52,39 @@ const sampleSecondEncounter: OpdEncounterItem = {
   uhid: "NC-2026-001002",
   patient_name: "Meena Devi",
   reason: "Routine BP review",
+};
+
+const sampleUpcomingAppointment: AppointmentItem = {
+  id: "apt-future-1",
+  appointment_number: "APT-2027-000101",
+  patient_id: "pat-future-1",
+  uhid: "NC-2027-000101",
+  patient_name: "Anita Rao",
+  doctor_id: "doc-1",
+  doctor_name: "Dr. Arjun Sharma",
+  doctor_registration_number: "MED-101",
+  consultation_room_label: "OPD Room 1",
+  department_id: "dept-opd",
+  department_code: "OPD-GEN",
+  department_name: "General Medicine",
+  schedule_id: "schedule-1",
+  service_code: "CONS-OPD-GEN",
+  service_name: "General Medicine OPD Consultation",
+  appointment_date: "2099-01-04",
+  start_at: "2099-01-04T03:30:00Z",
+  end_at: "2099-01-04T03:45:00Z",
+  visit_type: "new",
+  booking_source: "counter",
+  status: "confirmed",
+  remarks: "",
+  booked_by_id: "u-rec",
+  approved_by_id: null,
+  cancelled_by_id: null,
+  cancelled_at: null,
+  cancel_reason: "",
+  version: 1,
+  created_at: "2098-12-20T04:00:00Z",
+  updated_at: "2098-12-20T04:00:00Z",
 };
 
 const sampleCompletedAssessment: NursingAssessment = {
@@ -122,6 +158,10 @@ describe("DoctorWorkspace (FR-OPD)", () => {
       items: [sampleDraftEncounter],
       totalCount: 1,
     });
+    vi.spyOn(appointmentApi, "listAppointmentsApi").mockResolvedValue({
+      items: [],
+      totalCount: 0,
+    });
     vi.spyOn(opdApi, "getOpdEncounterDetailApi").mockResolvedValue({
       data: sampleDraftEncounter,
       meta: { request_id: "1", timestamp: "", pagination: null },
@@ -178,6 +218,60 @@ describe("DoctorWorkspace (FR-OPD)", () => {
       items: [],
       totalCount: 0,
     });
+  });
+
+  it("shows confirmed future appointments separately from the consultation worklist and refreshes them", async () => {
+    const listSpy = vi.spyOn(appointmentApi, "listAppointmentsApi");
+    listSpy.mockResolvedValueOnce({ items: [sampleUpcomingAppointment], totalCount: 1 });
+    render(
+      <DoctorWorkspace
+        language="en"
+        portal={V4_PORTALS.find((portal) => portal.slug === "doctor")}
+      />,
+    );
+
+    expect(await screen.findByRole("heading", { name: "Upcoming Appointments" })).toBeInTheDocument();
+    const appointmentCard = (await screen.findByText("Anita Rao")).closest("article");
+    expect(appointmentCard).toHaveTextContent("NC-2027-000101");
+    expect(appointmentCard).toHaveTextContent("General Medicine");
+    expect(appointmentCard).toHaveTextContent("Confirmed · awaiting check-in");
+    expect(screen.getByRole("heading", { name: /Assigned-doctor consultation worklist/i })).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledWith({ status: "confirmed", ordering: "start_at", page_size: 100 });
+
+    listSpy.mockResolvedValueOnce({ items: [], totalCount: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh appointments" }));
+    expect(await screen.findByText("No upcoming appointments")).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows appointment API errors with a retry action", async () => {
+    vi.spyOn(appointmentApi, "listAppointmentsApi").mockRejectedValueOnce(new Error("API unavailable"));
+    render(
+      <DoctorWorkspace
+        language="en"
+        portal={V4_PORTALS.find((portal) => portal.slug === "doctor")}
+      />,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unable to reach NextCare OPD API.");
+    expect(screen.getByRole("button", { name: "Refresh appointments" })).toBeInTheDocument();
+  });
+
+  it("refreshes upcoming appointments after an appointment status event", async () => {
+    const listSpy = vi.spyOn(appointmentApi, "listAppointmentsApi");
+    render(
+      <DoctorWorkspace
+        language="en"
+        portal={V4_PORTALS.find((portal) => portal.slug === "doctor")}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Upcoming Appointments" });
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(1));
+
+    MockDoctorWebSocket.instances[0].onmessage?.({
+      data: JSON.stringify({ event_type: "appointment.status_changed" }),
+    });
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
   });
 
   it("renders assigned worklist, saves notes, starts & completes consultation with confirmation, and supports Telugu", async () => {
