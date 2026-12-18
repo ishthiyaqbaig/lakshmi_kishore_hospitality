@@ -958,7 +958,7 @@ export function PatientDirectoryPanel({
                       />
                     </FormField>
                     <div className="md:col-span-3">
-                      <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-medium text-ink">
+                      <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-medium text-ink">
                         <input
                           id="edit-assisted-reg"
                           type="checkbox"
@@ -978,14 +978,14 @@ export function PatientDirectoryPanel({
                   </div>
 
                   <div className="space-y-3 border-t border-line pt-4">
-                    <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold text-ink">
+                    <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold text-ink">
                       <input
                         type="checkbox"
                         className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
                         checked={editValues.includeGuardian}
                         onChange={(e) => updateEditField("includeGuardian", e.target.checked)}
                       />
-                      <span className="min-w-0 break-words leading-6">Active guardian / attendant details</span>
+                      <span className="min-w-0 break-words leading-6">Add guardian / attendant (optional — created only if supplied)</span>
                     </label>
                     {editValues.includeGuardian && (
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -1029,7 +1029,7 @@ export function PatientDirectoryPanel({
                       </div>
                     )}
 
-                    <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold text-ink">
+                    <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold text-ink">
                       <input
                         type="checkbox"
                         className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
@@ -1039,7 +1039,7 @@ export function PatientDirectoryPanel({
                         }
                       />
                       <span className="min-w-0 break-words leading-6">
-                        Emergency contact (notification only, never grants consent)
+                        Add emergency contact (optional — notification only, never grants consent)
                       </span>
                     </label>
                     {editValues.includeEmergencyContact && (

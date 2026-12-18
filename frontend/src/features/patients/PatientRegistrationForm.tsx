@@ -764,7 +764,7 @@ export function PatientRegistrationForm({
             </FormField>
 
             <div className="md:col-span-3">
-              <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-medium text-ink">
+              <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-medium text-ink">
                 <input
                   type="checkbox"
                   className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
@@ -846,7 +846,7 @@ export function PatientRegistrationForm({
         </section>
 
         <section className="space-y-3 border-t border-line pt-4">
-          <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
+          <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
               className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
@@ -907,7 +907,7 @@ export function PatientRegistrationForm({
             </div>
           )}
 
-          <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
+          <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
               className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
@@ -958,7 +958,7 @@ export function PatientRegistrationForm({
             </div>
           )}
 
-          <label className="grid w-full cursor-pointer grid-cols-[1.25rem_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
+          <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
               className="mt-0.5 h-5 w-5 shrink-0 accent-primary"

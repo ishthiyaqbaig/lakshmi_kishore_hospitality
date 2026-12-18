@@ -380,9 +380,9 @@ export function WorkspaceView({
           />
         </div>
       ) : portal.slug === "reception" && safeActiveTab === "Appointments" ? (
-        <AppointmentsWorkspace language={language} />
+        <AppointmentsWorkspace language={dashboardLanguage} />
       ) : portal.slug === "reception" && safeActiveTab === "Queue" ? (
-        <QueueWorkspace language={language} />
+        <QueueWorkspace language={dashboardLanguage} />
       ) : portal.slug === "doctor" && safeActiveTab === "Orders" ? (
         <DoctorPaperPrescriptionPanel language={language} />
       ) : portal.slug === "pharmacy" && safeActiveTab === "Stock" ? (
