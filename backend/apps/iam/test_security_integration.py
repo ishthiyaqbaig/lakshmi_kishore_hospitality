@@ -1095,10 +1095,8 @@ def test_iam_user_state_and_session_revocation_roll_back_if_audit_fails(
 
 
 @pytest.mark.db
-def test_iam_admin_provisions_staff_user_with_password_role_and_workspace(
-    iam_fixture, iam_admin_client
-):
-    initial_password = "Welcome!2026Test"
+def test_iam_admin_creates_active_user_with_initial_access(iam_fixture, iam_admin_client):
+    initial_password = "NewStaff!Pass1"
     response = iam_admin_client.post(
         "/api/v1/iam/users/",
         {
@@ -1106,6 +1104,63 @@ def test_iam_admin_provisions_staff_user_with_password_role_and_workspace(
             "first_name": "New",
             "last_name": "Staff",
             "email": f"new.staff.{iam_fixture['suffix']}@example.test",
+            "initial_password": initial_password,
+            "role_id": str(iam_fixture["role_iam_admin"].id),
+            "workspace_id": str(iam_fixture["ws_admin"].id),
+        },
+        format="json",
+    )
+    assert response.status_code == 201
+    body = response.json()["data"]
+    assert body["account_state"] == AccountState.ACTIVE
+    assert body["is_active"] is True
+    assert "password" not in body
+    assert "password_hash" not in body
+    user = User.objects.get(id=body["id"])
+    assert user.check_password(initial_password)
+    assert AuditEvent.objects.filter(
+        actor_user=iam_fixture["admin_user"],
+        action="iam.user_state_changed",
+        resource_id=user.id,
+    ).exists()
+
+    duplicate = iam_admin_client.post(
+        "/api/v1/iam/users/",
+        {
+            "username": f"new.iam-user.{iam_fixture['suffix']}",
+            "first_name": "Again",
+        },
+        format="json",
+    )
+    assert duplicate.status_code == 400
+    credential_attempt = iam_admin_client.post(
+        "/api/v1/iam/users/",
+        {
+            "username": f"credential.attempt.{iam_fixture['suffix']}",
+            "first_name": "No",
+            "password": "Secret!",
+        },
+        format="json",
+    )
+    assert credential_attempt.status_code == 400
+    assert not User.objects.filter(
+        username=f"credential.attempt.{iam_fixture['suffix']}"
+    ).exists()
+
+
+@pytest.mark.db
+def test_iam_admin_provisions_staff_user_with_password_role_and_workspace(
+    iam_fixture, iam_admin_client
+):
+    initial_password = "Welcome!2026Test"
+    username = f"new.staff-user.{iam_fixture['suffix']}"
+    response = iam_admin_client.post(
+        "/api/v1/iam/users/",
+        {
+            "username": username,
+            "first_name": "New",
+            "last_name": "Staff",
+            "email": f"{username}@example.test",
             "initial_password": initial_password,
             "role_id": str(iam_fixture["role_rec"].id),
             "workspace_id": str(iam_fixture["ws_rec"].id),
@@ -1135,7 +1190,7 @@ def test_iam_admin_provisions_staff_user_with_password_role_and_workspace(
     duplicate = iam_admin_client.post(
         "/api/v1/iam/users/",
         {
-            "username": f"new.iam-user.{iam_fixture['suffix']}",
+            "username": username,
             "first_name": "Again",
             "initial_password": initial_password,
             "role_id": str(iam_fixture["role_rec"].id),
@@ -1144,21 +1199,6 @@ def test_iam_admin_provisions_staff_user_with_password_role_and_workspace(
         format="json",
     )
     assert duplicate.status_code == 400
-    credential_attempt = iam_admin_client.post(
-        "/api/v1/iam/users/",
-        {
-            "username": f"credential.attempt.{iam_fixture['suffix']}",
-            "first_name": "No",
-            "password": "Secret!",
-        },
-        format="json",
-    )
-    assert credential_attempt.status_code == 400
-    assert not User.objects.filter(
-        username=f"credential.attempt.{iam_fixture['suffix']}"
-    ).exists()
-
-
 @pytest.mark.db
 def test_iam_user_role_and_workspace_grant_lifecycle_is_audited(iam_fixture, iam_admin_client):
     role, _ = Role.objects.get_or_create(

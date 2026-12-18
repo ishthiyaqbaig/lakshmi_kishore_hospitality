@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    CsrfBootstrapView,
     DemoPatientRegistrationView,
     LoginView,
     LogoutView,
@@ -12,6 +13,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("csrf/", CsrfBootstrapView.as_view(), name="auth-csrf"),
     path("portals/", PublicPortalCatalogView.as_view(), name="auth-portals"),
     path("login/", LoginView.as_view(), name="auth-login"),
     path("demo-patient-registration/", DemoPatientRegistrationView.as_view(), name="auth-demo-patient-registration"),

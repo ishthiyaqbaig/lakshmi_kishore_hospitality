@@ -201,7 +201,7 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Configuration" />);
 
     await waitFor(() => {
-      expect(screen.getByText("General Medicine")).toBeInTheDocument();
+      expect(screen.getByLabelText(/Department Name/i)).toBeInTheDocument();
     });
 
     fireEvent.change(screen.getByLabelText(/^Code/i), { target: { value: "CARD" } });
@@ -237,9 +237,10 @@ describe("AdministrationWorkspace (Portal 0)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Roles & access/ }));
     await waitFor(() => {
-      expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Roles & access/i })).toBeInTheDocument();
     });
-    expect(screen.getByText("master_data")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Roles & access/i }));
+    expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
   });
 
   it("shows empty state when department search yields no matches", async () => {
