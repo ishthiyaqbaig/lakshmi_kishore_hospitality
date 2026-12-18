@@ -592,6 +592,13 @@ export function AdministrationWorkspace({
       const bTime = b.last_login_at ? Date.parse(b.last_login_at) : 0;
       return bTime - aTime;
     });
+  const auditPageSize = 20;
+  const auditTotalPages = Math.max(1, Math.ceil((auditCount ?? auditEvents.length) / auditPageSize));
+  const auditFirstVisiblePage = Math.max(1, Math.min(auditPage - 2, auditTotalPages - 4));
+  const auditVisiblePages = Array.from(
+    { length: Math.min(5, auditTotalPages) },
+    (_, index) => auditFirstVisiblePage + index,
+  );
   return (
     <div className="space-y-5">
       {error && <ErrorState message={error} onRetry={() => void loadAll()} />}
@@ -880,28 +887,44 @@ export function AdministrationWorkspace({
                   },
                 ]}
               />
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-                <span>
-                  {t.auditTotal}: {auditCount ?? auditEvents.length}
-                </span>
-                <div className="flex gap-2">
+              <div className="rounded-lg border border-line bg-canvas px-3 py-3 sm:flex sm:items-center sm:justify-between sm:gap-4">
+                <div className="mb-3 text-xs text-muted sm:mb-0">
+                  <span className="font-medium text-ink">{t.auditTotal}: {auditCount ?? auditEvents.length}</span>
+                  <span className="mx-2 text-line">|</span>
+                  <span>Page {auditPage} of {auditTotalPages}</span>
+                </div>
+                <nav className="flex flex-wrap items-center gap-1.5" aria-label="Audit log pages">
                   <Button
                     type="button"
                     variant="secondary"
+                    className="px-3 py-2"
                     disabled={auditPage <= 1}
                     onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
                   >
                     {t.prev}
                   </Button>
+                  {auditVisiblePages.map((page) => (
+                    <Button
+                      key={page}
+                      type="button"
+                      variant={page === auditPage ? "default" : "secondary"}
+                      className="min-w-10 px-3 py-2"
+                      aria-current={page === auditPage ? "page" : undefined}
+                      onClick={() => setAuditPage(page)}
+                    >
+                      {page}
+                    </Button>
+                  ))}
                   <Button
                     type="button"
                     variant="secondary"
-                    disabled={auditCount !== null ? auditPage * 20 >= auditCount : auditEvents.length < 20}
+                    className="px-3 py-2"
+                    disabled={auditPage >= auditTotalPages}
                     onClick={() => setAuditPage((p) => p + 1)}
                   >
                     {t.next}
                   </Button>
-                </div>
+                </nav>
               </div>
             </>
           )}
@@ -910,23 +933,28 @@ export function AdministrationWorkspace({
 
       {activeTab === "Configuration" && (
         <div className="space-y-5">
-          <section className="rounded-xl border border-line bg-surface p-3 shadow-sm">
-            <p className="mb-3 text-sm font-semibold text-ink">{t.hospitalSetup}</p>
-            <p className="mb-3 text-xs text-muted">{t.hospitalSetupDesc}</p>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5" role="tablist" aria-label="Hospital setup sections">
-            {CONFIG_SUBTABS.map((sub) => (
-              <Button
-                key={sub.key}
-                type="button"
-                role="tab"
-                aria-selected={configSection === sub.key}
-                variant={configSection === sub.key ? "default" : "secondary"}
-                onClick={() => setConfigSection(sub.key)}
-              >
-                {sub.key && (lang === "te" ? sub.teLabel : lang === "hi" ? sub.hiLabel : lang === "ur" ? sub.urLabel : sub.label)}
-              </Button>
-            ))}
-          </div>
+          <section className="rounded-xl border border-line bg-surface p-5 shadow-sm">
+            <div className="mb-5 flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <p className="text-base font-semibold text-ink">{t.hospitalSetup}</p>
+                <p className="mt-1 text-sm text-muted">{t.hospitalSetupDesc}</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" role="tablist" aria-label="Hospital setup sections">
+              {CONFIG_SUBTABS.map((sub) => (
+                <Button
+                  key={sub.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={configSection === sub.key}
+                  variant={configSection === sub.key ? "default" : "secondary"}
+                  className="w-full py-3"
+                  onClick={() => setConfigSection(sub.key)}
+                >
+                  {sub.key && (lang === "te" ? sub.teLabel : lang === "hi" ? sub.hiLabel : lang === "ur" ? sub.urLabel : sub.label)}
+                </Button>
+              ))}
+            </div>
           </section>
 
           {loading ? (
