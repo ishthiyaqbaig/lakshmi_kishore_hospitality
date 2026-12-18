@@ -5,10 +5,10 @@ from .constants import BASELINE_ROLES, V4_PORTALS
 
 class IamConstantsTests(SimpleTestCase):
     def test_baseline_roles_count_and_codes(self):
-        self.assertEqual(len(BASELINE_ROLES), 16)
+        self.assertEqual(len(BASELINE_ROLES), 17)
         codes = [r[0] for r in BASELINE_ROLES]
         self.assertEqual(codes[0], "R-01")
-        self.assertEqual(codes[-1], "R-16")
+        self.assertEqual(codes[-1], "R-17")
 
     def test_v4_portals_count_and_public_grant_flag(self):
         self.assertEqual(len(V4_PORTALS), 24)

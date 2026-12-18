@@ -1095,7 +1095,10 @@ def test_iam_user_state_and_session_revocation_roll_back_if_audit_fails(
 
 
 @pytest.mark.db
-def test_iam_admin_creates_credential_free_invited_user(iam_fixture, iam_admin_client):
+def test_iam_admin_provisions_staff_user_with_password_role_and_workspace(
+    iam_fixture, iam_admin_client
+):
+    initial_password = "Welcome!2026Test"
     response = iam_admin_client.post(
         "/api/v1/iam/users/",
         {
@@ -1103,17 +1106,26 @@ def test_iam_admin_creates_credential_free_invited_user(iam_fixture, iam_admin_c
             "first_name": "New",
             "last_name": "Staff",
             "email": f"new.staff.{iam_fixture['suffix']}@example.test",
+            "initial_password": initial_password,
+            "role_id": str(iam_fixture["role_rec"].id),
+            "workspace_id": str(iam_fixture["ws_rec"].id),
         },
         format="json",
     )
     assert response.status_code == 201
     body = response.json()["data"]
-    assert body["account_state"] == AccountState.INVITED
-    assert body["is_active"] is False
+    assert body["account_state"] == AccountState.ACTIVE
+    assert body["is_active"] is True
     assert "password" not in body
     assert "password_hash" not in body
     user = User.objects.get(id=body["id"])
-    assert user.has_usable_password() is False
+    assert user.check_password(initial_password)
+    assert UserRole.objects.filter(user=user, role=iam_fixture["role_rec"]).exists()
+    assert WorkspaceGrant.objects.filter(
+        user_role__user=user,
+        workspace=iam_fixture["ws_rec"],
+        revoked_at__isnull=True,
+    ).exists()
     assert AuditEvent.objects.filter(
         actor_user=iam_fixture["admin_user"],
         action="iam.user_state_changed",
@@ -1125,6 +1137,9 @@ def test_iam_admin_creates_credential_free_invited_user(iam_fixture, iam_admin_c
         {
             "username": f"new.iam-user.{iam_fixture['suffix']}",
             "first_name": "Again",
+            "initial_password": initial_password,
+            "role_id": str(iam_fixture["role_rec"].id),
+            "workspace_id": str(iam_fixture["ws_rec"].id),
         },
         format="json",
     )
