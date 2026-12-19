@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.middleware.csrf import get_token
@@ -149,7 +150,7 @@ class PublicPortalCatalogView(APIView):
 
 
 class DemoPatientRegistrationView(APIView):
-    """Create a persisted patient identity for the local demo OTP flow only."""
+    """Create a persisted patient identity for an explicitly enabled local demo only."""
 
     permission_classes = [AllowAny]
     authentication_classes = []
@@ -161,6 +162,16 @@ class DemoPatientRegistrationView(APIView):
         tags=["Auth"],
     )
     def post(self, request):
+        if not settings.NEXTCARE_ENABLE_DEMO_AUTH_FLOWS:
+            # Do not expose an operational-looking OTP flow outside a deliberate
+            # local demonstration. Real account recovery requires an approved
+            # reset-delivery policy and provider integration.
+            return api_error(
+                code="RESOURCE_NOT_FOUND",
+                message="Resource was not found.",
+                status_code=404,
+                request=request,
+            )
         if str(request.data.get("otp", "")) != "123456":
             return api_error(code="INVALID_DEMO_OTP", message="Use the demo OTP 123456.", status_code=400, request=request)
         full_name = str(request.data.get("full_name", "")).strip()

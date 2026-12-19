@@ -585,6 +585,71 @@ def test_workspace_switching_cross_department_and_nullable_department_scope(iam_
 
 
 @pytest.mark.db
+@override_settings(NEXTCARE_ENABLE_DEMO_AUTH_FLOWS=False)
+def test_fixed_otp_demo_registration_is_disabled_without_explicit_local_opt_in(iam_fixture):
+    before = User.objects.count()
+
+    response = APIClient().post(
+        "/api/v1/auth/demo-patient-registration/",
+        {"full_name": "Demo Patient", "phone": "9876543210", "otp": "123456"},
+        format="json",
+    )
+
+    assert response.status_code == 404
+    assert User.objects.count() == before
+
+
+@pytest.mark.db
+@override_settings(DEBUG=False, NEXTCARE_ENABLE_DEMO_AUTH_FLOWS=False)
+def test_fixed_otp_demo_registration_is_disabled_in_production_configuration(iam_fixture):
+    before = User.objects.count()
+
+    response = APIClient().post(
+        "/api/v1/auth/demo-patient-registration/",
+        {"full_name": "Demo Patient", "phone": "9876543210", "otp": "123456"},
+        format="json",
+    )
+
+    assert response.status_code == 404
+    assert User.objects.count() == before
+
+
+@pytest.mark.db
+@override_settings(NEXTCARE_ENABLE_DEMO_AUTH_FLOWS=True)
+def test_local_demo_opt_in_rejects_invalid_otp_without_creating_or_authenticating_user(iam_fixture):
+    before = User.objects.count()
+    client = APIClient()
+
+    response = client.post(
+        "/api/v1/auth/demo-patient-registration/",
+        {"full_name": "Demo Patient", "phone": "9876543210", "otp": "000000"},
+        format="json",
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_DEMO_OTP"
+    assert User.objects.count() == before
+    assert "nc_session_token" not in client.session
+
+
+@pytest.mark.db
+@override_settings(NEXTCARE_ENABLE_DEMO_AUTH_FLOWS=True)
+def test_local_demo_opt_in_creates_only_an_unusable_password_patient_identity(iam_fixture):
+    client = APIClient()
+
+    response = client.post(
+        "/api/v1/auth/demo-patient-registration/",
+        {"full_name": "Demo Patient", "phone": "9876543210", "otp": "123456"},
+        format="json",
+    )
+
+    assert response.status_code == 201
+    user = User.objects.get(username="9876543210", identity_type=IdentityType.PATIENT)
+    assert not user.has_usable_password()
+    assert "nc_session_token" not in client.session
+
+
+@pytest.mark.db
 def test_csrf_enforcement_and_public_portals_and_audit_immutability(iam_fixture):
     csrf_client = APIClient(enforce_csrf_checks=True)
 

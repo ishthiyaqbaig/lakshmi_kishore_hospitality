@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const baseURL = process.env.NEXTCARE_E2E_BASE_URL ?? "http://127.0.0.1:5174";
+const localPort = process.env.NEXTCARE_E2E_PORT ?? "5174";
+const baseURL = process.env.NEXTCARE_E2E_BASE_URL ?? `http://127.0.0.1:${localPort}`;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -18,7 +19,7 @@ export default defineConfig({
   webServer: process.env.NEXTCARE_E2E_BASE_URL
     ? undefined
     : {
-        command: "npm run dev -- --host 127.0.0.1 --port 5174 --strictPort",
+        command: `npm run dev -- --host 127.0.0.1 --port ${localPort} --strictPort`,
         url: baseURL,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,

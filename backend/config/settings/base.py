@@ -7,6 +7,15 @@ REPO_ROOT = BASE_DIR.parent
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "insecure-dev-placeholder-set-in-env")
 DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
+# The fixed-OTP patient registration route exists only for explicitly opted-in
+# local demonstrations.  It must never be available in a deployed API, even if
+# an environment variable is set accidentally.
+NEXTCARE_ENVIRONMENT = os.environ.get("NEXTCARE_ENVIRONMENT", "production").lower()
+NEXTCARE_ENABLE_DEMO_AUTH_FLOWS = (
+    DEBUG
+    and NEXTCARE_ENVIRONMENT in {"local", "development", "test"}
+    and os.environ.get("NEXTCARE_ENABLE_DEMO_AUTH_FLOWS", "false").lower() == "true"
+)
 
 ALLOWED_HOSTS = [
     h.strip()

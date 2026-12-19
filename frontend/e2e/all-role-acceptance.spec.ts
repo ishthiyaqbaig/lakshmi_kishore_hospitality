@@ -17,6 +17,7 @@ const roleWorkspaces = [
   { role: "R-14", username: "demo.patient", workspace: "patient" },
   { role: "R-15", username: "demo.auditor", workspace: "management" },
   { role: "R-16", username: "demo.itadmin", workspace: "administration" },
+  { role: "R-17", username: "demo.bloodbank", workspace: "blood-bank" },
 ] as const;
 
 const useRoleApiFixture = process.env.NEXTCARE_E2E_ROLE_MOCK === "1";
