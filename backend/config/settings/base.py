@@ -169,7 +169,9 @@ AUTH_USER_MODEL = "iam.User"
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
-    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
+    # IAM-POL-006: passphrases are supported; complexity rules are deliberately
+    # avoided in favour of a meaningful minimum length and common-password checks.
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 15}},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
@@ -201,6 +203,13 @@ CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_HTTPONLY = False  # Read by same-origin React client to send X-CSRFToken
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 SESSION_COOKIE_AGE = 28800  # 8 hours
+# IAM-POL-011. The tracked session is authoritative: these values are also
+# enforced by NextCareSessionAuthentication so an active browser cookie cannot
+# outlive an idle security session.
+NEXTCARE_STAFF_SESSION_MAX_AGE_SECONDS = 8 * 60 * 60
+NEXTCARE_PATIENT_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60
+NEXTCARE_STAFF_SESSION_IDLE_SECONDS = 15 * 60
+NEXTCARE_PATIENT_SESSION_IDLE_SECONDS = 30 * 60
 
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOWED_ORIGINS = [

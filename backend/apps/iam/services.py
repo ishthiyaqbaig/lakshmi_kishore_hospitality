@@ -361,7 +361,11 @@ def authenticate_portal_login(
     request.session.cycle_key()
 
     raw_session_token = secrets.token_urlsafe(32)
-    session_age = getattr(settings, "SESSION_COOKIE_AGE", 28800)
+    session_age = (
+        getattr(settings, "NEXTCARE_PATIENT_SESSION_MAX_AGE_SECONDS", 43200)
+        if user.identity_type == IdentityType.PATIENT
+        else getattr(settings, "NEXTCARE_STAFF_SESSION_MAX_AGE_SECONDS", 28800)
+    )
     user_session = UserSession.objects.create(
         user=user,
         session_hash=hash_session_token(raw_session_token),
@@ -374,6 +378,7 @@ def authenticate_portal_login(
     request.session["nc_session_token"] = raw_session_token
     request.session["active_grant_id"] = str(matching_grant.id)
     request.session["active_workspace_slug"] = workspace_slug
+    request.session.set_expiry(session_age)
     get_token(request)
 
     _record_audit(
