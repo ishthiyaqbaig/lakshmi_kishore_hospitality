@@ -27,7 +27,10 @@ const roleLabelByIdentifier: Record<string, string> = {
   "auditor@gmail": "Auditor login",
   "itadmin@gmail": "IT administration login",
 };
-const DEMO_OTP = "123456";
+// Fixed-OTP registration is an explicitly enabled local demonstration only.
+// It is excluded from normal development and production login flows.
+const demoAuthFlowsEnabled =
+  import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_AUTH_FLOWS === "true";
 
 const loginCopy = [
   {
@@ -163,7 +166,7 @@ export function PortalLogin() {
   const { slug } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, activeWorkspace, loginToPortal, unifiedLogin, startDemoPatientSession } = useAuth();
+  const { user, activeWorkspace, loginToPortal, unifiedLogin } = useAuth();
   const { lang, dark, controls } = usePreferences();
   const copy = loginCopy[lang];
   const modal = modalCopy[lang];
@@ -270,9 +273,9 @@ export function PortalLogin() {
   };
   const validateOtp = async (event: FormEvent) => {
     event.preventDefault();
-    if (otpCode !== DEMO_OTP) {
+    if (otpCode !== "123456") {
       setOtpSuccess("");
-      setOtpError(`Use the demo OTP ${DEMO_OTP} for preview.`);
+      setOtpError("Use the configured local demonstration OTP.");
       return;
     }
     setOtpError("");
@@ -281,27 +284,21 @@ export function PortalLogin() {
       try {
         await apiRequest("/auth/demo-patient-registration/", {
           method: "POST",
-          body: JSON.stringify({ full_name: registrationName, phone: registrationPhone, otp: DEMO_OTP }),
+          body: JSON.stringify({ full_name: registrationName, phone: registrationPhone, otp: "123456" }),
         });
       } catch {
-        // Keep the local demo flow usable when the optional persistence endpoint
-        // is not exposed by an older backend process. The OTP itself is still
-        // verified locally for the demonstration account.
-        setOtpError("");
         accountSyncUnavailable = true;
       }
     }
+    if (accountSyncUnavailable) {
+      setOtpError("The local demonstration account endpoint is not enabled.");
+      return;
+    }
     setOtpSuccess(
       accountOpen
-        ? accountSyncUnavailable
-          ? "Demo OTP accepted for preview. The patient dashboard will open; backend account sync is unavailable."
-          : "Demo patient account created successfully for review."
+        ? "Demo patient account created successfully for review."
         : "Demo OTP accepted for preview.",
     );
-    if (accountOpen) {
-      startDemoPatientSession();
-      window.setTimeout(() => navigate("/portal/patient"), 450);
-    }
   };
 
   return (
@@ -392,7 +389,7 @@ export function PortalLogin() {
                 {submitting ? "Logging in…" : copy.login}
                 <span className="rounded-full bg-white/15 px-3 py-0.5">→</span>
               </button>
-              <div className="flex justify-between text-sm font-extrabold text-[#3ca2a7]">
+              {demoAuthFlowsEnabled ? <div className="flex justify-between text-sm font-extrabold text-[#3ca2a7]">
                 <button
                   type="button"
                   onClick={() => {
@@ -417,11 +414,11 @@ export function PortalLogin() {
                 >
                   {copy.create}
                 </button>
-              </div>
+              </div> : <p className="text-sm font-medium text-[#9eb9ce]">Password recovery is not configured. Contact your hospital administrator.</p>}
             </form>
           </section>
         </section>
-        {(recoveryOpen || accountOpen) && (
+        {demoAuthFlowsEnabled && (recoveryOpen || accountOpen) && (
           <div
             className="auth-modal"
             role="dialog"
@@ -555,7 +552,7 @@ export function PortalLogin() {
                     {accountOpen ? "mobile number" : recoveryChannel}.
                   </p>
                   <p className="auth-modal__demo-otp">
-                    Demo OTP for preview: <strong>{DEMO_OTP}</strong>
+                    Demo OTP for preview: <strong>123456</strong>
                   </p>
                   <label>
                     {modal.otpLabel}
