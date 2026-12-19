@@ -122,7 +122,7 @@ for (const account of roleWorkspaces) {
     );
     await page.goto(`/login/${account.workspace}`);
     await page.getByLabel("Email or username").fill(account.username);
-    await page.getByLabel("Password").fill(password!);
+    await page.locator('input[autocomplete="current-password"]').fill(password!);
     await page.getByRole("button", { name: /^Login/i }).click();
 
     const loginResponse = await loginResponsePromise;
@@ -149,7 +149,7 @@ test("patient role is redirected from an unauthorized OT workspace", async ({ pa
 
   await page.goto("/login/patient");
   await page.getByLabel("Email or username").fill("demo.patient");
-  await page.getByLabel("Password").fill(password!);
+  await page.locator('input[autocomplete="current-password"]').fill(password!);
   await page.getByRole("button", { name: /^Login/i }).click();
   await expect(page).toHaveURL(/\/portal\/patient(?:$|[/?#])/);
   await page.goto("/portal/operation-theatre/modules/OT");
