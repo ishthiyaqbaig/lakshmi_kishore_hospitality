@@ -1,6 +1,6 @@
 # FR-FIN — Finance and Accounting backend
 
-FR-FIN adds a hospital-scoped chart of accounts, explicit financial periods, draft and posted journal entries, the general ledger and trial balance. Monetary values use `DecimalField(18, 2)`. Account codes and financial-period dates are configured by authorized staff; no chart, opening balances, tariff mappings, or accounting defaults are seeded.
+FR-FIN provides a hospital-scoped chart of accounts, configurable fiscal years and periods, a maker-checker journal workflow with linked reversals, the general ledger, trial balance and provisional statements derived from posted journals. Monetary values use `DecimalField(18, 2)`. Account codes, classifications, normal balances, financial periods and posting mappings are configured by authorized staff; no chart, opening balances, tax rates, tariff mappings or accounting defaults are seeded.
 
 ## APIs
 
@@ -19,7 +19,9 @@ All routes require an authenticated finance workspace grant and the listed FR-FI
 | `/api/v1/finance/trial-balance/` | GET | `report:view` |
 | `/api/v1/finance/payroll-batches/{batch_id}/post/` | POST | `journal_entry:approve` |
 
-Draft journal entries can be corrected before posting. Journal posting is atomic, requires at least two lines with exactly one positive debit or credit per line, validates active postable same-hospital accounts, and requires equal positive debit and credit totals in an open period. Posted entries and lines are immutable through model protections and PostgreSQL triggers. Audit events are written in the same transaction. Source-system/reference uniqueness and row locks protect retry and duplicate posting.
+Manual journal entries follow `draft → submitted → approved → posted` or `submitted → rejected`. Draft entries can be corrected before submission. Approval and release use separate server-side permissions; creators and submitters cannot approve themselves. Posting is atomic, requires at least two lines with exactly one positive debit or credit per line, validates active postable same-hospital accounts and open period/fiscal year, and requires equal positive debit and credit totals. Reversals create linked opposite drafts and never mutate the original posted journal. Posted entries and lines are protected by application checks and PostgreSQL triggers in migration 0004. Audit events are written for sensitive actions. Source-system/reference uniqueness and row locks protect retry and duplicate posting.
+
+The checked-in Finance API route, permission, filter and request/response reference is [FIN_API_DOCUMENTATION.md](finance/FIN_API_DOCUMENTATION.md). It supersedes the abbreviated historical route table above for current endpoints. Dashboard and statement values include posted ledger movement only; statement endpoints explicitly report incomplete opening balances. Bank reference configuration and CSV statement import/manual matching/reconciliation are present in the worktree, subject to unapplied migrations and blocked PostgreSQL verification. Direct bank connectivity and automatic matching are not implemented. AR/AP, voucher, supplier, expense, petty cash, cash-flow, department and tax endpoints remain unavailable unless their source contracts and policies are approved.
 
 ## Integration boundaries and pending configuration
 

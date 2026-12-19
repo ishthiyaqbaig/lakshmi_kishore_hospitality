@@ -180,6 +180,7 @@ STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+FINANCE_ATTACHMENT_SCANNER = os.environ.get("FINANCE_ATTACHMENT_SCANNER", "").strip()
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
