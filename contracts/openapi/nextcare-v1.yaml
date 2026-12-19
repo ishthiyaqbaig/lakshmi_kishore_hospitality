@@ -29019,6 +29019,78 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/v1/ot/room-history/:
+    get:
+      operationId: api_v1_ot_room_history_list
+      description: List immutable OT room status transition history across authorized
+        rooms.
+      summary: List OT room status transition history collection
+      parameters:
+      - in: query
+        name: date_from
+        schema:
+          type: string
+      - in: query
+        name: date_to
+        schema:
+          type: string
+      - in: query
+        name: ot_room_id
+        schema:
+          type: string
+      - in: query
+        name: page
+        schema:
+          type: integer
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+      - in: query
+        name: status
+        schema:
+          type: string
+      tags:
+      - Operation Theatre
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OtRoomStatusHistory'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/v1/ot/rooms/:
     get:
       operationId: api_v1_ot_rooms_list
@@ -29152,6 +29224,79 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OtRoom'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/v1/ot/rooms/{room_id}/history/:
+    get:
+      operationId: api_v1_ot_rooms_history_list
+      description: List immutable persisted operational status history for an OT room.
+      summary: List OT room status transition history
+      parameters:
+      - in: query
+        name: date_from
+        schema:
+          type: string
+      - in: query
+        name: date_to
+        schema:
+          type: string
+      - in: query
+        name: page
+        schema:
+          type: integer
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+      - in: path
+        name: room_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: status
+        schema:
+          type: string
+      tags:
+      - Operation Theatre
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OtRoomStatusHistory'
           description: ''
         '400':
           content:
@@ -30192,6 +30337,81 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/v1/ot/surgeries/{surgery_id}/reassign/:
+    post:
+      operationId: api_v1_ot_surgeries_reassign_create
+      description: Reassign primary surgeon, anaesthetist, or OT team members with
+        conflict validation.
+      summary: Reassign OT surgical team (primary surgeon, anaesthetist, team members)
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+        required: true
+      - in: path
+        name: surgery_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Operation Theatre
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtSurgeryReassignRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OtSurgeryReassignRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/OtSurgeryReassignRequest'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OtSurgeryDetail'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/v1/ot/surgeries/{surgery_id}/recovery/:
     get:
       operationId: api_v1_ot_surgeries_recovery_retrieve
@@ -30663,6 +30883,68 @@ paths:
                 additionalProperties: {}
           description: ''
         '424':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/v1/ot/utilization/:
+    get:
+      operationId: api_v1_ot_utilization_retrieve
+      description: Aggregate persisted OT room and surgery utilization metrics.
+      summary: Get Operation Theatre utilization report by room and date range
+      parameters:
+      - in: query
+        name: date_from
+        schema:
+          type: string
+      - in: query
+        name: date_to
+        schema:
+          type: string
+      - in: query
+        name: department_id
+        schema:
+          type: string
+      - in: query
+        name: ot_room_id
+        schema:
+          type: string
+      tags:
+      - Operation Theatre
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
           content:
             application/json:
               schema:
@@ -73465,6 +73747,81 @@ components:
         * `in_use` - In Use
         * `cleaning_required` - Turnover Cleaning Required
         * `out_of_service` - Out of Service / Maintenance
+    OtRoomStatusHistory:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        ot_room:
+          type: string
+          format: uuid
+        ot_room_code:
+          type: string
+          readOnly: true
+        ot_room_name:
+          type: string
+          readOnly: true
+        hospital:
+          type: string
+          format: uuid
+        previous_status:
+          nullable: true
+          oneOf:
+          - $ref: '#/components/schemas/OtRoomStatusEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+          - $ref: '#/components/schemas/NullEnum'
+        new_status:
+          $ref: '#/components/schemas/OtRoomStatusEnum'
+        surgery:
+          type: string
+          format: uuid
+          nullable: true
+        surgery_number:
+          type: string
+          nullable: true
+          readOnly: true
+        reason:
+          type: string
+          default: ''
+          maxLength: 300
+        source_action:
+          type: string
+          maxLength: 40
+        idempotency_key:
+          type: string
+          nullable: true
+          maxLength: 120
+        changed_by:
+          type: string
+          format: uuid
+        changed_by_username:
+          type: string
+          readOnly: true
+        changed_by_name:
+          type: string
+          readOnly: true
+        recorded_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - changed_by
+      - changed_by_name
+      - changed_by_username
+      - created_at
+      - hospital
+      - id
+      - new_status
+      - ot_room
+      - ot_room_code
+      - ot_room_name
+      - source_action
+      - surgery_number
     OtRoomTypeEnum:
       enum:
       - major_ot
@@ -74088,6 +74445,24 @@ components:
       - surgery_number
       - team_members
       - updated_at
+    OtSurgeryReassignRequest:
+      type: object
+      properties:
+        primary_surgeon_id:
+          type: string
+          format: uuid
+        anaesthetist_id:
+          type: string
+          format: uuid
+          nullable: true
+        team_members:
+          type: array
+          items:
+            $ref: '#/components/schemas/OtTeamMemberInputRequest'
+        reason:
+          type: string
+          default: ''
+          maxLength: 300
     OtSurgeryStatusEnum:
       enum:
       - scheduled

@@ -32,6 +32,7 @@ import { IcuWorkspace } from "@/features/icu/IcuWorkspace";
 import { InsuranceWorkspace } from "@/features/insurance/InsuranceWorkspace";
 import { ReportingDashboard } from "@/features/reporting/ReportingDashboard";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
+import { OperationTheatreWorkspace } from "@/features/operation-theatre/OperationTheatreWorkspace";
 import { PayrollWorkspace } from "@/features/payroll/PayrollWorkspace";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
 import { Card } from "@/components/ui/card";
@@ -398,10 +399,17 @@ export function ModuleDashboard({
     case "WEB":
       content = <PublicCare />;
       break;
+    case "OT":
+      content = (
+        <OperationTheatreWorkspace
+          effectivePermissions={effectivePermissions}
+          roleCode={roleCode}
+        />
+      );
+      break;
     case "ER":
     case "IPD":
     case "BED":
-    case "OT":
     case "MAT":
     case "GOV":
     case "PRO":
@@ -412,7 +420,7 @@ export function ModuleDashboard({
     case "QLT":
       content = (
         <OperationalModuleWorkspace
-          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "MAT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
+          moduleCode={module.code as "ER" | "IPD" | "BED" | "MAT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
           effectivePermissions={effectivePermissions}
         />
       );

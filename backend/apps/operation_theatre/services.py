@@ -1,7 +1,7 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -38,10 +38,12 @@ from apps.emr.models import (
     PatientAllergy,
 )
 from apps.iam.models import (
+    AccountState,
     PermissionAction,
     RolePermission,
     ScopeType,
     User,
+    UserRole,
     WorkspaceGrant,
 )
 from apps.iam.services import active_grants_for_user, has_scoped_permission
@@ -80,6 +82,7 @@ from .models import (
     OtPreopAssessment,
     OtRoom,
     OtRoomStatus,
+    OtRoomStatusHistory,
     OtSafetyChecklist,
     OtSterileBatchValidation,
     OtSurgery,
@@ -147,17 +150,25 @@ def resolve_ot_actor_context(
 
     role_code = grant.user_role.role.code
     dept = grant.user_role.department
-    hospital = (
-        dept.hospital
-        if dept is not None
-        else HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
-    )
-    if hospital is None:
-        raise NextCareApiError(
-            code="HOSPITAL_NOT_CONFIGURED",
-            message="No active HospitalProfile is configured.",
-            status_code=409,
+    if dept is not None:
+        if not dept.is_active or not dept.hospital_id or not dept.hospital.is_active:
+            raise PermissionDenied("An active hospital-linked department is required.")
+        hospital = dept.hospital
+    else:
+        active_hospitals = list(
+            HospitalProfile.objects.filter(is_active=True).order_by("created_at")[:2]
         )
+        if not active_hospitals:
+            raise NextCareApiError(
+                code="HOSPITAL_NOT_CONFIGURED",
+                message="No active HospitalProfile is configured.",
+                status_code=409,
+            )
+        if len(active_hospitals) > 1:
+            raise PermissionDenied(
+                "Hospital scope could not be resolved; a hospital-linked department is required."
+            )
+        hospital = active_hospitals[0]
 
     is_hospital_scoped = role_code in HOSPITAL_SCOPED_OT_ROLES or RolePermission.objects.filter(
         role_id=grant.user_role.role_id,
@@ -360,6 +371,38 @@ def list_ot_rooms_queryset(request):
     return qs.order_by("room_code")
 
 
+def _parse_optional_ot_idempotency_key(raw_key: str | None) -> str | None:
+    if raw_key is None or not raw_key.strip():
+        return None
+    return validate_idempotency_key(raw_key)
+
+
+def _record_room_status_history(
+    *,
+    room: OtRoom,
+    previous_status: str | None,
+    new_status: str,
+    changed_by: Any,
+    source_action: str,
+    reason: str = "",
+    surgery: OtSurgery | None = None,
+    idempotency_key: str | None = None,
+    recorded_at: datetime | None = None,
+) -> OtRoomStatusHistory:
+    return OtRoomStatusHistory.objects.create(
+        ot_room=room,
+        hospital=room.hospital,
+        previous_status=previous_status,
+        new_status=new_status,
+        surgery=surgery,
+        reason=(reason or "").strip(),
+        source_action=source_action,
+        idempotency_key=idempotency_key,
+        changed_by=changed_by,
+        recorded_at=recorded_at or timezone.now(),
+    )
+
+
 def create_ot_room(request, validated_data: dict[str, Any]) -> dict[str, Any]:
     from .serializers import OtRoomSerializer
 
@@ -394,6 +437,7 @@ def create_ot_room(request, validated_data: dict[str, Any]) -> dict[str, Any]:
     if not code or not name:
         raise ValidationError({"room_code": ["room_code and name are required."]})
 
+    now = timezone.now()
     with transaction.atomic():
         if OtRoom.objects.filter(hospital=ctx.hospital, room_code=code).exists():
             raise NextCareApiError(
@@ -413,6 +457,15 @@ def create_ot_room(request, validated_data: dict[str, Any]) -> dict[str, Any]:
             created_by=ctx.user,
             updated_by=ctx.user,
         )
+        _record_room_status_history(
+            room=room,
+            previous_status=None,
+            new_status=room.status,
+            changed_by=ctx.user,
+            source_action="room_created",
+            reason="Initial OT room registration",
+            recorded_at=now,
+        )
         record_audit_event(
             request=request,
             actor_user=ctx.user,
@@ -427,128 +480,305 @@ def create_ot_room(request, validated_data: dict[str, Any]) -> dict[str, Any]:
         return OtRoomSerializer(room).data
 
 
-def update_ot_room(request, room_id_raw: str, validated_data: dict[str, Any]) -> dict[str, Any]:
-    from .serializers import OtRoomSerializer
-
+def _get_authorized_ot_room(
+    request,
+    room_id_raw: str,
+    *,
+    required_permissions: list[tuple[str, str, str]],
+) -> tuple[OtActorContext, OtRoom]:
     room_id = _parse_uuid_or_404(room_id_raw, "OtRoom")
-    preview = OtRoom.objects.only("id", "department_id").filter(id=room_id).first()
-    if preview is None:
-        resolve_ot_actor_context(
-            request,
-            required_permissions=[("FR-OT", "room", PermissionAction.CONFIGURE)],
-            audit_resource_type="OtRoom",
-            audit_resource_id=room_id,
-        )
-        raise NextCareApiError(
-            code="RESOURCE_NOT_FOUND", message="OT room was not found.", status_code=404
-        )
     ctx = resolve_ot_actor_context(
         request,
-        required_permissions=[("FR-OT", "room", PermissionAction.CONFIGURE)],
-        target_department_id=preview.department_id,
+        required_permissions=required_permissions,
         audit_resource_type="OtRoom",
         audit_resource_id=room_id,
     )
-    if ctx.role_code not in ("R-01", "R-04"):
-        raise PermissionDenied("Only Administration or OT Nursing may update OT room status.")
-    with transaction.atomic():
-        room = OtRoom.objects.select_for_update(of=("self",)).get(id=room_id, hospital=ctx.hospital)
-        if ctx.role_code != "R-01" and any(
-            k in validated_data for k in ("name", "room_type", "floor_label", "is_active", "sterile_zone_certified")
-        ):
-            raise PermissionDenied("Only R-01 may change OT room configuration attributes.")
-        for field in ("name", "room_type", "floor_label", "sterile_zone_certified", "status", "status_reason", "is_active"):
-            if field in validated_data:
-                setattr(room, field, validated_data[field])
-        if validated_data.get("status") == OtRoomStatus.AVAILABLE:
-            room.last_cleaned_at = timezone.now()
-            room.last_cleaned_by = ctx.user
-        room.version += 1
-        room.updated_by = ctx.user
-        room.save()
-        record_audit_event(
-            request=request,
-            actor_user=ctx.user,
-            actor_role_code=ctx.role_code,
-            action="ot.room_updated",
-            module_code="FR-OT",
-            resource_type="OtRoom",
-            resource_id=room.id,
-            outcome=AuditOutcome.SUCCESS,
-            after_snapshot={"status": room.status, "is_active": room.is_active},
-        )
-        return OtRoomSerializer(room).data
-
-
-def mark_ot_room_cleaned(request, room_id_raw: str) -> dict[str, Any]:
-    from .serializers import OtRoomSerializer
-
-    room_id = _parse_uuid_or_404(room_id_raw, "OtRoom")
-    preview = OtRoom.objects.only("id", "department_id").filter(id=room_id).first()
-    if preview is None:
-        resolve_ot_actor_context(
-            request,
-            required_permissions=[("FR-OT", "room", PermissionAction.UPDATE)],
-            audit_resource_type="OtRoom",
-            audit_resource_id=room_id,
-        )
+    room = (
+        OtRoom.objects.select_related("department", "last_cleaned_by")
+        .filter(id=room_id, hospital=ctx.hospital)
+        .first()
+    )
+    if room is None:
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="OT room was not found.", status_code=404
         )
     ctx = resolve_ot_actor_context(
         request,
-        required_permissions=[("FR-OT", "room", PermissionAction.UPDATE)],
-        target_department_id=preview.department_id,
+        required_permissions=required_permissions,
+        target_department_id=room.department_id,
         audit_resource_type="OtRoom",
-        audit_resource_id=room_id,
+        audit_resource_id=room.id,
+    )
+    return ctx, room
+
+
+def update_ot_room(
+    request,
+    room_id_raw: str,
+    validated_data: dict[str, Any],
+    *,
+    raw_idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    from .serializers import OtRoomSerializer
+
+    ctx, preview_room = _get_authorized_ot_room(
+        request,
+        room_id_raw,
+        required_permissions=[("FR-OT", "room", PermissionAction.CONFIGURE)],
+    )
+    if ctx.role_code not in ("R-01", "R-04"):
+        raise PermissionDenied("Only Administration or OT Nursing may update OT room status.")
+    if ctx.role_code != "R-01" and any(
+        k in validated_data for k in ("name", "room_type", "floor_label", "is_active", "sterile_zone_certified")
+    ):
+        raise PermissionDenied("Only R-01 may change OT room configuration attributes.")
+
+    idem_key = _parse_optional_ot_idempotency_key(raw_idempotency_key)
+    lease = None
+    if idem_key is not None:
+        normalized_fields = {
+            k: (v.isoformat() if hasattr(v, "isoformat") else str(v) if isinstance(v, uuid.UUID) else v)
+            for k, v in sorted(validated_data.items())
+        }
+        lease = acquire_idempotency_lease(
+            scope=f"FR-OT:room-update:{preview_room.id}",
+            actor_user=ctx.user,
+            idempotency_key=idem_key,
+            request_sha256=compute_request_sha256(
+                {"room_id": str(preview_room.id), "action": "room_update", "fields": normalized_fields}
+            ),
+        )
+        if lease.outcome == "replay":
+            return lease.cached_body or {}
+
+    now = timezone.now()
+    try:
+        with transaction.atomic():
+            room = (
+                OtRoom.objects.select_for_update(of=("self",))
+                .select_related("department", "last_cleaned_by")
+                .filter(id=preview_room.id, hospital=ctx.hospital)
+                .first()
+            )
+            if room is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND", message="OT room was not found.", status_code=404
+                )
+            previous_status = room.status
+            status_changed = "status" in validated_data and validated_data["status"] != previous_status
+            if status_changed:
+                if previous_status == OtRoomStatus.IN_USE:
+                    raise NextCareApiError(
+                        code="OT_ROOM_IN_USE",
+                        message=f"OT room {room.room_code} currently has an active procedure in progress.",
+                        status_code=409,
+                    )
+                if validated_data["status"] in (
+                    OtRoomStatus.OUT_OF_SERVICE,
+                    OtRoomStatus.CLEANING_REQUIRED,
+                ) and not (validated_data.get("status_reason") or "").strip():
+                    raise ValidationError(
+                        {
+                            "status_reason": [
+                                "A status reason is required when transitioning an OT room to cleaning_required or out_of_service."
+                            ]
+                        }
+                    )
+                if validated_data["status"] == OtRoomStatus.AVAILABLE:
+                    next_certified = validated_data.get(
+                        "sterile_zone_certified", room.sterile_zone_certified
+                    )
+                    if not next_certified:
+                        raise NextCareApiError(
+                            code="OT_ROOM_NOT_CERTIFIED",
+                            message=f"OT room {room.room_code} cannot be marked available without sterile-zone certification.",
+                            status_code=409,
+                        )
+                    if previous_status == OtRoomStatus.CLEANING_REQUIRED:
+                        raise NextCareApiError(
+                            code="OT_CLEANING_CERTIFICATION_REQUIRED",
+                            message=f"OT room {room.room_code} requires terminal cleaning certification via mark-cleaned before becoming available.",
+                            status_code=409,
+                        )
+            for field in ("name", "room_type", "floor_label", "sterile_zone_certified", "status", "status_reason", "is_active"):
+                if field in validated_data:
+                    setattr(room, field, validated_data[field])
+            if validated_data.get("status") == OtRoomStatus.AVAILABLE:
+                room.last_cleaned_at = now
+                room.last_cleaned_by = ctx.user
+            room.version += 1
+            room.updated_by = ctx.user
+            room.save()
+            if status_changed:
+                _record_room_status_history(
+                    room=room,
+                    previous_status=previous_status,
+                    new_status=room.status,
+                    changed_by=ctx.user,
+                    source_action="room_updated",
+                    reason=room.status_reason,
+                    idempotency_key=idem_key,
+                    recorded_at=now,
+                )
+            record_audit_event(
+                request=request,
+                actor_user=ctx.user,
+                actor_role_code=ctx.role_code,
+                action="ot.room_updated",
+                module_code="FR-OT",
+                resource_type="OtRoom",
+                resource_id=room.id,
+                outcome=AuditOutcome.SUCCESS,
+                after_snapshot={"status": room.status, "is_active": room.is_active},
+            )
+            body = OtRoomSerializer(room).data
+            if lease is not None:
+                complete_idempotency_lease(
+                    lease_id=lease.lease_id,
+                    lease_token=lease.lease_token,
+                    response_status=200,
+                    response_body=body,
+                )
+            return body
+    except Exception as exc:
+        if lease is not None:
+            release_failed_idempotency_lease(
+                lease_id=lease.lease_id,
+                lease_token=lease.lease_token,
+                error_code=str(getattr(exc, "code", None) or exc.__class__.__name__),
+            )
+        raise
+
+
+def mark_ot_room_cleaned(
+    request,
+    room_id_raw: str,
+    *,
+    raw_idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    from .serializers import OtRoomSerializer
+
+    ctx, preview_room = _get_authorized_ot_room(
+        request,
+        room_id_raw,
+        required_permissions=[("FR-OT", "room", PermissionAction.UPDATE)],
     )
     if ctx.role_code not in ("R-01", "R-04"):
         raise PermissionDenied("Only Administration (R-01) or Nursing (R-04) may certify OT room cleaning.")
 
+    idem_key = _parse_optional_ot_idempotency_key(raw_idempotency_key)
+    lease = None
+    if idem_key is not None:
+        lease = acquire_idempotency_lease(
+            scope=f"FR-OT:room-cleaned:{preview_room.id}",
+            actor_user=ctx.user,
+            idempotency_key=idem_key,
+            request_sha256=compute_request_sha256(
+                {"room_id": str(preview_room.id), "action": "mark_cleaned"}
+            ),
+        )
+        if lease.outcome == "replay":
+            return lease.cached_body or {}
+
     now = timezone.now()
     corr_id = getattr(request, "request_id", None) or uuid.uuid4()
-    with transaction.atomic():
-        room = OtRoom.objects.select_for_update(of=("self",)).get(id=room_id, hospital=ctx.hospital)
-        if room.status == OtRoomStatus.IN_USE:
-            raise NextCareApiError(
-                code="OT_ROOM_IN_USE",
-                message=f"OT room {room.room_code} currently has an active procedure in progress.",
-                status_code=409,
+    try:
+        with transaction.atomic():
+            room = (
+                OtRoom.objects.select_for_update(of=("self",))
+                .select_related("department", "last_cleaned_by")
+                .filter(id=preview_room.id, hospital=ctx.hospital)
+                .first()
             )
-        room.status = OtRoomStatus.AVAILABLE
-        room.status_reason = ""
-        room.last_cleaned_at = now
-        room.last_cleaned_by = ctx.user
-        room.version += 1
-        room.updated_by = ctx.user
-        room.save()
-        record_audit_event(
-            request=request,
-            actor_user=ctx.user,
-            actor_role_code=ctx.role_code,
-            action="ot.room_cleaned",
-            module_code="FR-OT",
-            resource_type="OtRoom",
-            resource_id=room.id,
-            outcome=AuditOutcome.SUCCESS,
-            after_snapshot={"status": room.status},
-        )
-        transaction.on_commit(
-            lambda r_id=room.id, r_ver=room.version, r_st=room.status, d_id=room.department_id: (
-                _safe_emit_ot_realtime(
-                    workspace_slug="operation-theatre",
-                    event_type="ot.room.updated",
-                    resource_type="ot_room",
-                    resource_id=r_id,
-                    version=r_ver,
-                    status_value=r_st,
-                    department_id=d_id,
-                    correlation_id=corr_id,
-                    occurred_at=now,
+            if room is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND", message="OT room was not found.", status_code=404
+                )
+            if room.status == OtRoomStatus.IN_USE:
+                raise NextCareApiError(
+                    code="OT_ROOM_IN_USE",
+                    message=f"OT room {room.room_code} currently has an active procedure in progress.",
+                    status_code=409,
+                )
+            if not room.sterile_zone_certified:
+                raise NextCareApiError(
+                    code="OT_ROOM_NOT_CERTIFIED",
+                    message=f"OT room {room.room_code} is not sterile-zone certified and cannot be released as available.",
+                    status_code=409,
+                )
+            previous_status = room.status
+            room.status = OtRoomStatus.AVAILABLE
+            room.status_reason = ""
+            room.last_cleaned_at = now
+            room.last_cleaned_by = ctx.user
+            room.version += 1
+            room.updated_by = ctx.user
+            room.save()
+            if previous_status != OtRoomStatus.AVAILABLE:
+                _record_room_status_history(
+                    room=room,
+                    previous_status=previous_status,
+                    new_status=OtRoomStatus.AVAILABLE,
+                    changed_by=ctx.user,
+                    source_action="room_cleaned",
+                    reason="Terminal cleaning certified",
+                    idempotency_key=idem_key,
+                    recorded_at=now,
+                )
+            record_audit_event(
+                request=request,
+                actor_user=ctx.user,
+                actor_role_code=ctx.role_code,
+                action="ot.room_cleaned",
+                module_code="FR-OT",
+                resource_type="OtRoom",
+                resource_id=room.id,
+                outcome=AuditOutcome.SUCCESS,
+                after_snapshot={"status": room.status},
+            )
+            transaction.on_commit(
+                lambda r_id=room.id, r_ver=room.version, r_st=room.status, d_id=room.department_id: (
+                    _safe_emit_ot_realtime(
+                        workspace_slug="operation-theatre",
+                        event_type="ot.room.updated",
+                        resource_type="ot_room",
+                        resource_id=r_id,
+                        version=r_ver,
+                        status_value=r_st,
+                        department_id=d_id,
+                        correlation_id=corr_id,
+                        occurred_at=now,
+                    )
                 )
             )
-        )
-        return OtRoomSerializer(room).data
+            body = OtRoomSerializer(room).data
+            if lease is not None:
+                complete_idempotency_lease(
+                    lease_id=lease.lease_id,
+                    lease_token=lease.lease_token,
+                    response_status=200,
+                    response_body=body,
+                )
+            return body
+    except Exception as exc:
+        if lease is not None:
+            release_failed_idempotency_lease(
+                lease_id=lease.lease_id,
+                lease_token=lease.lease_token,
+                error_code=str(getattr(exc, "code", None) or exc.__class__.__name__),
+            )
+        raise
+
+
+def get_ot_room(request, room_id_raw: str) -> dict[str, Any]:
+    from .serializers import OtRoomSerializer
+
+    _ctx, room = _get_authorized_ot_room(
+        request,
+        room_id_raw,
+        required_permissions=[("FR-OT", "room", PermissionAction.VIEW)],
+    )
+    return OtRoomSerializer(room).data
 
 
 def check_ot_availability(request) -> dict[str, Any]:
@@ -567,12 +797,23 @@ def check_ot_availability(request) -> dict[str, Any]:
     end_at = parse_datetime(end_raw)
     if start_at is None or end_at is None or end_at <= start_at:
         raise ValidationError({"end_at": ["Valid start_at and end_at (> start_at) are required."]})
+    if timezone.is_naive(start_at):
+        start_at = timezone.make_aware(start_at, timezone.get_current_timezone())
+    if timezone.is_naive(end_at):
+        end_at = timezone.make_aware(end_at, timezone.get_current_timezone())
 
     room_id_raw = request.query_params.get("ot_room_id")
     doctor_id_raw = request.query_params.get("doctor_id")
     room_conflicts = []
     if room_id_raw:
         room_uuid = _parse_uuid_or_404(room_id_raw, "OtRoom")
+        room_obj = OtRoom.objects.filter(id=room_uuid, hospital=ctx.hospital).first()
+        if room_obj is None:
+            raise NextCareApiError(
+                code="RESOURCE_NOT_FOUND", message="OT room was not found.", status_code=404
+            )
+        if not ctx.is_hospital_scoped and room_obj.department_id != ctx.department_id:
+            raise PermissionDenied("Target OT room belongs to another department.")
         room_conflicts = [
             {
                 "surgery_id": str(s.id),
@@ -594,6 +835,13 @@ def check_ot_availability(request) -> dict[str, Any]:
     opd_schedules = []
     if doctor_id_raw:
         doc_uuid = _parse_uuid_or_404(doctor_id_raw, "DoctorProfile")
+        doc_obj = DoctorProfile.objects.select_related("user").filter(
+            id=doc_uuid, department__hospital=ctx.hospital
+        ).first()
+        if doc_obj is None:
+            raise NextCareApiError(
+                code="RESOURCE_NOT_FOUND", message="DoctorProfile was not found.", status_code=404
+            )
         surgeon_conflicts = [
             {
                 "surgery_id": str(s.id),
@@ -602,12 +850,19 @@ def check_ot_availability(request) -> dict[str, Any]:
                 "scheduled_start_at": s.scheduled_start_at.isoformat(),
                 "scheduled_end_at": s.scheduled_end_at.isoformat(),
             }
-            for s in OtSurgery.objects.select_related("ot_room").filter(
+            for s in OtSurgery.objects.select_related("ot_room")
+            .filter(
                 hospital=ctx.hospital,
                 status__in=list(ACTIVE_OT_SLOT_STATUSES),
                 scheduled_start_at__lt=end_at,
                 scheduled_end_at__gt=start_at,
-            ).filter(Q(primary_surgeon_id=doc_uuid) | Q(anaesthetist_id=doc_uuid))
+            )
+            .filter(
+                Q(primary_surgeon_id=doc_uuid)
+                | Q(anaesthetist_id=doc_uuid)
+                | Q(team_members__user_id=doc_obj.user_id, team_members__is_active=True)
+            )
+            .distinct()
         ]
         opd_schedules = [
             {
@@ -732,21 +987,9 @@ def get_authorized_ot_surgery(
     required_permissions: list[tuple[str, str, str]],
 ) -> tuple[OtActorContext, OtSurgery]:
     surgery_id = _parse_uuid_or_404(surgery_id_raw, "OtSurgery")
-    preview = OtSurgery.objects.only("id", "department_id").filter(id=surgery_id).first()
-    if preview is None:
-        resolve_ot_actor_context(
-            request,
-            required_permissions=required_permissions,
-            audit_resource_type="OtSurgery",
-            audit_resource_id=surgery_id,
-        )
-        raise NextCareApiError(
-            code="RESOURCE_NOT_FOUND", message="OT surgery case was not found.", status_code=404
-        )
     ctx = resolve_ot_actor_context(
         request,
         required_permissions=required_permissions,
-        target_department_id=preview.department_id,
         audit_resource_type="OtSurgery",
         audit_resource_id=surgery_id,
     )
@@ -755,7 +998,151 @@ def get_authorized_ot_surgery(
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="OT surgery case was not found.", status_code=404
         )
+    ctx = resolve_ot_actor_context(
+        request,
+        required_permissions=required_permissions,
+        target_department_id=surgery.department_id,
+        audit_resource_type="OtSurgery",
+        audit_resource_id=surgery.id,
+    )
     return ctx, surgery
+
+
+def _validate_ot_staff_user(
+    *,
+    hospital_id: uuid.UUID,
+    target_department_id: uuid.UUID,
+    user: User,
+    now: datetime,
+    require_ot_workspace: bool = True,
+) -> None:
+    if not user.is_active or user.account_state != AccountState.ACTIVE:
+        raise PermissionDenied("Assigned OT staff user account must be active.")
+
+    single_hospital = HospitalProfile.objects.filter(is_active=True).count() == 1
+    hospital_roles = list(
+        UserRole.objects.select_related("role", "department")
+        .filter(user=user)
+        .filter(
+            Q(department__hospital_id=hospital_id)
+            | (Q(department__isnull=True) if single_hospital else Q(pk__isnull=True))
+        )
+    )
+    if not hospital_roles:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message="Assigned OT team member was not found in this hospital.",
+            status_code=404,
+        )
+
+    active_roles = [
+        ur
+        for ur in hospital_roles
+        if ur.is_active
+        and ur.valid_from <= now
+        and (ur.valid_until is None or ur.valid_until > now)
+        and (ur.department is None or ur.department.is_active)
+    ]
+    clinical_role_ids = [
+        ur.id for ur in active_roles if ur.role.code in CLINICAL_STAFF_ROLES
+    ]
+    if not clinical_role_ids:
+        raise PermissionDenied(
+            "Assigned OT team member must hold an active clinical or OT administrator role."
+        )
+
+    grants = WorkspaceGrant.objects.select_related("user_role__role", "user_role__department").filter(
+        user_role_id__in=clinical_role_ids,
+        revoked_at__isnull=True,
+        valid_from__lte=now,
+    ).filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now))
+    if require_ot_workspace:
+        grants = grants.filter(workspace__slug="operation-theatre")
+
+    valid_scope = False
+    for grant in grants:
+        ur = grant.user_role
+        if ur.role.code in HOSPITAL_SCOPED_OT_ROLES or RolePermission.objects.filter(
+            role_id=ur.role_id,
+            scope_type=ScopeType.HOSPITAL,
+            permission__module_code="FR-OT",
+        ).exists():
+            valid_scope = True
+            break
+        if ur.department_id == target_department_id:
+            valid_scope = True
+            break
+
+    if not valid_scope:
+        raise PermissionDenied(
+            "Assigned OT team member lacks an active operation-theatre grant for this department."
+        )
+
+
+def _resolve_validated_team_members(
+    *,
+    ctx: OtActorContext,
+    target_department_id: uuid.UUID,
+    raw_members: list[dict[str, Any]],
+    now: datetime,
+) -> list[tuple[str, DoctorProfile | None, User, str]]:
+    resolved: list[tuple[str, DoctorProfile | None, User, str]] = []
+    for member in raw_members:
+        doc_prof = None
+        member_user = None
+        if member.get("doctor_profile_id"):
+            doc_prof = (
+                DoctorProfile.objects.select_related("user", "department")
+                .filter(
+                    id=member["doctor_profile_id"],
+                    department__hospital=ctx.hospital,
+                    department__is_active=True,
+                )
+                .first()
+            )
+            if doc_prof is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND",
+                    message="Assigned team DoctorProfile was not found in this hospital.",
+                    status_code=404,
+                )
+            member_user = doc_prof.user
+        elif member.get("user_id"):
+            member_user = User.objects.filter(id=member["user_id"]).first()
+            if member_user is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND",
+                    message="Assigned team user was not found.",
+                    status_code=404,
+                )
+        else:
+            raise ValidationError(
+                {"team_members": ["Each team member requires doctor_profile_id or user_id."]}
+            )
+
+        _validate_ot_staff_user(
+            hospital_id=ctx.hospital.id,
+            target_department_id=target_department_id,
+            user=member_user,
+            now=now,
+        )
+        resolved.append(
+            (member["role_in_ot"], doc_prof, member_user, (member.get("notes") or "").strip())
+        )
+    return resolved
+
+
+def _lock_ot_booking_participants(
+    *,
+    doctor_ids: list[uuid.UUID],
+    user_ids: list[uuid.UUID],
+) -> None:
+    clean_doc_ids = sorted({d for d in doctor_ids if d is not None})
+    if clean_doc_ids:
+        list(DoctorProfile.objects.select_for_update(of=("self",)).filter(id__in=clean_doc_ids).order_by("id"))
+    clean_user_ids = sorted({u for u in user_ids if u is not None})
+    if clean_user_ids:
+        list(User.objects.select_for_update().filter(id__in=clean_user_ids).order_by("id"))
 
 
 def _validate_slot_conflicts(
@@ -763,7 +1150,10 @@ def _validate_slot_conflicts(
     hospital_id: uuid.UUID,
     ot_room_id: uuid.UUID,
     primary_surgeon_id: uuid.UUID,
+    primary_surgeon_user_id: uuid.UUID | None = None,
     anaesthetist_id: uuid.UUID | None,
+    anaesthetist_user_id: uuid.UUID | None = None,
+    team_user_ids: list[uuid.UUID] | None = None,
     start_at: datetime,
     end_at: datetime,
     exclude_surgery_id: uuid.UUID | None = None,
@@ -783,18 +1173,62 @@ def _validate_slot_conflicts(
             message="Selected OT room is already booked for an overlapping surgical window.",
             status_code=409,
         )
-    if base_qs.filter(primary_surgeon_id=primary_surgeon_id).exists():
+
+    surgeon_q = Q(primary_surgeon_id=primary_surgeon_id)
+    if primary_surgeon_user_id is not None:
+        surgeon_q |= Q(anaesthetist__user_id=primary_surgeon_user_id) | Q(
+            team_members__user_id=primary_surgeon_user_id,
+            team_members__is_active=True,
+        )
+    if base_qs.filter(surgeon_q).exists():
         raise NextCareApiError(
             code="OT_SURGEON_TIME_CONFLICT",
             message="Primary surgeon is already scheduled in an overlapping surgical window.",
             status_code=409,
         )
-    if anaesthetist_id is not None and base_qs.filter(anaesthetist_id=anaesthetist_id).exists():
+
+    if anaesthetist_id is not None:
+        ana_q = Q(anaesthetist_id=anaesthetist_id)
+        if anaesthetist_user_id is not None:
+            ana_q |= Q(primary_surgeon__user_id=anaesthetist_user_id) | Q(
+                team_members__user_id=anaesthetist_user_id,
+                team_members__is_active=True,
+            )
+        if base_qs.filter(ana_q).exists():
+            raise NextCareApiError(
+                code="OT_ANAESTHETIST_TIME_CONFLICT",
+                message="Assigned anaesthetist is already scheduled in an overlapping surgical window.",
+                status_code=409,
+            )
+
+    clean_team_ids = sorted({uid for uid in (team_user_ids or []) if uid is not None})
+    if clean_team_ids and (
+        base_qs.filter(
+            Q(primary_surgeon__user_id__in=clean_team_ids)
+            | Q(anaesthetist__user_id__in=clean_team_ids)
+            | Q(team_members__user_id__in=clean_team_ids, team_members__is_active=True)
+        ).exists()
+    ):
         raise NextCareApiError(
-            code="OT_ANAESTHETIST_TIME_CONFLICT",
-            message="Assigned anaesthetist is already scheduled in an overlapping surgical window.",
+            code="OT_TEAM_MEMBER_TIME_CONFLICT",
+            message="One or more assigned OT team members are already scheduled in an overlapping surgical window.",
             status_code=409,
         )
+
+
+def _canonical_team_members_fingerprint(raw_members: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    return sorted(
+        [
+            {
+                "role_in_ot": str(m.get("role_in_ot") or ""),
+                "doctor_profile_id": str(m.get("doctor_profile_id") or ""),
+                "user_id": str(m.get("user_id") or ""),
+                "notes": (m.get("notes") or "").strip(),
+            }
+            for m in (raw_members or [])
+        ],
+        key=lambda item: (item["role_in_ot"], item["doctor_profile_id"], item["user_id"], item["notes"]),
+    )
 
 
 def schedule_surgery(
@@ -809,15 +1243,9 @@ def schedule_surgery(
         raise ValidationError({"scheduled_end_at": ["scheduled_end_at must be after scheduled_start_at."]})
 
     ot_room_id = validated_data["ot_room_id"]
-    preview_room = OtRoom.objects.only("department_id").filter(id=ot_room_id).first()
-    preview_dept_id = validated_data.get("department_id") or (
-        preview_room.department_id if preview_room else None
-    )
-
     ctx = resolve_ot_actor_context(
         request,
         required_permissions=[("FR-OT", "surgery", PermissionAction.CREATE)],
-        target_department_id=preview_dept_id,
         audit_resource_type="OtSurgery",
     )
     if ctx.role_code not in CLINICAL_DECISION_ROLES:
@@ -831,11 +1259,22 @@ def schedule_surgery(
             {
                 "patient_id": str(validated_data.get("patient_id") or ""),
                 "admission_id": str(validated_data.get("admission_id") or ""),
+                "encounter_id": str(validated_data.get("encounter_id") or ""),
+                "inpatient_order_id": str(validated_data.get("inpatient_order_id") or ""),
+                "department_id": str(validated_data.get("department_id") or ""),
                 "ot_room_id": str(ot_room_id),
                 "primary_surgeon_id": str(validated_data["primary_surgeon_id"]),
+                "anaesthetist_id": str(validated_data.get("anaesthetist_id") or ""),
+                "service_code": (validated_data.get("service_code") or "").strip(),
                 "procedure_name": validated_data["procedure_name"].strip(),
+                "procedure_code": (validated_data.get("procedure_code") or "").strip(),
+                "urgency": validated_data["urgency"],
+                "laterality": validated_data["laterality"],
+                "preop_diagnosis": validated_data["preop_diagnosis"].strip(),
                 "start": start_at.isoformat(),
                 "end": end_at.isoformat(),
+                "team_members": _canonical_team_members_fingerprint(validated_data.get("team_members")),
+                "notes": (validated_data.get("notes") or "").strip(),
             }
         ),
     )
@@ -867,12 +1306,13 @@ def schedule_surgery(
 
             target_dept = ot_room.department
             surgeon = (
-                DoctorProfile.objects.select_for_update(of=("self",))
-                .select_related("user")
+                DoctorProfile.objects.select_related("user")
                 .filter(
                     id=validated_data["primary_surgeon_id"],
                     department__hospital=ctx.hospital,
+                    department__is_active=True,
                     user__is_active=True,
+                    user__account_state=AccountState.ACTIVE,
                 )
                 .first()
             )
@@ -890,7 +1330,9 @@ def schedule_surgery(
                     .filter(
                         id=validated_data["anaesthetist_id"],
                         department__hospital=ctx.hospital,
+                        department__is_active=True,
                         user__is_active=True,
+                        user__account_state=AccountState.ACTIVE,
                     )
                     .first()
                 )
@@ -900,6 +1342,20 @@ def schedule_surgery(
                         message="Anaesthetist DoctorProfile was not found or inactive.",
                         status_code=404,
                     )
+
+            resolved_team = _resolve_validated_team_members(
+                ctx=ctx,
+                target_department_id=target_dept.id,
+                raw_members=validated_data.get("team_members") or [],
+                now=now,
+            )
+
+            lock_doc_ids = [surgeon.id]
+            lock_user_ids = [surgeon.user_id] + [u.id for _r, _dp, u, _n in resolved_team]
+            if anaesthetist is not None:
+                lock_doc_ids.append(anaesthetist.id)
+                lock_user_ids.append(anaesthetist.user_id)
+            _lock_ot_booking_participants(doctor_ids=lock_doc_ids, user_ids=lock_user_ids)
 
             admission = None
             encounter = None
@@ -997,7 +1453,10 @@ def schedule_surgery(
                 hospital_id=ctx.hospital.id,
                 ot_room_id=ot_room.id,
                 primary_surgeon_id=surgeon.id,
+                primary_surgeon_user_id=surgeon.user_id,
                 anaesthetist_id=anaesthetist.id if anaesthetist else None,
+                anaesthetist_user_id=anaesthetist.user_id if anaesthetist else None,
+                team_user_ids=[u.id for _r, _dp, u, _n in resolved_team],
                 start_at=start_at,
                 end_at=end_at,
             )
@@ -1034,7 +1493,7 @@ def schedule_surgery(
             except IntegrityError as exc:
                 raise NextCareApiError(
                     code="OT_SCHEDULE_CONFLICT",
-                    message="Selected OT room or primary surgeon has an overlapping active surgery slot.",
+                    message="Selected OT room, primary surgeon, or anaesthetist has an overlapping active surgery slot.",
                     status_code=409,
                 ) from exc
 
@@ -1055,42 +1514,16 @@ def schedule_surgery(
                     assigned_by=ctx.user,
                     notes="Assigned anaesthetist",
                 )
-            for member in validated_data.get("team_members") or []:
-                doc_prof = None
-                member_user = None
-                if member.get("doctor_profile_id"):
-                    doc_prof = DoctorProfile.objects.select_related("user").filter(
-                        id=member["doctor_profile_id"],
-                        department__hospital=ctx.hospital,
-                        user__is_active=True,
-                    ).first()
-                    if doc_prof is None:
-                        raise NextCareApiError(
-                            code="RESOURCE_NOT_FOUND",
-                            message="Assigned team DoctorProfile was not found.",
-                            status_code=404,
-                        )
-                    member_user = doc_prof.user
-                elif member.get("user_id"):
-                    member_user = User.objects.filter(id=member["user_id"], is_active=True).first()
-                    if member_user is None:
-                        raise NextCareApiError(
-                            code="RESOURCE_NOT_FOUND",
-                            message="Assigned team user was not found.",
-                            status_code=404,
-                        )
-                else:
-                    raise ValidationError({"team_members": ["Each team member requires doctor_profile_id or user_id."]})
-
+            for role_in_ot, doc_prof, member_user, member_notes in resolved_team:
                 OtTeamMember.objects.get_or_create(
                     surgery=surgery,
                     user=member_user,
-                    role_in_ot=member["role_in_ot"],
+                    role_in_ot=role_in_ot,
                     is_active=True,
                     defaults={
                         "doctor_profile": doc_prof,
                         "assigned_by": ctx.user,
-                        "notes": (member.get("notes") or "").strip(),
+                        "notes": member_notes,
                     },
                 )
 
@@ -1691,10 +2124,21 @@ def start_surgery(
                     status_code=409,
                 )
 
+            previous_room_status = room.status
             room.status = OtRoomStatus.IN_USE
             room.version += 1
             room.updated_by = ctx.user
             room.save()
+            _record_room_status_history(
+                room=room,
+                previous_status=previous_room_status,
+                new_status=OtRoomStatus.IN_USE,
+                changed_by=ctx.user,
+                source_action="surgery_started",
+                reason=f"Surgery {surgery.surgery_number} started",
+                surgery=surgery,
+                recorded_at=now,
+            )
 
             surgery.status = OtSurgeryStatus.IN_THEATRE
             surgery.actual_start_at = now
@@ -1763,17 +2207,25 @@ def record_anaesthesia(
         surgery = OtSurgery.objects.select_for_update(of=("self",)).get(
             id=preview.id, hospital=ctx.hospital
         )
-        if surgery.status in TERMINAL_OT_STATUSES or surgery.status == OtSurgeryStatus.CANCELLED:
+        if surgery.status not in (
+            OtSurgeryStatus.PREOP_READY,
+            OtSurgeryStatus.IN_THEATRE,
+            OtSurgeryStatus.RECOVERY,
+        ):
             raise NextCareApiError(
-                code="SURGERY_NOT_ACTIVE",
-                message=f"Cannot record anaesthesia for '{surgery.status}' surgery.",
+                code="INVALID_SURGERY_STATE",
+                message=f"Anaesthesia can only be recorded for preop_ready, in_theatre, or recovery surgeries (current '{surgery.status}').",
                 status_code=409,
             )
 
         ana_id = validated_data.get("anaesthetist_id")
         if ana_id:
             anaesthetist = DoctorProfile.objects.filter(
-                id=ana_id, department__hospital=ctx.hospital, user__is_active=True
+                id=ana_id,
+                department__hospital=ctx.hospital,
+                department__is_active=True,
+                user__is_active=True,
+                user__account_state=AccountState.ACTIVE,
             ).first()
         elif surgery.anaesthetist_id:
             anaesthetist = surgery.anaesthetist
@@ -2279,7 +2731,8 @@ def complete_surgery(
         request_sha256=compute_request_sha256(
             {
                 "surgery_id": str(preview.id),
-                "service_code": validated_data.get("service_code", ""),
+                "service_code": (validated_data.get("service_code") or "").strip(),
+                "notes": (validated_data.get("notes") or "").strip(),
             }
         ),
     )
@@ -2330,11 +2783,22 @@ def complete_surgery(
                 )
 
             room = OtRoom.objects.select_for_update(of=("self",)).get(id=surgery.ot_room_id)
+            previous_room_status = room.status
             room.status = OtRoomStatus.CLEANING_REQUIRED
             room.status_reason = f"Turnover cleaning required after {surgery.surgery_number}"
             room.version += 1
             room.updated_by = ctx.user
             room.save()
+            _record_room_status_history(
+                room=room,
+                previous_status=previous_room_status,
+                new_status=OtRoomStatus.CLEANING_REQUIRED,
+                changed_by=ctx.user,
+                source_action="surgery_completed",
+                reason=room.status_reason,
+                surgery=surgery,
+                recorded_at=now,
+            )
 
             rec_num, _, _ = allocate_sequence_number(
                 "OT_RECOVERY", default_prefix="OTREC", default_padding=6
@@ -2760,6 +3224,7 @@ def reschedule_surgery(
                 "ot_room_id": str(validated_data.get("ot_room_id") or preview.ot_room_id),
                 "start": start_at.isoformat(),
                 "end": end_at.isoformat(),
+                "reason": (validated_data.get("reason") or "").strip(),
             }
         ),
     )
@@ -2770,8 +3235,10 @@ def reschedule_surgery(
     now = timezone.now()
     try:
         with transaction.atomic():
-            surgery = OtSurgery.objects.select_for_update(of=("self",)).get(
-                id=preview.id, hospital=ctx.hospital
+            surgery = (
+                OtSurgery.objects.select_for_update(of=("self",))
+                .select_related("primary_surgeon", "anaesthetist")
+                .get(id=preview.id, hospital=ctx.hospital)
             )
             if surgery.status not in (
                 OtSurgeryStatus.SCHEDULED,
@@ -2798,12 +3265,29 @@ def reschedule_surgery(
                     message=f"OT room {ot_room.room_code} is unavailable.",
                     status_code=409,
                 )
+            if not ctx.is_hospital_scoped and ctx.department_id != ot_room.department_id:
+                raise PermissionDenied("Cannot reschedule into another department's OT room.")
+
+            extra_team_user_ids = list(
+                OtTeamMember.objects.filter(surgery=surgery, is_active=True)
+                .exclude(role_in_ot__in=["primary_surgeon", "anaesthetist"])
+                .values_list("user_id", flat=True)
+            )
+            lock_doc_ids = [surgery.primary_surgeon_id]
+            lock_user_ids = [surgery.primary_surgeon.user_id, *extra_team_user_ids]
+            if surgery.anaesthetist_id is not None and surgery.anaesthetist is not None:
+                lock_doc_ids.append(surgery.anaesthetist_id)
+                lock_user_ids.append(surgery.anaesthetist.user_id)
+            _lock_ot_booking_participants(doctor_ids=lock_doc_ids, user_ids=lock_user_ids)
 
             _validate_slot_conflicts(
                 hospital_id=ctx.hospital.id,
                 ot_room_id=ot_room.id,
                 primary_surgeon_id=surgery.primary_surgeon_id,
+                primary_surgeon_user_id=surgery.primary_surgeon.user_id,
                 anaesthetist_id=surgery.anaesthetist_id,
+                anaesthetist_user_id=surgery.anaesthetist.user_id if surgery.anaesthetist else None,
+                team_user_ids=extra_team_user_ids,
                 start_at=start_at,
                 end_at=end_at,
                 exclude_surgery_id=surgery.id,
@@ -2873,3 +3357,693 @@ def reschedule_surgery(
             error_code=str(getattr(exc, "code", None) or exc.__class__.__name__),
         )
         raise
+
+
+def reassign_surgery(
+    request,
+    surgery_id_raw: str,
+    validated_data: dict[str, Any],
+    *,
+    raw_idempotency_key: str | None,
+) -> tuple[int, dict[str, Any]]:
+    from .serializers import OtSurgeryDetailSerializer
+
+    idempotency_key = validate_idempotency_key(raw_idempotency_key)
+    ctx, preview = get_authorized_ot_surgery(
+        request,
+        surgery_id_raw,
+        required_permissions=[("FR-OT", "surgery", PermissionAction.UPDATE)],
+    )
+    if ctx.role_code not in CLINICAL_DECISION_ROLES:
+        raise PermissionDenied(
+            "Only authorized doctors/surgeons (R-03) or administration (R-01) may reassign OT surgical teams."
+        )
+
+    has_anaesthetist = "anaesthetist_id" in validated_data
+    has_team = "team_members" in validated_data
+    lease = acquire_idempotency_lease(
+        scope=f"FR-OT:reassign:{preview.id}",
+        actor_user=ctx.user,
+        idempotency_key=idempotency_key,
+        request_sha256=compute_request_sha256(
+            {
+                "surgery_id": str(preview.id),
+                "primary_surgeon_id": str(validated_data.get("primary_surgeon_id") or ""),
+                "anaesthetist_specified": has_anaesthetist,
+                "anaesthetist_id": str(validated_data.get("anaesthetist_id") or ""),
+                "team_specified": has_team,
+                "team_members": _canonical_team_members_fingerprint(
+                    validated_data.get("team_members")
+                ),
+                "reason": (validated_data.get("reason") or "").strip(),
+            }
+        ),
+    )
+    if lease.outcome == "replay":
+        return 200, lease.cached_body or {}
+
+    corr_id = getattr(request, "request_id", None) or uuid.uuid4()
+    now = timezone.now()
+    try:
+        with transaction.atomic():
+            surgery = (
+                OtSurgery.objects.select_for_update(of=("self",))
+                .select_related("primary_surgeon", "anaesthetist", "ot_room")
+                .get(id=preview.id, hospital=ctx.hospital)
+            )
+            if surgery.status not in (
+                OtSurgeryStatus.SCHEDULED,
+                OtSurgeryStatus.PREOP_READY,
+                OtSurgeryStatus.POSTPONED,
+            ):
+                raise NextCareApiError(
+                    code="CANNOT_REASSIGN_SURGERY",
+                    message=f"Surgery {surgery.surgery_number} cannot be reassigned in '{surgery.status}' state.",
+                    status_code=409,
+                )
+
+            if "primary_surgeon_id" in validated_data:
+                new_surgeon = (
+                    DoctorProfile.objects.select_related("user")
+                    .filter(
+                        id=validated_data["primary_surgeon_id"],
+                        department__hospital=ctx.hospital,
+                        department__is_active=True,
+                        user__is_active=True,
+                        user__account_state=AccountState.ACTIVE,
+                    )
+                    .first()
+                )
+                if new_surgeon is None:
+                    raise NextCareApiError(
+                        code="RESOURCE_NOT_FOUND",
+                        message="Primary surgeon DoctorProfile was not found or inactive.",
+                        status_code=404,
+                    )
+            else:
+                new_surgeon = surgery.primary_surgeon
+
+            if has_anaesthetist:
+                raw_ana_id = validated_data.get("anaesthetist_id")
+                if raw_ana_id is None:
+                    new_anaesthetist = None
+                else:
+                    new_anaesthetist = (
+                        DoctorProfile.objects.select_related("user")
+                        .filter(
+                            id=raw_ana_id,
+                            department__hospital=ctx.hospital,
+                            department__is_active=True,
+                            user__is_active=True,
+                            user__account_state=AccountState.ACTIVE,
+                        )
+                        .first()
+                    )
+                    if new_anaesthetist is None:
+                        raise NextCareApiError(
+                            code="RESOURCE_NOT_FOUND",
+                            message="Anaesthetist DoctorProfile was not found or inactive.",
+                            status_code=404,
+                        )
+            else:
+                new_anaesthetist = surgery.anaesthetist
+
+            if has_team:
+                resolved_team = _resolve_validated_team_members(
+                    ctx=ctx,
+                    target_department_id=surgery.department_id,
+                    raw_members=validated_data.get("team_members") or [],
+                    now=now,
+                )
+                team_user_ids = [u.id for _r, _dp, u, _n in resolved_team]
+            else:
+                resolved_team = None
+                team_user_ids = list(
+                    OtTeamMember.objects.filter(surgery=surgery, is_active=True)
+                    .exclude(role_in_ot__in=["primary_surgeon", "anaesthetist"])
+                    .values_list("user_id", flat=True)
+                )
+
+            OtRoom.objects.select_for_update(of=("self",)).filter(
+                id=surgery.ot_room_id, hospital=ctx.hospital
+            ).first()
+            lock_doc_ids = [new_surgeon.id]
+            lock_user_ids = [new_surgeon.user_id, *team_user_ids]
+            if new_anaesthetist is not None:
+                lock_doc_ids.append(new_anaesthetist.id)
+                lock_user_ids.append(new_anaesthetist.user_id)
+            _lock_ot_booking_participants(doctor_ids=lock_doc_ids, user_ids=lock_user_ids)
+
+            if surgery.status != OtSurgeryStatus.POSTPONED:
+                _validate_slot_conflicts(
+                    hospital_id=ctx.hospital.id,
+                    ot_room_id=surgery.ot_room_id,
+                    primary_surgeon_id=new_surgeon.id,
+                    primary_surgeon_user_id=new_surgeon.user_id,
+                    anaesthetist_id=new_anaesthetist.id if new_anaesthetist else None,
+                    anaesthetist_user_id=new_anaesthetist.user_id if new_anaesthetist else None,
+                    team_user_ids=team_user_ids,
+                    start_at=surgery.scheduled_start_at,
+                    end_at=surgery.scheduled_end_at,
+                    exclude_surgery_id=surgery.id,
+                )
+
+            try:
+                with transaction.atomic():
+                    surgery.primary_surgeon = new_surgeon
+                    surgery.anaesthetist = new_anaesthetist
+                    surgery.version += 1
+                    surgery.updated_by = ctx.user
+                    surgery.save()
+            except IntegrityError as exc:
+                raise NextCareApiError(
+                    code="OT_SCHEDULE_CONFLICT",
+                    message="Reassigned surgeon or anaesthetist has an overlapping active surgery slot.",
+                    status_code=409,
+                ) from exc
+
+            if "primary_surgeon_id" in validated_data:
+                OtTeamMember.objects.filter(
+                    surgery=surgery, role_in_ot="primary_surgeon", is_active=True
+                ).exclude(user=new_surgeon.user).update(is_active=False)
+                OtTeamMember.objects.get_or_create(
+                    surgery=surgery,
+                    user=new_surgeon.user,
+                    role_in_ot="primary_surgeon",
+                    is_active=True,
+                    defaults={
+                        "doctor_profile": new_surgeon,
+                        "assigned_by": ctx.user,
+                        "notes": "Primary surgeon (reassigned)",
+                    },
+                )
+
+            if has_anaesthetist:
+                ana_qs = OtTeamMember.objects.filter(
+                    surgery=surgery, role_in_ot="anaesthetist", is_active=True
+                )
+                if new_anaesthetist is None:
+                    ana_qs.update(is_active=False)
+                else:
+                    ana_qs.exclude(user=new_anaesthetist.user).update(is_active=False)
+                    OtTeamMember.objects.get_or_create(
+                        surgery=surgery,
+                        user=new_anaesthetist.user,
+                        role_in_ot="anaesthetist",
+                        is_active=True,
+                        defaults={
+                            "doctor_profile": new_anaesthetist,
+                            "assigned_by": ctx.user,
+                            "notes": "Assigned anaesthetist (reassigned)",
+                        },
+                    )
+
+            if resolved_team is not None:
+                OtTeamMember.objects.filter(surgery=surgery, is_active=True).exclude(
+                    role_in_ot__in=["primary_surgeon", "anaesthetist"]
+                ).update(is_active=False)
+                for role_in_ot, doc_prof, member_user, member_notes in resolved_team:
+                    OtTeamMember.objects.get_or_create(
+                        surgery=surgery,
+                        user=member_user,
+                        role_in_ot=role_in_ot,
+                        is_active=True,
+                        defaults={
+                            "doctor_profile": doc_prof,
+                            "assigned_by": ctx.user,
+                            "notes": member_notes,
+                        },
+                    )
+
+            record_audit_event(
+                request=request,
+                actor_user=ctx.user,
+                actor_role_code=ctx.role_code,
+                action="ot.surgery_reassigned",
+                module_code="FR-OT",
+                resource_type="OtSurgery",
+                resource_id=surgery.id,
+                outcome=AuditOutcome.SUCCESS,
+                reason=(validated_data.get("reason") or "").strip(),
+                after_snapshot={
+                    "primary_surgeon_id": str(new_surgeon.id),
+                    "anaesthetist_id": str(new_anaesthetist.id) if new_anaesthetist else None,
+                    "team_count": len(team_user_ids),
+                },
+            )
+            transaction.on_commit(
+                lambda s_id=surgery.id, s_ver=surgery.version, s_st=surgery.status, d_id=surgery.department_id: (
+                    _safe_emit_ot_realtime(
+                        workspace_slug="operation-theatre",
+                        event_type="ot.surgery.updated",
+                        resource_type="ot_surgery",
+                        resource_id=s_id,
+                        version=s_ver,
+                        status_value=s_st,
+                        department_id=d_id,
+                        correlation_id=corr_id,
+                        occurred_at=now,
+                    )
+                )
+            )
+            loaded = _surgery_prefetched_qs(ctx.hospital.id).get(id=surgery.id)
+            body = OtSurgeryDetailSerializer(loaded).data
+            complete_idempotency_lease(
+                lease_id=lease.lease_id,
+                lease_token=lease.lease_token,
+                response_status=200,
+                response_body=body,
+            )
+            return 200, body
+    except Exception as exc:
+        release_failed_idempotency_lease(
+            lease_id=lease.lease_id,
+            lease_token=lease.lease_token,
+            error_code=str(getattr(exc, "code", None) or exc.__class__.__name__),
+        )
+        raise
+
+
+def list_ot_room_status_history_queryset(request, room_id_raw: str | None = None):
+    """List hospital- & scope-filtered immutable OT room status transitions."""
+    from django.utils.dateparse import parse_date
+
+    if room_id_raw is not None:
+        ctx, room = _get_authorized_ot_room(
+            request,
+            room_id_raw,
+            required_permissions=[("FR-OT", "room", PermissionAction.VIEW)],
+        )
+        qs = (
+            OtRoomStatusHistory.objects.select_related("ot_room", "surgery", "changed_by")
+            .filter(hospital=ctx.hospital, ot_room=room)
+        )
+    else:
+        ctx = resolve_ot_actor_context(
+            request,
+            required_permissions=[("FR-OT", "room", PermissionAction.VIEW)],
+            audit_resource_type="OtRoom",
+        )
+        qs = OtRoomStatusHistory.objects.select_related(
+            "ot_room", "surgery", "changed_by"
+        ).filter(hospital=ctx.hospital)
+        if not ctx.is_hospital_scoped and ctx.department_id is not None:
+            qs = qs.filter(ot_room__department_id=ctx.department_id)
+
+    params = request.query_params
+    ot_room_id_param = (params.get("ot_room_id") or "").strip()
+    if ot_room_id_param and room_id_raw is None:
+        parsed_room_id = _parse_uuid_or_404(ot_room_id_param, "OtRoom")
+        target_room = OtRoom.objects.filter(id=parsed_room_id, hospital=ctx.hospital).first()
+        if target_room is None:
+            raise NextCareApiError(
+                code="RESOURCE_NOT_FOUND", message="OT room was not found.", status_code=404
+            )
+        if not ctx.is_hospital_scoped and target_room.department_id != ctx.department_id:
+            raise PermissionDenied("Target OT room belongs to another department.")
+        qs = qs.filter(ot_room_id=parsed_room_id)
+
+    date_from_raw = (params.get("date_from") or "").strip()
+    date_to_raw = (params.get("date_to") or "").strip()
+    date_from = None
+    date_to = None
+    if date_from_raw:
+        date_from = parse_date(date_from_raw)
+        if date_from is None:
+            raise ValidationError({"date_from": ["date_from must be a valid YYYY-MM-DD date."]})
+        qs = qs.filter(recorded_at__date__gte=date_from)
+    if date_to_raw:
+        date_to = parse_date(date_to_raw)
+        if date_to is None:
+            raise ValidationError({"date_to": ["date_to must be a valid YYYY-MM-DD date."]})
+        qs = qs.filter(recorded_at__date__lte=date_to)
+    if date_from and date_to and date_to < date_from:
+        raise ValidationError({"date_to": ["date_to must be on or after date_from."]})
+
+    status_filter = (params.get("status") or "").strip()
+    if status_filter:
+        if status_filter not in set(OtRoomStatus.values):
+            raise ValidationError({"status": [f"Unsupported OT room status '{status_filter}'."]})
+        qs = qs.filter(new_status=status_filter)
+
+    return qs.order_by("-recorded_at", "-created_at", "-id")
+
+
+def _round_minutes(seconds: float) -> float:
+    return round(max(0.0, seconds) / 60.0, 2)
+
+
+def _compute_room_history_durations(
+    rooms_list: list[OtRoom],
+    *,
+    date_from,
+    date_to,
+    now: datetime,
+) -> tuple[dict[uuid.UUID, dict[str, Any]], dict[str, Any]]:
+    """Compute verified room-status durations strictly from persisted OtRoomStatusHistory records."""
+    tz = timezone.get_current_timezone()
+    raw_end = (
+        timezone.make_aware(datetime.combine(date_to + timedelta(days=1), time.min), tz)
+        if date_to is not None
+        else now
+    )
+    effective_end = min(raw_end, now)
+    explicit_start = (
+        timezone.make_aware(datetime.combine(date_from, time.min), tz)
+        if date_from is not None
+        else None
+    )
+
+    events_by_room: dict[uuid.UUID, list[OtRoomStatusHistory]] = {r.id: [] for r in rooms_list}
+    if rooms_list:
+        for ev in (
+            OtRoomStatusHistory.objects.filter(
+                ot_room_id__in=[r.id for r in rooms_list],
+                recorded_at__lte=effective_end,
+            )
+            .order_by("recorded_at", "created_at", "id")
+            .only("ot_room_id", "previous_status", "new_status", "recorded_at")
+        ):
+            events_by_room[ev.ot_room_id].append(ev)
+
+    per_room: dict[uuid.UUID, dict[str, Any]] = {}
+    totals = {
+        "total_verified_available_minutes": 0.0,
+        "total_verified_occupied_minutes": 0.0,
+        "total_verified_cleaning_minutes": 0.0,
+        "total_verified_out_of_service_minutes": 0.0,
+        "total_unrecorded_minutes": 0.0,
+    }
+    coverage_statuses: list[str] = []
+
+    for room in rooms_list:
+        events = events_by_room[room.id]
+        if explicit_start is not None:
+            window_start = explicit_start
+        elif events and events[0].previous_status is None:
+            window_start = events[0].recorded_at
+        else:
+            window_start = room.created_at
+
+        buckets = {
+            OtRoomStatus.AVAILABLE: 0.0,
+            OtRoomStatus.IN_USE: 0.0,
+            OtRoomStatus.CLEANING_REQUIRED: 0.0,
+            OtRoomStatus.OUT_OF_SERVICE: 0.0,
+        }
+        unrecorded_secs = 0.0
+        coverage_start_at: datetime | None = None
+        coverage_status = "unavailable"
+
+        if effective_end > window_start:
+            baseline = None
+            in_window: list[OtRoomStatusHistory] = []
+            for ev in events:
+                if ev.recorded_at <= window_start:
+                    baseline = ev
+                elif ev.recorded_at < effective_end:
+                    in_window.append(ev)
+
+            if baseline is None and not in_window:
+                unrecorded_secs = (effective_end - window_start).total_seconds()
+                coverage_status = "unavailable"
+            else:
+                if baseline is not None:
+                    cur_ts = window_start
+                    cur_status = baseline.new_status
+                    coverage_start_at = window_start
+                    pending_events = in_window
+                else:
+                    first_ev = in_window[0]
+                    unrecorded_secs = (first_ev.recorded_at - window_start).total_seconds()
+                    cur_ts = first_ev.recorded_at
+                    cur_status = first_ev.new_status
+                    coverage_start_at = first_ev.recorded_at
+                    pending_events = in_window[1:]
+
+                for ev in pending_events:
+                    if ev.recorded_at > cur_ts and cur_status in buckets:
+                        buckets[cur_status] += (ev.recorded_at - cur_ts).total_seconds()
+                    cur_ts = max(cur_ts, ev.recorded_at)
+                    cur_status = ev.new_status
+
+                if effective_end > cur_ts and cur_status in buckets:
+                    buckets[cur_status] += (effective_end - cur_ts).total_seconds()
+
+                coverage_status = (
+                    "partial" if _round_minutes(unrecorded_secs) > 0 else "complete"
+                )
+
+        avail_m = _round_minutes(buckets[OtRoomStatus.AVAILABLE])
+        occ_m = _round_minutes(buckets[OtRoomStatus.IN_USE])
+        clean_m = _round_minutes(buckets[OtRoomStatus.CLEANING_REQUIRED])
+        oos_m = _round_minutes(buckets[OtRoomStatus.OUT_OF_SERVICE])
+        unrec_m = _round_minutes(unrecorded_secs)
+        usable_m = round(avail_m + occ_m, 2)
+        hist_rate = round((occ_m / usable_m) * 100.0, 2) if usable_m > 0 else None
+
+        per_room[room.id] = {
+            "verified_available_minutes": avail_m,
+            "verified_occupied_minutes": occ_m,
+            "verified_cleaning_minutes": clean_m,
+            "verified_out_of_service_minutes": oos_m,
+            "unrecorded_minutes": unrec_m,
+            "history_coverage_status": coverage_status,
+            "history_coverage_start_at": coverage_start_at.isoformat() if coverage_start_at else None,
+            "history_utilization_rate_percent": hist_rate,
+        }
+        totals["total_verified_available_minutes"] = round(
+            totals["total_verified_available_minutes"] + avail_m, 2
+        )
+        totals["total_verified_occupied_minutes"] = round(
+            totals["total_verified_occupied_minutes"] + occ_m, 2
+        )
+        totals["total_verified_cleaning_minutes"] = round(
+            totals["total_verified_cleaning_minutes"] + clean_m, 2
+        )
+        totals["total_verified_out_of_service_minutes"] = round(
+            totals["total_verified_out_of_service_minutes"] + oos_m, 2
+        )
+        totals["total_unrecorded_minutes"] = round(
+            totals["total_unrecorded_minutes"] + unrec_m, 2
+        )
+        coverage_statuses.append(coverage_status)
+
+    if not coverage_statuses or all(s == "unavailable" for s in coverage_statuses):
+        summary_cov = "unavailable"
+    elif all(s == "complete" for s in coverage_statuses):
+        summary_cov = "complete"
+    else:
+        summary_cov = "partial"
+
+    total_usable = round(
+        totals["total_verified_available_minutes"] + totals["total_verified_occupied_minutes"], 2
+    )
+    summary_hist_rate = (
+        round((totals["total_verified_occupied_minutes"] / total_usable) * 100.0, 2)
+        if total_usable > 0
+        else None
+    )
+    summary_block = {
+        **totals,
+        "history_coverage_status": summary_cov,
+        "history_utilization_rate_percent": summary_hist_rate,
+    }
+    return per_room, summary_block
+
+
+def get_ot_utilization_report(request) -> dict[str, Any]:
+    """Return hospital- & scope-filtered OT utilization metrics strictly from persisted DB records (no PII)."""
+    from django.utils.dateparse import parse_date
+
+    ctx = resolve_ot_actor_context(
+        request,
+        required_permissions=[("FR-OT", "surgery", PermissionAction.VIEW)],
+        audit_resource_type="OtSurgery",
+    )
+
+    params = request.query_params
+    date_from_raw = (params.get("date_from") or "").strip()
+    date_to_raw = (params.get("date_to") or "").strip()
+    date_from = None
+    date_to = None
+    if date_from_raw:
+        date_from = parse_date(date_from_raw)
+        if date_from is None:
+            raise ValidationError({"date_from": ["date_from must be a valid YYYY-MM-DD date."]})
+    if date_to_raw:
+        date_to = parse_date(date_to_raw)
+        if date_to is None:
+            raise ValidationError({"date_to": ["date_to must be a valid YYYY-MM-DD date."]})
+    if date_from and date_to and date_to < date_from:
+        raise ValidationError({"date_to": ["date_to must be on or after date_from."]})
+
+    rooms_qs = OtRoom.objects.select_related("department").filter(hospital=ctx.hospital)
+    surgeries_qs = OtSurgery.objects.filter(hospital=ctx.hospital)
+
+    if not ctx.is_hospital_scoped and ctx.department_id is not None:
+        rooms_qs = rooms_qs.filter(department_id=ctx.department_id)
+        surgeries_qs = surgeries_qs.filter(department_id=ctx.department_id)
+
+    dept_id_raw = (params.get("department_id") or "").strip()
+    if dept_id_raw:
+        parsed_dept = _parse_uuid_or_404(dept_id_raw, "Department")
+        if not ctx.is_hospital_scoped and parsed_dept != ctx.department_id:
+            raise PermissionDenied("Cannot query OT utilization for another department.")
+        rooms_qs = rooms_qs.filter(department_id=parsed_dept)
+        surgeries_qs = surgeries_qs.filter(department_id=parsed_dept)
+
+    room_id_raw = (params.get("ot_room_id") or "").strip()
+    if room_id_raw:
+        room_uuid = _parse_uuid_or_404(room_id_raw, "OtRoom")
+        room_obj = OtRoom.objects.filter(id=room_uuid, hospital=ctx.hospital).first()
+        if room_obj is None:
+            raise NextCareApiError(
+                code="RESOURCE_NOT_FOUND", message="OT room was not found.", status_code=404
+            )
+        if not ctx.is_hospital_scoped and room_obj.department_id != ctx.department_id:
+            raise PermissionDenied("Target OT room belongs to another department.")
+        rooms_qs = rooms_qs.filter(id=room_uuid)
+        surgeries_qs = surgeries_qs.filter(ot_room_id=room_uuid)
+
+    if date_from is not None:
+        surgeries_qs = surgeries_qs.filter(scheduled_start_at__date__gte=date_from)
+    if date_to is not None:
+        surgeries_qs = surgeries_qs.filter(scheduled_start_at__date__lte=date_to)
+
+    rooms_list = list(rooms_qs.order_by("room_code"))
+    now = timezone.now()
+    history_by_room, history_summary = _compute_room_history_durations(
+        rooms_list, date_from=date_from, date_to=date_to, now=now
+    )
+    surgeries_list = list(
+        surgeries_qs.only(
+            "id",
+            "ot_room_id",
+            "status",
+            "urgency",
+            "scheduled_start_at",
+            "scheduled_end_at",
+            "actual_start_at",
+            "actual_end_at",
+        )
+    )
+
+    by_room_stats: dict[uuid.UUID, dict[str, Any]] = {
+        r.id: {
+            "ot_room_id": str(r.id),
+            "room_code": r.room_code,
+            "name": r.name,
+            "room_type": r.room_type,
+            "current_status": r.status,
+            "is_active": r.is_active,
+            "total_surgeries": 0,
+            "scheduled_count": 0,
+            "preop_ready_count": 0,
+            "in_theatre_count": 0,
+            "recovery_count": 0,
+            "completed_count": 0,
+            "postponed_count": 0,
+            "cancelled_count": 0,
+            "scheduled_minutes": 0,
+            "actual_theatre_minutes": 0,
+            "utilization_rate_percent": None,
+            **history_by_room[r.id],
+        }
+        for r in rooms_list
+    }
+
+    summary = {
+        "total_rooms": len(rooms_list),
+        "total_surgeries": 0,
+        "scheduled_count": 0,
+        "preop_ready_count": 0,
+        "in_theatre_count": 0,
+        "recovery_count": 0,
+        "completed_count": 0,
+        "postponed_count": 0,
+        "cancelled_count": 0,
+        "elective_count": 0,
+        "urgent_count": 0,
+        "emergency_count": 0,
+        "total_scheduled_minutes": 0,
+        "total_actual_theatre_minutes": 0,
+        "utilization_rate_percent": None,
+        **history_summary,
+    }
+
+    status_key_map = {
+        OtSurgeryStatus.SCHEDULED: "scheduled_count",
+        OtSurgeryStatus.PREOP_READY: "preop_ready_count",
+        OtSurgeryStatus.IN_THEATRE: "in_theatre_count",
+        OtSurgeryStatus.RECOVERY: "recovery_count",
+        OtSurgeryStatus.COMPLETED: "completed_count",
+        OtSurgeryStatus.POSTPONED: "postponed_count",
+        OtSurgeryStatus.CANCELLED: "cancelled_count",
+    }
+    urgency_key_map = {
+        "elective": "elective_count",
+        "urgent": "urgent_count",
+        "emergency": "emergency_count",
+    }
+
+    for s in surgeries_list:
+        summary["total_surgeries"] += 1
+        s_key = status_key_map.get(s.status)
+        if s_key:
+            summary[s_key] += 1
+        u_key = urgency_key_map.get(s.urgency)
+        if u_key:
+            summary[u_key] += 1
+
+        sched_mins = 0
+        if s.status != OtSurgeryStatus.CANCELLED and s.scheduled_end_at > s.scheduled_start_at:
+            sched_mins = int((s.scheduled_end_at - s.scheduled_start_at).total_seconds() // 60)
+            summary["total_scheduled_minutes"] += sched_mins
+
+        actual_mins = 0
+        if (
+            s.actual_start_at is not None
+            and s.actual_end_at is not None
+            and s.actual_end_at > s.actual_start_at
+        ):
+            actual_mins = int((s.actual_end_at - s.actual_start_at).total_seconds() // 60)
+            summary["total_actual_theatre_minutes"] += actual_mins
+
+        row = by_room_stats.get(s.ot_room_id)
+        if row is not None:
+            row["total_surgeries"] += 1
+            if s_key:
+                row[s_key] += 1
+            row["scheduled_minutes"] += sched_mins
+            row["actual_theatre_minutes"] += actual_mins
+
+    if summary["total_scheduled_minutes"] > 0:
+        summary["utilization_rate_percent"] = round(
+            (summary["total_actual_theatre_minutes"] / summary["total_scheduled_minutes"]) * 100.0,
+            2,
+        )
+
+    for row in by_room_stats.values():
+        if row["scheduled_minutes"] > 0:
+            row["utilization_rate_percent"] = round(
+                (row["actual_theatre_minutes"] / row["scheduled_minutes"]) * 100.0,
+                2,
+            )
+
+    return {
+        "filters": {
+            "date_from": date_from.isoformat() if date_from else None,
+            "date_to": date_to.isoformat() if date_to else None,
+            "ot_room_id": room_id_raw or None,
+            "department_id": dept_id_raw or None,
+        },
+        "summary": summary,
+        "rooms": list(by_room_stats.values()),
+        "metrics_basis": {
+            "scheduled_minutes": "Sum of scheduled duration (scheduled_end_at - scheduled_start_at) for non-cancelled surgeries.",
+            "actual_theatre_minutes": "Sum of recorded intraoperative duration (actual_end_at - actual_start_at) where both timestamps exist.",
+            "utilization_rate_percent": "actual_theatre_minutes / scheduled_minutes * 100 when scheduled_minutes > 0.",
+            "room_status_history_note": "Historical room status durations are calculated strictly from persisted OtRoomStatusHistory intervals bounded by [window_start, min(window_end, now)]. Intervals preceding the earliest persisted history event are reported as unrecorded_minutes and never fabricated; history_utilization_rate_percent = verified_occupied_minutes / (verified_available_minutes + verified_occupied_minutes) * 100 when > 0.",
+        },
+    }
