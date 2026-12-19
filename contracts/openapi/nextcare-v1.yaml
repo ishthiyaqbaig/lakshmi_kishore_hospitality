@@ -22294,6 +22294,96 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/v1/maternity/blood-requests/:
+    get:
+      operationId: api_v1_maternity_blood_requests_list
+      description: List obstetric blood request links across authorized maternity
+        episodes.
+      summary: List maternity blood requests
+      parameters:
+      - in: query
+        name: episode_id
+        schema:
+          type: string
+      - in: query
+        name: indication_category
+        schema:
+          type: string
+      - in: query
+        name: page
+        schema:
+          type: integer
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+      - in: query
+        name: priority
+        schema:
+          type: string
+      - in: query
+        name: search
+        schema:
+          type: string
+      tags:
+      - Maternity
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MaternityBloodBankLink'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/v1/maternity/dashboard/:
+    get:
+      operationId: api_v1_maternity_dashboard_retrieve
+      description: Maternity overview metrics strictly aggregated from persisted DB
+        records (no PHI).
+      summary: Get maternity overview dashboard summary metrics
+      tags:
+      - Maternity
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/v1/maternity/episodes/:
     get:
       operationId: api_v1_maternity_episodes_list
@@ -22355,6 +22445,12 @@ paths:
       operationId: api_v1_maternity_episodes_create
       description: List or create maternal admissions and antenatal episodes.
       summary: Admit maternal patient / create maternity episode
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+        required: true
       tags:
       - Maternity
       requestBody:
@@ -22595,6 +22691,11 @@ paths:
         intake.
       summary: Create maternity blood request via FR-BBK intake
       parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+        required: true
       - in: path
         name: episode_id
         schema:
@@ -22644,13 +22745,64 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+        '424':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/v1/maternity/episodes/{episode_id}/charges/:
+    get:
+      operationId: api_v1_maternity_episodes_charges_list
+      description: List or post maternity/newborn procedure charges to Billing via
+        IPD contract.
+      summary: List maternity billing charges for an episode
+      parameters:
+      - in: path
+        name: episode_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Maternity
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MaternityBillingTrace'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
     post:
       operationId: api_v1_maternity_episodes_charges_create
-      description: Post maternity or newborn procedure/delivery charges to Billing
-        via IPD contract.
+      description: List or post maternity/newborn procedure charges to Billing via
+        IPD contract.
       summary: Post maternity or newborn charge event
       parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+        required: true
       - in: path
         name: episode_id
         schema:
@@ -22714,6 +22866,11 @@ paths:
         release beds.
       summary: Discharge maternity episode and rooming-in newborns
       parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+        required: true
       - in: path
         name: episode_id
         schema:
@@ -22765,10 +22922,47 @@ paths:
                 additionalProperties: {}
           description: ''
   /api/v1/maternity/episodes/{episode_id}/labour-delivery/:
+    get:
+      operationId: api_v1_maternity_episodes_labour_delivery_retrieve
+      description: Retrieve, record, or update intrapartum labour progression & maternal
+        delivery outcome.
+      summary: Get labour and delivery record for a maternity episode
+      parameters:
+      - in: path
+        name: episode_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Maternity
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LabourDeliveryRecord'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
     post:
       operationId: api_v1_maternity_episodes_labour_delivery_create
-      description: Record or update intrapartum labour progression & maternal delivery
-        outcome.
+      description: Retrieve, record, or update intrapartum labour progression & maternal
+        delivery outcome.
       summary: Create or update labour and delivery record
       parameters:
       - in: path
@@ -22863,6 +23057,11 @@ paths:
       description: List or atomically register newborn(s) linked to mother with UHID.
       summary: Atomically register newborn UHID linked to maternal episode
       parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+        required: true
       - in: path
         name: episode_id
         schema:
@@ -23011,6 +23210,60 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/v1/maternity/newborns/:
+    get:
+      operationId: api_v1_maternity_newborns_list
+      description: List newborns across authorized maternity episodes with pagination
+        and search.
+      summary: List authorized newborn records
+      parameters:
+      - in: query
+        name: care_status
+        schema:
+          type: string
+      - in: query
+        name: episode_id
+        schema:
+          type: string
+      - in: query
+        name: page
+        schema:
+          type: integer
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+      tags:
+      - Maternity
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NewbornRecord'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/v1/maternity/newborns/{newborn_id}/:
     get:
       operationId: api_v1_maternity_newborns_retrieve
@@ -23096,6 +23349,64 @@ paths:
                 additionalProperties: {}
           description: ''
         '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/v1/maternity/postnatal-checks/:
+    get:
+      operationId: api_v1_maternity_postnatal_checks_list
+      description: List maternal/newborn postnatal checkups across authorized maternity
+        episodes.
+      summary: List authorized postnatal checkups
+      parameters:
+      - in: query
+        name: episode_id
+        schema:
+          type: string
+      - in: query
+        name: escalation_needed
+        schema:
+          type: boolean
+      - in: query
+        name: page
+        schema:
+          type: integer
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+      - in: query
+        name: subject_type
+        schema:
+          type: string
+      tags:
+      - Maternity
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MaternityPostnatalCheck'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '403':
           content:
             application/json:
               schema:
@@ -67509,6 +67820,10 @@ components:
           type: string
           format: uuid
           nullable: true
+        newborn_record_number:
+          type: string
+          nullable: true
+          readOnly: true
         charge_key:
           type: string
           pattern: ^[a-z0-9][a-z0-9._:-]*$
@@ -67532,6 +67847,9 @@ components:
         ordered_by:
           type: string
           format: uuid
+        ordered_by_username:
+          type: string
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -67542,7 +67860,9 @@ components:
       - description
       - episode
       - id
+      - newborn_record_number
       - ordered_by
+      - ordered_by_username
       - outbox_event_id
       - service
       - service_code
@@ -67556,6 +67876,12 @@ components:
         episode:
           type: string
           format: uuid
+        episode_number:
+          type: string
+          readOnly: true
+        mother_uhid:
+          type: string
+          readOnly: true
         blood_request:
           type: string
           format: uuid
@@ -67594,8 +67920,10 @@ components:
       - component
       - created_at
       - episode
+      - episode_number
       - id
       - indication
+      - mother_uhid
       - priority
       - quantity
       - requested_by
@@ -68262,10 +68590,17 @@ components:
         episode:
           type: string
           format: uuid
+        episode_number:
+          type: string
+          readOnly: true
         newborn:
           type: string
           format: uuid
           nullable: true
+        newborn_record_number:
+          type: string
+          nullable: true
+          readOnly: true
         subject_type:
           $ref: '#/components/schemas/PostnatalSubjectTypeEnum'
         recorded_at:
@@ -68338,7 +68673,9 @@ components:
       - check_number
       - created_at
       - episode
+      - episode_number
       - id
+      - newborn_record_number
       - recorded_by
       - recorded_by_username
     MaternityPostnatalCheckCreateRequest:
@@ -70755,6 +71092,9 @@ components:
         episode:
           type: string
           format: uuid
+        episode_number:
+          type: string
+          readOnly: true
         labour_record:
           type: string
           format: uuid
@@ -70893,6 +71233,7 @@ components:
       - created_at
       - crib_bed_code
       - episode
+      - episode_number
       - hospital
       - id
       - mother_name
