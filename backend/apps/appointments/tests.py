@@ -909,7 +909,7 @@ def test_rbac_department_isolation_and_unauthenticated_denials():
         assigned_by=fx["doc_user_1"],
         is_active=True,
     )
-    peer_grant = WorkspaceGrant.objects.create(
+    WorkspaceGrant.objects.create(
         user_role=peer_role,
         workspace=fx["doc1_grant"].workspace,
         valid_from=timezone.now(),
