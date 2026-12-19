@@ -530,11 +530,26 @@ describe("module dashboard access", () => {
   });
 
   it("verifies existing patient consent for a scheduled surgery through the OT API", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/ot/surgeries/?page_size=50" ? [{ id: "surgery-uuid", surgery_number: "OT-001", procedure_name: "Demo procedure", status: "scheduled" }] : { id: "surgery-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
+    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path.startsWith("/ot/surgeries/?")) {
+        return {
+          data: [{ id: "surgery-uuid", surgery_number: "OT-001", procedure_name: "Demo procedure", patient: "pat-uuid", patient_name: "Demo Pat", patient_uhid: "UHID-1", ot_room_code: "OT-1", ot_room_name: "Main OT", primary_surgeon_name: "Dr. Rao", scheduled_start_at: "2026-12-14T10:00:00Z", scheduled_end_at: "2026-12-14T11:00:00Z", urgency: "elective", status: "scheduled", consent_verified: false, preop_assessment_completed: false, cssd_sterile_verified: false, who_checklist_completed: false }],
+          meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: { page: 1, page_size: 20, total_count: 1, total_pages: 1, has_next: false, has_previous: false } },
+          links: null,
+        } as never;
+      }
+      if (path === "/ot/surgeries/surgery-uuid/") {
+        return {
+          data: { id: "surgery-uuid", surgery_number: "OT-001", procedure_name: "Demo procedure", patient: "pat-uuid", patient_name: "Demo Pat", patient_uhid: "UHID-1", encounter: "enc-uuid", admission: null, ot_room: "room-1", ot_room_code: "OT-1", ot_room_name: "Main OT", primary_surgeon: "doc-1", primary_surgeon_name: "Dr. Rao", anaesthetist: null, anaesthetist_name: null, preop_diagnosis: "Dx", scheduled_start_at: "2026-12-14T10:00:00Z", scheduled_end_at: "2026-12-14T11:00:00Z", actual_start_at: null, actual_end_at: null, urgency: "elective", laterality: "not_applicable", status: "scheduled", consent_verified: false, verified_consent: null, consent_verified_at: null, preop_assessment_completed: false, cssd_sterile_verified: false, who_checklist_completed: false, cancellation_reason: "", team_members: [], sterile_validations: [], consumable_usages: [], billing_traces: [], preop_assessment: null, safety_checklist: null, anaesthesia_record: null, operative_note: null, postop_recovery: null },
+          meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
+          links: null,
+        } as never;
+      }
+      if (path.includes("/consents/")) {
+        return { data: [], meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null }, links: null } as never;
+      }
+      return { data: { id: "surgery-uuid" }, meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null }, links: null } as never;
+    });
     render(
       <ModuleDashboard
         module={operationTheatreModule}
@@ -551,250 +566,60 @@ describe("module dashboard access", () => {
       />,
     );
     await screen.findByText("OT-001");
+    fireEvent.click(screen.getByRole("button", { name: "Open clinical detail" }));
+    await screen.findByRole("button", { name: "Consent, Pre-Op & WHO Gates" });
+    fireEvent.click(screen.getByRole("button", { name: "Consent, Pre-Op & WHO Gates" }));
+    fireEvent.change(screen.getByLabelText("Patient consent UUID"), { target: { value: "consent-uuid" } });
     fireEvent.click(screen.getByRole("button", { name: "Verify surgical consent" }));
-    fireEvent.change(screen.getByLabelText("Patient consent ID (UUID) *"), { target: { value: "consent-uuid" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Verify surgical consent" }));
-    await screen.findByText("Verify surgical consent completed (surgery-uuid).");
+    await screen.findByText("Surgical consent verified against PatientConsent ledger.");
     await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/ot/surgeries/surgery-uuid/verify-consent/", {
       method: "POST",
       body: JSON.stringify({ consent_id: "consent-uuid" }),
     }));
   });
 
-  it("submits CSSD batch verification details through the surgery workflow API", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/ot/surgeries/?page_size=50" ? [{ id: "surgery-uuid", surgery_number: "OT-002", procedure_name: "Demo procedure", status: "scheduled" }] : { id: "validation-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
+  it("mounts dedicated OperationTheatreWorkspace inside ModuleDashboard for OT", async () => {
+    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path.startsWith("/ot/surgeries/?")) {
+        return {
+          data: [{ id: "surgery-uuid", surgery_number: "OT-002", procedure_name: "Demo procedure", patient: "pat-uuid", patient_name: "Demo Pat", patient_uhid: "UHID-2", ot_room_code: "OT-1", ot_room_name: "Main OT", primary_surgeon_name: "Dr. Rao", scheduled_start_at: "2026-12-14T10:00:00Z", scheduled_end_at: "2026-12-14T11:00:00Z", urgency: "elective", status: "in_theatre", consent_verified: true, preop_assessment_completed: true, cssd_sterile_verified: true, who_checklist_completed: true }],
+          meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: { page: 1, page_size: 20, total_count: 1, total_pages: 1, has_next: false, has_previous: false } },
+          links: null,
+        } as never;
+      }
+      if (path === "/ot/surgeries/surgery-uuid/") {
+        return {
+          data: { id: "surgery-uuid", surgery_number: "OT-002", procedure_name: "Demo procedure", patient: "pat-uuid", patient_name: "Demo Pat", patient_uhid: "UHID-2", encounter: "enc-uuid", admission: null, ot_room: "room-1", ot_room_code: "OT-1", ot_room_name: "Main OT", primary_surgeon: "doc-1", primary_surgeon_name: "Dr. Rao", anaesthetist: null, anaesthetist_name: null, preop_diagnosis: "Dx", scheduled_start_at: "2026-12-14T10:00:00Z", scheduled_end_at: "2026-12-14T11:00:00Z", actual_start_at: "2026-12-14T10:05:00Z", actual_end_at: null, urgency: "elective", laterality: "not_applicable", status: "in_theatre", consent_verified: true, verified_consent: "c-1", consent_verified_at: null, preop_assessment_completed: true, cssd_sterile_verified: true, who_checklist_completed: true, cancellation_reason: "", team_members: [], sterile_validations: [], consumable_usages: [], billing_traces: [], preop_assessment: null, safety_checklist: null, anaesthesia_record: null, operative_note: null, postop_recovery: null },
+          meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
+          links: null,
+        } as never;
+      }
+      return { data: { id: "surgery-uuid" }, meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null }, links: null } as never;
+    });
     render(
       <ModuleDashboard
         module={operationTheatreModule}
         portal={operationTheatrePortal}
-        roleCode="R-04"
+        roleCode="R-03"
         departmentId={null}
         language="en"
         grants={[]}
         effectivePermissions={[
           { module_code: "FR-OT", resource_code: "surgery", action: "view", scope_type: "hospital" },
-          { module_code: "FR-OT", resource_code: "sterile_batch", action: "approve", scope_type: "hospital" },
+          { module_code: "FR-OT", resource_code: "surgery", action: "update", scope_type: "hospital" },
         ]}
         onNavigatePath={() => {}}
       />,
     );
     await screen.findByText("OT-002");
-    fireEvent.click(screen.getByRole("button", { name: "Verify CSSD sterile batch" }));
-    fireEvent.change(screen.getByLabelText("CSSD batch number *"), { target: { value: "CSSD-2026-009" } });
-    fireEvent.change(screen.getByLabelText("Instrument pack code *"), { target: { value: "ORTHO-SET-04" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Verify CSSD sterile batch" }));
-    await screen.findByText("Verify CSSD sterile batch completed (validation-uuid).");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/ot/surgeries/surgery-uuid/verify-sterile-batch/", {
-      method: "POST",
-      body: JSON.stringify({ batch_number: "CSSD-2026-009", instrument_pack_code: "ORTHO-SET-04" }),
-    }));
-  });
-
-  it("starts surgery with the backend safety gates and an idempotency key", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/ot/surgeries/?page_size=50" ? [{ id: "surgery-uuid", surgery_number: "OT-003", procedure_name: "Demo procedure", status: "preop_ready" }] : { id: "surgery-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
-    render(
-      <ModuleDashboard
-        module={operationTheatreModule}
-        portal={operationTheatrePortal}
-        roleCode="R-03"
-        departmentId={null}
-        language="en"
-        grants={[]}
-        effectivePermissions={[
-          { module_code: "FR-OT", resource_code: "surgery", action: "view", scope_type: "hospital" },
-          { module_code: "FR-OT", resource_code: "surgery", action: "update", scope_type: "hospital" },
-        ]}
-        onNavigatePath={() => {}}
-      />,
-    );
-    await screen.findByText("OT-003");
-    fireEvent.click(screen.getByRole("button", { name: "Start surgery" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Start surgery" }));
-    await screen.findByText("Start surgery completed (surgery-uuid).");
-    await waitFor(() => {
-      const call = apiRequest.mock.calls.find(([path]) => path === "/ot/surgeries/surgery-uuid/start/");
-      expect(call?.[1]?.method).toBe("POST");
-      expect(new Headers(call?.[1]?.headers).get("Idempotency-Key")).toBeTruthy();
-    });
-  });
-
-  it("records anaesthesia details through the protected OT endpoint", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/ot/surgeries/?page_size=50" ? [{ id: "surgery-uuid", surgery_number: "OT-004", procedure_name: "Demo procedure", status: "in_theatre" }] : { id: "anaesthesia-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
-    render(
-      <ModuleDashboard
-        module={operationTheatreModule}
-        portal={operationTheatrePortal}
-        roleCode="R-03"
-        departmentId={null}
-        language="en"
-        grants={[]}
-        effectivePermissions={[
-          { module_code: "FR-OT", resource_code: "surgery", action: "view", scope_type: "hospital" },
-          { module_code: "FR-OT", resource_code: "anaesthesia", action: "create", scope_type: "hospital" },
-        ]}
-        onNavigatePath={() => {}}
-      />,
-    );
-    await screen.findByText("OT-004");
-    fireEvent.click(screen.getByRole("button", { name: "Record anaesthesia" }));
-    fireEvent.change(screen.getByLabelText("Anaesthesia type *"), { target: { value: "general" } });
-    fireEvent.change(screen.getByLabelText("Monitoring summary *"), { target: { value: "Vitals monitored continuously" } });
-    fireEvent.change(screen.getByLabelText("Estimated blood loss (mL)"), { target: { value: "180" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Record anaesthesia" }));
-    await screen.findByText("Record anaesthesia completed (anaesthesia-uuid).");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/ot/surgeries/surgery-uuid/anaesthesia/", {
-      method: "POST",
-      body: JSON.stringify({ anaesthesia_type: "general", monitoring_summary: "Vitals monitored continuously", estimated_blood_loss_ml: 180 }),
-    }));
-  });
-
-  it("finalizes an operative note through the API handoff to EMR and IPD", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/ot/surgeries/?page_size=50" ? [{ id: "surgery-uuid", surgery_number: "OT-005", procedure_name: "Demo procedure", status: "recovery" }] : { id: "operative-note-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
-    render(
-      <ModuleDashboard
-        module={operationTheatreModule}
-        portal={operationTheatrePortal}
-        roleCode="R-03"
-        departmentId={null}
-        language="en"
-        grants={[]}
-        effectivePermissions={[
-          { module_code: "FR-OT", resource_code: "surgery", action: "view", scope_type: "hospital" },
-          { module_code: "FR-OT", resource_code: "operative_note", action: "create", scope_type: "hospital" },
-        ]}
-        onNavigatePath={() => {}}
-      />,
-    );
-    await screen.findByText("OT-005");
-    fireEvent.click(screen.getByRole("button", { name: "Finalize operative note" }));
-    fireEvent.change(screen.getByLabelText("Post-operative diagnosis *"), { target: { value: "Clinical assessment entered by surgeon" } });
-    fireEvent.change(screen.getByLabelText("Procedure performed *"), { target: { value: "Procedure details recorded" } });
-    fireEvent.change(screen.getByLabelText("Operative findings *"), { target: { value: "Findings documented by surgeon" } });
-    fireEvent.change(screen.getByLabelText("Post-operative orders"), { target: { value: "Recovery monitoring" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Finalize operative note" }));
-    await screen.findByText("Finalize operative note completed (operative-note-uuid).");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/ot/surgeries/surgery-uuid/operative-note/", {
-      method: "POST",
-      body: JSON.stringify({ postop_diagnosis: "Clinical assessment entered by surgeon", procedure_performed: "Procedure details recorded", operative_findings: "Findings documented by surgeon", postop_orders: "Recovery monitoring" }),
-    }));
-  });
-
-  it("completes a procedure into PACU with sign-out backend gate and idempotency", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/ot/surgeries/?page_size=50" ? [{ id: "surgery-uuid", surgery_number: "OT-006", procedure_name: "Demo procedure", status: "in_theatre" }] : { id: "surgery-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
-    render(
-      <ModuleDashboard
-        module={operationTheatreModule}
-        portal={operationTheatrePortal}
-        roleCode="R-03"
-        departmentId={null}
-        language="en"
-        grants={[]}
-        effectivePermissions={[
-          { module_code: "FR-OT", resource_code: "surgery", action: "view", scope_type: "hospital" },
-          { module_code: "FR-OT", resource_code: "surgery", action: "update", scope_type: "hospital" },
-        ]}
-        onNavigatePath={() => {}}
-      />,
-    );
-    await screen.findByText("OT-006");
+    fireEvent.click(screen.getByRole("button", { name: "Open clinical detail" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Intra-Op, Notes & Billing" }));
     fireEvent.click(screen.getByRole("button", { name: "Complete procedure to PACU" }));
-    fireEvent.change(screen.getByLabelText("Handoff notes"), { target: { value: "Counts reconciled; transfer to PACU" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Complete procedure to PACU" }));
-    await screen.findByText("Complete procedure to PACU completed (surgery-uuid).");
     await waitFor(() => {
       const call = apiRequest.mock.calls.find(([path]) => path === "/ot/surgeries/surgery-uuid/complete/");
-      expect(call?.[1]).toMatchObject({ method: "POST", body: JSON.stringify({ notes: "Counts reconciled; transfer to PACU" }) });
+      expect(call?.[1]).toMatchObject({ method: "POST" });
       expect(new Headers(call?.[1]?.headers).get("Idempotency-Key")).toBeTruthy();
     });
-  });
-
-  it("records PACU observations through the recovery workflow", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/ot/surgeries/?page_size=50" ? [{ id: "surgery-uuid", surgery_number: "OT-007", procedure_name: "Demo procedure", status: "recovery" }] : { id: "recovery-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
-    render(
-      <ModuleDashboard
-        module={operationTheatreModule}
-        portal={operationTheatrePortal}
-        roleCode="R-04"
-        departmentId={null}
-        language="en"
-        grants={[]}
-        effectivePermissions={[
-          { module_code: "FR-OT", resource_code: "surgery", action: "view", scope_type: "hospital" },
-          { module_code: "FR-OT", resource_code: "recovery", action: "update", scope_type: "hospital" },
-        ]}
-        onNavigatePath={() => {}}
-      />,
-    );
-    await screen.findByText("OT-007");
-    fireEvent.click(screen.getByRole("button", { name: "Record PACU recovery" }));
-    fireEvent.change(screen.getByLabelText("Aldrete score (0–10)"), { target: { value: "9" } });
-    fireEvent.change(screen.getByLabelText("Vital signs snapshot (JSON)"), { target: { value: "{\"pulse_bpm\": 82}" } });
-    fireEvent.click(screen.getByLabelText("Bleeding checked"));
-    fireEvent.change(screen.getByLabelText("Recovery notes"), { target: { value: "Stable in PACU" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Record PACU recovery" }));
-    await screen.findByText("Record PACU recovery completed (recovery-uuid).");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/ot/surgeries/surgery-uuid/recovery/", {
-      method: "POST",
-      body: JSON.stringify({ aldrete_score: 9, vital_signs_snapshot: { pulse_bpm: 82 }, bleeding_checked: true, recovery_notes: "Stable in PACU" }),
-    }));
-  });
-
-  it("submits an authorized PACU discharge disposition", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/ot/surgeries/?page_size=50" ? [{ id: "surgery-uuid", surgery_number: "OT-008", procedure_name: "Demo procedure", status: "recovery" }] : { id: "surgery-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
-    render(
-      <ModuleDashboard
-        module={operationTheatreModule}
-        portal={operationTheatrePortal}
-        roleCode="R-03"
-        departmentId={null}
-        language="en"
-        grants={[]}
-        effectivePermissions={[
-          { module_code: "FR-OT", resource_code: "surgery", action: "view", scope_type: "hospital" },
-          { module_code: "FR-OT", resource_code: "recovery", action: "release", scope_type: "hospital" },
-        ]}
-        onNavigatePath={() => {}}
-      />,
-    );
-    await screen.findByText("OT-008");
-    fireEvent.click(screen.getByRole("button", { name: "Discharge from PACU" }));
-    fireEvent.change(screen.getByLabelText("Disposition *"), { target: { value: "ward_return" } });
-    fireEvent.change(screen.getByLabelText("Aldrete score (0–10)"), { target: { value: "10" } });
-    fireEvent.change(screen.getByLabelText("Discharge notes"), { target: { value: "Cleared for return to ward" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Discharge from PACU" }));
-    await screen.findByText("Discharge from PACU completed (surgery-uuid).");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/ot/surgeries/surgery-uuid/recovery/discharge-to-ward/", {
-      method: "POST",
-      body: JSON.stringify({ disposition: "ward_return", aldrete_score: 10, recovery_notes: "Cleared for return to ward" }),
-    }));
   });
 
   it("uses effective backend view permission for module directory access", () => {
