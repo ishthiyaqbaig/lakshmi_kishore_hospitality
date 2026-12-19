@@ -9842,6 +9842,33 @@ paths:
                 $ref: '#/components/schemas/JournalEntry'
           description: ''
   /api/v1/finance/journal-entries/{entry_id}/:
+    get:
+      operationId: api_v1_finance_journal_entries_retrieve
+      description: Requires an authenticated Finance workspace grant with `journal_entry:view`. Record access is restricted to the grant's hospital.
+      parameters:
+      - in: path
+        name: entry_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Journal entry and lines.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JournalEntry'
+        '401':
+          description: Authentication required.
+        '403':
+          description: Finance view permission required.
+        '404':
+          description: Entry not found in the active hospital.
     patch:
       operationId: api_v1_finance_journal_entries_partial_update
       parameters:
@@ -9873,6 +9900,74 @@ paths:
               schema:
                 $ref: '#/components/schemas/JournalEntry'
           description: ''
+  /api/v1/finance/journal-entries/{entry_id}/attachments/:
+    get:
+      operationId: finance_journal_attachments_list
+      description: Requires an authenticated Finance grant with `journal_attachment:view`. Attachments are restricted to the active hospital; quarantined and rejected files are metadata-only.
+      parameters:
+      - in: path
+        name: entry_id
+        schema: {type: string, format: uuid}
+        required: true
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Private attachment metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceJournalAttachmentListEnvelope'}
+        '401': {description: Authentication required.}
+        '403': {description: Finance attachment view permission required.}
+        '404': {description: Journal entry not found in the active hospital.}
+    post:
+      operationId: finance_journal_attachments_create
+      description: Requires `journal_attachment:create`. Uploads are validated, stored privately and quarantined. Download remains blocked until the configured scanner marks the file safe. Attachments are append-only.
+      parameters:
+      - in: path
+        name: entry_id
+        schema: {type: string, format: uuid}
+        required: true
+      tags: [Finance]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {$ref: '#/components/schemas/FinanceJournalAttachmentUploadRequest'}
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          description: Attachment stored in quarantine.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceJournalAttachmentEnvelope'}
+        '400': {description: File validation failure.}
+        '401': {description: Authentication required.}
+        '403': {description: Finance attachment create permission required.}
+        '404': {description: Journal entry not found in the active hospital.}
+  /api/v1/finance/journal-attachments/{attachment_id}/download/:
+    get:
+      operationId: finance_journal_attachment_download
+      description: Requires `journal_attachment:view` in the active hospital. Only scanner-cleared files are returned, as an attachment with nosniff and private no-store headers.
+      parameters:
+      - in: path
+        name: attachment_id
+        schema: {type: string, format: uuid}
+        required: true
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Private attachment bytes.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '401': {description: Authentication required.}
+        '403': {description: Attachment is not scanner-cleared or permission is missing.}
+        '404': {description: Attachment not found in the active hospital.}
   /api/v1/finance/journal-entries/{entry_id}/post/:
     post:
       operationId: api_v1_finance_journal_entries_post_create
@@ -10043,6 +10138,23 @@ paths:
   /api/v1/finance/trial-balance/:
     get:
       operationId: api_v1_finance_trial_balance_retrieve
+      description: Requires an authenticated Finance grant with `report:view`. Includes posted journal lines only; the difference is reported without balancing adjustments.
+      parameters:
+      - in: query
+        name: period_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: fiscal_year_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: from
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        schema: {type: string, format: date}
+      - in: query
+        name: account_type
+        schema: {type: string, enum: [asset, liability, equity, revenue, expense]}
       tags:
       - api
       security:
@@ -10055,6 +10167,762 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/v1/finance/trial-balance/export/:
+    get:
+      operationId: api_v1_finance_trial_balance_export_retrieve
+      description: Requires an authenticated Finance grant with `report:export`; exports the same hospital-scoped posted journal balances as CSV.
+      parameters:
+      - in: query
+        name: period_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: fiscal_year_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: from
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        schema: {type: string, format: date}
+      - in: query
+        name: account_type
+        schema: {type: string, enum: [asset, liability, equity, revenue, expense]}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: CSV trial balance.
+          content:
+            text/csv:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid filter.}
+        '403': {description: Report export permission required.}
+  /api/v1/finance/bank-accounts/:
+    get:
+      operationId: api_v1_finance_bank_accounts_list
+      description: Requires `bank_account:view`; hospital-scoped paginated list with search and active filters.
+      parameters:
+      - in: query
+        name: search
+        schema: {type: string}
+      - in: query
+        name: is_active
+        schema: {type: boolean}
+      - in: query
+        name: page
+        schema: {type: integer, minimum: 1}
+      - in: query
+        name: page_size
+        schema: {type: integer, minimum: 1, maximum: 100}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: Finance bank accounts in the standard NextCare response envelope.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankAccountListEnvelope'}
+        '403': {description: Bank account view permission required.}
+    post:
+      operationId: api_v1_finance_bank_accounts_create
+      description: Requires `bank_account:configure`. Only a masked reference may be stored; no credentials or bank connection are collected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name, finance_account]
+              properties:
+                code: {type: string, maxLength: 40}
+                name: {type: string, maxLength: 160}
+                bank_name: {type: string, maxLength: 160}
+                masked_reference: {type: string, maxLength: 40}
+                statement_debit_journal_side: {type: string, enum: ['', debit, credit], description: Leave blank until the hospital approves its CSV convention.}
+                finance_account: {type: string, format: uuid}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '201':
+          description: Bank account reference created.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankAccountEnvelope'}
+        '400': {description: Invalid or foreign-hospital Finance account.}
+        '403': {description: Bank account configure permission required.}
+  /api/v1/finance/bank-accounts/{bank_account_id}/:
+    get:
+      operationId: api_v1_finance_bank_accounts_retrieve
+      description: Requires `bank_account:view`; record access is hospital-scoped.
+      parameters:
+      - in: path
+        name: bank_account_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: Finance bank account reference.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankAccountEnvelope'}
+        '403': {description: Bank account view permission required.}
+        '404': {description: Bank account not found in active hospital.}
+    patch:
+      operationId: api_v1_finance_bank_accounts_partial_update
+      description: Requires `bank_account:configure`. Ledger-account linkage is immutable after statement history exists; statement debit direction may change only before any statement line has been matched or reconciled.
+      parameters:
+      - in: path
+        name: bank_account_id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, maxLength: 160}
+                bank_name: {type: string, maxLength: 160}
+                masked_reference: {type: string, maxLength: 40}
+                statement_debit_journal_side: {type: string, enum: ['', debit, credit], description: Cannot change after a statement line has been matched or reconciled.}
+                finance_account: {type: string, format: uuid}
+                is_active: {type: boolean}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: Bank account reference updated.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankAccountEnvelope'}
+        '400': {description: Invalid account or direction mapping has already been used for a matched statement line.}
+        '403': {description: Bank account configure permission required.}
+        '404': {description: Bank account not found in active hospital.}
+  /api/v1/finance/bank-accounts/{bank_account_id}/statement-imports/:
+    get:
+      operationId: api_v1_finance_bank_statement_imports_list
+      description: Requires `bank_statement:view`; returns paginated import summaries for the active hospital bank account.
+      parameters:
+      - in: path
+        name: bank_account_id
+        required: true
+        schema: {type: string, format: uuid}
+      - in: query
+        name: page
+        schema: {type: integer, minimum: 1}
+      - in: query
+        name: page_size
+        schema: {type: integer, minimum: 1, maximum: 100}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: Statement import history.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankImportListEnvelope'}
+        '403': {description: Bank statement view permission required.}
+        '404': {description: Bank account not found in active hospital.}
+    post:
+      operationId: api_v1_finance_bank_statement_imports_create
+      description: Requires `bank_statement:create`. Accepts UTF-8 CSV up to 5 MiB and 5,000 rows with date, reference, description, debit and credit columns. Exact file replays are idempotent. Identical transaction rows within a file are preserved as separate rows because the format has no guaranteed unique transaction ID. It records imported transactions only; it does not create journals or claim bank connectivity.
+      parameters:
+      - in: path
+        name: bank_account_id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '201':
+          description: Statement imported; response includes duplicate counts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankImportResultEnvelope'}
+        '200':
+          description: Idempotent replay of an identical file.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankImportResultEnvelope'}
+        '400': {description: Invalid encoding, headers, date, decimal, row count or file size.}
+        '403': {description: Bank statement import permission required.}
+        '404': {description: Bank account not found in active hospital.}
+  /api/v1/finance/bank-statement-lines/:
+    get:
+      operationId: api_v1_finance_bank_statement_lines_list
+      description: Requires `bank_statement:view`; lists hospital-scoped immutable imported rows and reconciliation state.
+      parameters:
+      - in: query
+        name: bank_account_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: status
+        schema: {type: string, enum: [unmatched, matched, reconciled]}
+      - in: query
+        name: from
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        schema: {type: string, format: date}
+      - in: query
+        name: page
+        schema: {type: integer, minimum: 1}
+      - in: query
+        name: page_size
+        schema: {type: integer, minimum: 1, maximum: 100}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: Paginated statement transaction rows.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankStatementLineListEnvelope'}
+        '400': {description: Invalid filter.}
+        '403': {description: Bank statement view permission required.}
+  /api/v1/finance/bank-statement-lines/{statement_line_id}/match/:
+    post:
+      operationId: api_v1_finance_bank_statement_lines_match_create
+      description: Requires `bank_statement:approve`; manually links an unmatched statement row to a posted journal line for the configured ledger account, exact date and amount, and the hospital-approved statement direction mapping. Matching is unavailable while the mapping is blank.
+      parameters:
+      - in: path
+        name: statement_line_id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [journal_line_id]
+              properties:
+                journal_line_id: {type: string, format: uuid}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: Matched statement line.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankStatementLineEnvelope'}
+        '400': {description: Invalid state, amount, date or journal line.}
+        '403': {description: Bank statement approve permission required.}
+        '404': {description: Statement or journal line not found in active hospital.}
+  /api/v1/finance/bank-statement-lines/{statement_line_id}/reconcile/:
+    post:
+      operationId: api_v1_finance_bank_statement_lines_reconcile_create
+      description: Requires `bank_statement:release`; moves a manually matched line to reconciled and requires an audit reason.
+      parameters:
+      - in: path
+        name: statement_line_id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, maxLength: 500}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: Reconciled statement line.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceBankStatementLineEnvelope'}
+        '400': {description: Match is missing, state is invalid or reason is empty.}
+        '403': {description: Bank statement release permission required.}
+        '404': {description: Statement line not found in active hospital.}
+  /api/v1/finance/cost-centres/:
+    get:
+      operationId: api_v1_finance_cost_centres_list
+      description: Requires `cost_centre:view`; hospital-scoped list with search, active filter and pagination.
+      parameters:
+      - in: query
+        name: search
+        schema: {type: string}
+      - in: query
+        name: is_active
+        schema: {type: boolean}
+      - in: query
+        name: page
+        schema: {type: integer, minimum: 1}
+      - in: query
+        name: page_size
+        schema: {type: integer, minimum: 1, maximum: 100}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Cost centres, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '403': {description: Cost centre view permission required.}
+    post:
+      operationId: api_v1_finance_cost_centres_create
+      description: Requires `cost_centre:configure`. No accounting allocation rules are applied.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name]
+              properties:
+                code: {type: string, maxLength: 40}
+                name: {type: string, maxLength: 160}
+                description: {type: string, maxLength: 500}
+                department: {type: string, format: uuid, nullable: true}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '201': {description: Cost centre created.}
+        '400': {description: Invalid or duplicate code, or department outside active hospital.}
+        '403': {description: Cost centre configure permission required.}
+  /api/v1/finance/cost-centres/{cost_centre_id}/:
+    get:
+      operationId: api_v1_finance_cost_centres_retrieve
+      description: Requires `cost_centre:view`; record access is hospital-scoped.
+      parameters:
+      - in: path
+        name: cost_centre_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Cost centre.}
+        '403': {description: Cost centre view permission required.}
+        '404': {description: Cost centre not found in active hospital.}
+    patch:
+      operationId: api_v1_finance_cost_centres_partial_update
+      description: Requires `cost_centre:configure`; hard deletion is not supported. Code and name are immutable after a journal line references the cost centre; deactivate it instead.
+      parameters:
+      - in: path
+        name: cost_centre_id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: {type: string, maxLength: 40}
+                name: {type: string, maxLength: 160}
+                description: {type: string, maxLength: 500}
+                department: {type: string, format: uuid, nullable: true}
+                is_active: {type: boolean}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Cost centre updated.}
+        '400': {description: Invalid or duplicate code, foreign-hospital department, or attempted rename after journal attribution.}
+        '403': {description: Cost centre configure permission required.}
+        '404': {description: Cost centre not found in active hospital.}
+  /api/v1/finance/dashboard/:
+    get:
+      operationId: api_v1_finance_dashboard_retrieve
+      description: Requires an authenticated Finance workspace grant with `report:view`. Unsupported cash, receivables, payables and invoice values are null until source integrations are approved.
+      parameters:
+      - in: query
+        name: from
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        schema: {type: string, format: date}
+      - in: query
+        name: period_id
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: fiscal_year_id
+        schema:
+          type: string
+          format: uuid
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Hospital-scoped Finance summary derived from posted journals.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  income: {type: string, description: Decimal amount with two fractional digits.}
+                  expenses: {type: string, description: Decimal amount with two fractional digits.}
+                  net_operating_balance: {type: string, description: Decimal amount with two fractional digits.}
+                  revenue_expense_trends:
+                    type: array
+                    description: Monthly revenue and expense movement from posted journal lines inside the selected hospital, date, period and fiscal-year scope. Opening balances and months without posted revenue/expense activity are excluded.
+                    items:
+                      type: object
+                      required: [month, income, expenses]
+                      properties:
+                        month: {type: string, pattern: '^\d{4}-\d{2}$', description: Calendar month in YYYY-MM format.}
+                        income: {type: string, description: Revenue account credit minus debit, formatted to two decimal places.}
+                        expenses: {type: string, description: Expense account debit minus credit, formatted to two decimal places.}
+                  cash_balance: {type: string, nullable: true}
+                  bank_balance: {type: string, nullable: true}
+                  cash_and_bank_balances: {type: string, nullable: true}
+                  accounts_receivable: {type: string, nullable: true}
+                  accounts_payable: {type: string, nullable: true}
+                  supplier_invoice_summary: {type: object, nullable: true}
+                  outstanding_invoices: {type: object, nullable: true}
+                  unavailable_metrics:
+                    type: array
+                    items: {type: string}
+                  metric_availability:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        available: {type: boolean}
+                        reason: {type: string}
+                  pending_journal_approvals: {type: integer, minimum: 0}
+                  posted_journal_count: {type: integer, minimum: 0}
+                  draft_journal_count: {type: integer, minimum: 0}
+                  current_period: {type: object, nullable: true}
+                  current_fiscal_year: {type: object, nullable: true}
+                  period_configuration_ambiguous: {type: boolean}
+                  trial_balance_status: {type: string, enum: [balanced, no_posted_activity, out_of_balance]}
+                  recent_transactions: {type: array, items: {type: object}}
+                  bank_reconciliation_status:
+                    type: object
+                    properties:
+                      unmatched: {type: integer, minimum: 0}
+                      matched: {type: integer, minimum: 0}
+                      reconciled: {type: integer, minimum: 0}
+                      total: {type: integer, minimum: 0}
+                  period_summaries: {type: array, items: {type: object}}
+                  cost_centre_summaries: {type: array, items: {type: object}}
+                  recent_audit_activity: {type: array, items: {type: object}}
+                  activity_scope: {type: object}
+        '400':
+          description: Invalid filter.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Finance report permission required.
+  /api/v1/finance/audit-history/:
+    get:
+      operationId: api_v1_finance_audit_history_list
+      description: Requires `report:view`; returns append-only FR-FIN events tied to records in the active hospital. Supports page, page_size, action and resource_type.
+      parameters:
+      - in: query
+        name: page
+        schema:
+          type: integer
+          minimum: 1
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      - in: query
+        name: action
+        schema:
+          type: string
+      - in: query
+        name: resource_type
+        schema:
+          type: string
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Paginated Finance audit events.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          description: Authentication required.
+        '403':
+          description: Finance report permission required.
+  /api/v1/finance/fiscal-years/:
+    get:
+      operationId: api_v1_finance_fiscal_years_list
+      description: Requires `period:view`; hospital-scoped and paginated.
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Fiscal years.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          description: Authentication required.
+        '403':
+          description: Finance period view permission required.
+    post:
+      operationId: api_v1_finance_fiscal_years_create
+      description: Requires `period:configure`. Date ranges cannot overlap within a hospital.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, starts_on, ends_on]
+              properties:
+                name: {type: string, maxLength: 120}
+                starts_on: {type: string, format: date}
+                ends_on: {type: string, format: date}
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          description: Fiscal year created.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: Validation or overlap error.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Finance period configure permission required.
+  /api/v1/finance/fiscal-years/{fiscal_year_id}/:
+    get:
+      operationId: api_v1_finance_fiscal_years_retrieve
+      description: Requires `period:view`; record access is hospital-scoped.
+      parameters:
+      - in: path
+        name: fiscal_year_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Fiscal year, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '403': {description: Finance period view permission required.}
+        '404': {description: Fiscal year not found in the active hospital.}
+  /api/v1/finance/fiscal-years/{fiscal_year_id}/close/:
+    post:
+      operationId: api_v1_finance_fiscal_years_close_create
+      description: Requires `period:configure`; closure requires periods closed and no unresolved journals.
+      parameters:
+      - in: path
+        name: fiscal_year_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Closed fiscal year.}
+        '400': {description: Open periods or unresolved journals prevent close.}
+        '403': {description: Finance period configure permission required.}
+        '404': {description: Fiscal year not found in the active hospital.}
+  /api/v1/finance/periods/{period_id}/:
+    get:
+      operationId: api_v1_finance_periods_retrieve
+      description: Requires `period:view`; record access is hospital-scoped.
+      parameters:
+      - in: path
+        name: period_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Financial period, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
+        '403': {description: Finance period view permission required.}
+        '404': {description: Period not found in the active hospital.}
+    patch:
+      operationId: api_v1_finance_periods_partial_update
+      description: Requires `period:configure`. Only an open period without journals can be edited; overlapping or closed fiscal-year assignments are rejected.
+      parameters:
+      - in: path
+        name: period_id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                fiscal_year: {type: string, format: uuid}
+                name: {type: string, maxLength: 120}
+                starts_on: {type: string, format: date}
+                ends_on: {type: string, format: date}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Updated financial period.}
+        '400': {description: Period is closed, has journals or overlaps another period.}
+        '403': {description: Finance period configure permission required.}
+        '404': {description: Period not found in active hospital.}
+  /api/v1/finance/journal-entries/{entry_id}/submit/:
+    post:
+      operationId: api_v1_finance_journal_entries_submit_create
+      description: Requires `journal_entry:update`; draft content is validated and frozen on submission.
+      parameters:
+      - in: path
+        name: entry_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Submitted journal entry.}
+        '400': {description: Invalid state, unbalanced entry or closed period.}
+        '403': {description: Finance journal update permission required.}
+        '404': {description: Journal not found in active hospital.}
+  /api/v1/finance/journal-entries/{entry_id}/approve/:
+    post:
+      operationId: api_v1_finance_journal_entries_approve_create
+      description: Requires `journal_entry:approve`; creator and submitter cannot approve their own entry.
+      parameters:
+      - in: path
+        name: entry_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Approved journal entry.}
+        '400': {description: Invalid state or maker-checker violation.}
+        '403': {description: Finance journal approval permission required.}
+        '404': {description: Journal not found in active hospital.}
+  /api/v1/finance/journal-entries/{entry_id}/reject/:
+    post:
+      operationId: api_v1_finance_journal_entries_reject_create
+      description: Requires `journal_entry:approve`; a nonempty reason is required and maker-checker separation applies.
+      parameters:
+      - in: path
+        name: entry_id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, maxLength: 500}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Rejected journal entry.}
+        '400': {description: Missing reason, invalid state or maker-checker violation.}
+        '403': {description: Finance journal approval permission required.}
+        '404': {description: Journal not found in active hospital.}
+  /api/v1/finance/journal-entries/{entry_id}/reverse/:
+    post:
+      operationId: api_v1_finance_journal_entries_reverse_create
+      description: Requires `journal_entry:approve`; creates a linked reversal draft in an open period. The reversal requires the normal approval and posting workflow.
+      parameters:
+      - in: path
+        name: entry_id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period_id, reversal_date, reason]
+              properties:
+                period_id: {type: string, format: uuid}
+                reversal_date: {type: string, format: date}
+                reason: {type: string, maxLength: 500}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '201': {description: Linked reversal draft.}
+        '400': {description: Invalid source, period, date or reason.}
+        '403': {description: Finance journal approval permission required.}
+        '404': {description: Journal or period not found in active hospital.}
+  /api/v1/finance/reports/profit-and-loss/:
+    get:
+      operationId: api_v1_finance_profit_and_loss_retrieve
+      description: Requires `report:view`; summarizes posted revenue and expense journal lines. Response marks the report incomplete when opening balances are not configured.
+      parameters:
+      - in: query
+        name: from
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        schema: {type: string, format: date}
+      - in: query
+        name: period_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: fiscal_year_id
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Provisional profit and loss movement report.}
+        '400': {description: Invalid date filter.}
+        '403': {description: Finance report permission required.}
+  /api/v1/finance/reports/balance-sheet/:
+    get:
+      operationId: api_v1_finance_balance_sheet_retrieve
+      description: Requires `report:view`; shows posted asset, liability and equity movements through the selected date. Response indicates opening balances are incomplete.
+      parameters:
+      - in: query
+        name: to
+        description: As-of date (YYYY-MM-DD).
+        schema: {type: string, format: date}
+      - in: query
+        name: fiscal_year_id
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Provisional balance sheet movement report.}
+        '400': {description: Invalid date filter.}
+        '403': {description: Finance report permission required.}
   /api/v1/government-schemes/authorizations/:
     get:
       operationId: api_v1_government_schemes_authorizations_list
@@ -57627,6 +58495,15 @@ components:
           maxLength: 200
         account_type:
           $ref: '#/components/schemas/AccountTypeEnum'
+        classification:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        normal_balance:
+          type: string
+          enum: [debit, credit, '']
         parent:
           type: string
           format: uuid
@@ -57663,6 +58540,15 @@ components:
           maxLength: 200
         account_type:
           $ref: '#/components/schemas/AccountTypeEnum'
+        classification:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        normal_balance:
+          type: string
+          enum: [debit, credit, '']
         parent:
           type: string
           format: uuid
@@ -57743,6 +58629,10 @@ components:
           type: string
           format: uuid
           readOnly: true
+        fiscal_year:
+          type: string
+          format: uuid
+          nullable: true
         name:
           type: string
           maxLength: 120
@@ -57786,6 +58676,9 @@ components:
     FinancialPeriodRequest:
       type: object
       properties:
+        fiscal_year:
+          type: string
+          format: uuid
         name:
           type: string
           minLength: 1
@@ -65220,6 +66113,38 @@ components:
           maxLength: 160
         status:
           $ref: '#/components/schemas/JournalEntryStatusEnum'
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        submitted_by_id:
+          type: string
+          format: uuid
+          nullable: true
+        approved_at:
+          type: string
+          format: date-time
+          nullable: true
+        approved_by_id:
+          type: string
+          format: uuid
+          nullable: true
+        rejected_at:
+          type: string
+          format: date-time
+          nullable: true
+        rejected_by_id:
+          type: string
+          format: uuid
+          nullable: true
+        rejection_reason:
+          type: string
+        reversal_of:
+          type: string
+          format: uuid
+          nullable: true
+        reversal_reason:
+          type: string
         total_debit:
           type: string
           format: decimal
@@ -65232,6 +66157,10 @@ components:
           type: string
           format: date-time
           nullable: true
+        posted_by_id:
+          type: string
+          format: uuid
+          nullable: true
         lines:
           type: array
           items:
@@ -65240,6 +66169,15 @@ components:
         created_at:
           type: string
           format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        created_by_id:
+          type: string
+          format: uuid
+          nullable: true
           readOnly: true
       required:
       - created_at
@@ -65288,10 +66226,16 @@ components:
     JournalEntryStatusEnum:
       enum:
       - draft
+      - submitted
+      - approved
+      - rejected
       - posted
       type: string
       description: |-
         * `draft` - Draft
+        * `submitted` - Submitted
+        * `approved` - Approved
+        * `rejected` - Rejected
         * `posted` - Posted
     JournalLine:
       type: object
@@ -65308,6 +66252,14 @@ components:
           readOnly: true
         account_name:
           type: string
+          readOnly: true
+        cost_centre:
+          type: string
+          format: uuid
+          nullable: true
+        cost_centre_code:
+          type: string
+          nullable: true
           readOnly: true
         description:
           type: string
@@ -65334,6 +66286,10 @@ components:
         description:
           type: string
           maxLength: 300
+        cost_centre_id:
+          type: string
+          format: uuid
+          nullable: true
         debit:
           type: string
           format: decimal
@@ -74901,6 +75857,15 @@ components:
           type: string
           minLength: 1
           maxLength: 200
+        classification:
+          type: string
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        normal_balance:
+          type: string
+          enum: [debit, credit, '']
         is_postable:
           type: boolean
         is_active:
@@ -90092,6 +91057,142 @@ components:
           format: uuid
       required:
       - grant_id
+    FinanceBankAccount:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string, maxLength: 40}
+        name: {type: string, maxLength: 160}
+        bank_name: {type: string, maxLength: 160}
+        masked_reference: {type: string, maxLength: 40}
+        statement_debit_journal_side: {type: string, enum: ['', debit, credit], description: Statement debit to journal debit or credit mapping; blank means unconfigured.}
+        finance_account: {type: string, format: uuid}
+        finance_account_code: {type: string}
+        finance_account_name: {type: string}
+        is_active: {type: boolean}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+      required: [id, code, name, bank_name, masked_reference, finance_account, finance_account_code, finance_account_name, is_active, created_at, updated_at]
+    FinanceBankStatementLine:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        bank_account: {type: string, format: uuid}
+        import_batch: {type: string, format: uuid}
+        transaction_date: {type: string, format: date}
+        reference: {type: string, maxLength: 160}
+        description: {type: string, maxLength: 500}
+        debit: {type: string, pattern: '^\\d+(\\.\\d{1,2})?$'}
+        credit: {type: string, pattern: '^\\d+(\\.\\d{1,2})?$'}
+        status: {type: string, enum: [unmatched, matched, reconciled]}
+        matched_journal_line: {type: string, format: uuid, nullable: true}
+        matched_at: {type: string, format: date-time, nullable: true}
+        matched_by_id: {type: string, format: uuid, nullable: true}
+        reconciled_at: {type: string, format: date-time, nullable: true}
+        reconciled_by_id: {type: string, format: uuid, nullable: true}
+        reconciliation_reason: {type: string, maxLength: 500}
+        created_at: {type: string, format: date-time}
+      required: [id, bank_account, import_batch, transaction_date, reference, description, debit, credit, status, matched_journal_line, matched_at, matched_by_id, reconciled_at, reconciled_by_id, reconciliation_reason, created_at]
+    FinanceBankImportSummary:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        original_filename: {type: string, maxLength: 255}
+        imported_at: {type: string, format: date-time}
+        row_count: {type: integer, minimum: 0}
+        imported_count: {type: integer, minimum: 0}
+        duplicate_count: {type: integer, minimum: 0}
+      required: [id, original_filename, imported_at, row_count, imported_count, duplicate_count]
+    FinanceBankImportResult:
+      allOf:
+      - $ref: '#/components/schemas/FinanceBankImportSummary'
+      - type: object
+        properties:
+          idempotent_replay: {type: boolean}
+        required: [idempotent_replay]
+    FinanceBankAccountEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceBankAccount'}
+        meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceBankAccountListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/FinanceBankAccount'}
+        meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceBankStatementLineEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceBankStatementLine'}
+        meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceBankStatementLineListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/FinanceBankStatementLine'}
+        meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceBankImportListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/FinanceBankImportSummary'}
+        meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceBankImportResultEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceBankImportResult'}
+        meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceJournalAttachment:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        entry: {type: string, format: uuid}
+        original_filename: {type: string, maxLength: 255}
+        mime_type: {type: string, maxLength: 120}
+        file_size_bytes: {type: integer, minimum: 1}
+        sha256_checksum: {type: string, pattern: '^[a-f0-9]{64}$'}
+        status: {type: string, enum: [quarantined, safe, rejected]}
+        uploaded_by_id: {type: string, format: uuid}
+        scanned_at: {type: string, format: date-time, nullable: true}
+        created_at: {type: string, format: date-time}
+      required: [id, entry, original_filename, mime_type, file_size_bytes, sha256_checksum, status, uploaded_by_id, scanned_at, created_at]
+    FinanceJournalAttachmentUploadRequest:
+      type: object
+      properties:
+        file: {type: string, format: binary}
+      required: [file]
+    FinanceJournalAttachmentEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceJournalAttachment'}
+        meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceJournalAttachmentListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items: {$ref: '#/components/schemas/FinanceJournalAttachment'}
+        meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
   securitySchemes:
     cookieAuth:
       type: apiKey

@@ -180,6 +180,7 @@ STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+FINANCE_ATTACHMENT_SCANNER = os.environ.get("FINANCE_ATTACHMENT_SCANNER", "").strip()
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -379,6 +380,12 @@ SPECTACULAR_SETTINGS = {
             ("unpublish", "unpublish"),
             ("archive", "archive"),
         ),
+        "FinanceAccountTypeEnum": "apps.finance.models.AccountType",
+        "FinanceAccountNormalBalanceEnum": "apps.finance.models.AccountNormalBalance",
+        "FinanceFinancialPeriodStatusEnum": "apps.finance.models.FinancialPeriodStatus",
+        "FinanceBankStatementStatusEnum": "apps.finance.models.BankStatementStatus",
+        "FinanceAttachmentStatusEnum": "apps.finance.models.FinanceAttachmentStatus",
+        "FinanceJournalEntryStatusEnum": "apps.finance.models.JournalEntryStatus",
         "MrdRecordSourceTypeEnum": "apps.medical_records.models.MrdRecordSourceType",
         "MrdRecordStatusEnum": "apps.medical_records.models.MrdRecordStatus",
         "MrdCompletenessStatusEnum": "apps.medical_records.models.MrdCompletenessStatus",

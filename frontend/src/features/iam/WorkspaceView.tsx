@@ -29,6 +29,7 @@ import { PatientRegistrationForm } from "@/features/patients/PatientRegistration
 import { ReceptionOverviewPanel } from "@/features/patients/ReceptionOverviewPanel";
 import type { PreferredLanguage } from "@/features/patients/types";
 import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
+import { FinanceJournalPanel } from "@/features/payments/FinanceJournalPanel";
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import { QueueWorkspace } from "@/features/queue/QueueWorkspace";
@@ -232,12 +233,16 @@ export function WorkspaceView({
           onNavigateTab={setActiveTab}
         />
       ) : portal.slug === "finance" ? (
-        <FinanceWorkspace
-          portal={portal}
-          activeTab={safeActiveTab}
-          language={language}
-          onNavigateTab={setActiveTab}
-        />
+        safeActiveTab === "Accounting" ? (
+          <FinanceJournalPanel permissions={user.effective_permissions ?? []} />
+        ) : (
+          <FinanceWorkspace
+            portal={portal}
+            activeTab={safeActiveTab}
+            language={language}
+            onNavigateTab={setActiveTab}
+          />
+        )
       ) : portal.slug === "reception" && patientProfileId ? (
         <PatientDirectoryPanel
           language={language}
