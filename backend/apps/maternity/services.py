@@ -85,6 +85,7 @@ from .models import (
     MaternityEpisode,
     MaternityEpisodeStatus,
     MaternityPostnatalCheck,
+    MaternityRiskCategory,
     NewbornCareStatus,
     NewbornDeliveryOutcome,
     NewbornRecord,
@@ -148,17 +149,40 @@ def resolve_maternity_actor_context(
 
     role_code = grant.user_role.role.code
     dept = grant.user_role.department
-    hospital = (
-        dept.hospital
-        if dept is not None
-        else HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
-    )
-    if hospital is None:
-        raise NextCareApiError(
-            code="HOSPITAL_NOT_CONFIGURED",
-            message="No active HospitalProfile is configured.",
-            status_code=409,
+    if dept is not None:
+        hospital = dept.hospital
+        if not hospital or not hospital.is_active:
+            raise NextCareApiError(
+                code="HOSPITAL_NOT_CONFIGURED",
+                message="Department hospital is inactive or not configured.",
+                status_code=409,
+            )
+    else:
+        active_hospitals = list(
+            HospitalProfile.objects.filter(is_active=True).order_by("created_at")[:2]
         )
+        if not active_hospitals:
+            raise NextCareApiError(
+                code="HOSPITAL_NOT_CONFIGURED",
+                message="No active HospitalProfile is configured.",
+                status_code=409,
+            )
+        if len(active_hospitals) > 1:
+            record_audit_event(
+                request=request,
+                actor_user=user,
+                actor_role_code=role_code,
+                action="auth.permission_denied",
+                module_code="FR-MAT",
+                resource_type=audit_resource_type,
+                resource_id=audit_resource_id,
+                outcome=AuditOutcome.DENIED,
+                reason="ambiguous_hospital_scope_without_department",
+            )
+            raise PermissionDenied(
+                "Hospital scope is ambiguous when multiple hospitals are active without a department assignment."
+            )
+        hospital = active_hospitals[0]
 
     is_hospital_scoped = role_code in HOSPITAL_SCOPED_MATERNITY_ROLES or RolePermission.objects.filter(
         role_id=grant.user_role.role_id,
@@ -424,13 +448,17 @@ def get_authorized_maternity_episode(
     required_permissions: list[tuple[str, str, str]] | None = None,
 ) -> tuple[MaternityActorContext, MaternityEpisode]:
     parsed_id = _parse_uuid_or_404(episode_id, "Maternity episode")
-    preview = _episode_base_queryset().filter(id=parsed_id).first()
+    actor = resolve_maternity_actor_context(
+        request,
+        required_permissions=required_permissions,
+        audit_resource_type="MaternityEpisode",
+    )
+    preview = (
+        _episode_base_queryset()
+        .filter(id=parsed_id, hospital=actor.hospital)
+        .first()
+    )
     if preview is None:
-        actor = resolve_maternity_actor_context(
-            request,
-            required_permissions=required_permissions,
-            audit_resource_type="MaternityEpisode",
-        )
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND",
             message="Maternity episode was not found.",
@@ -443,12 +471,6 @@ def get_authorized_maternity_episode(
         audit_resource_type="MaternityEpisode",
         audit_resource_id=preview.id,
     )
-    if preview.hospital_id != actor.hospital.id:
-        raise NextCareApiError(
-            code="RESOURCE_NOT_FOUND",
-            message="Maternity episode was not found.",
-            status_code=404,
-        )
     return actor, preview
 
 
@@ -459,6 +481,11 @@ def get_authorized_newborn(
     required_permissions: list[tuple[str, str, str]] | None = None,
 ) -> tuple[MaternityActorContext, NewbornRecord]:
     parsed_id = _parse_uuid_or_404(newborn_id, "Newborn record")
+    actor = resolve_maternity_actor_context(
+        request,
+        required_permissions=required_permissions,
+        audit_resource_type="NewbornRecord",
+    )
     preview = (
         NewbornRecord.objects.select_related(
             "hospital",
@@ -473,15 +500,10 @@ def get_authorized_newborn(
             "crib_allocation",
             "recorded_by",
         )
-        .filter(id=parsed_id)
+        .filter(id=parsed_id, hospital=actor.hospital)
         .first()
     )
     if preview is None:
-        resolve_maternity_actor_context(
-            request,
-            required_permissions=required_permissions,
-            audit_resource_type="NewbornRecord",
-        )
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND",
             message="Newborn record was not found.",
@@ -494,12 +516,6 @@ def get_authorized_newborn(
         audit_resource_type="NewbornRecord",
         audit_resource_id=preview.id,
     )
-    if preview.hospital_id != actor.hospital.id:
-        raise NextCareApiError(
-            code="RESOURCE_NOT_FOUND",
-            message="Newborn record was not found.",
-            status_code=404,
-        )
     return actor, preview
 
 
@@ -541,6 +557,12 @@ def _resolve_maternity_doctor(
             code="DOCTOR_NOT_FOUND",
             message="Active attending obstetrician DoctorProfile is required.",
             status_code=400,
+        )
+    if doc.department is None or doc.department.hospital_id != actor.hospital.id:
+        raise NextCareApiError(
+            code="INVALID_DOCTOR_HOSPITAL",
+            message="Selected obstetrician must belong to an active department in the current hospital.",
+            status_code=409,
         )
     return doc
 
@@ -833,6 +855,11 @@ def admit_maternity_episode(request, data: dict[str, Any]) -> tuple[MaternityEpi
             department_id=dept.id,
             correlation_id=correlation_id,
             created_by=actor.user,
+            priority=(
+                NotificationPriority.URGENT
+                if ep.risk_category in (MaternityRiskCategory.HIGH_RISK, MaternityRiskCategory.CRITICAL)
+                else NotificationPriority.NORMAL
+            ),
         )
         transaction.on_commit(
             lambda eid=ep.id, ever=ep.version, est=ep.status, did=dept.id: (
@@ -861,6 +888,26 @@ def admit_maternity_episode(request, data: dict[str, Any]) -> tuple[MaternityEpi
     return _episode_base_queryset().get(id=body["episode_id"]), replayed
 
 
+_ALLOWED_EPISODE_TRANSITIONS: dict[str, frozenset[str]] = {
+    MaternityEpisodeStatus.ANTENATAL_ADMITTED: frozenset(
+        {
+            MaternityEpisodeStatus.ANTENATAL_ADMITTED,
+            MaternityEpisodeStatus.IN_LABOUR,
+            MaternityEpisodeStatus.DELIVERED_POSTNATAL,
+        }
+    ),
+    MaternityEpisodeStatus.IN_LABOUR: frozenset(
+        {
+            MaternityEpisodeStatus.IN_LABOUR,
+            MaternityEpisodeStatus.DELIVERED_POSTNATAL,
+        }
+    ),
+    MaternityEpisodeStatus.DELIVERED_POSTNATAL: frozenset(
+        {MaternityEpisodeStatus.DELIVERED_POSTNATAL}
+    ),
+}
+
+
 def update_maternity_episode(
     request, episode_id: Any, data: dict[str, Any]
 ) -> MaternityEpisode:
@@ -880,6 +927,16 @@ def update_maternity_episode(
                 message=f"Maternity episode {ep.episode_number} is closed ('{ep.status}').",
                 status_code=409,
             )
+        next_status = data.get("status")
+        if next_status is not None and next_status != ep.status:
+            allowed_targets = _ALLOWED_EPISODE_TRANSITIONS.get(ep.status, frozenset())
+            if next_status not in allowed_targets:
+                raise NextCareApiError(
+                    code="INVALID_MATERNITY_STATE",
+                    message=f"Maternity episode {ep.episode_number} cannot transition backwards from '{ep.status}' to '{next_status}'.",
+                    status_code=409,
+                )
+        prev_risk = ep.risk_category
         before = {"status": ep.status, "risk_category": ep.risk_category, "version": ep.version}
         for field in (
             "status",
@@ -900,6 +957,23 @@ def update_maternity_episode(
         ep.version += 1
         ep.updated_by = actor.user
         ep.save()
+        if (
+            ep.risk_category in (MaternityRiskCategory.HIGH_RISK, MaternityRiskCategory.CRITICAL)
+            and ep.risk_category != prev_risk
+        ):
+            _try_notify_mat_event(
+                workspace_slug="maternity",
+                event_type="maternity.episode.risk_escalated",
+                event_key=f"mat-risk-{ep.id}-v{ep.version}",
+                title=f"Obstetric Risk Escalated: {ep.episode_number}",
+                message=f"Risk category updated from {prev_risk} to {ep.risk_category}.",
+                resource_type="maternity_episode",
+                resource_id=ep.id,
+                department_id=ep.department_id,
+                correlation_id=correlation_id,
+                created_by=actor.user,
+                priority=NotificationPriority.URGENT,
+            )
         record_audit_event(
             request=request,
             actor_user=actor.user,
@@ -960,11 +1034,38 @@ def upsert_labour_delivery_record(
         delivered_by = _resolve_maternity_doctor(
             actor, data.get("delivered_by_id") or ep.attending_obstetrician_id
         )
-        labour_started_at = data.get("labour_started_at") or now
-        delivery_completed_at = data.get("delivery_completed_at")
-
         existing = getattr(ep, "labour_record", None)
         created = existing is None
+        labour_started_at = data.get("labour_started_at") or (
+            existing.labour_started_at if existing is not None else now
+        )
+        delivery_completed_at = (
+            data.get("delivery_completed_at")
+            if "delivery_completed_at" in data and data.get("delivery_completed_at") is not None
+            else (existing.delivery_completed_at if existing is not None else None)
+        )
+        effective_delivery_mode = (
+            data.get("delivery_mode")
+            if data.get("delivery_mode")
+            else (existing.delivery_mode if existing is not None else None)
+        )
+        if delivery_completed_at is not None and not effective_delivery_mode:
+            raise ValidationError(
+                {
+                    "delivery_mode": [
+                        "delivery_mode is required when recording completed delivery."
+                    ]
+                }
+            )
+        if delivery_completed_at is not None and delivery_completed_at < labour_started_at:
+            raise ValidationError(
+                {
+                    "delivery_completed_at": [
+                        "delivery_completed_at cannot precede labour_started_at."
+                    ]
+                }
+            )
+
         if existing is None:
             del_num, _, _ = allocate_sequence_number(
                 "MATERNITY_DELIVERY", default_prefix="MATDEL", default_padding=6
@@ -1000,8 +1101,6 @@ def upsert_labour_delivery_record(
                 "labour_onset_type",
                 "membranes_ruptured_at",
                 "full_dilation_at",
-                "delivery_completed_at",
-                "delivery_mode",
                 "partogram_summary",
                 "oxytocin_used",
                 "analgesia_type",
@@ -1013,6 +1112,10 @@ def upsert_labour_delivery_record(
             ):
                 if field in data:
                     setattr(record, field, data[field])
+            if delivery_completed_at is not None:
+                record.delivery_completed_at = delivery_completed_at
+            if effective_delivery_mode:
+                record.delivery_mode = effective_delivery_mode
             if "labour_started_at" in data:
                 record.labour_started_at = data["labour_started_at"]
             record.delivered_by = delivered_by
@@ -1439,6 +1542,15 @@ def register_newborn_record(
     )
 
 
+_TERMINAL_NEWBORN_STATUSES = frozenset(
+    {
+        NewbornCareStatus.DISCHARGED,
+        NewbornCareStatus.REFERRED_OUT,
+        NewbornCareStatus.EXPIRED,
+    }
+)
+
+
 def update_newborn_record(
     request, newborn_id: Any, data: dict[str, Any]
 ) -> NewbornRecord:
@@ -1454,6 +1566,12 @@ def update_newborn_record(
         nb = NewbornRecord.objects.select_related(
             "episode", "mother_patient", "newborn_patient", "newborn_encounter", "crib_bed", "recorded_by"
         ).get(id=nb.id)
+        if nb.care_status in _TERMINAL_NEWBORN_STATUSES:
+            raise NextCareApiError(
+                code="INVALID_NEWBORN_STATE",
+                message=f"Newborn {nb.newborn_record_number} is closed ('{nb.care_status}') and cannot be modified.",
+                status_code=409,
+            )
         before = {"care_status": nb.care_status, "version": nb.version}
         for field in (
             "vitamin_k_given",
@@ -1854,7 +1972,7 @@ def create_maternity_blood_request(
                 status_code=409,
             )
         submission_id = data["submission_id"]
-        blood_req = BloodRequest.objects.select_for_update().filter(
+        blood_req = BloodRequest.objects.select_related("encounter__patient").select_for_update().filter(
             encounter=ep_locked.encounter, requested_by=actor.user, submission_id=submission_id,
         ).first()
         if blood_req is None:
@@ -1862,6 +1980,12 @@ def create_maternity_blood_request(
                 code="BBK_INTAKE_REQUIRED",
                 message="Submit the request through Blood Bank intake before linking it.",
                 status_code=424,
+            )
+        if blood_req.encounter.patient.hospital_id != ep_locked.hospital_id:
+            raise NextCareApiError(
+                code="RESOURCE_NOT_FOUND",
+                message="BloodRequest does not belong to the active hospital.",
+                status_code=404,
             )
         if MaternityBloodBankLink.objects.filter(blood_request=blood_req).exists():
             raise NextCareApiError(
@@ -2125,3 +2249,206 @@ def discharge_maternity_episode(
         work_fn=_work,
     )
     return _episode_base_queryset().get(id=body["episode_id"]), replayed
+
+
+def get_labour_delivery_for_episode(
+    request, episode_id: Any
+) -> LabourDeliveryRecord | None:
+    """Return intrapartum labour & delivery record for an authorized episode."""
+    _, ep = get_authorized_maternity_episode(
+        request,
+        episode_id,
+        required_permissions=[("FR-MAT", "labour", PermissionAction.VIEW)],
+    )
+    return getattr(ep, "labour_record", None)
+
+
+def list_charges_for_episode(request, episode_id: Any) -> list[MaternityBillingTrace]:
+    """List billing charge traces recorded against an authorized maternity episode."""
+    _, ep = get_authorized_maternity_episode(
+        request,
+        episode_id,
+        required_permissions=[("FR-MAT", "admission", PermissionAction.VIEW)],
+    )
+    return list(
+        ep.billing_traces.select_related("service", "newborn", "ordered_by").order_by(
+            "-created_at"
+        )
+    )
+
+
+def list_newborns_queryset(
+    actor: MaternityActorContext,
+    *,
+    care_status: str | None = None,
+    episode_id: uuid.UUID | None = None,
+    search: str | None = None,
+):
+    qs = NewbornRecord.objects.select_related(
+        "mother_patient",
+        "newborn_patient",
+        "episode",
+        "crib_bed",
+        "recorded_by",
+    ).filter(hospital=actor.hospital)
+    if not actor.is_hospital_scoped:
+        if actor.department_id is None:
+            return qs.none()
+        qs = qs.filter(episode__department_id=actor.department_id)
+    if episode_id is not None:
+        qs = qs.filter(episode_id=episode_id)
+    if care_status:
+        qs = qs.filter(care_status=care_status)
+    if search:
+        term = search.strip()
+        if term:
+            qs = qs.filter(
+                Q(newborn_record_number__icontains=term)
+                | Q(newborn_patient__uhid__icontains=term)
+                | Q(newborn_patient__first_name__icontains=term)
+                | Q(mother_patient__uhid__icontains=term)
+                | Q(mother_patient__first_name__icontains=term)
+                | Q(episode__episode_number__icontains=term)
+            )
+    return qs.order_by("-delivered_at", "birth_order")
+
+
+def list_postnatal_checks_queryset(
+    actor: MaternityActorContext,
+    *,
+    subject_type: str | None = None,
+    escalation_needed: bool | None = None,
+    episode_id: uuid.UUID | None = None,
+    search: str | None = None,
+):
+    qs = MaternityPostnatalCheck.objects.select_related(
+        "episode",
+        "newborn",
+        "newborn__newborn_patient",
+        "recorded_by",
+    ).filter(episode__hospital=actor.hospital)
+    if not actor.is_hospital_scoped:
+        if actor.department_id is None:
+            return qs.none()
+        qs = qs.filter(episode__department_id=actor.department_id)
+    if not actor_can_access_newborns(actor, department_id=actor.department_id):
+        qs = qs.filter(subject_type=PostnatalSubjectType.MATERNAL)
+    if episode_id is not None:
+        qs = qs.filter(episode_id=episode_id)
+    if subject_type:
+        qs = qs.filter(subject_type=subject_type)
+    if escalation_needed is not None:
+        qs = qs.filter(escalation_needed=escalation_needed)
+    if search:
+        term = search.strip()
+        if term:
+            qs = qs.filter(
+                Q(check_number__icontains=term)
+                | Q(episode__episode_number__icontains=term)
+                | Q(clinical_observations__icontains=term)
+            )
+    return qs.order_by("-recorded_at", "-created_at")
+
+
+def list_maternity_blood_requests_queryset(
+    actor: MaternityActorContext,
+    *,
+    priority: str | None = None,
+    indication_category: str | None = None,
+    episode_id: uuid.UUID | None = None,
+    search: str | None = None,
+):
+    qs = MaternityBloodBankLink.objects.select_related(
+        "episode",
+        "episode__mother_patient",
+        "blood_request",
+        "requested_by",
+    ).filter(episode__hospital=actor.hospital)
+    if not actor.is_hospital_scoped:
+        if actor.department_id is None:
+            return qs.none()
+        qs = qs.filter(episode__department_id=actor.department_id)
+    if episode_id is not None:
+        qs = qs.filter(episode_id=episode_id)
+    if priority:
+        qs = qs.filter(blood_request__priority=priority)
+    if indication_category:
+        qs = qs.filter(indication_category=indication_category)
+    if search:
+        term = search.strip()
+        if term:
+            qs = qs.filter(
+                Q(episode__episode_number__icontains=term)
+                | Q(episode__mother_patient__uhid__icontains=term)
+                | Q(blood_request__component__icontains=term)
+                | Q(blood_request__indication__icontains=term)
+            )
+    return qs.order_by("-created_at")
+
+
+def get_maternity_dashboard_summary(request) -> dict[str, Any]:
+    """Return zero-PHI persisted MAT counts strictly scoped to active actor hospital & department."""
+    actor = resolve_maternity_actor_context(
+        request,
+        required_permissions=[("FR-MAT", "admission", PermissionAction.VIEW)],
+        audit_resource_type="MaternityEpisode",
+    )
+    ep_qs = MaternityEpisode.objects.filter(hospital=actor.hospital)
+    nb_qs = NewbornRecord.objects.filter(hospital=actor.hospital)
+    pn_qs = MaternityPostnatalCheck.objects.filter(episode__hospital=actor.hospital)
+    br_qs = MaternityBloodBankLink.objects.filter(episode__hospital=actor.hospital)
+
+    if not actor.is_hospital_scoped:
+        if actor.department_id is None:
+            ep_qs = ep_qs.none()
+            nb_qs = nb_qs.none()
+            pn_qs = pn_qs.none()
+            br_qs = br_qs.none()
+        else:
+            ep_qs = ep_qs.filter(department_id=actor.department_id)
+            nb_qs = nb_qs.filter(episode__department_id=actor.department_id)
+            pn_qs = pn_qs.filter(episode__department_id=actor.department_id)
+            br_qs = br_qs.filter(episode__department_id=actor.department_id)
+
+    can_view_nb = actor_can_access_newborns(actor, department_id=actor.department_id)
+    if not can_view_nb:
+        pn_qs = pn_qs.filter(subject_type=PostnatalSubjectType.MATERNAL)
+
+    return {
+        "active_episodes_count": ep_qs.filter(
+            status__in=list(ACTIVE_MATERNITY_EPISODE_STATUSES)
+        ).count(),
+        "antenatal_admitted_count": ep_qs.filter(
+            status=MaternityEpisodeStatus.ANTENATAL_ADMITTED
+        ).count(),
+        "in_labour_count": ep_qs.filter(
+            status=MaternityEpisodeStatus.IN_LABOUR
+        ).count(),
+        "delivered_postnatal_count": ep_qs.filter(
+            status=MaternityEpisodeStatus.DELIVERED_POSTNATAL
+        ).count(),
+        "discharged_count": ep_qs.filter(
+            status=MaternityEpisodeStatus.DISCHARGED
+        ).count(),
+        "high_risk_active_count": ep_qs.filter(
+            status__in=list(ACTIVE_MATERNITY_EPISODE_STATUSES),
+            risk_category__in=[
+                MaternityRiskCategory.HIGH_RISK,
+                MaternityRiskCategory.CRITICAL,
+            ],
+        ).count(),
+        "total_newborns_count": nb_qs.count() if can_view_nb else None,
+        "rooming_in_newborns_count": (
+            nb_qs.filter(care_status=NewbornCareStatus.ROOMING_IN_STABLE).count()
+            if can_view_nb
+            else None
+        ),
+        "nicu_admitted_newborns_count": (
+            nb_qs.filter(care_status=NewbornCareStatus.NICU_ADMITTED).count()
+            if can_view_nb
+            else None
+        ),
+        "postnatal_escalations_count": pn_qs.filter(escalation_needed=True).count(),
+        "blood_requests_count": br_qs.count(),
+        "bbk_fulfillment_available": False,
+    }

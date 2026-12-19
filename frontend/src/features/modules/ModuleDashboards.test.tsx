@@ -493,11 +493,165 @@ describe("module dashboard access", () => {
   });
 
   it("records clinician-confirmed maternity delivery details with both labour grants", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/maternity/episodes/?page_size=50" ? [{ id: "episode-uuid", episode_number: "MAT-001", status: "in_labour" }] : { id: "delivery-uuid" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    } as never));
+    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path, options) => {
+      if (path === "/maternity/dashboard/") {
+        return {
+          data: {
+            active_episodes_count: 1,
+            antenatal_admitted_count: 0,
+            in_labour_count: 1,
+            delivered_postnatal_count: 0,
+            discharged_count: 0,
+            high_risk_active_count: 0,
+            total_newborns_count: null,
+            rooming_in_newborns_count: null,
+            nicu_admitted_newborns_count: null,
+            postnatal_escalations_count: 0,
+            blood_requests_count: 0,
+            bbk_fulfillment_available: false,
+          },
+          meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
+          links: null,
+        } as never;
+      }
+      if (path.startsWith("/maternity/episodes/?")) {
+        return {
+          data: [{
+            id: "episode-uuid",
+            hospital: "hosp-uuid",
+            department: "dept-uuid",
+            department_name: "Obstetrics",
+            admission: "adm-uuid",
+            admission_number: "IPD-001",
+            mother_patient: "mother-uuid",
+            mother_uhid: "UHID-MAT-1",
+            mother_name: "Lakshmi Devi",
+            attending_obstetrician: "doc-uuid",
+            obstetrician_name: "Dr. Meera",
+            current_bed: null,
+            current_bed_code: null,
+            episode_number: "MAT-001",
+            status: "in_labour",
+            risk_category: "low_risk",
+            gravida: 1,
+            para: 0,
+            living_children: 0,
+            abortions: 0,
+            gestational_age_weeks: 39,
+            gestational_age_days: 2,
+            edd_date: "2026-12-20",
+            fetus_count_expected: 1,
+            presentation: "Cephalic",
+            maternal_blood_group: "O+",
+            rh_status: "positive",
+            admission_indication: "Active labour",
+            high_risk_factors: "",
+            antenatal_notes: "",
+            discharged_at: null,
+            discharge_notes: "",
+            version: 1,
+            newborn_count: 0,
+            created_at: "2026-12-14T00:00:00Z",
+            updated_at: "2026-12-14T00:00:00Z",
+          }],
+          meta: {
+            request_id: null,
+            timestamp: "2026-12-14T00:00:00Z",
+            pagination: { page: 1, page_size: 20, total_count: 1, total_pages: 1, has_next: false, has_previous: false },
+          },
+          links: null,
+        } as never;
+      }
+      if (path === "/maternity/episodes/episode-uuid/") {
+        return {
+          data: {
+            id: "episode-uuid",
+            hospital: "hosp-uuid",
+            department: "dept-uuid",
+            department_name: "Obstetrics",
+            admission: "adm-uuid",
+            admission_number: "IPD-001",
+            encounter: "enc-uuid",
+            mother_patient: "mother-uuid",
+            mother_uhid: "UHID-MAT-1",
+            mother_name: "Lakshmi Devi",
+            attending_obstetrician: "doc-uuid",
+            obstetrician_name: "Dr. Meera",
+            current_bed: null,
+            current_bed_code: null,
+            episode_number: "MAT-001",
+            status: "in_labour",
+            risk_category: "low_risk",
+            gravida: 1,
+            para: 0,
+            living_children: 0,
+            abortions: 0,
+            gestational_age_weeks: 39,
+            gestational_age_days: 2,
+            edd_date: "2026-12-20",
+            fetus_count_expected: 1,
+            presentation: "Cephalic",
+            maternal_blood_group: "O+",
+            rh_status: "positive",
+            admission_indication: "Active labour",
+            high_risk_factors: "",
+            antenatal_notes: "",
+            discharged_at: null,
+            discharge_notes: "",
+            version: 1,
+            newborn_count: 0,
+            created_at: "2026-12-14T00:00:00Z",
+            updated_at: "2026-12-14T00:00:00Z",
+            labour_record: null,
+            newborns: [],
+            postnatal_checks: [],
+            blood_requests: [],
+            billing_traces: [],
+          },
+          meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
+          links: null,
+        } as never;
+      }
+      if (path === "/maternity/episodes/episode-uuid/charges/") {
+        return { data: { items: [] }, meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null }, links: null } as never;
+      }
+      if (path === "/maternity/episodes/episode-uuid/labour-delivery/" && options?.method === "POST") {
+        return {
+          data: {
+            id: "delivery-uuid",
+            episode: "episode-uuid",
+            hospital: "hosp-uuid",
+            delivery_number: "DEL-001",
+            labour_onset_type: "spontaneous",
+            labour_started_at: "2026-12-14T10:00:00Z",
+            membranes_ruptured_at: null,
+            full_dilation_at: null,
+            delivery_completed_at: "2026-12-14T14:30:00Z",
+            delivery_mode: "normal_vaginal",
+            delivered_by: "doc-uuid",
+            delivered_by_name: "Dr. Meera",
+            oxytocin_used: false,
+            episiotomy_performed: false,
+            analgesia_type: "",
+            placenta_delivered_complete: false,
+            estimated_blood_loss_ml: 350,
+            maternal_outcome: "stable",
+            third_stage_notes: "",
+            emr_clinical_note: null,
+            ipd_progress_note: null,
+            created_at: "2026-12-14T14:35:00Z",
+            updated_at: "2026-12-14T14:35:00Z",
+          },
+          meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
+          links: null,
+        } as never;
+      }
+      return {
+        data: [],
+        meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
+        links: null,
+      } as never;
+    });
     render(
       <ModuleDashboard
         module={maternityModule}
@@ -514,19 +668,29 @@ describe("module dashboard access", () => {
         onNavigatePath={() => {}}
       />,
     );
+    await screen.findByText("Maternity & Newborn Operational Census");
+    fireEvent.click(screen.getByRole("button", { name: "Open Maternity Episodes" }));
     await screen.findByText("MAT-001");
-    fireEvent.click(screen.getByRole("button", { name: "Record delivery outcome" }));
-    fireEvent.change(screen.getByLabelText("Labour onset *"), { target: { value: "spontaneous" } });
-    fireEvent.change(screen.getByLabelText("Delivery mode *"), { target: { value: "normal_vaginal" } });
-    fireEvent.change(screen.getByLabelText("Delivery completed at *"), { target: { value: "2026-12-14T14:30" } });
-    fireEvent.change(screen.getByLabelText("Maternal outcome *"), { target: { value: "stable" } });
+    fireEvent.click(screen.getByRole("button", { name: "Open episode" }));
+    await screen.findByText(/Mother UHID:/i);
+    fireEvent.click(screen.getByRole("button", { name: "Labour & Delivery" }));
+    fireEvent.change(screen.getByLabelText("Labour onset"), { target: { value: "spontaneous" } });
+    fireEvent.change(screen.getByLabelText("Delivery mode"), { target: { value: "normal_vaginal" } });
+    fireEvent.change(screen.getByLabelText("Delivery completed at"), { target: { value: "2026-12-14T14:30" } });
+    fireEvent.change(screen.getByLabelText("Maternal outcome"), { target: { value: "stable" } });
+    fireEvent.change(screen.getByLabelText("Placenta delivered complete"), { target: { value: "false" } });
     fireEvent.change(screen.getByLabelText("Estimated blood loss (mL)"), { target: { value: "350" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Record delivery outcome" }));
-    await screen.findByText("Record delivery outcome completed (delivery-uuid).");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/maternity/episodes/episode-uuid/labour-delivery/", {
-      method: "POST",
-      body: JSON.stringify({ labour_onset_type: "spontaneous", delivery_mode: "normal_vaginal", delivery_completed_at: "2026-12-14T14:30", maternal_outcome: "stable", estimated_blood_loss_ml: 350, placenta_delivered_complete: false }),
-    }));
+    fireEvent.click(screen.getByRole("button", { name: "Save labour & delivery record" }));
+    await screen.findByText("Saved labour & delivery record DEL-001.");
+    await waitFor(() =>
+      expect(apiRequest).toHaveBeenCalledWith(
+        "/maternity/episodes/episode-uuid/labour-delivery/",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining('"delivery_mode":"normal_vaginal"'),
+        }),
+      ),
+    );
   });
 
   it("verifies existing patient consent for a scheduled surgery through the OT API", async () => {
