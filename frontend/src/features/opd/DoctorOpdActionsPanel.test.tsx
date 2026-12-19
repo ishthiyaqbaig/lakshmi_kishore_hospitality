@@ -48,6 +48,18 @@ describe("DoctorOpdActionsPanel", () => {
     expect(screen.getByLabelText("Laboratory investigation order")).toBeInTheDocument();
   });
 
+  it("localizes OPD actions and status copy in Hindi and Urdu while keeping API values unchanged", async () => {
+    const { rerender } = render(<DoctorOpdActionsPanel encounter={encounter} language="hi" />);
+    expect(await screen.findByText("इस मुलाक़ात के लिए कोई रेफ़रल नहीं।")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "विशेषज्ञ रेफ़रल" })).toBeInTheDocument();
+    expect(document.querySelector('[lang="hi"][dir="ltr"]')).toBeInTheDocument();
+
+    rerender(<DoctorOpdActionsPanel encounter={encounter} language="ur" />);
+    expect(await screen.findByText("اس دورے کے لیے کوئی ریفرل نہیں۔")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "ماہر کو ریفرل" })).toBeInTheDocument();
+    expect(document.querySelector('[lang="ur"][dir="rtl"]')).toBeInTheDocument();
+  });
+
   it("submits an encounter-linked referral through the live OPD contract and refreshes", async () => {
     const create = vi.spyOn(opdApi, "createOpdReferralApi").mockResolvedValue({} as never);
     const updated = vi.fn();

@@ -7,6 +7,7 @@ import * as appointmentApi from "@/features/appointments/api";
 import * as prescriptionApi from "@/features/prescriptions/api";
 import type { AppointmentItem } from "@/features/appointments/types";
 import { V4_PORTALS } from "@/features/iam/portals";
+import { PreferencesContext } from "@/app/preferencesContext";
 import type { NursingAssessment } from "@/features/nursing/types";
 import type { MedicineRecord } from "@/features/prescriptions/types";
 import * as opdApi from "./api";
@@ -232,8 +233,53 @@ describe("DoctorWorkspace (FR-OPD)", () => {
     vi.spyOn(prescriptionApi, "listPrescriptionsApi").mockResolvedValue({ items: [], totalCount: 0 });
   });
 
+  it("uses the selected Hindi and Urdu preference without losing the active encounter or unsaved notes", async () => {
+    const preferences = (lang: number) => ({
+      lang,
+      setLang: vi.fn(),
+      dark: false,
+      setDark: vi.fn(),
+      controls: null,
+    });
+    const { rerender } = render(
+      <PreferencesContext.Provider value={preferences(0)}>
+        <DoctorWorkspace language="en" />
+      </PreferencesContext.Provider>,
+    );
+
+    expect(await screen.findByText("Doctor OPD Consultation Workspace")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open consultation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clinical Documentation" }));
+    const followUp = screen.getByLabelText("Clinical follow-up instructions");
+    fireEvent.change(followUp, { target: { value: "Keep this unsaved clinical note" } });
+
+    rerender(
+      <PreferencesContext.Provider value={preferences(2)}>
+        <DoctorWorkspace language="en" />
+      </PreferencesContext.Provider>,
+    );
+    expect(await screen.findByText("डॉक्टर ओपीडी परामर्श कार्यक्षेत्र")).toBeInTheDocument();
+    expect(document.querySelector('[lang="hi"][dir="ltr"]')).toBeInTheDocument();
+    expect(screen.getAllByText("Kiran Rao").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("चिकित्सकीय फ़ॉलो-अप निर्देश")).toHaveValue("Keep this unsaved clinical note");
+    expect(screen.getByRole("button", { name: "चिकित्सकीय दस्तावेज़" })).toBeInTheDocument();
+
+    rerender(
+      <PreferencesContext.Provider value={preferences(3)}>
+        <DoctorWorkspace language="en" />
+      </PreferencesContext.Provider>,
+    );
+    expect(await screen.findByText("ڈاکٹر او پی ڈی مشاورت کا ورک اسپیس")).toBeInTheDocument();
+    expect(document.querySelector('[lang="ur"][dir="rtl"]')).toBeInTheDocument();
+    expect(screen.getAllByText("Kiran Rao").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("طبی فالو اَپ ہدایات")).toHaveValue("Keep this unsaved clinical note");
+    for (const section of ["مریض کا جائزہ", "طبی دستاویزات", "نسخے", "طبی تاریخ اور سابقہ PDF", "ٹیسٹ اور دیگر اقدامات", "جائزہ اور تکمیل"]) {
+      expect(screen.getByRole("button", { name: section })).toBeInTheDocument();
+    }
+  });
+
   it("keeps unsaved OPD notes and an open prescription draft editor mounted while switching sections", async () => {
-    render(<DoctorWorkspace language="en" />);
+    const { rerender } = render(<DoctorWorkspace language="en" />);
     fireEvent.click(await screen.findByRole("button", { name: "Open consultation" }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Clinical Documentation" }));
@@ -251,6 +297,13 @@ describe("DoctorWorkspace (FR-OPD)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Prescriptions" }));
     expect(screen.getByLabelText("General Clinical & Patient Instructions")).toHaveValue("Take with water for five days");
+
+    rerender(<DoctorWorkspace language="hi" />);
+    expect(screen.getByLabelText("General Clinical & Patient Instructions")).toHaveValue("Take with water for five days");
+    expect(screen.getByRole("button", { name: "प्रिस्क्रिप्शन" })).toBeInTheDocument();
+    rerender(<DoctorWorkspace language="ur" />);
+    expect(screen.getByLabelText("General Clinical & Patient Instructions")).toHaveValue("Take with water for five days");
+    expect(screen.getByRole("button", { name: "نسخے" })).toBeInTheDocument();
   });
 
   it("uses the existing active Medicine Master search and carries the selected canonical medicine into the Rx draft", async () => {

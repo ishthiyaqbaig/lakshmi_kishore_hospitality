@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { DoctorLabOrderPanel } from "@/features/diagnostics/DoctorLabOrderPanel";
 import { isMockMode } from "@/services/mock/provider";
 import type { PreferredLanguage } from "@/features/patients/types";
+import type { DashboardLanguage } from "@/lib/i18n/translations";
 import {
   acknowledgeOpdReferralApi,
   cancelOpdAdmissionRecommendationApi,
@@ -160,11 +161,27 @@ const TEXT = {
     notEditable: "ఈ ఎన్‌కౌంటర్ పూర్తయింది; కొత్త చికిత్సా చర్యలు నిలిపివేయబడ్డాయి.",
     encounter: "ఎన్‌కౌంటర్",
   },
+  hi: {
+    title: "परामर्श कार्रवाइयाँ", refresh: "चिकित्सकीय कार्रवाइयाँ रीफ़्रेश करें", loading: "परामर्श कार्रवाइयाँ लोड हो रही हैं...", retry: "फिर कोशिश करें", referral: "विशेषज्ञ रेफ़रल", incoming: "आपके लिए आए रेफ़रल", noReferrals: "इस मुलाक़ात के लिए कोई रेफ़रल नहीं।", noIncoming: "कोई नया रेफ़रल नहीं।", type: "रेफ़रल प्रकार", internalDept: "आंतरिक विभाग", internalDoctor: "आंतरिक विशेषज्ञ", external: "बाहरी केंद्र / विशेषज्ञ", department: "लक्षित विभाग", doctor: "लक्षित विशेषज्ञ", facility: "बाहरी केंद्र", specialist: "बाहरी विशेषज्ञ", urgency: "तत्कालता", reason: "रेफ़रल का कारण", clinicalSummary: "चिकित्सकीय सारांश", acknowledgementNote: "स्वीकृति टिप्पणी", createReferral: "रेफ़रल बनाएँ", acknowledge: "रेफ़रल स्वीकारें", completeReferral: "रेफ़रल पूरा करें", cancel: "रद्द करें", cancelReason: "रद्द करने का कारण", save: "सहेजें", admission: "भर्ती की सिफ़ारिश", noAdmission: "इस मुलाक़ात के लिए भर्ती की कोई सिफ़ारिश नहीं।", admissionType: "भर्ती का प्रकार", ward: "पसंदीदा वार्ड प्रकार", diagnosis: "प्रारंभिक निदान", indication: "चिकित्सकीय कारण", stay: "अनुमानित भर्ती अवधि (दिन)", isolation: "आइसोलेशन आवश्यक", recommend: "भर्ती की सिफ़ारिश करें", admissionNotice: "यह स्वीकृत IPD हस्तांतरण से भर्ती की सिफ़ारिश भेजता है; इससे इन-पेशेंट भर्ती नहीं बनती।", followup: "संरचित फ़ॉलो-अप योजना", followupDate: "फ़ॉलो-अप तारीख", instructions: "निर्देश", warningSigns: "चेतावनी के संकेत", existingText: "मौजूदा मुक्त-पाठ फ़ॉलो-अप", savePlan: "फ़ॉलो-अप योजना सहेजें", certificates: "चिकित्सकीय प्रमाणपत्र", noCertificates: "इस मुलाक़ात के लिए कोई प्रमाणपत्र नहीं।", certificateType: "प्रमाणपत्र प्रकार", validFrom: "से मान्य", validTo: "तक मान्य (वैकल्पिक)", restDays: "आराम के दिन (वैकल्पिक)", fitness: "स्वास्थ्य स्थिति (यदि लागू हो)", remarks: "चिकित्सकीय टिप्पणी", issue: "प्रमाणपत्र जारी करें", download: "PDF डाउनलोड करें", summary: "परामर्श सारांश", summaryPdf: "परामर्श सारांश PDF डाउनलोड करें", status: "स्थिति", saved: "सफलतापूर्वक सहेजा गया।", submitted: "सफलतापूर्वक भेजा गया।", pdfReady: "PDF डाउनलोड हुई।", notEditable: "यह मुलाक़ात पूरी हो चुकी है; नई चिकित्सकीय कार्रवाइयाँ बंद हैं।", encounter: "मुलाक़ात",
+  },
+  ur: {
+    title: "مشاورت کے اقدامات", refresh: "طبی اقدامات تازہ کریں", loading: "مشاورت کے اقدامات لوڈ ہو رہے ہیں...", retry: "دوبارہ کوشش کریں", referral: "ماہر کو ریفرل", incoming: "آپ کے لیے موصولہ ریفرلز", noReferrals: "اس دورے کے لیے کوئی ریفرل نہیں۔", noIncoming: "کوئی موصولہ ریفرل نہیں۔", type: "ریفرل کی قسم", internalDept: "اندرونی شعبہ", internalDoctor: "اندرونی ماہر", external: "بیرونی مرکز / ماہر", department: "ہدف شعبہ", doctor: "ہدف ماہر", facility: "بیرونی مرکز", specialist: "بیرونی ماہر", urgency: "فوری نوعیت", reason: "ریفرل کی وجہ", clinicalSummary: "طبی خلاصہ", acknowledgementNote: "تصدیقی نوٹ", createReferral: "ریفرل بنائیں", acknowledge: "ریفرل قبول کریں", completeReferral: "ریفرل مکمل کریں", cancel: "منسوخ کریں", cancelReason: "منسوخی کی وجہ", save: "محفوظ کریں", admission: "داخلے کی سفارش", noAdmission: "اس دورے کے لیے داخلے کی کوئی سفارش نہیں۔", admissionType: "داخلے کی قسم", ward: "ترجیحی وارڈ کی قسم", diagnosis: "ابتدائی تشخیص", indication: "طبی وجہ", stay: "قیام کی متوقع مدت (دن)", isolation: "آئسولیشن درکار ہے", recommend: "داخلے کی سفارش کریں", admissionNotice: "یہ منظور شدہ IPD حوالگی کے ذریعے داخلے کی سفارش بھیجتا ہے؛ اس سے داخل مریض کا اندراج نہیں بنتا۔", followup: "منظم فالو اَپ منصوبہ", followupDate: "فالو اَپ کی تاریخ", instructions: "ہدایات", warningSigns: "خطرے کی علامات", existingText: "موجودہ آزاد متن فالو اَپ", savePlan: "فالو اَپ منصوبہ محفوظ کریں", certificates: "طبی سرٹیفکیٹ", noCertificates: "اس دورے کے لیے کوئی سرٹیفکیٹ نہیں۔", certificateType: "سرٹیفکیٹ کی قسم", validFrom: "سے مؤثر", validTo: "تک مؤثر (اختیاری)", restDays: "آرام کے دن (اختیاری)", fitness: "صحت کی حالت (اگر لاگو ہو)", remarks: "طبی تبصرے", issue: "سرٹیفکیٹ جاری کریں", download: "PDF ڈاؤن لوڈ کریں", summary: "مشاورت کا خلاصہ", summaryPdf: "مشاورت کا خلاصہ PDF ڈاؤن لوڈ کریں", status: "حالت", saved: "کامیابی سے محفوظ ہوگیا۔", submitted: "کامیابی سے بھیج دیا گیا۔", pdfReady: "PDF ڈاؤن لوڈ ہوگئی۔", notEditable: "یہ دورہ مکمل ہے؛ نئے طبی اقدامات بند ہیں۔", encounter: "دورہ",
+  },
 } as const;
 
 function localDateString() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function displayActionStatus(status: string, language: DashboardLanguage): string {
+  const labels: Record<DashboardLanguage, Record<string, string>> = {
+    en: {},
+    te: { active: "సక్రియం", accepted: "అంగీకరించబడింది", completed: "పూర్తయింది", cancelled: "రద్దు చేయబడింది", recommended: "సిఫార్సు చేయబడింది", ipd_acknowledged: "IPD స్వీకరించింది", admitted: "చేరారు", issued: "జారీ చేయబడింది", draft: "డ్రాఫ్ట్", saved: "సేవ్ చేయబడింది" },
+    hi: { active: "सक्रिय", accepted: "स्वीकार किया गया", completed: "पूरा", cancelled: "रद्द", recommended: "सिफ़ारिश की गई", ipd_acknowledged: "IPD ने स्वीकार किया", admitted: "भर्ती", issued: "जारी", draft: "मसौदा", saved: "सहेजा गया" },
+    ur: { active: "فعال", accepted: "قبول شدہ", completed: "مکمل", cancelled: "منسوخ", recommended: "سفارش شدہ", ipd_acknowledged: "IPD نے قبول کیا", admitted: "داخل", issued: "جاری", draft: "مسودہ", saved: "محفوظ" },
+  };
+  return labels[language][status] ?? status;
 }
 
 function errorMessage(error: unknown): string {
@@ -221,11 +238,19 @@ function Select({ label, value, onChange, children, required = false }: {
 
 export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSummaryAction = true }: {
   encounter: OpdEncounterItem;
-  language: PreferredLanguage;
+  language: DashboardLanguage;
   onUpdated?: () => void;
   showSummaryAction?: boolean;
 }) {
-  const t = TEXT[language === "te" ? "te" : "en"];
+  const t = TEXT[language];
+  const dependencyLanguage: PreferredLanguage = language === "te" ? "te" : "en";
+  const optionText = language === "hi"
+    ? { routine: "नियमित", urgent: "तत्काल", emergency: "आपातकालीन", startReferral: "रेफ़रल बनाने के लिए परामर्श शुरू करें।", elective: "नियोजित", dayCare: "डे-केयर", general: "सामान्य", semiPrivate: "सेमी-प्राइवेट", private: "प्राइवेट", icu: "ICU / HDU", maternity: "मातृत्व", current: "वर्तमान", sickLeave: "चिकित्सकीय / बीमारी अवकाश", medicalFitness: "चिकित्सकीय फिटनेस", attendance: "ओपीडी उपस्थिति", unfitness: "अस्वस्थता / आराम", summaryNotice: "मौजूदा ओपीडी सारांश PDF सेवा मुलाक़ात की अनुमति जाँचती है और डाउनलोड को ऑडिट में दर्ज करती है।", labUnavailable: "नैदानिक ऑर्डर के लिए लाइव प्रयोगशाला API आवश्यक है; मॉक मोड में यह बंद है।" }
+    : language === "ur"
+      ? { routine: "معمول کے مطابق", urgent: "فوری", emergency: "ہنگامی", startReferral: "ریفرل بنانے کے لیے مشاورت شروع کریں۔", elective: "طے شدہ", dayCare: "ڈے کیئر", general: "عام", semiPrivate: "نیم نجی", private: "نجی", icu: "ICU / HDU", maternity: "زچگی", current: "موجودہ", sickLeave: "طبی / بیماری کی رخصت", medicalFitness: "طبی صحت", attendance: "او پی ڈی حاضری", unfitness: "طبی نااہلی / آرام", summaryNotice: "موجودہ او پی ڈی خلاصہ PDF سروس دورے کی اجازت جانچتی ہے اور ڈاؤن لوڈ کو آڈٹ میں درج کرتی ہے۔", labUnavailable: "طبی آرڈر کے لیے لائیو لیبارٹری API درکار ہے؛ موک موڈ میں اسے بند رکھا گیا ہے۔" }
+      : language === "te"
+        ? { routine: "సాధారణం", urgent: "అత్యవసరం", emergency: "ఎమర్జెన్సీ", startReferral: "రిఫరల్ సృష్టించడానికి కన్సల్టేషన్ ప్రారంభించండి.", elective: "ముందుగా నిర్ణయించిన", dayCare: "డే కేర్", general: "జనరల్", semiPrivate: "సెమీ-ప్రైవేట్", private: "ప్రైవేట్", icu: "ICU / HDU", maternity: "మాతృత్వం", current: "ప్రస్తుత", sickLeave: "వైద్య / అనారోగ్య సెలవు", medicalFitness: "వైద్య ఫిట్‌నెస్", attendance: "OPD హాజరు", unfitness: "వైద్య అనర్హత / విశ్రాంతి", summaryNotice: "ప్రస్తుత OPD సారాంశ PDF ఎండ్‌పాయింట్ ఎన్కౌంటర్ అనుమతిని వర్తింపజేసి డౌన్‌లోడ్‌ను ఆడిట్‌లో నమోదు చేస్తుంది.", labUnavailable: "చికిత్సా ఆర్డర్‌లకు లైవ్ ల్యాబ్ API అవసరం; మాక్ మోడ్‌లో ఆర్డర్‌లు నిలిపివేయబడ్డాయి." }
+        : { routine: "Routine", urgent: "Urgent", emergency: "Emergency", startReferral: "Start the consultation to create a referral.", elective: "Elective", dayCare: "Day care", general: "General", semiPrivate: "Semi-private", private: "Private", icu: "ICU / HDU", maternity: "Maternity", current: "current", sickLeave: "Medical / sick leave", medicalFitness: "Medical fitness", attendance: "OPD attendance", unfitness: "Medical unfitness / rest", summaryNotice: "The existing OPD summary PDF endpoint applies encounter authorization and records downloads in the audit trail.", labUnavailable: "Laboratory orders require the live backend API; mock mode is disabled for clinical ordering." };
   const editable = encounter.status !== "completed";
   const inProgress = encounter.status === "in_progress";
   const [targets, setTargets] = useState<OpdReferralTargets>({ departments: [], doctors: [] });
@@ -404,7 +429,7 @@ export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSumm
   const activeAdmission = recommendations.find((item) => ["recommended", "ipd_acknowledged", "admitted"].includes(item.status));
 
   return (
-    <div className="space-y-4" aria-label={t.title}>
+    <div className="space-y-4" aria-label={t.title} lang={language} dir={language === "ur" ? "rtl" : "ltr"}>
       <Card className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-ink">{t.title}</h2>
@@ -424,7 +449,7 @@ export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSumm
           <div className="space-y-3">
             {loading ? <p className="text-sm text-muted">{t.loading}</p> : referrals.length === 0 ? <p className="text-sm text-muted">{t.noReferrals}</p> : referrals.map((item) => (
               <div key={item.id} className="rounded-lg border border-line p-3 text-sm">
-                <div className="flex flex-wrap justify-between gap-2"><strong>{item.referral_number}</strong><span>{item.status}</span></div>
+                <div className="flex flex-wrap justify-between gap-2"><strong>{item.referral_number}</strong><span>{displayActionStatus(item.status, language)}</span></div>
                 <p className="mt-1">{item.target_doctor_name || item.target_department_name || item.external_specialist_name || item.external_facility_name}</p>
                 <p className="text-muted">{item.reason}</p>
                 {item.status === "active" && item.referring_doctor_id === encounter.doctor_id && <div className="mt-2 flex flex-wrap gap-2">
@@ -440,19 +465,19 @@ export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSumm
               <Select label={t.department} required value={referralDepartment} onChange={(value) => { setReferralDepartment(value); setTargetDoctor(""); }}><option value="">—</option>{targets.departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</Select>
               {referralType === "internal_doctor" && <Select label={t.doctor} required value={targetDoctor} onChange={setTargetDoctor}><option value="">—</option>{internalDoctors.map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.display_name}{doctor.specialization_name ? ` · ${doctor.specialization_name}` : ""}</option>)}</Select>}
             </>}
-            <Select label={t.urgency} value={urgency} onChange={setUrgency}><option value="routine">Routine</option><option value="urgent">Urgent</option><option value="emergency">Emergency</option></Select>
+            <Select label={t.urgency} value={urgency} onChange={setUrgency}><option value="routine">{optionText.routine}</option><option value="urgent">{optionText.urgent}</option><option value="emergency">{optionText.emergency}</option></Select>
             <Textarea label={t.reason} value={referralReason} onChange={setReferralReason} required maxLength={500} />
             <Textarea label={t.clinicalSummary} value={clinicalSummary} onChange={setClinicalSummary} maxLength={4000} />
             <Button type="submit" disabled={busy || (referralType !== "external" && !referralDepartment) || (referralType === "internal_doctor" && !targetDoctor)}>{busy ? t.loading : t.createReferral}</Button>
           </form>}
-          {encounter.status === "draft" && <p className="text-xs text-muted">Start the consultation to create a referral.</p>}
+          {encounter.status === "draft" && <p className="text-xs text-muted">{optionText.startReferral}</p>}
         </Card>
 
         <Card className="space-y-4">
           <h3 className="font-semibold text-ink">{t.incoming}</h3>
           {loading ? <p className="text-sm text-muted">{t.loading}</p> : incoming.length === 0 ? <p className="text-sm text-muted">{t.noIncoming}</p> : incoming.map((item) => (
             <div key={item.id} className="rounded-lg border border-line p-3 text-sm">
-              <div className="flex flex-wrap justify-between gap-2"><strong>{item.referral_number} · {item.patient_name} ({item.uhid})</strong><span>{item.status}</span></div>
+              <div className="flex flex-wrap justify-between gap-2"><strong>{item.referral_number} · {item.patient_name} ({item.uhid})</strong><span>{displayActionStatus(item.status, language)}</span></div>
               <p className="text-muted">{item.reason}</p><p className="text-xs text-muted">{t.encounter}: {item.encounter_number}</p>
               {item.status === "active" && <Button type="button" className="mt-2" disabled={busy} onClick={() => void perform(() => acknowledgeOpdReferralApi(item.id, "accepted", ackNote), t.saved)}>{t.acknowledge}</Button>}
               {item.status === "accepted" && <Button type="button" className="mt-2" disabled={busy} onClick={() => void perform(() => acknowledgeOpdReferralApi(item.id, "completed", ackNote), t.saved)}>{t.completeReferral}</Button>}
@@ -465,12 +490,12 @@ export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSumm
           <h3 className="font-semibold text-ink">{t.admission}</h3>
           <p className="text-xs text-muted">{t.admissionNotice}</p>
           {loading ? <p className="text-sm text-muted">{t.loading}</p> : recommendations.length === 0 ? <p className="text-sm text-muted">{t.noAdmission}</p> : recommendations.map((item) => <div key={item.id} className="rounded-lg border border-line p-3 text-sm">
-            <div className="flex justify-between gap-2"><strong>{item.recommendation_number}</strong><span>{item.status}</span></div><p>{item.provisional_diagnosis} · {item.recommended_department_name}</p><p className="text-muted">{item.clinical_indication}</p>
+            <div className="flex justify-between gap-2"><strong>{item.recommendation_number}</strong><span>{displayActionStatus(item.status, language)}</span></div><p>{item.provisional_diagnosis} · {item.recommended_department_name}</p><p className="text-muted">{item.clinical_indication}</p>
             {item.status === "recommended" && <div className="mt-2 flex flex-wrap gap-2"><input aria-label={`${t.cancelReason} ${item.recommendation_number}`} value={cancelReason[`adm-${item.id}`] || ""} onChange={(e) => setCancelReason((current) => ({ ...current, [`adm-${item.id}`]: e.target.value }))} required maxLength={300} placeholder={t.cancelReason} className="min-w-40 flex-1 rounded border border-line bg-canvas px-2 py-1"/><Button type="button" variant="secondary" disabled={busy || !cancelReason[`adm-${item.id}`]?.trim()} onClick={() => void perform(() => cancelOpdAdmissionRecommendationApi(item.id, cancelReason[`adm-${item.id}`].trim()), t.saved)}>{t.cancel}</Button></div>}
           </div>)}
           {inProgress && !activeAdmission && <form onSubmit={(event) => void submitAdmission(event)} className="space-y-3 border-t border-line pt-4">
-            <Select label={t.department} value={admissionDepartment || encounter.department_id} onChange={setAdmissionDepartment}><option value={encounter.department_id}>{encounter.department_name} (current)</option>{targets.departments.filter((d) => d.id !== encounter.department_id).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select>
-            <div className="grid gap-3 sm:grid-cols-2"><Select label={t.admissionType} value={admissionType} onChange={setAdmissionType}><option value="elective">Elective</option><option value="urgent">Urgent</option><option value="emergency">Emergency</option><option value="day_care">Day care</option></Select><Select label={t.ward} value={wardType} onChange={setWardType}><option value="general">General</option><option value="semi_private">Semi-private</option><option value="private">Private</option><option value="icu">ICU / HDU</option><option value="isolation">Isolation</option><option value="maternity">Maternity</option></Select></div>
+            <Select label={t.department} value={admissionDepartment || encounter.department_id} onChange={setAdmissionDepartment}><option value={encounter.department_id}>{encounter.department_name} ({optionText.current})</option>{targets.departments.filter((d) => d.id !== encounter.department_id).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select>
+            <div className="grid gap-3 sm:grid-cols-2"><Select label={t.admissionType} value={admissionType} onChange={setAdmissionType}><option value="elective">{optionText.elective}</option><option value="urgent">{optionText.urgent}</option><option value="emergency">{optionText.emergency}</option><option value="day_care">{optionText.dayCare}</option></Select><Select label={t.ward} value={wardType} onChange={setWardType}><option value="general">{optionText.general}</option><option value="semi_private">{optionText.semiPrivate}</option><option value="private">{optionText.private}</option><option value="icu">{optionText.icu}</option><option value="isolation">{t.isolation}</option><option value="maternity">{optionText.maternity}</option></Select></div>
             <Input label={t.diagnosis} value={diagnosis} onChange={setDiagnosis} required maxLength={300}/><Textarea label={t.indication} value={indication} onChange={setIndication} required maxLength={4000}/>
             <Input label={t.stay} value={stayDays} onChange={setStayDays} type="number" maxLength={3}/>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={isolation} onChange={(e) => setIsolation(e.target.checked)}/>{t.isolation}</label>
@@ -480,11 +505,11 @@ export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSumm
 
         <Card className="space-y-4">
           <h3 className="font-semibold text-ink">{t.followup}</h3>
-          {followUp && <div className="rounded-lg border border-line p-3 text-sm"><strong>{followUp.follow_up_date} · {followUp.follow_up_department_name || encounter.department_name}</strong><p>{followUp.instructions}</p>{followUp.warning_signs && <p className="text-muted">{t.warningSigns}: {followUp.warning_signs}</p>}<span className="text-xs text-muted">{followUp.status}</span></div>}
+          {followUp && <div className="rounded-lg border border-line p-3 text-sm"><strong>{followUp.follow_up_date} · {followUp.follow_up_department_name || encounter.department_name}</strong><p>{followUp.instructions}</p>{followUp.warning_signs && <p className="text-muted">{t.warningSigns}: {followUp.warning_signs}</p>}<span className="text-xs text-muted">{displayActionStatus(followUp.status, language)}</span></div>}
           {encounter.follow_up && <div className="rounded-lg bg-surface p-3"><p className="text-xs font-medium text-muted">{t.existingText}</p><p className="whitespace-pre-wrap text-sm text-ink">{encounter.follow_up}</p></div>}
           {editable && <form onSubmit={(event) => void submitFollowUp(event)} className="space-y-3">
             <Input label={t.followupDate} value={followDate} onChange={setFollowDate} type="date" required/>
-            <Select label={t.department} value={followDepartment || encounter.department_id} onChange={setFollowDepartment}><option value={encounter.department_id}>{encounter.department_name} (current)</option>{targets.departments.filter((d) => d.id !== encounter.department_id).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select>
+            <Select label={t.department} value={followDepartment || encounter.department_id} onChange={setFollowDepartment}><option value={encounter.department_id}>{encounter.department_name} ({optionText.current})</option>{targets.departments.filter((d) => d.id !== encounter.department_id).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select>
             <Textarea label={t.instructions} value={followInstructions} onChange={setFollowInstructions} required maxLength={4000}/><Textarea label={t.warningSigns} value={warningSigns} onChange={setWarningSigns} maxLength={2000}/>
             <Button type="submit" disabled={busy}>{t.savePlan}</Button>
           </form>}
@@ -493,11 +518,11 @@ export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSumm
         <Card className="space-y-4">
           <h3 className="font-semibold text-ink">{t.certificates}</h3>
           {loading ? <p className="text-sm text-muted">{t.loading}</p> : certificates.length === 0 ? <p className="text-sm text-muted">{t.noCertificates}</p> : certificates.map((cert) => <div key={cert.id} className="rounded-lg border border-line p-3 text-sm">
-            <div className="flex flex-wrap justify-between gap-2"><strong>{cert.certificate_number}</strong><span>{cert.status}</span></div><p>{cert.certificate_type.replace(/_/g, " ")} · {cert.valid_from}{cert.valid_to ? ` — ${cert.valid_to}` : ""}</p><p className="text-muted">{cert.clinical_remarks}</p>
+            <div className="flex flex-wrap justify-between gap-2"><strong>{cert.certificate_number}</strong><span>{displayActionStatus(cert.status, language)}</span></div><p>{cert.certificate_type.replace(/_/g, " ")} · {cert.valid_from}{cert.valid_to ? ` — ${cert.valid_to}` : ""}</p><p className="text-muted">{cert.clinical_remarks}</p>
             {cert.status === "issued" && <div className="mt-2 flex flex-wrap gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void downloadCertificate(cert)}><Download className="mr-1 h-4 w-4"/>{t.download}</Button><input aria-label={`${t.cancelReason} ${cert.certificate_number}`} value={cancelReason[`cert-${cert.id}`] || ""} onChange={(e) => setCancelReason((current) => ({ ...current, [`cert-${cert.id}`]: e.target.value }))} required maxLength={300} placeholder={t.cancelReason} className="min-w-40 flex-1 rounded border border-line bg-canvas px-2 py-1"/><Button type="button" variant="secondary" disabled={busy || !cancelReason[`cert-${cert.id}`]?.trim()} onClick={() => void perform(() => cancelOpdCertificateApi(cert.id, cancelReason[`cert-${cert.id}`].trim()), t.saved)}>{t.cancel}</Button></div>}
           </div>)}
           {inProgress && <form onSubmit={(event) => void submitCertificate(event)} className="space-y-3 border-t border-line pt-4">
-            <Select label={t.certificateType} value={certificateType} onChange={setCertificateType}><option value="sick_leave">Medical / sick leave</option><option value="fitness">Medical fitness</option><option value="attendance">OPD attendance</option><option value="medical_unfitness">Medical unfitness / rest</option></Select>
+            <Select label={t.certificateType} value={certificateType} onChange={setCertificateType}><option value="sick_leave">{optionText.sickLeave}</option><option value="fitness">{optionText.medicalFitness}</option><option value="attendance">{optionText.attendance}</option><option value="medical_unfitness">{optionText.unfitness}</option></Select>
             <div className="grid gap-3 sm:grid-cols-2"><Input label={t.validFrom} value={validFrom} onChange={setValidFrom} type="date" required/><Input label={t.validTo} value={validTo} onChange={setValidTo} type="date"/></div>
             <div className="grid gap-3 sm:grid-cols-2"><Input label={t.restDays} value={restDays} onChange={setRestDays} type="number"/><Input label={t.fitness} value={fitnessStatus} onChange={setFitnessStatus} maxLength={160}/></div>
             <Textarea label={t.remarks} value={clinicalRemarks} onChange={setClinicalRemarks} required maxLength={4000}/>
@@ -508,13 +533,13 @@ export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSumm
         {showSummaryAction && (
           <Card className="space-y-3">
             <h3 className="font-semibold text-ink">{t.summary}</h3>
-            <p className="text-sm text-muted">The existing OPD summary PDF endpoint applies encounter authorization and records downloads in the audit trail.</p>
+            <p className="text-sm text-muted">{optionText.summaryNotice}</p>
             <Button type="button" variant="secondary" onClick={() => void downloadSummary()} disabled={busy}><Download className="mr-2 h-4 w-4" aria-hidden="true"/>{t.summaryPdf}</Button>
           </Card>
         )}
       </div>
 
-      {isMockMode ? <ErrorState message="Laboratory orders require the live backend API; mock mode is disabled for clinical ordering." /> : <DoctorLabOrderPanel patientId={encounter.patient_id} encounterId={encounter.id} orderingDepartmentId={encounter.department_id} language={language} disabled={!editable}/>}
+      {isMockMode ? <ErrorState message={optionText.labUnavailable} /> : <div dir="ltr"><DoctorLabOrderPanel patientId={encounter.patient_id} encounterId={encounter.id} orderingDepartmentId={encounter.department_id} language={dependencyLanguage} disabled={!editable}/></div>}
     </div>
   );
 }
