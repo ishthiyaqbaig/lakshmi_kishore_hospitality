@@ -53,11 +53,16 @@ describe("DoctorOpdActionsPanel", () => {
     expect(await screen.findByText("इस मुलाक़ात के लिए कोई रेफ़रल नहीं।")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "विशेषज्ञ रेफ़रल" })).toBeInTheDocument();
     expect(document.querySelector('[lang="hi"][dir="ltr"]')).toBeInTheDocument();
+    expect(screen.getByLabelText("प्राप्तकर्ता क्लिनिकल विभाग")).toBeInTheDocument();
 
     rerender(<DoctorOpdActionsPanel encounter={encounter} language="ur" />);
     expect(await screen.findByText("اس دورے کے لیے کوئی ریفرل نہیں۔")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "ماہر کو ریفرل" })).toBeInTheDocument();
     expect(document.querySelector('[lang="ur"][dir="rtl"]')).toBeInTheDocument();
+    expect(screen.getByLabelText("وصول کنندہ طبی شعبہ")).toBeInTheDocument();
+
+    rerender(<DoctorOpdActionsPanel encounter={encounter} language="te" />);
+    expect(screen.getByLabelText("స్వీకరించే క్లినికల్ విభాగం")).toBeInTheDocument();
   });
 
   it("submits an encounter-linked referral through the live OPD contract and refreshes", async () => {
@@ -116,15 +121,34 @@ describe("DoctorOpdActionsPanel", () => {
   });
 
   it("creates an admission recommendation through the OPD handoff contract", async () => {
-    const create = vi.spyOn(opdApi, "createOpdAdmissionRecommendationApi").mockResolvedValue({} as never);
+    const recommendation = {
+      id: "adm-rec-1", recommendation_number: "ADMREC-000001", encounter_id: encounter.id,
+      encounter_number: encounter.encounter_number, patient_id: encounter.patient_id, uhid: encounter.uhid,
+      patient_name: encounter.patient_name, recommended_by_doctor_id: "doctor-1",
+      recommended_by_doctor_name: "Dr Synthetic", originating_department_id: encounter.department_id,
+      originating_department_name: encounter.department_name, recommended_department_id: "dept-2",
+      recommended_department_name: "Cardiology", admission_type: "elective", preferred_ward_type: "general",
+      provisional_diagnosis: "Synthetic diagnosis", clinical_indication: "Synthetic admission indication",
+      estimated_length_of_stay_days: null, isolation_required: false, status: "recommended",
+      cancel_reason: "", cancelled_at: null, created_at: "", updated_at: "",
+    } as const;
+    vi.spyOn(opdApi, "listOpdAdmissionRecommendationsApi")
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([recommendation]);
+    const create = vi.spyOn(opdApi, "createOpdAdmissionRecommendationApi").mockResolvedValue(recommendation);
     render(<DoctorOpdActionsPanel encounter={encounter} language="en" />);
     await screen.findByText("No admission recommendation for this encounter.");
+    fireEvent.change(screen.getByLabelText("Receiving clinical department"), { target: { value: "dept-2" } });
     fireEvent.change(screen.getByLabelText(/Provisional diagnosis/), { target: { value: "Synthetic diagnosis" } });
     fireEvent.change(screen.getByLabelText(/Clinical indication/), { target: { value: "Synthetic admission indication" } });
     fireEvent.click(screen.getByRole("button", { name: "Recommend admission" }));
     await waitFor(() => expect(create).toHaveBeenCalledWith(encounter.id, expect.objectContaining({
-      provisional_diagnosis: "Synthetic diagnosis", clinical_indication: "Synthetic admission indication",
+      recommended_department_id: "dept-2", provisional_diagnosis: "Synthetic diagnosis",
+      clinical_indication: "Synthetic admission indication", admission_type: "elective",
     }), expect.any(String)));
+    expect(await screen.findByText("ADMREC-000001")).toBeInTheDocument();
+    expect(screen.getByText("recommended")).toBeInTheDocument();
+    expect(screen.getByText("Synthetic diagnosis · Cardiology")).toBeInTheDocument();
   });
 
   it("creates a medical certificate using the approved certificate payload", async () => {

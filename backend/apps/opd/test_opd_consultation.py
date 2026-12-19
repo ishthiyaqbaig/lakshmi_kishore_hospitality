@@ -9,7 +9,7 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.administration.models import DocumentNumberSequence
+from apps.administration.models import Department, DocumentNumberSequence
 from apps.appointments.test_queue_checkin import (
     _grant_que_permissions,
     _seed_approved_counters,
@@ -510,6 +510,149 @@ def test_fr_opd_admission_recommendation_concurrency_and_handoff():
     )
     assert replay_res.status_code == 200
     assert replay_res.json()["data"]["id"] == reissue_id
+
+
+@pytest.mark.django_db
+def test_admission_recommendation_persists_department_and_outbox_contract():
+    fx, enc, _, _, doc_client, _ = _setup_in_progress_consultation()
+    cardio = fx["cardio_dept"]
+    inactive_department = Department.objects.create(
+        hospital=fx["hospital"],
+        code=f"INACTIVE-{uuid.uuid4().hex[:6]}",
+        name="Inactive clinical department",
+        is_clinical=True,
+        allows_appointments=True,
+        is_active=False,
+    )
+    endpoint = f"/api/v1/opd/encounters/{enc.id}/admission-recommendation/"
+
+    inactive_response = doc_client.post(
+        endpoint,
+        data={
+            "recommended_department_id": str(inactive_department.id),
+            "provisional_diagnosis": "Synthetic inactive department check",
+            "clinical_indication": "Must not persist",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="opd-adm-inactive-dept",
+    )
+    assert inactive_response.status_code == 404
+    assert not OpdAdmissionRecommendation.objects.filter(encounter=enc).exists()
+
+    request_data = {
+        "recommended_department_id": str(cardio.id),
+        "admission_type": "elective",
+        "preferred_ward_type": "general",
+        "provisional_diagnosis": "Synthetic admission recommendation",
+        "clinical_indication": "Synthetic monitored inpatient assessment",
+    }
+    created = doc_client.post(
+        endpoint,
+        data=request_data,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="opd-adm-dept-persist-1",
+    )
+    assert created.status_code == 201
+    payload = created.json()["data"]
+    recommendation = OpdAdmissionRecommendation.objects.get(id=payload["id"])
+    outbox = IntegrationOutbox.objects.get(
+        event_type="opd.admission_recommended.v1",
+        aggregate_id=recommendation.id,
+    )
+
+    assert recommendation.recommended_department_id == cardio.id
+    assert payload["recommended_department_id"] == str(cardio.id)
+    assert payload["recommended_department_name"] == cardio.name
+    assert payload["recommendation_number"] == recommendation.recommendation_number
+    assert payload["status"] == recommendation.status == "recommended"
+    assert outbox.payload["recommendation_id"] == str(recommendation.id)
+    assert outbox.payload["recommendation_number"] == recommendation.recommendation_number
+    assert outbox.payload["recommended_department_id"] == str(cardio.id)
+
+    replay = doc_client.post(
+        endpoint,
+        data=request_data,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="opd-adm-dept-persist-1",
+    )
+    assert replay.status_code == 200
+    assert replay.json()["data"]["id"] == payload["id"]
+    assert OpdAdmissionRecommendation.objects.filter(encounter=enc).count() == 1
+
+    duplicate = doc_client.post(
+        endpoint,
+        data=request_data,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="opd-adm-dept-duplicate-1",
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "DUPLICATE_ACTIVE_ADMISSION_RECOMMENDATION"
+    assert OpdAdmissionRecommendation.objects.filter(encounter=enc).count() == 1
+
+    listed = doc_client.get(endpoint)
+    assert listed.status_code == 200
+    listed_rows = listed.json()["data"]
+    assert len(listed_rows) == 1
+    assert listed_rows[0]["id"] == payload["id"]
+    assert listed_rows[0]["recommendation_number"] == recommendation.recommendation_number
+    assert listed_rows[0]["recommended_department_id"] == str(cardio.id)
+    assert listed_rows[0]["status"] == "recommended"
+
+
+@pytest.mark.django_db
+def test_ipd_acknowledgment_updates_same_opd_recommendation_status():
+    from apps.ipd.tests import _setup_ipd_env
+
+    env = _setup_ipd_env()
+    _grant_opd_permissions()
+    fx = env
+    doctor = APIClient()
+    _attach_session(doctor, fx["doc_user_1"], fx["doc1_grant"])
+    encounter = fx["opd_enc"]
+    recommendation = fx["adm_rec"]
+
+    cancelled = doctor.post(
+        f"/api/v1/opd/admission-recommendations/{recommendation.id}/cancel/",
+        data={"reason": "Replace fixture with API-created recommendation"},
+        format="json",
+    )
+    assert cancelled.status_code == 200
+
+    created = doctor.post(
+        f"/api/v1/opd/encounters/{encounter.id}/admission-recommendation/",
+        data={
+            "recommended_department_id": str(fx["opd_dept"].id),
+            "admission_type": "urgent",
+            "preferred_ward_type": "general",
+            "provisional_diagnosis": "Synthetic API-created recommendation",
+            "clinical_indication": "Verify IPD acknowledgment status handoff",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="opd-ipd-ack-same-record-1",
+    )
+    assert created.status_code == 201
+    recommendation_id = created.json()["data"]["id"]
+
+    # Use the existing authorized IPD reception contract and fixture grant.
+    acknowledged = fx["rec_client"].post(
+        f"/api/v1/ipd/recommendations/{recommendation_id}/acknowledge/",
+        data={},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="ipd-ack-opd-created-recommendation-1",
+    )
+    assert acknowledged.status_code == 200
+    assert acknowledged.json()["data"]["id"] == recommendation_id
+    assert acknowledged.json()["data"]["status"] == "ipd_acknowledged"
+
+    refreshed = doctor.get(
+        f"/api/v1/opd/encounters/{encounter.id}/admission-recommendation/"
+    )
+    assert refreshed.status_code == 200
+    rows = refreshed.json()["data"]
+    assert len(rows) == 2  # cancelled original fixture plus new recommendation
+    updated = next(row for row in rows if row["id"] == recommendation_id)
+    assert updated["status"] == "ipd_acknowledged"
+    assert OpdAdmissionRecommendation.objects.get(id=recommendation_id).status == "ipd_acknowledged"
 
 
 @pytest.mark.django_db
