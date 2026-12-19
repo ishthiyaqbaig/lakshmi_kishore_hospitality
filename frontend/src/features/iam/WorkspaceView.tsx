@@ -117,6 +117,19 @@ export function WorkspaceView({
     }
   }, [activeWorkspace?.grant_id, authorizedGrantId, loading, switchWorkspace]);
 
+  // Normalize stale MAT resource links created before the live-module routing
+  // fix.  Resource queries must always be rendered by the live MAT workspace.
+  useEffect(() => {
+    const resource = new URLSearchParams(location.search).get("resource");
+    if (
+      portal?.slug === "maternity" &&
+      !moduleId &&
+      (resource === "Maternity episodes" || resource === "Postnatal checks")
+    ) {
+      navigate(`/portal/maternity/modules/MAT?resource=${encodeURIComponent(resource)}`, { replace: true });
+    }
+  }, [location.search, moduleId, navigate, portal?.slug]);
+
   if (!portal) {
     return <Navigate to="/" replace />;
   }
@@ -153,7 +166,20 @@ export function WorkspaceView({
     return <main className="mx-auto w-full max-w-4xl p-6"><LoadingState message={getCoreText(language, "verifyingSession")} /></main>;
   }
 
-  const routeTab = isModuleRoute || isModuleDirectory ? "Overview" : activeTab;
+  const moduleResourceTab = new URLSearchParams(location.search).get("resource");
+  const routeTab = isModuleRoute
+    ? (portal.slug === "maternity" && moduleResourceTab === "Maternity episodes"
+      ? "Patients"
+      : portal.slug === "maternity" && moduleResourceTab === "Postnatal checks"
+        ? "Delivery"
+        : moduleResourceTab === "Admissions" || moduleResourceTab === "Beds" || moduleResourceTab === "Discharge"
+          ? moduleResourceTab
+          : selectedModule?.code === "BED"
+            ? "Beds"
+            : "Overview")
+    : isModuleDirectory
+      ? "Overview"
+      : activeTab;
   const safeActiveTab = portal.tabs.includes(routeTab) ? routeTab : "Overview";
 
   const handleSwitchGrant = async (grantId: string) => {
@@ -175,6 +201,51 @@ export function WorkspaceView({
 
   const handleSelectTab = (tab: string) => {
     setActiveTab(tab);
+    if (portal.slug === "ipd") {
+      if (tab === "Overview") {
+        navigate(`/portal/${portal.slug}`);
+        return;
+      }
+      if (tab === "Beds") {
+        navigate(`/portal/${portal.slug}/modules/BED`);
+        return;
+      }
+      if (tab === "Admissions" || tab === "Discharge") {
+        navigate(`/portal/${portal.slug}/modules/IPD?resource=${encodeURIComponent(tab)}`);
+        return;
+      }
+    }
+    if (portal.slug === "maternity") {
+      const liveResourceTabs: Record<string, string> = {
+        Patients: "Maternity episodes",
+        Delivery: "Postnatal checks",
+      };
+      if (tab === "Overview") {
+        navigate(`/portal/${portal.slug}`);
+        return;
+      }
+      const resource = liveResourceTabs[tab];
+      if (resource) {
+        navigate(`/portal/${portal.slug}/modules/MAT?resource=${encodeURIComponent(resource)}`);
+        return;
+      }
+    }
+    // Keep the live module route when a portal tab is clicked.  Previously this
+    // always navigated to /portal/:slug, silently replacing the live API view
+    // with the demo workspace.
+    if (isModuleRoute && selectedModule) {
+      const liveResourceTabs: Record<string, string> = {
+        Admissions: "Admissions",
+        Discharge: "Discharge",
+      };
+      const resource = liveResourceTabs[tab];
+      if (resource) {
+        navigate(`${location.pathname}?resource=${encodeURIComponent(resource)}`);
+      }
+      // Keep every tab click inside the live module. The Overview tab should
+      // not silently return to the demo portal route.
+      return;
+    }
     navigate(`/portal/${portal.slug}`);
   };
 
@@ -208,6 +279,7 @@ export function WorkspaceView({
           grants={grants}
           effectivePermissions={user.effective_permissions ?? []}
           onNavigatePath={navigate}
+          initialResource={new URLSearchParams(location.search).get("resource") ?? undefined}
         />
       ) : isModuleDirectory ? (
         <ModuleDirectory portal={portal} effectivePermissions={user.effective_permissions ?? []} />
