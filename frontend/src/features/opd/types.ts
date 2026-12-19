@@ -42,3 +42,119 @@ export interface OpdEncounterUpdatePayload {
   reason?: string;
   follow_up?: string;
 }
+
+export type OpdReferralType = "internal_department" | "internal_doctor" | "external";
+export type OpdReferralStatus = "active" | "accepted" | "completed" | "cancelled";
+
+export interface OpdReferral {
+  id: string;
+  referral_number: string;
+  encounter_id: string;
+  encounter_number: string;
+  patient_id: string;
+  uhid: string;
+  patient_name: string;
+  referring_doctor_id: string;
+  referring_doctor_name: string;
+  referring_department_id: string;
+  referring_department_name: string;
+  referral_type: OpdReferralType;
+  target_department_id: string | null;
+  target_department_name: string | null;
+  target_doctor_id: string | null;
+  target_doctor_name: string | null;
+  external_specialist_name: string;
+  external_facility_name: string;
+  urgency: "routine" | "urgent" | "emergency";
+  reason: string;
+  clinical_summary: string;
+  status: OpdReferralStatus;
+  acknowledged_at: string | null;
+  acknowledgement_note: string;
+  cancel_reason: string;
+  cancelled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OpdReferralTargets {
+  departments: Array<{ id: string; code: string; name: string }>;
+  doctors: Array<{
+    id: string;
+    display_name: string;
+    department_id: string;
+    department_code: string;
+    department_name: string;
+    specialization_name: string | null;
+  }>;
+}
+
+export interface OpdAdmissionRecommendation {
+  id: string;
+  recommendation_number: string;
+  encounter_id: string;
+  encounter_number: string;
+  patient_id: string;
+  uhid: string;
+  patient_name: string;
+  recommended_by_doctor_id: string;
+  recommended_by_doctor_name: string;
+  originating_department_id: string;
+  originating_department_name: string;
+  recommended_department_id: string;
+  recommended_department_name: string;
+  admission_type: "elective" | "urgent" | "emergency" | "day_care";
+  preferred_ward_type: "general" | "semi_private" | "private" | "icu" | "isolation" | "maternity";
+  provisional_diagnosis: string;
+  clinical_indication: string;
+  estimated_length_of_stay_days: number | null;
+  isolation_required: boolean;
+  status: "recommended" | "ipd_acknowledged" | "admitted" | "cancelled";
+  cancel_reason: string;
+  cancelled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OpdMedicalCertificate {
+  id: string;
+  certificate_number: string;
+  encounter_id: string;
+  encounter_number: string;
+  patient_id: string;
+  uhid: string;
+  patient_name: string;
+  doctor_id: string;
+  department_id: string;
+  certificate_type: "sick_leave" | "fitness" | "attendance" | "medical_unfitness";
+  valid_from: string;
+  valid_to: string | null;
+  rest_days: number | null;
+  fitness_status: string;
+  clinical_remarks: string;
+  status: "issued" | "cancelled";
+  doctor_name_snapshot: string;
+  doctor_registration_snapshot: string;
+  department_name_snapshot: string;
+  issued_at: string;
+  cancel_reason: string;
+  cancelled_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OpdFollowUpPlan {
+  id: string;
+  encounter_id: string;
+  patient_id: string;
+  doctor_id: string;
+  department_id: string;
+  follow_up_date: string;
+  follow_up_department_id: string;
+  follow_up_department_name: string | null;
+  instructions: string;
+  warning_signs: string;
+  status: "scheduled" | "completed" | "cancelled";
+  created_at: string;
+  updated_at: string;
+}

@@ -243,8 +243,8 @@ def test_b4_cd01_assigned_doctor_service_and_queue_authorization_matrix():
     tok = QueueToken.objects.get(id=token_id)
     appt.refresh_from_db()
 
-    # 1. Operational queue & appointment list/detail retain R-03 DEPARTMENT scope,
-    #    while OPD Encounter filter/detail enforces strict ASSIGNED-DOCTOR scope.
+    # 1. Operational queue retains R-03 DEPARTMENT scope. Appointment list/detail
+    #    and OPD Encounter filter/detail enforce strict ASSIGNED-DOCTOR scope.
     worklist_doc1 = doc_assigned.get("/api/v1/queue/tokens/")
     assert worklist_doc1.status_code == 200
     assert {t["id"] for t in worklist_doc1.json()["data"]} == {
@@ -255,10 +255,7 @@ def test_b4_cd01_assigned_doctor_service_and_queue_authorization_matrix():
 
     appts_doc1 = doc_assigned.get("/api/v1/appointments/")
     assert appts_doc1.status_code == 200
-    assert {a["id"] for a in appts_doc1.json()["data"]} == {
-        str(appt.id),
-        str(peer_appt.id),
-    }
+    assert {a["id"] for a in appts_doc1.json()["data"]} == {str(appt.id)}
 
     # Operational cross-department filters still rejected 403
     assert (
@@ -304,10 +301,14 @@ def test_b4_cd01_assigned_doctor_service_and_queue_authorization_matrix():
     assert fetched_enc.id == enc.id
 
     # 2. Different doctor in SAME department:
-    #    - Allowed to read operational queue/appointment in same department
+    #    - Allowed to read operational queue, but appointment reads stay doctor-scoped
     #    - Denied on Encounter access & clinical queue start
     assert doc_same_dept_peer.get(f"/api/v1/queue/tokens/{token_id}/").status_code == 200
-    assert doc_same_dept_peer.get(f"/api/v1/appointments/{appt.id}/").status_code == 200
+    assert doc_same_dept_peer.get(f"/api/v1/appointments/{appt.id}/").status_code == 403
+    peer_appts = doc_same_dept_peer.get("/api/v1/appointments/")
+    assert peer_appts.status_code == 200
+    assert {a["id"] for a in peer_appts.json()["data"]} == {str(peer_appt.id)}
+    assert doc_same_dept_peer.get(f"/api/v1/appointments/{peer_appt.id}/").status_code == 200
     with pytest.raises(PermissionDenied):
         authorize_doctor_encounter_access(
             enc, actor_user=peer_user, actor_grant=peer_grant
