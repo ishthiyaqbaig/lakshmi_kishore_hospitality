@@ -32,11 +32,8 @@ import { IcuWorkspace } from "@/features/icu/IcuWorkspace";
 import { InsuranceWorkspace } from "@/features/insurance/InsuranceWorkspace";
 import { ReportingDashboard } from "@/features/reporting/ReportingDashboard";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
-feature/mat-integration
-import { MaternityWorkspace } from "@/features/maternity/MaternityWorkspace";
-        
 import { OperationTheatreWorkspace } from "@/features/operation-theatre/OperationTheatreWorkspace";
-integration/full-stack-44-modules
+import { MaternityWorkspace } from "@/features/maternity/MaternityWorkspace";
 import { PayrollWorkspace } from "@/features/payroll/PayrollWorkspace";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
 import { Card } from "@/components/ui/card";
@@ -403,16 +400,6 @@ export function ModuleDashboard({
     case "WEB":
       content = <PublicCare />;
       break;
- feature/mat-integration
-       case "MAT":
-      content = (
-        <MaternityWorkspace
-          effectivePermissions={effectivePermissions}
-          roleCode={roleCode}
-        />
-      );
-      break;
-
     case "OT":
       content = (
         <OperationTheatreWorkspace
@@ -421,23 +408,17 @@ export function ModuleDashboard({
         />
       );
       break;
- integration/full-stack-44-modules
+    case "MAT":
+      content = (
+        <MaternityWorkspace
+          effectivePermissions={effectivePermissions}
+          roleCode={roleCode}
+        />
+      );
       break;
     case "ER":
     case "IPD":
     case "BED":
-feature/mat-integration
-       case "ER":
-    case "IPD":
-    case "BED":
-    case "GOV":
-    case "PRO":
-    case "INV":
-    case "TEL":
-    case "RUR":
-    case "MRD":
-    case "QLT":
- integration/full-stack-44-modules
     case "GOV":
     case "PRO":
     case "INV":
@@ -447,9 +428,7 @@ feature/mat-integration
     case "QLT":
       content = (
         <OperationalModuleWorkspace
-feature/mat-integration
-                    moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
-integration/full-stack-44-modules
+          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
           effectivePermissions={effectivePermissions}
         />
       );
