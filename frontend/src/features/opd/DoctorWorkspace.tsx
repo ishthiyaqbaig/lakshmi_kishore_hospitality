@@ -10,6 +10,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Download,
   Play,
   RefreshCw,
   Save,
@@ -33,6 +34,8 @@ import { DoctorRadiologyOrderPanel } from "@/features/radiology/DoctorRadiologyO
 import { BloodRequests } from "@/features/blood-bank/BloodRequests";
 import { ConsultationPrescriptionSection } from "@/features/prescriptions/ConsultationPrescriptionSection";
 import { EncounterHistoryPanel } from "@/features/emr/EncounterHistoryPanel";
+import { DoctorPatientAllergyAlerts } from "./DoctorPatientAllergyAlerts";
+import { DoctorPatientHistoryPanel } from "./DoctorPatientHistoryPanel";
 import { DoctorOpdActionsPanel } from "./DoctorOpdActionsPanel";
 import { listAppointmentsApi } from "@/features/appointments/api";
 import type { AppointmentItem } from "@/features/appointments/types";
@@ -54,6 +57,7 @@ import { buildWebSocketUrl, type RealtimeEnvelope } from "@/lib/realtime/socket"
 
 import {
   completeOpdEncounterApi,
+  downloadOpdConsultationSummaryApi,
   getOpdEncounterDetailApi,
   listOpdEncountersApi,
   listOpdWorklistApi,
@@ -155,6 +159,29 @@ const LABELS = {
     appointmentStatus: "Status",
     awaitingCheckIn: "Confirmed · awaiting check-in",
     appointmentRefresh: "Refresh appointments",
+    consultationSections: "Consultation sections",
+    sectionOverview: "Patient Overview",
+    sectionClinical: "Clinical Documentation",
+    sectionPrescriptions: "Prescriptions",
+    sectionHistory: "Medical History & Previous PDFs",
+    sectionActions: "Investigations & Other Actions",
+    sectionReview: "Review & Complete",
+    appointmentDetails: "Appointment & queue details",
+    appointmentIdLabel: "Appointment",
+    appointmentDateLabel: "Appointment time",
+    appointmentStatusLabel: "Appointment status",
+    queueTokenLabel: "Queue token",
+    previousVisits: "Open previous visits and PDFs",
+    clinicalDocHeading: "Visit notes",
+    reviewHeading: "Review encounter",
+    reviewDescription: "Confirm the current patient, encounter, and workflow status before completing the consultation.",
+    summaryPdfTitle: "Consultation summary",
+    summaryPdfDescription: "The authorized OPD endpoint creates the existing private consultation summary PDF and records the access in the audit trail.",
+    summaryPdfButton: "Download consultation summary PDF",
+    summaryPdfLoading: "Preparing PDF...",
+    summaryPdfError: "The consultation summary PDF could not be retrieved.",
+    sectionDraftNotice: "Section changes keep these panels mounted. They do not save unsaved notes or prescription edits; use the existing Save actions.",
+    walkInAppointment: "No linked appointment (walk-in)",
   },
   te: {
     heading: "డాక్టర్ OPD కన్సల్టేషన్ వర్క్‌స్పేస్",
@@ -244,6 +271,29 @@ const LABELS = {
     appointmentStatus: "స్థితి",
     awaitingCheckIn: "నిర్ధారితం · చెక్-ఇన్ కోసం వేచి ఉంది",
     appointmentRefresh: "అపాయింట్‌మెంట్‌లను రిఫ్రెష్ చేయండి",
+    consultationSections: "కన్సల్టేషన్ విభాగాలు",
+    sectionOverview: "రోగి అవలోకనం",
+    sectionClinical: "క్లినికల్ డాక్యుమెంటేషన్",
+    sectionPrescriptions: "ప్రిస్క్రిప్షన్‌లు",
+    sectionHistory: "వైద్య చరిత్ర మరియు మునుపటి PDFలు",
+    sectionActions: "పరీక్షలు మరియు ఇతర చర్యలు",
+    sectionReview: "పరిశీలించి పూర్తి చేయండి",
+    appointmentDetails: "అపాయింట్‌మెంట్ మరియు క్యూ వివరాలు",
+    appointmentIdLabel: "అపాయింట్‌మెంట్",
+    appointmentDateLabel: "అపాయింట్‌మెంట్ సమయం",
+    appointmentStatusLabel: "అపాయింట్‌మెంట్ స్థితి",
+    queueTokenLabel: "క్యూ టోకెన్",
+    previousVisits: "మునుపటి సందర్శనలు మరియు PDFలు తెరవండి",
+    clinicalDocHeading: "సందర్శన నోట్స్",
+    reviewHeading: "ఎన్కౌంటర్‌ను సమీక్షించండి",
+    reviewDescription: "కన్సల్టేషన్ పూర్తి చేయడానికి ముందు రోగి, ఎన్కౌంటర్ మరియు ప్రక్రియ స్థితిని నిర్ధారించండి.",
+    summaryPdfTitle: "కన్సల్టేషన్ సారాంశం",
+    summaryPdfDescription: "అధీకృత OPD ఎండ్‌పాయింట్ ప్రైవేట్ సారాంశ PDFను తయారు చేసి ఆడిట్‌లో నమోదు చేస్తుంది.",
+    summaryPdfButton: "కన్సల్టేషన్ సారాంశ PDF డౌన్‌లోడ్ చేయండి",
+    summaryPdfLoading: "PDF సిద్ధమవుతోంది...",
+    summaryPdfError: "కన్సల్టేషన్ సారాంశ PDF పొందలేకపోయాం.",
+    sectionDraftNotice: "విభాగాలు మార్చినప్పుడు ప్యానెల్‌లు మౌంట్‌లోనే ఉంటాయి. నోట్స్ లేదా ప్రిస్క్రిప్షన్ మార్పులు స్వయంగా సేవ్ కావు; Save చర్యలను ఉపయోగించండి.",
+    walkInAppointment: "లింక్ చేసిన అపాయింట్‌మెంట్ లేదు (వాక్-ఇన్)",
   },
 };
 
@@ -254,6 +304,20 @@ function extractErr(err: unknown): string {
   }
   return "Unable to reach NextCare OPD API.";
 }
+
+function savePrivatePdf(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noreferrer";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+type ConsultationSection = "overview" | "clinical" | "prescriptions" | "history" | "actions" | "review";
 
 function encounterTone(
   status: OpdEncounterStatus,
@@ -317,6 +381,9 @@ export function DoctorWorkspace({
   const [savingNotes, setSavingNotes] = useState(false);
   const [transitioning, setTransitioning] = useState(false);
   const [confirmCompleteOpen, setConfirmCompleteOpen] = useState(false);
+  const [consultationSection, setConsultationSection] = useState<ConsultationSection>("overview");
+  const [downloadingSummary, setDownloadingSummary] = useState(false);
+  const [summaryPdfError, setSummaryPdfError] = useState("");
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [nursingAssessments, setNursingAssessments] = useState<NursingAssessment[]>([]);
   const [loadingVitals, setLoadingVitals] = useState(false);
@@ -328,6 +395,15 @@ export function DoctorWorkspace({
   const detailReqSeqRef = useRef(0);
   const nursingReqSeqRef = useRef(0);
   selectedIdRef.current = selectedId;
+
+  const consultationSections: Array<{ id: ConsultationSection; label: string }> = [
+    { id: "overview", label: t.sectionOverview },
+    { id: "clinical", label: t.sectionClinical },
+    { id: "prescriptions", label: t.sectionPrescriptions },
+    { id: "history", label: t.sectionHistory },
+    { id: "actions", label: t.sectionActions },
+    { id: "review", label: t.sectionReview },
+  ];
 
   const loadWorklist = useCallback(async () => {
     setLoadingList(true);
@@ -555,6 +631,20 @@ export function DoctorWorkspace({
       setError(extractErr(err));
     } finally {
       setTransitioning(false);
+    }
+  };
+
+  const handleDownloadSummary = async () => {
+    if (!selectedEncounter) return;
+    setDownloadingSummary(true);
+    setSummaryPdfError("");
+    try {
+      const blob = await downloadOpdConsultationSummaryApi(selectedEncounter.id);
+      savePrivatePdf(blob, `${selectedEncounter.encounter_number}-summary.pdf`);
+    } catch {
+      setSummaryPdfError(t.summaryPdfError);
+    } finally {
+      setDownloadingSummary(false);
     }
   };
 
@@ -868,7 +958,36 @@ export function DoctorWorkspace({
       ) : loadingDetail ? (
         <LoadingState message={t.loadingDetail} />
       ) : selectedEncounter ? (
-        <div className="space-y-6">
+        <div className="space-y-4">
+          <Card className="space-y-3">
+            <div>
+              <h3 className="text-base font-semibold text-ink">{t.consultationSections}</h3>
+              <p className="mt-1 text-xs text-muted">{t.sectionDraftNotice}</p>
+            </div>
+            <nav aria-label={t.consultationSections} className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              {consultationSections.map((section) => (
+                <Button
+                  key={section.id}
+                  id={`opd-consultation-tab-${section.id}`}
+                  type="button"
+                  variant={consultationSection === section.id ? "default" : "secondary"}
+                  aria-pressed={consultationSection === section.id}
+                  aria-controls={`opd-consultation-panel-${section.id}`}
+                  onClick={() => setConsultationSection(section.id)}
+                  className="justify-start"
+                >
+                  {section.label}
+                </Button>
+              ))}
+            </nav>
+          </Card>
+
+          <section
+            id="opd-consultation-panel-overview"
+            aria-labelledby="opd-consultation-tab-overview"
+            hidden={consultationSection !== "overview"}
+            className="space-y-4"
+          >
           <Card className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -906,23 +1025,52 @@ export function DoctorWorkspace({
                 </div>
               </div>
               <div>
-                <div className="text-xs text-muted">Consultation Service</div>
+                <div className="text-xs text-muted">Encounter & service</div>
                 <div className="font-medium text-ink">
-                  {selectedEncounter.consultation_service_name ||
-                    "Default service unconfigured"}
+                  {selectedEncounter.encounter_number}
                 </div>
-                <div className="font-mono text-xs text-muted">
-                  {selectedEncounter.consultation_service_code ||
-                    selectedEncounter.consultation_service_snapshot_status}
+                <div className="text-xs text-muted">
+                  {selectedEncounter.consultation_service_name || "Default service unconfigured"}
                 </div>
               </div>
+              <div>
+                <div className="text-xs text-muted">{t.appointmentDetails}</div>
+                <div className="font-mono text-xs text-ink">
+                  {selectedEncounter.appointment_id || t.walkInAppointment}
+                </div>
+                {selectedEncounter.appointment_start_at && (
+                  <div className="text-xs text-muted">
+                    {new Date(selectedEncounter.appointment_start_at).toLocaleString(language === "te" ? "te-IN" : "en-IN")}
+                  </div>
+                )}
+                {selectedEncounter.appointment_status && (
+                  <div className="text-xs text-muted">{selectedEncounter.appointment_status}</div>
+                )}
+                {selectedEncounter.queue_token_number && (
+                  <div className="mt-1 font-mono text-xs text-ink">
+                    {t.queueTokenLabel}: {selectedEncounter.queue_token_number} · {selectedEncounter.queue_token_status}
+                  </div>
+                )}
+              </div>
             </div>
+            <DoctorPatientAllergyAlerts patientId={selectedEncounter.patient_id} language={language} />
+            <Button type="button" variant="secondary" onClick={() => setConsultationSection("history")}>
+              {t.previousVisits}
+            </Button>
+          </Card>
+          </section>
 
-            {selectedEncounter.status === "completed" && (
-              <p className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-muted">
-                {t.completedImmutableNote}
-              </p>
-            )}
+          <section
+            id="opd-consultation-panel-clinical"
+            aria-labelledby="opd-consultation-tab-clinical"
+            hidden={consultationSection !== "clinical"}
+            className="space-y-4"
+          >
+          <Card className="space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-ink">{t.clinicalDocHeading}</h3>
+              <p className="mt-1 text-xs text-muted">{selectedEncounter.encounter_number} · {selectedEncounter.patient_name}</p>
+            </div>
 
             <form
               onSubmit={(e) => void handleSaveNotes(e)}
@@ -966,35 +1114,24 @@ export function DoctorWorkspace({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {selectedEncounter.status === "draft" && (
-                    <Button
-                      type="button"
-                      disabled={transitioning || savingNotes}
-                      onClick={() => void handleStart()}
-                    >
-                      <Play className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                      {transitioning ? t.startingAction : t.startAction}
-                    </Button>
-                  )}
-                  {selectedEncounter.status === "in_progress" && (
-                    <Button
-                      type="button"
-                      disabled={transitioning || savingNotes}
-                      onClick={() => setConfirmCompleteOpen(true)}
-                    >
-                      <CheckCircle2
-                        className="mr-1.5 h-4 w-4"
-                        aria-hidden="true"
-                      />
-                      {transitioning ? t.completingAction : t.completeAction}
-                    </Button>
-                  )}
-                </div>
               </div>
             </form>
           </Card>
 
+          <EmrClinicalPanel
+            encounter={selectedEncounter}
+            refreshTrigger={historyRefreshKey}
+            onClinicalUpdated={() => setHistoryRefreshKey((k) => k + 1)}
+            language={language}
+          />
+          </section>
+
+          <section
+            id="opd-consultation-panel-overview-vitals"
+            aria-labelledby="opd-consultation-tab-overview"
+            hidden={consultationSection !== "overview"}
+            className="space-y-4"
+          >
           <Card className="space-y-4" aria-label={t.vitalsHeading}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1218,34 +1355,107 @@ export function DoctorWorkspace({
               );
             })()}
           </Card>
+          </section>
 
-          <BloodRequests key={selectedEncounter.id} encounterId={selectedEncounter.id}
-            language={language} canSubmit={selectedEncounter.status === "in_progress"} />
-          <EmrClinicalPanel
-            encounter={selectedEncounter}
-            refreshTrigger={historyRefreshKey}
-            onClinicalUpdated={() => setHistoryRefreshKey((k) => k + 1)}
-            language={language}
-          />
+          <section
+            id="opd-consultation-panel-prescriptions"
+            aria-labelledby="opd-consultation-tab-prescriptions"
+            hidden={consultationSection !== "prescriptions"}
+            className="space-y-4"
+          >
+            <ConsultationPrescriptionSection key={selectedEncounter.id} encounter={selectedEncounter} language={language} />
+          </section>
 
-          <DoctorRadiologyOrderPanel patientId={selectedEncounter.patient_id} encounterId={selectedEncounter.id} disabled={selectedEncounter.status === "completed"} />
-
+          <section
+            id="opd-consultation-panel-history"
+            aria-labelledby="opd-consultation-tab-history"
+            hidden={consultationSection !== "history"}
+            className="space-y-4"
+          >
           <EncounterHistoryPanel
             patientId={selectedEncounter.patient_id}
             activeEncounterId={selectedEncounter.id}
             refreshTrigger={historyRefreshKey}
             language={language}
           />
-          <ConsultationPrescriptionSection key={selectedEncounter.id} encounter={selectedEncounter} language={language} />
+          <DoctorPatientHistoryPanel
+            patientId={selectedEncounter.patient_id}
+            activeEncounterId={selectedEncounter.id}
+            refreshTrigger={historyRefreshKey}
+            language={language}
+          />
+          </section>
+
+          <section
+            id="opd-consultation-panel-actions"
+            aria-labelledby="opd-consultation-tab-actions"
+            hidden={consultationSection !== "actions"}
+            className="space-y-4"
+          >
+          <BloodRequests key={selectedEncounter.id} encounterId={selectedEncounter.id}
+            language={language} canSubmit={selectedEncounter.status === "in_progress"} />
+          <DoctorRadiologyOrderPanel patientId={selectedEncounter.patient_id} encounterId={selectedEncounter.id} disabled={selectedEncounter.status === "completed"} />
           <DoctorOpdActionsPanel
             key={`actions-${selectedEncounter.id}`}
             encounter={selectedEncounter}
             language={language}
+            showSummaryAction={false}
             onUpdated={() => {
               void loadDetail(selectedEncounter.id);
               setHistoryRefreshKey((key) => key + 1);
             }}
           />
+          </section>
+
+          <section
+            id="opd-consultation-panel-review"
+            aria-labelledby="opd-consultation-tab-review"
+            hidden={consultationSection !== "review"}
+          >
+            <Card className="space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-semibold text-ink">{t.reviewHeading}</h3>
+                  <p className="mt-1 text-sm text-muted">{t.reviewDescription}</p>
+                </div>
+                <StatusBadge label={selectedEncounter.status} tone={encounterTone(selectedEncounter.status)} />
+              </div>
+              <dl className="grid gap-3 rounded-xl border border-line bg-canvas p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                <div><dt className="text-xs text-muted">Patient</dt><dd className="font-medium text-ink">{selectedEncounter.patient_name} · {selectedEncounter.uhid}</dd></div>
+                <div><dt className="text-xs text-muted">Encounter</dt><dd className="font-mono text-ink">{selectedEncounter.encounter_number}</dd></div>
+                <div><dt className="text-xs text-muted">Appointment</dt><dd className="font-mono text-ink">{selectedEncounter.appointment_id || t.walkInAppointment}</dd></div>
+              </dl>
+              {selectedEncounter.status === "completed" ? (
+                <p className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-muted">{t.completedImmutableNote}</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {selectedEncounter.status === "draft" && (
+                    <Button type="button" disabled={transitioning || savingNotes} onClick={() => void handleStart()}>
+                      <Play className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                      {transitioning ? t.startingAction : t.startAction}
+                    </Button>
+                  )}
+                  {selectedEncounter.status === "in_progress" && (
+                    <Button type="button" disabled={transitioning || savingNotes} onClick={() => setConfirmCompleteOpen(true)}>
+                      <CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                      {transitioning ? t.completingAction : t.completeAction}
+                    </Button>
+                  )}
+                </div>
+              )}
+              <div className="space-y-3 border-t border-line pt-4">
+                <div>
+                  <h4 className="font-semibold text-ink">{t.summaryPdfTitle}</h4>
+                  <p className="mt-1 text-sm text-muted">{t.summaryPdfDescription}</p>
+                </div>
+                {summaryPdfError && <ErrorState message={summaryPdfError} />}
+                <Button type="button" variant="secondary" onClick={() => void handleDownloadSummary()} disabled={downloadingSummary}>
+                  <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                  {downloadingSummary ? t.summaryPdfLoading : t.summaryPdfButton}
+                </Button>
+              </div>
+            </Card>
+          </section>
         </div>
       ) : null}
 

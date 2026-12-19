@@ -4,9 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as emrApi from "@/features/emr/api";
 import * as nursingApi from "@/features/nursing/api";
 import * as appointmentApi from "@/features/appointments/api";
+import * as prescriptionApi from "@/features/prescriptions/api";
 import type { AppointmentItem } from "@/features/appointments/types";
 import { V4_PORTALS } from "@/features/iam/portals";
 import type { NursingAssessment } from "@/features/nursing/types";
+import type { MedicineRecord } from "@/features/prescriptions/types";
 import * as opdApi from "./api";
 import { DoctorWorkspace } from "./DoctorWorkspace";
 import type { OpdEncounterItem } from "./types";
@@ -218,6 +220,76 @@ describe("DoctorWorkspace (FR-OPD)", () => {
       items: [],
       totalCount: 0,
     });
+    vi.spyOn(prescriptionApi, "listMedicinesApi").mockResolvedValue({
+      items: [],
+      totalCount: 0,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+      hasNext: false,
+      hasPrevious: false,
+    });
+    vi.spyOn(prescriptionApi, "listPrescriptionsApi").mockResolvedValue({ items: [], totalCount: 0 });
+  });
+
+  it("keeps unsaved OPD notes and an open prescription draft editor mounted while switching sections", async () => {
+    render(<DoctorWorkspace language="en" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open consultation" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Clinical Documentation" }));
+    const reason = screen.getByLabelText(/Reason for visit|Visit reason|Chief complaint/i);
+    fireEvent.change(reason, { target: { value: "Follow-up cough" } });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Prescriptions" }));
+    fireEvent.click(screen.getByText("Prescriptions for this consultation"));
+    const instructions = await screen.findByLabelText("General Clinical & Patient Instructions");
+    fireEvent.change(instructions, { target: { value: "Take with water for five days" } });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Patient Overview" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clinical Documentation" }));
+    expect(screen.getByLabelText(/Visit reason|Chief complaint/i)).toHaveValue("Follow-up cough");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Prescriptions" }));
+    expect(screen.getByLabelText("General Clinical & Patient Instructions")).toHaveValue("Take with water for five days");
+  });
+
+  it("uses the existing active Medicine Master search and carries the selected canonical medicine into the Rx draft", async () => {
+    const medicine: MedicineRecord = {
+      id: "med-amox-500",
+      medicine_code: "AMOX-500-CAP",
+      generic_name: "Amoxicillin",
+      brand_name: "MoxiCare",
+      strength: "500 mg",
+      dosage_form: "capsule",
+      applicable_routes: ["oral"],
+      default_route: "oral",
+      manufacturer: "Synthetic Pharma",
+      schedule_category: "general",
+      is_active: true,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    };
+    const searchApi = vi.spyOn(prescriptionApi, "listMedicinesApi").mockResolvedValue({
+      items: [medicine],
+      totalCount: 1,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+      hasNext: false,
+      hasPrevious: false,
+    });
+    render(<DoctorWorkspace language="en" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open consultation" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Prescriptions" }));
+    fireEvent.click(screen.getByText("Prescriptions for this consultation"));
+
+    const medicineSearch = await screen.findByLabelText("Search active formulary medicines");
+    fireEvent.change(medicineSearch, { target: { value: "AMOX-500" } });
+    await waitFor(() => expect(searchApi).toHaveBeenCalledWith(expect.objectContaining({ search: "AMOX-500" })));
+    expect(await screen.findByText(/Amoxicillin \(MoxiCare\).*500 mg/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Add to Rx/i }));
+    expect(screen.getByText(/#1 .*AMOX-500-CAP/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Amoxicillin \(MoxiCare\).*500 mg/)).toHaveLength(2);
   });
 
   it("shows confirmed future appointments separately from the consultation worklist and refreshes them", async () => {
@@ -304,6 +376,7 @@ describe("DoctorWorkspace (FR-OPD)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open consultation" }));
     expect(await screen.findByText(/Selected Consultation Context — ENC-2026-000101/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clinical Documentation" }));
 
     // Update operational follow-up notes via PATCH
     fireEvent.change(screen.getByLabelText(/Clinical follow-up instructions/i), {
@@ -318,6 +391,7 @@ describe("DoctorWorkspace (FR-OPD)", () => {
     });
 
     // Start consultation -> transitions to in_progress
+    fireEvent.click(screen.getByRole("button", { name: "Review & Complete" }));
     fireEvent.click(screen.getByRole("button", { name: "Start consultation" }));
     await waitFor(() => {
       expect(startSpy).toHaveBeenCalledWith("enc-1");

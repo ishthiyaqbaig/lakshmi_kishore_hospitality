@@ -219,10 +219,11 @@ function Select({ label, value, onChange, children, required = false }: {
   return <FormField id={id} label={label} required={required}><select id={id} value={value} onChange={(event) => onChange(event.target.value)} required={required} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink">{children}</select></FormField>;
 }
 
-export function DoctorOpdActionsPanel({ encounter, language, onUpdated }: {
+export function DoctorOpdActionsPanel({ encounter, language, onUpdated, showSummaryAction = true }: {
   encounter: OpdEncounterItem;
   language: PreferredLanguage;
   onUpdated?: () => void;
+  showSummaryAction?: boolean;
 }) {
   const t = TEXT[language === "te" ? "te" : "en"];
   const editable = encounter.status !== "completed";
@@ -504,11 +505,13 @@ export function DoctorOpdActionsPanel({ encounter, language, onUpdated }: {
           </form>}
         </Card>
 
-        <Card className="space-y-3">
-          <h3 className="font-semibold text-ink">{t.summary}</h3>
-          <p className="text-sm text-muted">The existing OPD summary PDF endpoint applies encounter authorization and records downloads in the audit trail.</p>
-          <Button type="button" variant="secondary" onClick={() => void downloadSummary()} disabled={busy}><Download className="mr-2 h-4 w-4" aria-hidden="true"/>{t.summaryPdf}</Button>
-        </Card>
+        {showSummaryAction && (
+          <Card className="space-y-3">
+            <h3 className="font-semibold text-ink">{t.summary}</h3>
+            <p className="text-sm text-muted">The existing OPD summary PDF endpoint applies encounter authorization and records downloads in the audit trail.</p>
+            <Button type="button" variant="secondary" onClick={() => void downloadSummary()} disabled={busy}><Download className="mr-2 h-4 w-4" aria-hidden="true"/>{t.summaryPdf}</Button>
+          </Card>
+        )}
       </div>
 
       {isMockMode ? <ErrorState message="Laboratory orders require the live backend API; mock mode is disabled for clinical ordering." /> : <DoctorLabOrderPanel patientId={encounter.patient_id} encounterId={encounter.id} orderingDepartmentId={encounter.department_id} language={language} disabled={!editable}/>}
