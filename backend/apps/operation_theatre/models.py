@@ -369,6 +369,21 @@ class OtSurgery(BaseUUIDModel):
                 condition=Q(status__in=list(ACTIVE_OT_SLOT_STATUSES)),
                 index_type="GIST",
             ),
+            ExclusionConstraint(
+                name="excl_ot_anaesthetist_active_slot",
+                expressions=[
+                    (
+                        TsTzRange("scheduled_start_at", "scheduled_end_at", Value("[)")),
+                        RangeOperators.OVERLAPS,
+                    ),
+                    ("anaesthetist", RangeOperators.EQUAL),
+                ],
+                condition=Q(
+                    status__in=list(ACTIVE_OT_SLOT_STATUSES),
+                    anaesthetist__isnull=False,
+                ),
+                index_type="GIST",
+            ),
         ]
 
     def clean(self):
@@ -818,3 +833,72 @@ class OtBillingTrace(BaseUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise PermissionError("OtBillingTrace records cannot be hard-deleted (POL-11 / FR-OT).")
+
+
+class OtRoomStatusHistory(BaseUUIDModel):
+    """Immutable audit ledger of persisted OT room operational status transitions."""
+
+    objects = NonDeletableOtManager()
+
+    ot_room = models.ForeignKey(
+        OtRoom,
+        on_delete=models.PROTECT,
+        related_name="status_history",
+    )
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="ot_room_status_history",
+    )
+    previous_status = models.CharField(
+        max_length=24,
+        choices=OtRoomStatus.choices,
+        null=True,
+        blank=True,
+    )
+    new_status = models.CharField(
+        max_length=24,
+        choices=OtRoomStatus.choices,
+    )
+    surgery = models.ForeignKey(
+        OtSurgery,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="room_status_history",
+    )
+    reason = models.CharField(max_length=300, blank=True, default="")
+    source_action = models.CharField(max_length=40)
+    idempotency_key = models.CharField(max_length=120, null=True, blank=True)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="ot_room_status_changes",
+    )
+    recorded_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "ot_room_status_history"
+        ordering = ["-recorded_at", "-created_at"]
+        indexes = [
+            models.Index(
+                fields=["ot_room", "recorded_at"],
+                name="idx_ot_room_hist_room_rec",
+            ),
+            models.Index(
+                fields=["hospital", "recorded_at"],
+                name="idx_ot_room_hist_hosp_rec",
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["ot_room", "source_action", "idempotency_key"],
+                condition=Q(idempotency_key__isnull=False),
+                name="uq_ot_room_hist_idem",
+            ),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError(
+            "OtRoomStatusHistory records cannot be hard-deleted (POL-11 / FR-OT)."
+        )

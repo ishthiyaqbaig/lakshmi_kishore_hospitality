@@ -32,7 +32,11 @@ import { IcuWorkspace } from "@/features/icu/IcuWorkspace";
 import { InsuranceWorkspace } from "@/features/insurance/InsuranceWorkspace";
 import { ReportingDashboard } from "@/features/reporting/ReportingDashboard";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
+feature/mat-integration
 import { MaternityWorkspace } from "@/features/maternity/MaternityWorkspace";
+        
+import { OperationTheatreWorkspace } from "@/features/operation-theatre/OperationTheatreWorkspace";
+integration/full-stack-44-modules
 import { PayrollWorkspace } from "@/features/payroll/PayrollWorkspace";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
 import { Card } from "@/components/ui/card";
@@ -399,13 +403,41 @@ export function ModuleDashboard({
     case "WEB":
       content = <PublicCare />;
       break;
-    case "MAT":
-      content = <MaternityWorkspace effectivePermissions={effectivePermissions} roleCode={roleCode} />;
+ feature/mat-integration
+       case "MAT":
+      content = (
+        <MaternityWorkspace
+          effectivePermissions={effectivePermissions}
+          roleCode={roleCode}
+        />
+      );
+      break;
+
+    case "OT":
+      content = (
+        <OperationTheatreWorkspace
+          effectivePermissions={effectivePermissions}
+          roleCode={roleCode}
+        />
+      );
+      break;
+ integration/full-stack-44-modules
       break;
     case "ER":
     case "IPD":
     case "BED":
-    case "OT":
+feature/mat-integration
+       case "ER":
+    case "IPD":
+    case "BED":
+    case "GOV":
+    case "PRO":
+    case "INV":
+    case "TEL":
+    case "RUR":
+    case "MRD":
+    case "QLT":
+ integration/full-stack-44-modules
     case "GOV":
     case "PRO":
     case "INV":
@@ -415,7 +447,9 @@ export function ModuleDashboard({
     case "QLT":
       content = (
         <OperationalModuleWorkspace
-          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
+feature/mat-integration
+                    moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
+integration/full-stack-44-modules
           effectivePermissions={effectivePermissions}
         />
       );

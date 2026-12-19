@@ -1,8 +1,9 @@
 from decimal import Decimal
+from uuid import uuid4
 
 from django.db import models
 
-from apps.administration.models import HospitalProfile
+from apps.administration.models import Department, HospitalProfile
 from apps.common.models import DecoupledAuditableModel
 
 
@@ -19,57 +20,373 @@ class FinancialPeriodStatus(models.TextChoices):
     CLOSED = "closed", "Closed"
 
 
+class FiscalYearStatus(models.TextChoices):
+    OPEN = "open", "Open"
+    CLOSED = "closed", "Closed"
+
+
+class AccountNormalBalance(models.TextChoices):
+    DEBIT = "debit", "Debit"
+    CREDIT = "credit", "Credit"
+
+
+class BankStatementStatus(models.TextChoices):
+    UNMATCHED = "unmatched", "Unmatched"
+    MATCHED = "matched", "Matched"
+    RECONCILED = "reconciled", "Reconciled"
+
+
+class BankStatementDebitJournalSide(models.TextChoices):
+    DEBIT = "debit", "Journal debit"
+    CREDIT = "credit", "Journal credit"
+
+
+class FinanceAttachmentStatus(models.TextChoices):
+    QUARANTINED = "quarantined", "Quarantined"
+    SAFE = "safe", "Safe"
+    REJECTED = "rejected", "Rejected"
+
+
+def private_finance_journal_attachment_path(instance, filename):
+    extension = filename.rsplit(".", 1)[-1].lower()[:10] if "." in filename else ""
+    suffix = f".{extension}" if extension else ""
+    return f"private/finance/journals/{instance.entry_id}/{uuid4().hex}{suffix}"
+
+
 class JournalEntryStatus(models.TextChoices):
     DRAFT = "draft", "Draft"
+    SUBMITTED = "submitted", "Submitted"
+    APPROVED = "approved", "Approved"
+    REJECTED = "rejected", "Rejected"
     POSTED = "posted", "Posted"
 
 
 class FinanceAccount(DecoupledAuditableModel):
-    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT, related_name="finance_accounts")
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="finance_accounts"
+    )
     code = models.CharField(max_length=64)
     name = models.CharField(max_length=200)
     account_type = models.CharField(max_length=16, choices=AccountType.choices)
-    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children")
+    classification = models.CharField(max_length=100, blank=True, default="")
+    description = models.CharField(max_length=500, blank=True, default="")
+    normal_balance = models.CharField(
+        max_length=8, choices=AccountNormalBalance.choices, blank=True, default=""
+    )
+    parent = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="children"
+    )
     is_postable = models.BooleanField(default=True)
 
     class Meta:
         db_table = "fin_accounts"
         ordering = ["code"]
-        constraints = [models.UniqueConstraint(fields=["hospital", "code"], name="uq_fin_account_hospital_code")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "code"], name="uq_fin_account_hospital_code"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(normal_balance__in=["", "debit", "credit"]),
+                name="ck_fin_account_normal_balance",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
+        if self.parent_id:
+            current_id = self.parent_id
+            visited = set()
+            while current_id:
+                if current_id == self.pk or current_id in visited:
+                    raise PermissionError(
+                        "Finance account hierarchies cannot contain cycles."
+                    )
+                visited.add(current_id)
+                parent = (
+                    type(self)
+                    .objects.filter(pk=current_id)
+                    .values("hospital_id", "parent_id")
+                    .first()
+                )
+                if parent is None or parent["hospital_id"] != self.hospital_id:
+                    raise PermissionError(
+                        "Finance account parent must belong to the same hospital."
+                    )
+                current_id = parent["parent_id"]
         if not self._state.adding:
-            previous = type(self).objects.filter(pk=self.pk).values("code", "account_type", "name").first()
+            previous = (
+                type(self)
+                .objects.filter(pk=self.pk)
+                .values("code", "account_type", "name", "normal_balance")
+                .first()
+            )
             if previous and JournalLine.objects.filter(account_id=self.pk).exists():
-                changed = any(previous[field] != getattr(self, field) for field in previous)
+                changed = any(
+                    previous[field] != getattr(self, field) for field in previous
+                )
                 if changed:
-                    raise PermissionError("An account referenced by journal lines cannot be renamed or reclassified.")
+                    raise PermissionError(
+                        "An account used by journal lines cannot change its code, name, type, or normal balance."
+                    )
         return super().save(*args, **kwargs)
 
 
 class FinancePostingMapping(DecoupledAuditableModel):
     """Hospital-owned account pair for an explicitly configured source component."""
 
-    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT, related_name="finance_posting_mappings")
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="finance_posting_mappings",
+    )
     source_system = models.CharField(max_length=40)
     component = models.CharField(max_length=80)
-    debit_account = models.ForeignKey(FinanceAccount, on_delete=models.PROTECT, related_name="debit_posting_mappings")
-    credit_account = models.ForeignKey(FinanceAccount, on_delete=models.PROTECT, related_name="credit_posting_mappings")
+    debit_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="debit_posting_mappings"
+    )
+    credit_account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="credit_posting_mappings"
+    )
 
     class Meta:
         db_table = "fin_posting_mappings"
         constraints = [
-            models.UniqueConstraint(fields=["hospital", "source_system", "component"], name="uq_fin_posting_mapping_component"),
-            models.CheckConstraint(condition=~models.Q(debit_account=models.F("credit_account")), name="ck_fin_posting_mapping_distinct_accounts"),
+            models.UniqueConstraint(
+                fields=["hospital", "source_system", "component"],
+                name="uq_fin_posting_mapping_component",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(debit_account=models.F("credit_account")),
+                name="ck_fin_posting_mapping_distinct_accounts",
+            ),
+        ]
+
+
+class FinanceCostCentre(DecoupledAuditableModel):
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="finance_cost_centres"
+    )
+    department = models.ForeignKey(
+        Department,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="finance_cost_centres",
+    )
+    code = models.CharField(max_length=40)
+    name = models.CharField(max_length=160)
+    description = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        db_table = "fin_cost_centres"
+        ordering = ["code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "code"], name="uq_fin_cost_centre_hospital_code"
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            previous = (
+                type(self).objects.filter(pk=self.pk).values("code", "name").first()
+            )
+            if (
+                previous
+                and JournalLine.objects.filter(cost_centre_id=self.pk).exists()
+                and any(
+                    previous[field] != getattr(self, field)
+                    for field in ("code", "name")
+                )
+            ):
+                raise PermissionError(
+                    "A cost centre used by journal lines cannot change its code or name."
+                )
+        return super().save(*args, **kwargs)
+
+
+class FinanceBankAccount(DecoupledAuditableModel):
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="finance_bank_accounts"
+    )
+    finance_account = models.ForeignKey(
+        "FinanceAccount", on_delete=models.PROTECT, related_name="bank_account_links"
+    )
+    code = models.CharField(max_length=40)
+    name = models.CharField(max_length=160)
+    bank_name = models.CharField(max_length=160, blank=True, default="")
+    masked_reference = models.CharField(max_length=40, blank=True, default="")
+    statement_debit_journal_side = models.CharField(
+        max_length=8,
+        choices=BankStatementDebitJournalSide.choices,
+        blank=True,
+        default="",
+    )
+
+    class Meta:
+        db_table = "fin_bank_accounts"
+        ordering = ["code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "code"], name="uq_fin_bank_account_hospital_code"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    statement_debit_journal_side__in=["", "debit", "credit"]
+                ),
+                name="ck_fin_bank_debit_direction",
+            ),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Finance bank account history cannot be hard-deleted.")
+
+
+class FinanceBankStatementImport(DecoupledAuditableModel):
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="finance_bank_statement_imports",
+    )
+    bank_account = models.ForeignKey(
+        FinanceBankAccount, on_delete=models.PROTECT, related_name="statement_imports"
+    )
+    original_filename = models.CharField(max_length=255)
+    file_sha256 = models.CharField(max_length=64)
+    imported_at = models.DateTimeField(auto_now_add=True)
+    row_count = models.PositiveIntegerField(default=0)
+    imported_count = models.PositiveIntegerField(default=0)
+    duplicate_count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        db_table = "fin_bank_statement_imports"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bank_account", "file_sha256"], name="uq_fin_bank_import_file"
+            )
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Finance bank import history cannot be hard-deleted.")
+
+
+class FinanceBankStatementLine(DecoupledAuditableModel):
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="finance_bank_statement_lines",
+    )
+    bank_account = models.ForeignKey(
+        FinanceBankAccount, on_delete=models.PROTECT, related_name="statement_lines"
+    )
+    import_batch = models.ForeignKey(
+        FinanceBankStatementImport, on_delete=models.PROTECT, related_name="lines"
+    )
+    transaction_date = models.DateField()
+    reference = models.CharField(max_length=160, blank=True, default="")
+    description = models.CharField(max_length=500)
+    debit = models.DecimalField(
+        max_digits=18, decimal_places=2, default=Decimal("0.00")
+    )
+    credit = models.DecimalField(
+        max_digits=18, decimal_places=2, default=Decimal("0.00")
+    )
+    row_sha256 = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=16,
+        choices=BankStatementStatus.choices,
+        default=BankStatementStatus.UNMATCHED,
+    )
+    matched_journal_line = models.OneToOneField(
+        "JournalLine",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="bank_statement_match",
+    )
+    matched_at = models.DateTimeField(null=True, blank=True)
+    matched_by_id = models.UUIDField(null=True, blank=True)
+    reconciled_at = models.DateTimeField(null=True, blank=True)
+    reconciled_by_id = models.UUIDField(null=True, blank=True)
+    reconciliation_reason = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        db_table = "fin_bank_statement_lines"
+        ordering = ["transaction_date", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bank_account", "row_sha256"], name="uq_fin_bank_statement_row"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(credit=0, debit__gt=0) | models.Q(debit=0, credit__gt=0)
+                ),
+                name="ck_fin_bank_statement_one_side",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status="reconciled")
+                    | models.Q(matched_journal_line__isnull=False)
+                ),
+                name="ck_fin_reconciled_line_has_match",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=BankStatementStatus.values),
+                name="ck_fin_bank_statement_status",
+            ),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError(
+            "Imported Finance statement history cannot be hard-deleted."
+        )
+
+
+class FiscalYear(DecoupledAuditableModel):
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="fiscal_years"
+    )
+    name = models.CharField(max_length=120)
+    starts_on = models.DateField()
+    ends_on = models.DateField()
+    status = models.CharField(
+        max_length=12, choices=FiscalYearStatus.choices, default=FiscalYearStatus.OPEN
+    )
+    closed_at = models.DateTimeField(null=True, blank=True)
+    closed_by_id = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        db_table = "fin_fiscal_years"
+        ordering = ["-starts_on"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "name"], name="uq_fin_fiscal_year_hospital_name"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(ends_on__gt=models.F("starts_on")),
+                name="ck_fin_fiscal_year_dates",
+            ),
         ]
 
 
 class FinancialPeriod(DecoupledAuditableModel):
-    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT, related_name="financial_periods")
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="financial_periods"
+    )
+    fiscal_year = models.ForeignKey(
+        FiscalYear,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="periods",
+    )
     name = models.CharField(max_length=120)
     starts_on = models.DateField()
     ends_on = models.DateField()
-    status = models.CharField(max_length=12, choices=FinancialPeriodStatus.choices, default=FinancialPeriodStatus.OPEN)
+    status = models.CharField(
+        max_length=12,
+        choices=FinancialPeriodStatus.choices,
+        default=FinancialPeriodStatus.OPEN,
+    )
     closed_at = models.DateTimeField(null=True, blank=True)
     closed_by_id = models.UUIDField(null=True, blank=True)
 
@@ -77,67 +394,331 @@ class FinancialPeriod(DecoupledAuditableModel):
         db_table = "fin_periods"
         ordering = ["-starts_on"]
         constraints = [
-            models.UniqueConstraint(fields=["hospital", "name"], name="uq_fin_period_hospital_name"),
-            models.CheckConstraint(condition=models.Q(ends_on__gte=models.F("starts_on")), name="ck_fin_period_dates"),
+            models.UniqueConstraint(
+                fields=["hospital", "name"], name="uq_fin_period_hospital_name"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(ends_on__gte=models.F("starts_on")),
+                name="ck_fin_period_dates",
+            ),
         ]
 
 
 class JournalEntry(DecoupledAuditableModel):
-    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT, related_name="finance_journal_entries")
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="finance_journal_entries",
+    )
     entry_number = models.CharField(max_length=80)
-    period = models.ForeignKey(FinancialPeriod, on_delete=models.PROTECT, related_name="entries")
+    period = models.ForeignKey(
+        FinancialPeriod, on_delete=models.PROTECT, related_name="entries"
+    )
     entry_date = models.DateField()
     description = models.CharField(max_length=500)
     source_system = models.CharField(max_length=60, blank=True, default="manual")
     source_reference = models.CharField(max_length=160, blank=True, default="")
-    status = models.CharField(max_length=12, choices=JournalEntryStatus.choices, default=JournalEntryStatus.DRAFT)
-    total_debit = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal("0.00"))
-    total_credit = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal("0.00"))
+    status = models.CharField(
+        max_length=12,
+        choices=JournalEntryStatus.choices,
+        default=JournalEntryStatus.DRAFT,
+    )
+    total_debit = models.DecimalField(
+        max_digits=18, decimal_places=2, default=Decimal("0.00")
+    )
+    total_credit = models.DecimalField(
+        max_digits=18, decimal_places=2, default=Decimal("0.00")
+    )
     posted_at = models.DateTimeField(null=True, blank=True)
     posted_by_id = models.UUIDField(null=True, blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    submitted_by_id = models.UUIDField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approved_by_id = models.UUIDField(null=True, blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    rejected_by_id = models.UUIDField(null=True, blank=True)
+    rejection_reason = models.CharField(max_length=500, blank=True, default="")
+    reversal_of = models.OneToOneField(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reversal_entry",
+    )
+    reversal_reason = models.CharField(max_length=500, blank=True, default="")
 
     class Meta:
         db_table = "fin_journal_entries"
         ordering = ["-entry_date", "-created_at"]
         constraints = [
-            models.UniqueConstraint(fields=["hospital", "entry_number"], name="uq_fin_entry_hospital_number"),
-            models.UniqueConstraint(fields=["hospital", "source_system", "source_reference"], condition=~models.Q(source_reference=""), name="uq_fin_entry_source_ref"),
-            models.CheckConstraint(condition=models.Q(total_debit__gte=0) & models.Q(total_credit__gte=0), name="ck_fin_entry_totals_nonnegative"),
+            models.UniqueConstraint(
+                fields=["hospital", "entry_number"], name="uq_fin_entry_hospital_number"
+            ),
+            models.UniqueConstraint(
+                fields=["hospital", "source_system", "source_reference"],
+                condition=~models.Q(source_reference=""),
+                name="uq_fin_entry_source_ref",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(total_debit__gte=0) & models.Q(total_credit__gte=0),
+                name="ck_fin_entry_totals_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=JournalEntryStatus.values),
+                name="ck_fin_journal_status",
+            ),
         ]
 
     def delete(self, *args, **kwargs):
-        if self.status == JournalEntryStatus.POSTED:
-            raise PermissionError("Posted journal entries cannot be deleted.")
+        if self.status != JournalEntryStatus.DRAFT:
+            raise PermissionError(
+                "Submitted or posted journal entries cannot be hard-deleted."
+            )
         return super().delete(*args, **kwargs)
 
     def save(self, *args, **kwargs):
+        if self._state.adding and self.status != JournalEntryStatus.DRAFT:
+            raise PermissionError("Finance journal entries must be created as drafts.")
         if not self._state.adding:
-            previous = type(self).objects.filter(pk=self.pk).values_list("status", flat=True).first()
-            if previous == JournalEntryStatus.POSTED:
+            previous = (
+                type(self)
+                .objects.filter(pk=self.pk)
+                .values(
+                    "status",
+                    "hospital_id",
+                    "period_id",
+                    "entry_number",
+                    "entry_date",
+                    "description",
+                    "source_system",
+                    "source_reference",
+                    "reversal_of_id",
+                    "reversal_reason",
+                    "created_by_id",
+                    "submitted_at",
+                    "submitted_by_id",
+                    "approved_at",
+                    "approved_by_id",
+                    "rejected_at",
+                    "rejected_by_id",
+                    "rejection_reason",
+                    "posted_at",
+                    "posted_by_id",
+                    "total_debit",
+                    "total_credit",
+                )
+                .first()
+            )
+            if previous and previous["status"] == JournalEntryStatus.POSTED:
                 raise PermissionError("Posted journal entries are immutable.")
+            if previous:
+                allowed_transitions = {
+                    JournalEntryStatus.DRAFT: {
+                        JournalEntryStatus.SUBMITTED,
+                        JournalEntryStatus.POSTED,
+                    },
+                    JournalEntryStatus.SUBMITTED: {
+                        JournalEntryStatus.APPROVED,
+                        JournalEntryStatus.REJECTED,
+                    },
+                    JournalEntryStatus.APPROVED: {JournalEntryStatus.POSTED},
+                    JournalEntryStatus.REJECTED: set(),
+                }
+                if self.status != previous[
+                    "status"
+                ] and self.status not in allowed_transitions.get(
+                    previous["status"], set()
+                ):
+                    raise PermissionError("Invalid journal workflow transition.")
+                if (
+                    previous["status"] == JournalEntryStatus.DRAFT
+                    and self.status == JournalEntryStatus.POSTED
+                    and self.source_system not in {"FR-PRL", "FR-INS", "FR-GOV"}
+                ):
+                    raise PermissionError(
+                        "Manual journals must be approved before posting."
+                    )
+                content_fields = (
+                    "hospital_id",
+                    "period_id",
+                    "entry_number",
+                    "entry_date",
+                    "description",
+                    "source_system",
+                    "source_reference",
+                    "reversal_of_id",
+                    "reversal_reason",
+                )
+                if previous["status"] != JournalEntryStatus.DRAFT and any(
+                    previous[field] != getattr(self, field) for field in content_fields
+                ):
+                    raise PermissionError(
+                        "Submitted journal content cannot be changed."
+                    )
+                if previous["created_by_id"] != self.created_by_id:
+                    raise PermissionError("Journal creator identity cannot be changed.")
+                transition_fields = {
+                    (JournalEntryStatus.DRAFT, JournalEntryStatus.DRAFT): {
+                        "total_debit",
+                        "total_credit",
+                    },
+                    (JournalEntryStatus.DRAFT, JournalEntryStatus.SUBMITTED): {
+                        "submitted_at",
+                        "submitted_by_id",
+                    },
+                    (JournalEntryStatus.SUBMITTED, JournalEntryStatus.APPROVED): {
+                        "approved_at",
+                        "approved_by_id",
+                    },
+                    (JournalEntryStatus.SUBMITTED, JournalEntryStatus.REJECTED): {
+                        "rejected_at",
+                        "rejected_by_id",
+                        "rejection_reason",
+                    },
+                    (JournalEntryStatus.APPROVED, JournalEntryStatus.POSTED): {
+                        "posted_at",
+                        "posted_by_id",
+                        "total_debit",
+                        "total_credit",
+                    },
+                    (JournalEntryStatus.DRAFT, JournalEntryStatus.POSTED): {
+                        "posted_at",
+                        "posted_by_id",
+                        "total_debit",
+                        "total_credit",
+                    },
+                }
+                allowed_metadata = transition_fields.get(
+                    (previous["status"], self.status), set()
+                )
+                metadata_fields = (
+                    "submitted_at",
+                    "submitted_by_id",
+                    "approved_at",
+                    "approved_by_id",
+                    "rejected_at",
+                    "rejected_by_id",
+                    "rejection_reason",
+                    "posted_at",
+                    "posted_by_id",
+                    "total_debit",
+                    "total_credit",
+                )
+                if any(
+                    field not in allowed_metadata
+                    and previous[field] != getattr(self, field)
+                    for field in metadata_fields
+                ):
+                    raise PermissionError(
+                        "Journal workflow metadata and totals cannot be changed outside their lifecycle transition."
+                    )
         return super().save(*args, **kwargs)
 
 
 class JournalLine(DecoupledAuditableModel):
-    entry = models.ForeignKey(JournalEntry, on_delete=models.PROTECT, related_name="lines")
-    account = models.ForeignKey(FinanceAccount, on_delete=models.PROTECT, related_name="journal_lines")
+    entry = models.ForeignKey(
+        JournalEntry, on_delete=models.PROTECT, related_name="lines"
+    )
+    account = models.ForeignKey(
+        FinanceAccount, on_delete=models.PROTECT, related_name="journal_lines"
+    )
+    cost_centre = models.ForeignKey(
+        FinanceCostCentre,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="journal_lines",
+    )
     description = models.CharField(max_length=300, blank=True, default="")
-    debit = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal("0.00"))
-    credit = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal("0.00"))
+    debit = models.DecimalField(
+        max_digits=18, decimal_places=2, default=Decimal("0.00")
+    )
+    credit = models.DecimalField(
+        max_digits=18, decimal_places=2, default=Decimal("0.00")
+    )
 
     class Meta:
         db_table = "fin_journal_lines"
         ordering = ["created_at", "id"]
         constraints = [
-            models.CheckConstraint(condition=(models.Q(debit__gt=0, credit=0) | models.Q(credit__gt=0, debit=0)), name="ck_fin_line_exactly_one_side"),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(debit__gt=0, credit=0) | models.Q(credit__gt=0, debit=0)
+                ),
+                name="ck_fin_line_exactly_one_side",
+            ),
         ]
 
     def delete(self, *args, **kwargs):
-        if self.entry.status == JournalEntryStatus.POSTED:
-            raise PermissionError("Lines for posted journal entries cannot be deleted.")
+        if self.entry.status != JournalEntryStatus.DRAFT:
+            raise PermissionError(
+                "Lines can only be deleted from draft journal entries."
+            )
         return super().delete(*args, **kwargs)
 
     def save(self, *args, **kwargs):
-        if self.entry_id and JournalEntry.objects.filter(id=self.entry_id, status=JournalEntryStatus.POSTED).exists():
-            raise PermissionError("Lines for posted journal entries are immutable.")
+        if (
+            self.entry_id
+            and JournalEntry.objects.filter(id=self.entry_id)
+            .exclude(status=JournalEntryStatus.DRAFT)
+            .exists()
+        ):
+            raise PermissionError(
+                "Journal lines can only be changed while their entry is a draft."
+            )
         return super().save(*args, **kwargs)
+
+
+class FinanceJournalAttachment(DecoupledAuditableModel):
+    """Append-only private evidence file for a Finance journal."""
+
+    entry = models.ForeignKey(
+        JournalEntry, on_delete=models.PROTECT, related_name="attachments"
+    )
+    file = models.FileField(
+        upload_to=private_finance_journal_attachment_path, max_length=500
+    )
+    original_filename = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=120)
+    file_size_bytes = models.PositiveBigIntegerField()
+    sha256_checksum = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=16,
+        choices=FinanceAttachmentStatus.choices,
+        default=FinanceAttachmentStatus.QUARANTINED,
+    )
+    uploaded_by_id = models.UUIDField(db_index=True)
+    scanned_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "fin_journal_attachments"
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(file_size_bytes__gt=0),
+                name="ck_fin_attachment_size_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=FinanceAttachmentStatus.values),
+                name="ck_fin_attachment_status",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise PermissionError(
+                "Finance journal attachments are immutable; upload a new versioned evidence file."
+            )
+        if (
+            self.status != FinanceAttachmentStatus.QUARANTINED
+            or self.scanned_at is not None
+        ):
+            raise PermissionError(
+                "Finance journal attachments must be created in quarantine."
+            )
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError(
+            "Finance journal attachments are append-only and cannot be deleted."
+        )

@@ -15,6 +15,7 @@ from .models import (
     OtPreopAssessment,
     OtRoom,
     OtRoomStatus,
+    OtRoomStatusHistory,
     OtRoomType,
     OtSafetyChecklist,
     OtSterileBatchValidation,
@@ -79,6 +80,43 @@ class OtRoomSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+
+class OtRoomStatusHistorySerializer(serializers.ModelSerializer):
+    ot_room_code = serializers.CharField(source="ot_room.room_code", read_only=True)
+    ot_room_name = serializers.CharField(source="ot_room.name", read_only=True)
+    surgery_number = serializers.CharField(
+        source="surgery.surgery_number", read_only=True, default=None
+    )
+    changed_by_username = serializers.CharField(source="changed_by.username", read_only=True)
+    changed_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OtRoomStatusHistory
+        fields = [
+            "id",
+            "ot_room",
+            "ot_room_code",
+            "ot_room_name",
+            "hospital",
+            "previous_status",
+            "new_status",
+            "surgery",
+            "surgery_number",
+            "reason",
+            "source_action",
+            "idempotency_key",
+            "changed_by",
+            "changed_by_username",
+            "changed_by_name",
+            "recorded_at",
+            "created_at",
+        ]
+
+    @extend_schema_field(str)
+    def get_changed_by_name(self, obj: OtRoomStatusHistory) -> str:
+        u = obj.changed_by
+        return f"{u.first_name} {u.last_name}".strip() or u.username
 
 
 class OtTeamMemberInputSerializer(serializers.Serializer):
@@ -233,6 +271,24 @@ class OtRescheduleSerializer(serializers.Serializer):
     scheduled_start_at = serializers.DateTimeField()
     scheduled_end_at = serializers.DateTimeField()
     reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=300)
+
+
+class OtSurgeryReassignSerializer(serializers.Serializer):
+    primary_surgeon_id = serializers.UUIDField(required=False)
+    anaesthetist_id = serializers.UUIDField(required=False, allow_null=True)
+    team_members = OtTeamMemberInputSerializer(many=True, required=False)
+    reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=300)
+
+    def validate(self, attrs):
+        if (
+            "primary_surgeon_id" not in attrs
+            and "anaesthetist_id" not in attrs
+            and "team_members" not in attrs
+        ):
+            raise serializers.ValidationError(
+                "Provide at least one of primary_surgeon_id, anaesthetist_id, or team_members."
+            )
+        return attrs
 
 
 class OtCompleteProcedureSerializer(serializers.Serializer):
@@ -458,6 +514,7 @@ class OtSurgerySerializer(serializers.ModelSerializer):
     ot_room_name = serializers.CharField(source="ot_room.name", read_only=True)
     department_code = serializers.CharField(source="department.code", read_only=True)
     primary_surgeon_name = serializers.SerializerMethodField()
+    anaesthetist_name = serializers.SerializerMethodField()
 
     class Meta:
         model = OtSurgery
@@ -479,6 +536,7 @@ class OtSurgerySerializer(serializers.ModelSerializer):
             "primary_surgeon",
             "primary_surgeon_name",
             "anaesthetist",
+            "anaesthetist_name",
             "service",
             "procedure_name",
             "procedure_code",
@@ -507,6 +565,13 @@ class OtSurgerySerializer(serializers.ModelSerializer):
     @extend_schema_field(str)
     def get_primary_surgeon_name(self, obj: OtSurgery) -> str:
         u = obj.primary_surgeon.user
+        return f"{u.first_name} {u.last_name}".strip() or u.username
+
+    @extend_schema_field(str)
+    def get_anaesthetist_name(self, obj: OtSurgery) -> str | None:
+        if obj.anaesthetist is None:
+            return None
+        u = obj.anaesthetist.user
         return f"{u.first_name} {u.last_name}".strip() or u.username
 
 
