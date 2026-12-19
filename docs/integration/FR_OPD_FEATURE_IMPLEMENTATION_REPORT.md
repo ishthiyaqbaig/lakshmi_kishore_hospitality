@@ -3,12 +3,13 @@
 **Repository:** `D:\Nextcare-lakshmi_kishore_hospitality`
 **Branch:** `feature/intern5-opd`
 **Starting HEAD:** `3496b205e90c0bd7632ccba0ca8d50544b839273`
+**Current OPD handoff HEAD:** `10075d8f07ca37ac90d10c807e35ef1847d306db`
 **Integration merge base:** `e80146b634395ae8df76e35ae0ee427ecee537ef`
 **Verdict:** **OPD-supported functionality is implemented and verified at code level. Full FR-OPD integration remains incomplete pending cross-module acceptance, the approved procedure contract, and remaining workflow acceptance.**
 
 ## Scope and evidence labels
 
-This is a documentation and Git review update. No application source, test, IAM, Finance, or external-module files were changed in this task. The 17 source statements are row-indexed below because the source document provides no per-statement `FR-OPD-01` through `FR-OPD-17` identifiers.
+This report includes the OPD implementation and the four-language OPD update in commit `10075d8f07ca37ac90d10c807e35ef1847d306db`. Source changes are in OPD-owned files, except for the narrow doctor-specific appointment-read authorization correction explicitly authorized as part of the OPD integration; integration-merge Finance changes are separately identified in the ownership review. The 17 source statements are row-indexed below because the source document provides no per-statement `FR-OPD-01` through `FR-OPD-17` identifiers.
 
 Evidence is separated into four kinds:
 
@@ -23,6 +24,8 @@ The Doctor Consultation Workspace contains six sections: Patient Overview, Clini
 
 The OPD-owned workspace provides the assigned-doctor encounter view, separate upcoming appointments, patient/encounter identity, chief complaint and follow-up text editing, save/start/complete actions, Nursing handoff vitals, and encounter-scoped EMR allergy/history panels. The existing FR-RX `PrescriptionPanel` is reused for Medicine Master search, multiple medicine lines, non-formulary entry, drafts and finalization controls. The OPD history panel reads the authorized patient's EMR timeline and offers prior finalized prescription PDF view/download. LAB, Radiology, referral, admission recommendation, structured follow-up, certificate and consultation-summary actions use existing module/API contracts; this implementation does not claim their full downstream lifecycles are complete.
 
+Commit `10075d8f` connects the Doctor workspace to the existing application language preference for English, Telugu, Hindi and Urdu. OPD-owned labels, navigation, actions, empty states, statuses, allergy/history panels and prescription instructions have language-specific text. Urdu direction is applied within OPD-owned presentation only. Language switching retains the active patient/encounter, unsaved OPD note drafts and mounted prescription draft editor. Stored patient/clinical content and API values remain unchanged. Embedded FR-RX, EMR, Diagnostics/LAB, Radiology, Blood Bank and other non-OPD components continue to use their owner-supported languages and may display English/Telugu text while the OPD shell is Hindi/Urdu.
+
 Clinical authorization is preserved: appointment/encounter reads are constrained to the authenticated doctor's active profile and grant; EMR history and finalized prescription PDFs use existing authorization contracts; non-formulary finalization remains gated by the existing clinician safety acknowledgement; completed encounters remain immutable under their existing rules.
 
 ## Verification results
@@ -33,6 +36,7 @@ Clinical authorization is preserved: appointment/encounter reads are constrained
 |---|---|
 | Full frontend regression before synchronization | **200 passed across 45 files** |
 | Targeted frontend regression after synchronization | **38 passed across 6 files** |
+| OPD language-focused frontend regression | **25 passed across 4 files**; English/Telugu baseline plus Hindi/Urdu selection, RTL, state preservation, and localized OPD panels |
 | TypeScript validation | **Passed** |
 | Targeted ESLint | **Passed** |
 | Production build | **Passed**; existing Vite large-chunk advisory remains |
@@ -65,9 +69,15 @@ Using a separate local frontend/backend/PostgreSQL runtime with synthetic data, 
 
 The isolated dataset contained no prior finalized prescription, so prior finalized prescription PDF view/download was not verified in that browser run.
 
+### Hindi/Urdu automated verification and shared frontend deployment
+
+Commit `10075d8f` was verified with 25 focused frontend tests across four OPD test files. Tests cover the language modes across the OPD suite, Hindi and Urdu labels and Urdu RTL, preference switching without reloading the encounter, preservation of an unsaved OPD note and an open prescription draft, and continued prescription-history actions. TypeScript, targeted ESLint and the production build passed. The production build retained the existing large JavaScript chunk advisory.
+
+The shared local frontend was rebuilt from commit `10075d8f` and only the frontend container was recreated. The served JavaScript matched the local build byte-for-byte and contained the expected Hindi and Urdu workspace/section strings. The Doctor URL and all **24 portal routes** returned HTTP 200; `/api/health/` also returned HTTP 200. This is route/runtime evidence, not an automated authenticated browser test. No database-mutating verification was performed.
+
 ### User-confirmed browser observations on the shared local application
 
-The user confirmed that the shared frontend rebuilt from commit `3496b205` shows the updated consultation sections at `http://127.0.0.1:8080/portal/doctor`, and confirmed that prior finalized prescriptions are visible and their **View PDF** and **Download PDF** actions work. These are recorded as user-confirmed observations, not automated test results.
+The user confirmed on **December 19, 2026** the six requested browser checks on the shared frontend rebuilt from commit `10075d8f`: (1) English consultation-section labels, (2) Telugu labels, (3) Hindi labels, (4) Urdu labels and right-to-left presentation, (5) selected patient and unsaved notes remain intact when switching languages, and (6) previous finalized prescriptions retain **View PDF** and **Download PDF** actions. These are user-confirmed browser observations, not automated test results. The authenticated page used was `http://127.0.0.1:8080/portal/doctor`.
 
 ## Original FR-OPD traceability
 
@@ -104,9 +114,9 @@ The user confirmed that the shared frontend rebuilt from commit `3496b205` shows
 
 ## Git ownership review
 
-The branch is based on merge base `e80146b634395ae8df76e35ae0ee427ecee537ef`. Intern 5 OPD commits are `ba4e0db` (OPD workflows and doctor appointment visibility) and `a43bb53` (Doctor Consultation Workspace organization). The Finance commits `bfabb04` and `e80146b` arrived through the normal integration merge; their Finance/IAM/shared files are not Intern 5-authored changes.
+The branch is based on merge base `e80146b634395ae8df76e35ae0ee427ecee537ef`. Intern 5 OPD commits are `ba4e0db` (OPD workflows and doctor appointment visibility), `a43bb53` (Doctor Consultation Workspace organization), and `10075d8f` (Hindi/Urdu workspace support). Documentation commits include `b94007d` and the final report handoff commit. Finance commits `bfabb04` and `e80146b` arrived through the two-parent integration merge; their Finance/IAM/shared files are not Intern 5-authored changes.
 
-Intern 5 OPD source files in commits `ba4e0db` and `a43bb53`:
+Intern 5 OPD source files in commits `ba4e0db`, `a43bb53` and `10075d8f`:
 
 - `backend/apps/appointments/services.py`
 - `backend/apps/appointments/views.py`
@@ -120,11 +130,12 @@ Intern 5 OPD source files in commits `ba4e0db` and `a43bb53`:
 - `frontend/src/features/opd/DoctorPatientAllergyAlerts.test.tsx`
 - `frontend/src/features/opd/DoctorPatientHistoryPanel.tsx`
 - `frontend/src/features/opd/DoctorPatientHistoryPanel.test.tsx`
+- `frontend/src/features/opd/DoctorPaperPrescriptionPanel.tsx`
 - `frontend/src/features/opd/DoctorWorkspace.tsx`
 - `frontend/src/features/opd/DoctorWorkspace.test.tsx`
 - `frontend/src/features/opd/api.ts`
 - `frontend/src/features/opd/types.ts`
 
-The two Finance commits include Finance-owned code and related shared integration files, including an IAM demo-seed change; these arrived through the integration merge and were not manually altered by Intern 5. No Administration, IAM, Finance, FR-RX, EMR, Pharmacy, Nursing, IPD, LAB or Radiology source was modified by this documentation task. Historical ownership is reported separately from this task's diff.
+The two Finance commits include Finance-owned code and related shared integration files, including an IAM demo-seed change; these arrived through the integration merge and were not authored or manually altered by Intern 5. `backend/apps/appointments/services.py`, `views.py` and `tests.py` in `ba4e0db` are the narrow doctor-specific appointment-read authorization correction explicitly authorized for the OPD integration; no booking, rescheduling or cancellation workflow was replaced. No Intern 5-authored commit modifies Administration, IAM, Finance, Pharmacy, FR-RX, EMR, Nursing, IPD, LAB or Radiology source. The documentation handoff changes only the two OPD reports.
 
-This task is limited to `FR_OPD_FEATURE_IMPLEMENTATION_REPORT.md` and `FR_OPD_PENDING_TASKS.md`. The intentional unstaged deletion of `docs/design/nextcare_v4_revised.html` and untracked `.vite-cache/` are preserved separately.
+For the final handoff update, only `FR_OPD_FEATURE_IMPLEMENTATION_REPORT.md` and `FR_OPD_PENDING_TASKS.md` are changed. The intentional unstaged deletion of `docs/design/nextcare_v4_revised.html` and the complete untracked `.vite-cache/` directory are preserved separately.
