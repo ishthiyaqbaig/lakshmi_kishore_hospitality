@@ -17,6 +17,7 @@ import { Card } from "@/components/ui/card";
 import { extractApiErrorMessage } from "@/features/administration/api";
 import { triggerBlobDownload } from "@/features/payments/paymentUtils";
 import type { DashboardLanguage } from "@/lib/i18n/translations";
+import { PatientPortalAccessSection } from "./PatientPortalAccessSection";
 
 import {
   downloadPatientDischargeSummaryPdf,
@@ -33,6 +34,7 @@ import {
   type PatientPortalDischargeSummary,
   type PatientPortalFeedback,
   type PatientPortalFeedbackCategory,
+  type PatientPortalContextSelection,
   type PatientPortalFollowUpReminder,
 } from "./patientPortalApi";
 
@@ -40,7 +42,8 @@ export type PatientPortalClinicalSection =
   | "Clinical History"
   | "Discharge Summaries"
   | "Follow-up Reminders"
-  | "Feedback";
+  | "Feedback"
+  | "Dependents & Authorized Access";
 
 const COPY = {
   en: {
@@ -260,9 +263,13 @@ function dateLabel(value: string | null | undefined): string {
 export function PatientPortalClinicalSections({
   section,
   language = "en",
+  patientContextId = null,
+  onSelectPatientContext,
 }: {
   section: PatientPortalClinicalSection | null;
   language?: DashboardLanguage;
+  patientContextId?: string | null;
+  onSelectPatientContext?: (selection: PatientPortalContextSelection) => void;
 }) {
   const t = getCopy(language);
   const direction = language === "ur" ? "rtl" : "ltr";
@@ -300,36 +307,54 @@ export function PatientPortalClinicalSections({
     fingerprint: string;
     key: string;
   } | null>(null);
+  const mountedRef = useRef(true);
 
-  const loadFeedback = useCallback(async (page: number) => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const result = await listPatientPortalFeedback(page);
-      setFeedbackRows(result.items);
-      setFeedbackCount(result.totalCount);
-      setFeedbackPage(page);
-    } catch (error) {
-      setLoadError(extractApiErrorMessage(error));
-    } finally {
-      setLoading(false);
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
-  const loadDischargeSummaries = useCallback(async (page: number) => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const result = await listPatientPortalDischargeSummaries(page);
-      setSummaries(result.items);
-      setSummaryCount(result.totalCount);
-      setSummaryPage(page);
-    } catch (error) {
-      setLoadError(extractApiErrorMessage(error));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadFeedback = useCallback(
+    async (page: number) => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const result = patientContextId
+          ? await listPatientPortalFeedback(page, patientContextId)
+          : await listPatientPortalFeedback(page);
+        setFeedbackRows(result.items);
+        setFeedbackCount(result.totalCount);
+        setFeedbackPage(page);
+      } catch (error) {
+        setLoadError(extractApiErrorMessage(error));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [patientContextId],
+  );
+
+  const loadDischargeSummaries = useCallback(
+    async (page: number) => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const result = patientContextId
+          ? await listPatientPortalDischargeSummaries(page, patientContextId)
+          : await listPatientPortalDischargeSummaries(page);
+        setSummaries(result.items);
+        setSummaryCount(result.totalCount);
+        setSummaryPage(page);
+      } catch (error) {
+        setLoadError(extractApiErrorMessage(error));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [patientContextId],
+  );
 
   const loadSection = useCallback(async () => {
     if (!section) return;
@@ -338,15 +363,23 @@ export function PatientPortalClinicalSections({
     try {
       if (section === "Clinical History") {
         const [records, history] = await Promise.all([
-          getPatientPortalClinicalRecords(),
-          getPatientPortalConsultations(),
+          patientContextId
+            ? getPatientPortalClinicalRecords(patientContextId)
+            : getPatientPortalClinicalRecords(),
+          patientContextId
+            ? getPatientPortalConsultations(patientContextId)
+            : getPatientPortalConsultations(),
         ]);
         setClinical(records);
         setConsultations(history);
       } else if (section === "Discharge Summaries") {
         await loadDischargeSummaries(1);
       } else if (section === "Follow-up Reminders") {
-        setReminders(await listPatientPortalFollowUpReminders());
+        setReminders(
+          patientContextId
+            ? await listPatientPortalFollowUpReminders(patientContextId)
+            : await listPatientPortalFollowUpReminders(),
+        );
       } else {
         await loadFeedback(1);
       }
@@ -355,7 +388,7 @@ export function PatientPortalClinicalSections({
     } finally {
       setLoading(false);
     }
-  }, [loadDischargeSummaries, loadFeedback, section]);
+  }, [loadDischargeSummaries, loadFeedback, patientContextId, section]);
 
   useEffect(() => {
     if (section) void loadSection();
@@ -378,12 +411,13 @@ export function PatientPortalClinicalSections({
     setLoadError(null);
     try {
       const blob = await fetcher();
+      if (!mountedRef.current) return;
       if (view) setViewingPdf({ url: URL.createObjectURL(blob), filename });
       else triggerBlobDownload(blob, filename);
     } catch (error) {
-      setLoadError(extractApiErrorMessage(error));
+      if (mountedRef.current) setLoadError(extractApiErrorMessage(error));
     } finally {
-      setPdfBusy(null);
+      if (mountedRef.current) setPdfBusy(null);
     }
   };
 
@@ -405,10 +439,18 @@ export function PatientPortalClinicalSections({
       ) {
         feedbackIdempotency.current = { fingerprint, key: createFeedbackKey() };
       }
-      await submitPatientPortalFeedback(
-        payload,
-        feedbackIdempotency.current.key,
-      );
+      if (patientContextId) {
+        await submitPatientPortalFeedback(
+          payload,
+          feedbackIdempotency.current.key,
+          patientContextId,
+        );
+      } else {
+        await submitPatientPortalFeedback(
+          payload,
+          feedbackIdempotency.current.key,
+        );
+      }
       feedbackIdempotency.current = null;
       setNotice(t.submitted);
       setComments("");
@@ -421,6 +463,15 @@ export function PatientPortalClinicalSections({
   };
 
   if (!section) return null;
+  if (section === "Dependents & Authorized Access") {
+    return (
+      <PatientPortalAccessSection
+        language={language}
+        selectedPatientId={patientContextId}
+        onSelectContext={(selection) => onSelectPatientContext?.(selection)}
+      />
+    );
+  }
   if (
     loading &&
     !clinical &&
@@ -519,10 +570,16 @@ export function PatientPortalClinicalSections({
                               `${certificate.id}-view`,
                               `${certificate.certificate_number}.pdf`,
                               () =>
-                                downloadPatientCertificatePdf(
-                                  certificate.id,
-                                  false,
-                                ),
+                                patientContextId
+                                  ? downloadPatientCertificatePdf(
+                                      certificate.id,
+                                      false,
+                                      patientContextId,
+                                    )
+                                  : downloadPatientCertificatePdf(
+                                      certificate.id,
+                                      false,
+                                    ),
                               true,
                             )
                           }
@@ -538,10 +595,16 @@ export function PatientPortalClinicalSections({
                               `${certificate.id}-download`,
                               `${certificate.certificate_number}.pdf`,
                               () =>
-                                downloadPatientCertificatePdf(
-                                  certificate.id,
-                                  true,
-                                ),
+                                patientContextId
+                                  ? downloadPatientCertificatePdf(
+                                      certificate.id,
+                                      true,
+                                      patientContextId,
+                                    )
+                                  : downloadPatientCertificatePdf(
+                                      certificate.id,
+                                      true,
+                                    ),
                             )
                           }
                         >
@@ -585,10 +648,16 @@ export function PatientPortalClinicalSections({
                                 `${encounter.id}-view`,
                                 `${encounter.encounter_number}-summary.pdf`,
                                 () =>
-                                  downloadPatientEncounterSummaryPdf(
-                                    encounter.id,
-                                    false,
-                                  ),
+                                  patientContextId
+                                    ? downloadPatientEncounterSummaryPdf(
+                                        encounter.id,
+                                        false,
+                                        patientContextId,
+                                      )
+                                    : downloadPatientEncounterSummaryPdf(
+                                        encounter.id,
+                                        false,
+                                      ),
                                 true,
                               )
                             }
@@ -604,10 +673,16 @@ export function PatientPortalClinicalSections({
                                 `${encounter.id}-download`,
                                 `${encounter.encounter_number}-summary.pdf`,
                                 () =>
-                                  downloadPatientEncounterSummaryPdf(
-                                    encounter.id,
-                                    true,
-                                  ),
+                                  patientContextId
+                                    ? downloadPatientEncounterSummaryPdf(
+                                        encounter.id,
+                                        true,
+                                        patientContextId,
+                                      )
+                                    : downloadPatientEncounterSummaryPdf(
+                                        encounter.id,
+                                        true,
+                                      ),
                               )
                             }
                           >
@@ -739,6 +814,7 @@ export function PatientPortalClinicalSections({
             summary={summary}
             copy={t}
             pdfBusy={pdfBusy}
+            patientContextId={patientContextId}
             onPdf={handlePdf}
           />
         ))}
@@ -937,11 +1013,13 @@ function DischargeSummaryCard({
   summary,
   copy,
   pdfBusy,
+  patientContextId,
   onPdf,
 }: {
   summary: PatientPortalDischargeSummary;
   copy: Copy;
   pdfBusy: string | null;
+  patientContextId: string | null;
   onPdf: (
     key: string,
     filename: string,
@@ -969,7 +1047,14 @@ function DischargeSummaryCard({
               void onPdf(
                 `${summary.id}-view`,
                 filename,
-                () => downloadPatientDischargeSummaryPdf(summary.id, false),
+                () =>
+                  patientContextId
+                    ? downloadPatientDischargeSummaryPdf(
+                        summary.id,
+                        false,
+                        patientContextId,
+                      )
+                    : downloadPatientDischargeSummaryPdf(summary.id, false),
                 true,
               )
             }
@@ -982,7 +1067,13 @@ function DischargeSummaryCard({
             disabled={pdfBusy === `${summary.id}-download`}
             onClick={() =>
               void onPdf(`${summary.id}-download`, filename, () =>
-                downloadPatientDischargeSummaryPdf(summary.id, true),
+                patientContextId
+                  ? downloadPatientDischargeSummaryPdf(
+                      summary.id,
+                      true,
+                      patientContextId,
+                    )
+                  : downloadPatientDischargeSummaryPdf(summary.id, true),
               )
             }
           >

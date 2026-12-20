@@ -11,18 +11,32 @@ import {
   RefreshCw,
   User as UserIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { CurrencyDisplay, FormField } from "@/components/shared/FormControls";
-import { EmptyState, ErrorState, LoadingState } from "@/components/shared/StateViews";
+import {
+  EmptyState,
+  ErrorState,
+  LoadingState,
+} from "@/components/shared/StateViews";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { extractApiErrorMessage } from "@/features/administration/api";
 import type { V4PortalMeta } from "@/features/iam/portals";
 import { triggerBlobDownload } from "@/features/payments/paymentUtils";
-import { getTabDisplayLabel, useI18n, type DashboardLanguage } from "@/lib/i18n/translations";
+import {
+  getTabDisplayLabel,
+  useI18n,
+  type DashboardLanguage,
+} from "@/lib/i18n/translations";
 import { PatientPortalDependencyPanel } from "./PatientPortalDependencyPanel";
 import {
   PatientPortalClinicalSections,
@@ -38,6 +52,7 @@ import {
   downloadPatientPaymentPdf,
   downloadPatientPrescriptionPdf,
   getPatientPortalAvailability,
+  getPatientPortalMe,
   getPatientPortalOverview,
   listPatientPortalAppointments,
   listPatientPortalDoctors,
@@ -58,6 +73,8 @@ import {
   type PatientPortalPayment,
   type PatientPortalPrescription,
   type PatientPortalQueueToken,
+  type PatientPortalContextSelection,
+  type PatientPortalProfile,
 } from "./patientPortalApi";
 
 const TEXT = {
@@ -82,7 +99,8 @@ const TEXT = {
     openHealthProgress: "Health Progress",
     openInsurance: "Insurance Information",
     openReception: "Contact Reception",
-    contactChannelsNote: "Verified Reception phone and email are not configured in this preview. Use the demo request form below.",
+    contactChannelsNote:
+      "Verified Reception phone and email are not configured in this preview. Use the demo request form below.",
     callReception: "Call Reception",
     emailReception: "Email Reception",
     nextAppointmentTitle: "Next Scheduled Appointment",
@@ -166,7 +184,8 @@ const TEXT = {
     openHealthProgress: "ఆరోగ్య పురోగతి",
     openInsurance: "బీమా సమాచారం",
     openReception: "రిసెప్షన్‌ను సంప్రదించండి",
-    contactChannelsNote: "ఈ ప్రివ్యూలో ధృవీకరించిన రిసెప్షన్ ఫోన్, ఇమెయిల్ ఏర్పాటు చేయలేదు. క్రింది డెమో ఫారమ్ ఉపయోగించండి.",
+    contactChannelsNote:
+      "ఈ ప్రివ్యూలో ధృవీకరించిన రిసెప్షన్ ఫోన్, ఇమెయిల్ ఏర్పాటు చేయలేదు. క్రింది డెమో ఫారమ్ ఉపయోగించండి.",
     callReception: "రిసెప్షన్‌కు కాల్ చేయండి",
     emailReception: "రిసెప్షన్‌కు ఇమెయిల్ చేయండి",
     nextAppointmentTitle: "తదుపరి అపాయింట్‌మెంట్",
@@ -190,8 +209,7 @@ const TEXT = {
     appointmentsTitle: "నా అపాయింట్‌మెంట్లు",
     appointmentsEmpty: "మీ ప్రొఫైల్‌లో అపాయింట్‌మెంట్లు నమోదు కాలేదు.",
     requestHeading: "కొత్త అపాయింట్‌మెంట్ అభ్యర్థన",
-    requestNotice:
-      "మీరు పంపిన అపాయింట్‌మెంట్ అభ్యర్థన రిసెప్షన్ ఆమోదించే వరకు పెండింగ్‌లో ఉంటుంది.",
+    requestNotice: "మీరు పంపిన అపాయింట్‌మెంట్ అభ్యర్థన రిసెప్షన్ ఆమోదించే వరకు పెండింగ్‌లో ఉంటుంది.",
     requestDoctor: "వైద్యుడు & విభాగం",
     requestDate: "తేదీ (IST)",
     requestVisitType: "సందర్శన రకం",
@@ -236,36 +254,196 @@ const CLINICAL_SECTIONS: PatientPortalClinicalSection[] = [
   "Discharge Summaries",
   "Follow-up Reminders",
   "Feedback",
+  "Dependents & Authorized Access",
 ];
 
-const CLINICAL_SECTION_LABELS: Record<DashboardLanguage, Record<PatientPortalClinicalSection, string>> = {
-  en: { "Clinical History": "Clinical History", "Discharge Summaries": "Discharge Summaries", "Follow-up Reminders": "Follow-up Reminders", Feedback: "Feedback" },
-  te: { "Clinical History": "వైద్య చరిత్ర", "Discharge Summaries": "డిశ్చార్జ్ సారాంశాలు", "Follow-up Reminders": "తదుపరి సందర్శన గుర్తింపులు", Feedback: "అభిప్రాయం" },
-  hi: { "Clinical History": "चिकित्सकीय इतिहास", "Discharge Summaries": "डिस्चार्ज सारांश", "Follow-up Reminders": "अनुवर्ती स्मरणपत्र", Feedback: "प्रतिक्रिया" },
-  ur: { "Clinical History": "طبی تاریخ", "Discharge Summaries": "ڈسچارج خلاصے", "Follow-up Reminders": "فالو اَپ یاددہانیاں", Feedback: "رائے" },
+const CLINICAL_SECTION_LABELS: Record<
+  DashboardLanguage,
+  Record<PatientPortalClinicalSection, string>
+> = {
+  en: {
+    "Clinical History": "Clinical History",
+    "Discharge Summaries": "Discharge Summaries",
+    "Follow-up Reminders": "Follow-up Reminders",
+    Feedback: "Feedback",
+    "Dependents & Authorized Access": "Dependents & Authorized Access",
+  },
+  te: {
+    "Clinical History": "వైద్య చరిత్ర",
+    "Discharge Summaries": "డిశ్చార్జ్ సారాంశాలు",
+    "Follow-up Reminders": "తదుపరి సందర్శన గుర్తింపులు",
+    Feedback: "అభిప్రాయం",
+    "Dependents & Authorized Access": "ఆధారితులు మరియు అధీకృత ప్రాప్తత",
+  },
+  hi: {
+    "Clinical History": "चिकित्सकीय इतिहास",
+    "Discharge Summaries": "डिस्चार्ज सारांश",
+    "Follow-up Reminders": "अनुवर्ती स्मरणपत्र",
+    Feedback: "प्रतिक्रिया",
+    "Dependents & Authorized Access": "आश्रित और अधिकृत पहुँच",
+  },
+  ur: {
+    "Clinical History": "طبی تاریخ",
+    "Discharge Summaries": "ڈسچارج خلاصے",
+    "Follow-up Reminders": "فالو اَپ یاددہانیاں",
+    Feedback: "رائے",
+    "Dependents & Authorized Access": "زیرِ کفالت افراد اور مجاز رسائی",
+  },
 };
 
 const PATIENT_HI = {
-  eyebrow: "मेरी स्वास्थ्य सेवाएँ", welcomePrefix: "स्वागत है,", heroDesc: "आगामी अपॉइंटमेंट, कतार की स्थिति, सत्यापित नुस्खे और बिल रसीदें देखें।", refresh: "रीफ़्रेश", loading: "स्वास्थ्य रिकॉर्ड लोड हो रहे हैं…", loadErrorTitle: "मरीज के रिकॉर्ड लोड नहीं हो सके",
-  kpiAppointments: "आगामी अपॉइंटमेंट", kpiQueue: "सक्रिय कतार टोकन", kpiPrescriptions: "अंतिम नुस्खे", kpiOutstanding: "बकाया राशि", nextAppointmentTitle: "अगला तय अपॉइंटमेंट", activeTokenTitle: "आज का कतार टोकन", noUpcomingAppointment: "कोई आगामी पुष्ट अपॉइंटमेंट नहीं है।", noActiveToken: "आज के लिए सक्रिय कतार टोकन जारी नहीं हुआ।",
-  openHealthProgress: "स्वास्थ्य प्रगति", openInsurance: "बीमा जानकारी", openReception: "रिसेप्शन से संपर्क",
-  contactChannelsNote: "इस प्रीव्यू के लिए सत्यापित रिसेप्शन फोन और ईमेल उपलब्ध नहीं हैं। नीचे डेमो अनुरोध फ़ॉर्म का उपयोग करें।",
-  callReception: "रिसेप्शन को कॉल करें", emailReception: "रिसेप्शन को ईमेल करें",
-  profileTitle: "मेरी प्रोफ़ाइल और स्वास्थ्य पहचान", editContact: "मोबाइल और पता संपादित करें", saveContact: "डेमो बदलाव सहेजें", cancelEdit: "रद्द करें", demoEditNote: "ये बदलाव केवल इस प्रीव्यू सत्र में सहेजे जाते हैं।", nameField: "पूरा नाम", dobAgeField: "जन्म तिथि / आयु", sexField: "लिंग", bloodField: "रक्त समूह", phoneField: "पंजीकृत मोबाइल", emailField: "ईमेल", addressField: "पता", languageField: "पसंदीदा भाषा", registeredAtField: "पंजीकरण तिथि (IST)", notRecorded: "दर्ज नहीं",
-  appointmentsTitle: "मेरे अपॉइंटमेंट", appointmentsEmpty: "प्रोफ़ाइल में अभी कोई अपॉइंटमेंट दर्ज नहीं है।", requestHeading: "अपॉइंटमेंट का अनुरोध", requestNotice: "अनुरोध रिसेप्शन की समीक्षा और स्वीकृति तक लंबित रहेगा।", requestDoctor: "डॉक्टर और विभाग", requestDate: "पसंदीदा तारीख (IST)", requestVisitType: "विज़िट का प्रकार", requestSlots: "उपलब्ध समय (IST)", requestRemarks: "लक्षण / कारण (वैकल्पिक)", submitRequestBtn: "अपॉइंटमेंट अनुरोध भेजें", submittingRequestBtn: "भेज रहे हैं…", cancelSelfBtn: "रद्द करें", cancelReasonPrompt: "रद्द करने का कारण", confirmCancelSelfBtn: "रद्द करना पक्का करें",
-  queueTitle: "मेरी कतार स्थिति", queueEmpty: "आपकी प्रोफ़ाइल पर कोई कतार टोकन जारी नहीं हुआ।", prescriptionsTitle: "मेरे अंतिम नुस्खे", prescriptionsEmpty: "अभी कोई अंतिम नुस्खा उपलब्ध नहीं है।", nonFormularyBadge: "सूची-बाह्य दवा", nfReasonPrefix: "कारण", downloadPdf: "PDF डाउनलोड", downloading: "PDF तैयार हो रहा है…", invoicesTitle: "मेरे अंतिम बिल", invoicesEmpty: "कोई अंतिम बिल दर्ज नहीं है।", paymentsTitle: "मेरे भुगतान और रसीदें", paymentsEmpty: "अभी कोई पूर्ण भुगतान या रसीद दर्ज नहीं है।", downloadInvoicePdf: "बिल PDF", downloadReceiptPdf: "रसीद PDF",
-  helpTitle: "अस्पताल सहायता", helpHospital: "लक्ष्मी किशोर सुपर स्पेशियलिटी अस्पताल", helpLocation: "आंध्र प्रदेश, भारत", helpGuidance: "नई बुकिंग, प्रोफ़ाइल सुधार, जांच संबंधी प्रश्न या भुगतान सहायता के लिए रिसेप्शन या बिलिंग डेस्क से संपर्क करें।", helpPortalNote: "यहाँ केवल अंतिम नुस्खे, बिल और पूर्ण भुगतान रसीदें दिखाई जाती हैं।", publicSiteLink: "अस्पताल की सार्वजनिक वेबसाइट देखें", unavailableNoticeTitle: "अस्पताल काउंटर पर उपलब्ध सेवाएँ", unavailableNoticeBody: "ऑनलाइन भुगतान और भर्ती रिकॉर्ड काउंटर से उपलब्ध हैं। अपॉइंटमेंट अनुरोध और जारी जांच रिपोर्ट पोर्टल में उपलब्ध हैं।",
+  eyebrow: "मेरी स्वास्थ्य सेवाएँ",
+  welcomePrefix: "स्वागत है,",
+  heroDesc: "आगामी अपॉइंटमेंट, कतार की स्थिति, सत्यापित नुस्खे और बिल रसीदें देखें।",
+  refresh: "रीफ़्रेश",
+  loading: "स्वास्थ्य रिकॉर्ड लोड हो रहे हैं…",
+  loadErrorTitle: "मरीज के रिकॉर्ड लोड नहीं हो सके",
+  kpiAppointments: "आगामी अपॉइंटमेंट",
+  kpiQueue: "सक्रिय कतार टोकन",
+  kpiPrescriptions: "अंतिम नुस्खे",
+  kpiOutstanding: "बकाया राशि",
+  nextAppointmentTitle: "अगला तय अपॉइंटमेंट",
+  activeTokenTitle: "आज का कतार टोकन",
+  noUpcomingAppointment: "कोई आगामी पुष्ट अपॉइंटमेंट नहीं है।",
+  noActiveToken: "आज के लिए सक्रिय कतार टोकन जारी नहीं हुआ।",
+  openHealthProgress: "स्वास्थ्य प्रगति",
+  openInsurance: "बीमा जानकारी",
+  openReception: "रिसेप्शन से संपर्क",
+  contactChannelsNote:
+    "इस प्रीव्यू के लिए सत्यापित रिसेप्शन फोन और ईमेल उपलब्ध नहीं हैं। नीचे डेमो अनुरोध फ़ॉर्म का उपयोग करें।",
+  callReception: "रिसेप्शन को कॉल करें",
+  emailReception: "रिसेप्शन को ईमेल करें",
+  profileTitle: "मेरी प्रोफ़ाइल और स्वास्थ्य पहचान",
+  editContact: "मोबाइल और पता संपादित करें",
+  saveContact: "डेमो बदलाव सहेजें",
+  cancelEdit: "रद्द करें",
+  demoEditNote: "ये बदलाव केवल इस प्रीव्यू सत्र में सहेजे जाते हैं।",
+  nameField: "पूरा नाम",
+  dobAgeField: "जन्म तिथि / आयु",
+  sexField: "लिंग",
+  bloodField: "रक्त समूह",
+  phoneField: "पंजीकृत मोबाइल",
+  emailField: "ईमेल",
+  addressField: "पता",
+  languageField: "पसंदीदा भाषा",
+  registeredAtField: "पंजीकरण तिथि (IST)",
+  notRecorded: "दर्ज नहीं",
+  appointmentsTitle: "मेरे अपॉइंटमेंट",
+  appointmentsEmpty: "प्रोफ़ाइल में अभी कोई अपॉइंटमेंट दर्ज नहीं है।",
+  requestHeading: "अपॉइंटमेंट का अनुरोध",
+  requestNotice: "अनुरोध रिसेप्शन की समीक्षा और स्वीकृति तक लंबित रहेगा।",
+  requestDoctor: "डॉक्टर और विभाग",
+  requestDate: "पसंदीदा तारीख (IST)",
+  requestVisitType: "विज़िट का प्रकार",
+  requestSlots: "उपलब्ध समय (IST)",
+  requestRemarks: "लक्षण / कारण (वैकल्पिक)",
+  submitRequestBtn: "अपॉइंटमेंट अनुरोध भेजें",
+  submittingRequestBtn: "भेज रहे हैं…",
+  cancelSelfBtn: "रद्द करें",
+  cancelReasonPrompt: "रद्द करने का कारण",
+  confirmCancelSelfBtn: "रद्द करना पक्का करें",
+  queueTitle: "मेरी कतार स्थिति",
+  queueEmpty: "आपकी प्रोफ़ाइल पर कोई कतार टोकन जारी नहीं हुआ।",
+  prescriptionsTitle: "मेरे अंतिम नुस्खे",
+  prescriptionsEmpty: "अभी कोई अंतिम नुस्खा उपलब्ध नहीं है।",
+  nonFormularyBadge: "सूची-बाह्य दवा",
+  nfReasonPrefix: "कारण",
+  downloadPdf: "PDF डाउनलोड",
+  downloading: "PDF तैयार हो रहा है…",
+  invoicesTitle: "मेरे अंतिम बिल",
+  invoicesEmpty: "कोई अंतिम बिल दर्ज नहीं है।",
+  paymentsTitle: "मेरे भुगतान और रसीदें",
+  paymentsEmpty: "अभी कोई पूर्ण भुगतान या रसीद दर्ज नहीं है।",
+  downloadInvoicePdf: "बिल PDF",
+  downloadReceiptPdf: "रसीद PDF",
+  helpTitle: "अस्पताल सहायता",
+  helpHospital: "लक्ष्मी किशोर सुपर स्पेशियलिटी अस्पताल",
+  helpLocation: "आंध्र प्रदेश, भारत",
+  helpGuidance:
+    "नई बुकिंग, प्रोफ़ाइल सुधार, जांच संबंधी प्रश्न या भुगतान सहायता के लिए रिसेप्शन या बिलिंग डेस्क से संपर्क करें।",
+  helpPortalNote: "यहाँ केवल अंतिम नुस्खे, बिल और पूर्ण भुगतान रसीदें दिखाई जाती हैं।",
+  publicSiteLink: "अस्पताल की सार्वजनिक वेबसाइट देखें",
+  unavailableNoticeTitle: "अस्पताल काउंटर पर उपलब्ध सेवाएँ",
+  unavailableNoticeBody:
+    "ऑनलाइन भुगतान और भर्ती रिकॉर्ड काउंटर से उपलब्ध हैं। अपॉइंटमेंट अनुरोध और जारी जांच रिपोर्ट पोर्टल में उपलब्ध हैं।",
 } satisfies Partial<typeof TEXT.en>;
 const PATIENT_UR = {
-  eyebrow: "میری صحت کی خدمات", welcomePrefix: "خوش آمدید،", heroDesc: "آنے والی اپائنٹمنٹس، قطار کی حالت، تصدیق شدہ نسخے اور بل رسیدیں دیکھیں۔", refresh: "ریفریش", loading: "صحت کے ریکارڈ لوڈ ہو رہے ہیں…", loadErrorTitle: "مریض کا ریکارڈ لوڈ نہیں ہو سکا",
-  kpiAppointments: "آنے والی اپائنٹمنٹس", kpiQueue: "فعال قطار ٹوکن", kpiPrescriptions: "حتمی نسخے", kpiOutstanding: "بقایا رقم", nextAppointmentTitle: "اگلی طے شدہ اپائنٹمنٹ", activeTokenTitle: "آج کا قطار ٹوکن", noUpcomingAppointment: "کوئی آنے والی تصدیق شدہ اپائنٹمنٹ نہیں۔", noActiveToken: "آج کے لیے فعال قطار ٹوکن جاری نہیں ہوا۔",
-  openHealthProgress: "صحت کی پیش رفت", openInsurance: "انشورنس کی معلومات", openReception: "ریسیپشن سے رابطہ",
-  contactChannelsNote: "اس پیش نظارہ کے لیے تصدیق شدہ ریسیپشن فون اور ای میل موجود نہیں۔ نیچے ڈیمو درخواست فارم استعمال کریں۔",
-  callReception: "ریسیپشن کو کال کریں", emailReception: "ریسیپشن کو ای میل کریں",
-  profileTitle: "میری پروفائل اور صحت شناخت", editContact: "موبائل اور پتہ ترمیم کریں", saveContact: "ڈیمو تبدیلیاں محفوظ کریں", cancelEdit: "منسوخ کریں", demoEditNote: "یہ تبدیلیاں صرف اسی پیش نظارہ سیشن میں محفوظ ہوتی ہیں۔", nameField: "پورا نام", dobAgeField: "تاریخ پیدائش / عمر", sexField: "جنس", bloodField: "بلڈ گروپ", phoneField: "رجسٹرڈ موبائل", emailField: "ای میل", addressField: "پتہ", languageField: "پسندیدہ زبان", registeredAtField: "رجسٹریشن کی تاریخ (IST)", notRecorded: "درج نہیں",
-  appointmentsTitle: "میری اپائنٹمنٹس", appointmentsEmpty: "پروفائل پر ابھی کوئی اپائنٹمنٹ درج نہیں۔", requestHeading: "اپائنٹمنٹ کی درخواست", requestNotice: "درخواست ریسیپشن کی منظوری تک زیرِ التوا رہے گی۔", requestDoctor: "ڈاکٹر اور شعبہ", requestDate: "پسندیدہ تاریخ (IST)", requestVisitType: "ملاقات کی قسم", requestSlots: "دستیاب اوقات (IST)", requestRemarks: "علامات / وجہ (اختیاری)", submitRequestBtn: "اپائنٹمنٹ درخواست بھیجیں", submittingRequestBtn: "بھیجا جا رہا ہے…", cancelSelfBtn: "منسوخ کریں", cancelReasonPrompt: "منسوخی کی وجہ", confirmCancelSelfBtn: "منسوخی کی تصدیق",
-  queueTitle: "میری قطار کی حالت", queueEmpty: "آپ کی پروفائل پر کوئی قطار ٹوکن جاری نہیں ہوا۔", prescriptionsTitle: "میرے حتمی نسخے", prescriptionsEmpty: "ابھی کوئی حتمی نسخہ دستیاب نہیں۔", nonFormularyBadge: "غیر فہرستی", nfReasonPrefix: "وجہ", downloadPdf: "PDF ڈاؤن لوڈ", downloading: "PDF تیار ہو رہا ہے…", invoicesTitle: "میرے حتمی بل", invoicesEmpty: "کوئی حتمی بل درج نہیں۔", paymentsTitle: "میری ادائیگیاں اور رسیدیں", paymentsEmpty: "ابھی کوئی مکمل ادائیگی یا رسید درج نہیں۔", downloadInvoicePdf: "بل PDF", downloadReceiptPdf: "رسید PDF",
-  helpTitle: "ہسپتال مدد اور معاونت", helpHospital: "لکشمی کشور سپر اسپیشلٹی ہسپتال", helpLocation: "آندھرا پردیش، بھارت", helpGuidance: "نئی بکنگ، پروفائل کی درستگی، تشخیصی سوالات یا ادائیگی کی مدد کے لیے ریسیپشن یا بلنگ ڈیسک سے رابطہ کریں۔", helpPortalNote: "یہاں صرف حتمی نسخے، بل اور مکمل ادائیگی کی رسیدیں دکھائی جاتی ہیں۔", publicSiteLink: "ہسپتال کی عوامی ویب سائٹ دیکھیں", unavailableNoticeTitle: "ہسپتال کاؤنٹر پر دستیاب خدمات", unavailableNoticeBody: "آن لائن ادائیگیاں اور داخلے کے ریکارڈ کاؤنٹر پر دستیاب ہیں۔ اپائنٹمنٹ درخواستیں اور جاری شدہ رپورٹیں پورٹل میں ہیں۔",
+  eyebrow: "میری صحت کی خدمات",
+  welcomePrefix: "خوش آمدید،",
+  heroDesc:
+    "آنے والی اپائنٹمنٹس، قطار کی حالت، تصدیق شدہ نسخے اور بل رسیدیں دیکھیں۔",
+  refresh: "ریفریش",
+  loading: "صحت کے ریکارڈ لوڈ ہو رہے ہیں…",
+  loadErrorTitle: "مریض کا ریکارڈ لوڈ نہیں ہو سکا",
+  kpiAppointments: "آنے والی اپائنٹمنٹس",
+  kpiQueue: "فعال قطار ٹوکن",
+  kpiPrescriptions: "حتمی نسخے",
+  kpiOutstanding: "بقایا رقم",
+  nextAppointmentTitle: "اگلی طے شدہ اپائنٹمنٹ",
+  activeTokenTitle: "آج کا قطار ٹوکن",
+  noUpcomingAppointment: "کوئی آنے والی تصدیق شدہ اپائنٹمنٹ نہیں۔",
+  noActiveToken: "آج کے لیے فعال قطار ٹوکن جاری نہیں ہوا۔",
+  openHealthProgress: "صحت کی پیش رفت",
+  openInsurance: "انشورنس کی معلومات",
+  openReception: "ریسیپشن سے رابطہ",
+  contactChannelsNote:
+    "اس پیش نظارہ کے لیے تصدیق شدہ ریسیپشن فون اور ای میل موجود نہیں۔ نیچے ڈیمو درخواست فارم استعمال کریں۔",
+  callReception: "ریسیپشن کو کال کریں",
+  emailReception: "ریسیپشن کو ای میل کریں",
+  profileTitle: "میری پروفائل اور صحت شناخت",
+  editContact: "موبائل اور پتہ ترمیم کریں",
+  saveContact: "ڈیمو تبدیلیاں محفوظ کریں",
+  cancelEdit: "منسوخ کریں",
+  demoEditNote: "یہ تبدیلیاں صرف اسی پیش نظارہ سیشن میں محفوظ ہوتی ہیں۔",
+  nameField: "پورا نام",
+  dobAgeField: "تاریخ پیدائش / عمر",
+  sexField: "جنس",
+  bloodField: "بلڈ گروپ",
+  phoneField: "رجسٹرڈ موبائل",
+  emailField: "ای میل",
+  addressField: "پتہ",
+  languageField: "پسندیدہ زبان",
+  registeredAtField: "رجسٹریشن کی تاریخ (IST)",
+  notRecorded: "درج نہیں",
+  appointmentsTitle: "میری اپائنٹمنٹس",
+  appointmentsEmpty: "پروفائل پر ابھی کوئی اپائنٹمنٹ درج نہیں۔",
+  requestHeading: "اپائنٹمنٹ کی درخواست",
+  requestNotice: "درخواست ریسیپشن کی منظوری تک زیرِ التوا رہے گی۔",
+  requestDoctor: "ڈاکٹر اور شعبہ",
+  requestDate: "پسندیدہ تاریخ (IST)",
+  requestVisitType: "ملاقات کی قسم",
+  requestSlots: "دستیاب اوقات (IST)",
+  requestRemarks: "علامات / وجہ (اختیاری)",
+  submitRequestBtn: "اپائنٹمنٹ درخواست بھیجیں",
+  submittingRequestBtn: "بھیجا جا رہا ہے…",
+  cancelSelfBtn: "منسوخ کریں",
+  cancelReasonPrompt: "منسوخی کی وجہ",
+  confirmCancelSelfBtn: "منسوخی کی تصدیق",
+  queueTitle: "میری قطار کی حالت",
+  queueEmpty: "آپ کی پروفائل پر کوئی قطار ٹوکن جاری نہیں ہوا۔",
+  prescriptionsTitle: "میرے حتمی نسخے",
+  prescriptionsEmpty: "ابھی کوئی حتمی نسخہ دستیاب نہیں۔",
+  nonFormularyBadge: "غیر فہرستی",
+  nfReasonPrefix: "وجہ",
+  downloadPdf: "PDF ڈاؤن لوڈ",
+  downloading: "PDF تیار ہو رہا ہے…",
+  invoicesTitle: "میرے حتمی بل",
+  invoicesEmpty: "کوئی حتمی بل درج نہیں۔",
+  paymentsTitle: "میری ادائیگیاں اور رسیدیں",
+  paymentsEmpty: "ابھی کوئی مکمل ادائیگی یا رسید درج نہیں۔",
+  downloadInvoicePdf: "بل PDF",
+  downloadReceiptPdf: "رسید PDF",
+  helpTitle: "ہسپتال مدد اور معاونت",
+  helpHospital: "لکشمی کشور سپر اسپیشلٹی ہسپتال",
+  helpLocation: "آندھرا پردیش، بھارت",
+  helpGuidance:
+    "نئی بکنگ، پروفائل کی درستگی، تشخیصی سوالات یا ادائیگی کی مدد کے لیے ریسیپشن یا بلنگ ڈیسک سے رابطہ کریں۔",
+  helpPortalNote:
+    "یہاں صرف حتمی نسخے، بل اور مکمل ادائیگی کی رسیدیں دکھائی جاتی ہیں۔",
+  publicSiteLink: "ہسپتال کی عوامی ویب سائٹ دیکھیں",
+  unavailableNoticeTitle: "ہسپتال کاؤنٹر پر دستیاب خدمات",
+  unavailableNoticeBody:
+    "آن لائن ادائیگیاں اور داخلے کے ریکارڈ کاؤنٹر پر دستیاب ہیں۔ اپائنٹمنٹ درخواستیں اور جاری شدہ رپورٹیں پورٹل میں ہیں۔",
 } satisfies Partial<typeof TEXT.en>;
 
 function todayIstIso(): string {
@@ -279,7 +457,16 @@ function todayIstIso(): string {
 
 function statusTone(status: string): "ok" | "warn" | "error" {
   const s = status.toLowerCase();
-  if (["finalized", "paid", "completed", "confirmed", "verified", "checked_in"].includes(s)) {
+  if (
+    [
+      "finalized",
+      "paid",
+      "completed",
+      "confirmed",
+      "verified",
+      "checked_in",
+    ].includes(s)
+  ) {
     return "ok";
   }
   if (["cancelled", "rejected", "no_show", "failed"].includes(s)) {
@@ -301,8 +488,14 @@ export function PatientPortalWorkspace({
 }) {
   const { language: ctxLang } = useI18n();
   const lang: DashboardLanguage = language ?? (ctxLang === "te" ? "te" : "en");
-  const t = { ...TEXT[lang === "te" ? "te" : "en"], ...(lang === "hi" ? PATIENT_HI : lang === "ur" ? PATIENT_UR : {}) };
-  const [clinicalSection, setClinicalSection] = useState<PatientPortalClinicalSection | null>(null);
+  const t = {
+    ...TEXT[lang === "te" ? "te" : "en"],
+    ...(lang === "hi" ? PATIENT_HI : lang === "ur" ? PATIENT_UR : {}),
+  };
+  const [clinicalSection, setClinicalSection] =
+    useState<PatientPortalClinicalSection | null>(null);
+  const [patientContext, setPatientContext] =
+    useState<PatientPortalContextSelection | null>(null);
   useEffect(() => setClinicalSection(null), [activeTab]);
   const selectedTab = clinicalSection ?? activeTab;
   const [editingContact, setEditingContact] = useState(false);
@@ -313,11 +506,23 @@ export function PatientPortalWorkspace({
   const [contactSaved, setContactSaved] = useState(false);
 
   const [overview, setOverview] = useState<PatientPortalOverview | null>(null);
-  const [appointments, setAppointments] = useState<PatientPortalAppointment[] | null>(null);
-  const [queueTokens, setQueueTokens] = useState<PatientPortalQueueToken[] | null>(null);
-  const [prescriptions, setPrescriptions] = useState<PatientPortalPrescription[] | null>(null);
-  const [labReports, setLabReports] = useState<PatientPortalLabReport[] | null>(null);
-  const [radiologyReports, setRadiologyReports] = useState<PatientPortalRadiologyReport[] | null>(null);
+  const [dependentProfile, setDependentProfile] =
+    useState<PatientPortalProfile | null>(null);
+  const [appointments, setAppointments] = useState<
+    PatientPortalAppointment[] | null
+  >(null);
+  const [queueTokens, setQueueTokens] = useState<
+    PatientPortalQueueToken[] | null
+  >(null);
+  const [prescriptions, setPrescriptions] = useState<
+    PatientPortalPrescription[] | null
+  >(null);
+  const [labReports, setLabReports] = useState<PatientPortalLabReport[] | null>(
+    null,
+  );
+  const [radiologyReports, setRadiologyReports] = useState<
+    PatientPortalRadiologyReport[] | null
+  >(null);
   const [prescriptionPage, setPrescriptionPage] = useState(1);
   const [prescriptionCount, setPrescriptionCount] = useState(0);
   const [prescriptionLoading, setPrescriptionLoading] = useState(false);
@@ -329,7 +534,9 @@ export function PatientPortalWorkspace({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
-  const [doctorOptions, setDoctorOptions] = useState<PatientPortalDoctorOption[]>([]);
+  const [doctorOptions, setDoctorOptions] = useState<
+    PatientPortalDoctorOption[]
+  >([]);
   const [reqDoctorId, setReqDoctorId] = useState("");
   const [reqDateIst, setReqDateIst] = useState(todayIstIso);
   const [reqVisitType, setReqVisitType] = useState<"new" | "follow_up">("new");
@@ -339,27 +546,144 @@ export function PatientPortalWorkspace({
   const [reqRemarks, setReqRemarks] = useState("");
   const [submittingReq, setSubmittingReq] = useState(false);
 
-  const [cancelApptTarget, setCancelApptTarget] = useState<PatientPortalAppointment | null>(null);
+  const [cancelApptTarget, setCancelApptTarget] =
+    useState<PatientPortalAppointment | null>(null);
   const [cancelApptReason, setCancelApptReason] = useState("");
   const [submittingSelfCancel, setSubmittingSelfCancel] = useState(false);
   const reqIdempRef = useRef<{ fp: string; key: string } | null>(null);
   const cancelIdempRef = useRef<{ fp: string; key: string } | null>(null);
+  const currentPatientContextRef = useRef<string | null>(null);
+  const contextLoadGenerationRef = useRef(0);
+
+  const selectPatientContext = useCallback(
+    (selection: PatientPortalContextSelection) => {
+      if ((patientContext?.patientId ?? null) === selection.patientId) return;
+      currentPatientContextRef.current = selection.patientId;
+      contextLoadGenerationRef.current += 1;
+      setPatientContext(selection.patientId ? selection : null);
+      setOverview(null);
+      setDependentProfile(null);
+      setAppointments(null);
+      setQueueTokens(null);
+      setPrescriptions(null);
+      setLabReports(null);
+      setRadiologyReports(null);
+      setInvoices(null);
+      setPayments(null);
+      setPrescriptionPage(1);
+      setPrescriptionCount(0);
+      setDoctorOptions([]);
+      setReqDoctorId("");
+      setReqSlots([]);
+      setReqStartAt("");
+      setReqEndAt("");
+      setReqRemarks("");
+      setCancelApptTarget(null);
+      setCancelApptReason("");
+      setActionNotice(null);
+      setError(null);
+      setEditingContact(false);
+      setPhoneDraft("");
+      setAddressDraft("");
+      setPhoneOverride(null);
+      setAddressOverride(null);
+      setContactSaved(false);
+      setDownloadingId(null);
+      setLoading(true);
+      reqIdempRef.current = null;
+      cancelIdempRef.current = null;
+    },
+    [patientContext],
+  );
+
+  useEffect(() => {
+    if (!patientContext?.validUntil) return;
+    const delay = Date.parse(patientContext.validUntil) - Date.now();
+    if (delay <= 0) {
+      selectPatientContext({
+        patientId: null,
+        scopeClinical: true,
+        scopeAppointments: true,
+        scopeBilling: true,
+      });
+      return;
+    }
+    const timer = window.setTimeout(
+      () => {
+        if (Date.parse(patientContext.validUntil ?? "") <= Date.now()) {
+          selectPatientContext({
+            patientId: null,
+            scopeClinical: true,
+            scopeAppointments: true,
+            scopeBilling: true,
+          });
+        } else {
+          setPatientContext((current) => (current ? { ...current } : null));
+        }
+      },
+      Math.min(delay, 2_147_000_000),
+    );
+    return () => window.clearTimeout(timer);
+  }, [patientContext, selectPatientContext]);
 
   const loadData = useCallback(async () => {
+    const generation = ++contextLoadGenerationRef.current;
+    const expectedContext = patientContext?.patientId ?? null;
     setLoading(true);
     setError(null);
     try {
-      const [ov, appts, qTokens, rxs, labs, radiology, invs, pays] = await Promise.all([
-        getPatientPortalOverview(),
-        listPatientPortalAppointments(1),
-        listPatientPortalQueueStatus(1),
-        listPatientPortalPrescriptions(1),
-        listPatientPortalLabReports(1),
-        listPatientPortalRadiologyReports(1),
-        listPatientPortalInvoices(1),
-        listPatientPortalPayments(1),
+      const contextId = patientContext?.patientId ?? undefined;
+      const canAppointments =
+        !patientContext || patientContext.scopeAppointments;
+      const canClinical = !patientContext || patientContext.scopeClinical;
+      const canBilling = !patientContext || patientContext.scopeBilling;
+      const [
+        ov,
+        dependentMe,
+        appts,
+        qTokens,
+        rxs,
+        labs,
+        radiology,
+        invs,
+        pays,
+      ] = await Promise.all([
+        !patientContext || (canAppointments && canClinical && canBilling)
+          ? contextId
+            ? getPatientPortalOverview(contextId)
+            : getPatientPortalOverview()
+          : Promise.resolve(null),
+        patientContext ? getPatientPortalMe(contextId) : Promise.resolve(null),
+        canAppointments
+          ? listPatientPortalAppointments(1, contextId)
+          : Promise.resolve({ items: [], totalCount: 0 }),
+        canAppointments
+          ? listPatientPortalQueueStatus(1, contextId)
+          : Promise.resolve({ items: [], totalCount: 0 }),
+        canClinical
+          ? listPatientPortalPrescriptions(1, contextId)
+          : Promise.resolve({ items: [], totalCount: 0 }),
+        canClinical
+          ? listPatientPortalLabReports(1, contextId)
+          : Promise.resolve({ items: [], totalCount: 0 }),
+        canClinical
+          ? listPatientPortalRadiologyReports(1, contextId)
+          : Promise.resolve({ items: [], totalCount: 0 }),
+        canBilling
+          ? listPatientPortalInvoices(1, contextId)
+          : Promise.resolve({ items: [], totalCount: 0 }),
+        canBilling
+          ? listPatientPortalPayments(1, contextId)
+          : Promise.resolve({ items: [], totalCount: 0 }),
       ]);
+      if (
+        generation !== contextLoadGenerationRef.current ||
+        expectedContext !== currentPatientContextRef.current
+      ) {
+        return;
+      }
       setOverview(ov);
+      setDependentProfile(dependentMe);
       setAppointments(appts.items);
       setQueueTokens(qTokens.items);
       setPrescriptions(rxs.items);
@@ -370,20 +694,33 @@ export function PatientPortalWorkspace({
       setInvoices(invs.items);
       setPayments(pays.items);
     } catch (err) {
-      setError(extractApiErrorMessage(err));
+      if (
+        generation === contextLoadGenerationRef.current &&
+        expectedContext === currentPatientContextRef.current
+      ) {
+        setError(extractApiErrorMessage(err));
+      }
     } finally {
-      setLoading(false);
+      if (generation === contextLoadGenerationRef.current) setLoading(false);
     }
-  }, []);
+  }, [patientContext]);
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
   useEffect(() => {
-    if (activeTab !== "Appointments") return;
+    if (
+      activeTab !== "Appointments" ||
+      (patientContext && !patientContext.scopeAppointments)
+    )
+      return;
     let active = true;
-    void listPatientPortalDoctors(1)
+    void (
+      patientContext?.patientId
+        ? listPatientPortalDoctors(1, patientContext.patientId)
+        : listPatientPortalDoctors(1)
+    )
       .then((res) => {
         if (!active) return;
         setDoctorOptions(res.items);
@@ -397,12 +734,26 @@ export function PatientPortalWorkspace({
     return () => {
       active = false;
     };
-  }, [activeTab]);
+  }, [activeTab, patientContext]);
 
   useEffect(() => {
-    if (activeTab !== "Appointments" || !reqDoctorId || !reqDateIst) return;
+    if (
+      activeTab !== "Appointments" ||
+      !reqDoctorId ||
+      !reqDateIst ||
+      (patientContext && !patientContext.scopeAppointments)
+    )
+      return;
     let active = true;
-    void getPatientPortalAvailability(reqDoctorId, reqDateIst)
+    void (
+      patientContext?.patientId
+        ? getPatientPortalAvailability(
+            reqDoctorId,
+            reqDateIst,
+            patientContext.patientId,
+          )
+        : getPatientPortalAvailability(reqDoctorId, reqDateIst)
+    )
       .then((res) => {
         if (!active) return;
         setReqSlots(res.slots);
@@ -416,7 +767,7 @@ export function PatientPortalWorkspace({
     return () => {
       active = false;
     };
-  }, [activeTab, reqDateIst, reqDoctorId]);
+  }, [activeTab, patientContext, reqDateIst, reqDoctorId]);
 
   const handleSubmitAppointmentRequest = async (e: FormEvent) => {
     e.preventDefault();
@@ -444,7 +795,13 @@ export function PatientPortalWorkspace({
     }
     setSubmittingReq(true);
     try {
-      const created = await requestPatientPortalAppointment(payload, reqIdempRef.current.key);
+      const created = await (patientContext?.patientId
+        ? requestPatientPortalAppointment(
+            payload,
+            reqIdempRef.current.key,
+            patientContext.patientId,
+          )
+        : requestPatientPortalAppointment(payload, reqIdempRef.current.key));
       reqIdempRef.current = null;
       setReqRemarks("");
       setActionNotice(
@@ -476,11 +833,18 @@ export function PatientPortalWorkspace({
     setSubmittingSelfCancel(true);
     setError(null);
     try {
-      const updated = await cancelPatientPortalAppointment(
-        cancelApptTarget.id,
-        reason,
-        cancelIdempRef.current.key,
-      );
+      const updated = await (patientContext?.patientId
+        ? cancelPatientPortalAppointment(
+            cancelApptTarget.id,
+            reason,
+            cancelIdempRef.current.key,
+            patientContext.patientId,
+          )
+        : cancelPatientPortalAppointment(
+            cancelApptTarget.id,
+            reason,
+            cancelIdempRef.current.key,
+          ));
       cancelIdempRef.current = null;
       setCancelApptTarget(null);
       setCancelApptReason("");
@@ -494,17 +858,25 @@ export function PatientPortalWorkspace({
   };
 
   async function loadPrescriptionPage(page: number) {
+    const expectedContext = patientContext?.patientId ?? null;
     setPrescriptionLoading(true);
     setError(null);
     try {
-      const response = await listPatientPortalPrescriptions(page);
+      const response = patientContext?.patientId
+        ? await listPatientPortalPrescriptions(page, patientContext.patientId)
+        : await listPatientPortalPrescriptions(page);
+      if (expectedContext !== currentPatientContextRef.current) return;
       setPrescriptions(response.items);
       setPrescriptionCount(response.totalCount);
       setPrescriptionPage(page);
     } catch (err) {
-      setError(extractApiErrorMessage(err));
+      if (expectedContext === currentPatientContextRef.current) {
+        setError(extractApiErrorMessage(err));
+      }
     } finally {
-      setPrescriptionLoading(false);
+      if (expectedContext === currentPatientContextRef.current) {
+        setPrescriptionLoading(false);
+      }
     }
   }
 
@@ -513,23 +885,152 @@ export function PatientPortalWorkspace({
     filename: string,
     fetcher: () => Promise<Blob>,
   ) => {
+    const expectedContext = patientContext?.patientId ?? null;
     setDownloadingId(id);
     setError(null);
     try {
       const blob = await fetcher();
+      if (expectedContext !== currentPatientContextRef.current) return;
       triggerBlobDownload(blob, filename);
     } catch (err) {
-      setError(extractApiErrorMessage(err));
+      if (expectedContext === currentPatientContextRef.current) {
+        setError(extractApiErrorMessage(err));
+      }
     } finally {
-      setDownloadingId(null);
+      if (expectedContext === currentPatientContextRef.current) {
+        setDownloadingId(null);
+      }
     }
   };
 
-  const profile = overview?.profile ?? null;
+  const profile = overview?.profile ?? dependentProfile;
+  const contextViewingLabel =
+    lang === "ur"
+      ? "زیرِ کفالت فرد کا ریکارڈ دیکھ رہے ہیں"
+      : lang === "hi"
+        ? "आश्रित का रिकॉर्ड देख रहे हैं"
+        : lang === "te"
+          ? "ఆధారితుడి రికార్డును చూస్తున్నారు"
+          : "Viewing dependent record";
+  const contextReturnLabel =
+    lang === "ur"
+      ? "میرے ریکارڈ پر واپس جائیں"
+      : lang === "hi"
+        ? "मेरे रिकॉर्ड पर लौटें"
+        : lang === "te"
+          ? "నా రికార్డులకు తిరిగి వెళ్లండి"
+          : "Return to my records";
+  const deniedContextScope =
+    patientContext &&
+    (((selectedTab === "Appointments" ||
+      selectedTab === "Queue Status" ||
+      selectedTab === "Follow-up Reminders") &&
+      !patientContext.scopeAppointments) ||
+      ((selectedTab === "Prescriptions" ||
+        selectedTab === "Laboratory Reports" ||
+        selectedTab === "Radiology Reports" ||
+        selectedTab === "Clinical History" ||
+        selectedTab === "Discharge Summaries" ||
+        selectedTab === "Feedback") &&
+        !patientContext.scopeClinical) ||
+      (selectedTab === "Bills & Receipts" && !patientContext.scopeBilling) ||
+      (selectedTab === "Overview" &&
+        !(
+          patientContext.scopeClinical &&
+          patientContext.scopeAppointments &&
+          patientContext.scopeBilling
+        )));
+
+  if (deniedContextScope) {
+    const title =
+      lang === "ur"
+        ? "اس رسائی میں یہ حصہ شامل نہیں"
+        : lang === "hi"
+          ? "इस अनुमति में यह अनुभाग शामिल नहीं है"
+          : lang === "te"
+            ? "ఈ అనుమతిలో ఈ విభాగం లేదు"
+            : "This section is outside the granted access scopes.";
+    return (
+      <div className="space-y-5">
+        <Card
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"
+        >
+          <span>
+            {contextViewingLabel}: {patientContext.patientName} ·{" "}
+            {patientContext.patientUhid}
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() =>
+              selectPatientContext({
+                patientId: null,
+                scopeClinical: true,
+                scopeAppointments: true,
+                scopeBilling: true,
+              })
+            }
+          >
+            {contextReturnLabel}
+          </Button>
+        </Card>
+        <nav
+          dir={lang === "ur" ? "rtl" : "ltr"}
+          aria-label="Patient health records"
+          className="flex flex-wrap gap-2"
+        >
+          {CLINICAL_SECTIONS.map((section) => (
+            <button
+              key={section}
+              type="button"
+              aria-pressed={clinicalSection === section}
+              onClick={() => setClinicalSection(section)}
+              className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${clinicalSection === section ? "border-primary bg-primary text-white" : "border-line bg-canvas text-ink hover:border-primary"}`}
+            >
+              {CLINICAL_SECTION_LABELS[lang][section]}
+            </button>
+          ))}
+        </nav>
+        <Card className="p-5">
+          <p className="text-sm text-muted">{title}</p>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
-      <nav dir={lang === "ur" ? "rtl" : "ltr"} aria-label="Patient health records" className="flex flex-wrap gap-2">
+      {patientContext && (
+        <Card
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"
+        >
+          <span>
+            {contextViewingLabel}: {patientContext.patientName} ·{" "}
+            {patientContext.patientUhid}
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() =>
+              selectPatientContext({
+                patientId: null,
+                scopeClinical: true,
+                scopeAppointments: true,
+                scopeBilling: true,
+              })
+            }
+          >
+            {contextReturnLabel}
+          </Button>
+        </Card>
+      )}
+      <nav
+        dir={lang === "ur" ? "rtl" : "ltr"}
+        aria-label="Patient health records"
+        className="flex flex-wrap gap-2"
+      >
         {CLINICAL_SECTIONS.map((section) => (
           <button
             key={section}
@@ -554,13 +1055,32 @@ export function PatientPortalWorkspace({
         <>
           <Card className="flex flex-wrap items-center justify-between gap-4 p-4">
             <div className="space-y-1">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted">{t.eyebrow}</p>
-              <h2 className="text-xl font-bold text-ink">{profile ? `${t.welcomePrefix} ${profile.full_name}` : portal.name}</h2>
-              {profile && <p className="text-sm text-muted">{t.uhidLabel}: <span className="font-mono">{profile.uhid}</span></p>}
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+                {t.eyebrow}
+              </p>
+              <h2 className="text-xl font-bold text-ink">
+                {profile
+                  ? `${t.welcomePrefix} ${profile.full_name}`
+                  : portal.name}
+              </h2>
+              {profile && (
+                <p className="text-sm text-muted">
+                  {t.uhidLabel}:{" "}
+                  <span className="font-mono">{profile.uhid}</span>
+                </p>
+              )}
               <p className="text-sm text-muted">{t.heroDesc}</p>
             </div>
-            <Button type="button" variant="secondary" disabled={loading} onClick={() => void loadData()}>
-              <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={loading}
+              onClick={() => void loadData()}
+            >
+              <RefreshCw
+                className={`mr-1.5 h-4 w-4 ${loading ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
               {t.refresh}
             </Button>
           </Card>
@@ -600,7 +1120,10 @@ export function PatientPortalWorkspace({
                 <Card className="space-y-2 p-5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-base font-semibold text-ink flex items-center gap-2">
-                      <Calendar className="h-4 w-4 text-primary" aria-hidden="true" />
+                      <Calendar
+                        className="h-4 w-4 text-primary"
+                        aria-hidden="true"
+                      />
                       {t.nextAppointmentTitle}
                     </h3>
                     {overview.latest_appointment && (
@@ -622,14 +1145,19 @@ export function PatientPortalWorkspace({
                       </p>
                     </div>
                   ) : (
-                    <p className="text-sm text-muted">{t.noUpcomingAppointment}</p>
+                    <p className="text-sm text-muted">
+                      {t.noUpcomingAppointment}
+                    </p>
                   )}
                 </Card>
 
                 <Card className="space-y-2 p-5">
                   <div className="flex items-center justify-between">
                     <h3 className="text-base font-semibold text-ink flex items-center gap-2">
-                      <Clock className="h-4 w-4 text-primary" aria-hidden="true" />
+                      <Clock
+                        className="h-4 w-4 text-primary"
+                        aria-hidden="true"
+                      />
                       {t.activeTokenTitle}
                     </h3>
                     {overview.active_queue_token && (
@@ -656,10 +1184,23 @@ export function PatientPortalWorkspace({
                   )}
                 </Card>
               </div>
-              {onNavigateTab && <div className="flex flex-wrap gap-2">
-                <Button type="button" onClick={() => onNavigateTab("Appointments")}>{t.openAppointments}</Button>
-                <Button type="button" variant="secondary" onClick={() => onNavigateTab("Help & Contact")}>{t.openReception}</Button>
-              </div>}
+              {onNavigateTab && (
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    onClick={() => onNavigateTab("Appointments")}
+                  >
+                    {t.openAppointments}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => onNavigateTab("Help & Contact")}
+                  >
+                    {t.openReception}
+                  </Button>
+                </div>
+              )}
             </>
           ) : null}
         </>
@@ -672,18 +1213,50 @@ export function PatientPortalWorkspace({
               <UserIcon className="h-5 w-5 text-primary" aria-hidden="true" />
               {t.profileTitle}
             </h2>
-            {profile && <div className="flex items-center gap-2"><StatusBadge label={profile.uhid} tone="ok" /><Button type="button" variant="secondary" onClick={() => { setPhoneDraft(phoneOverride ?? profile.phone ?? ""); setAddressDraft(addressOverride ?? [profile.address_line, profile.village, profile.district, profile.state].filter(Boolean).join(", ")); setEditingContact((value) => !value); setContactSaved(false); }}>{editingContact ? t.cancelEdit : t.editContact}</Button></div>}
+            {profile && (
+              <div className="flex items-center gap-2">
+                <StatusBadge label={profile.uhid} tone="ok" />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    setPhoneDraft(phoneOverride ?? profile.phone ?? "");
+                    setAddressDraft(
+                      addressOverride ??
+                        [
+                          profile.address_line,
+                          profile.village,
+                          profile.district,
+                          profile.state,
+                        ]
+                          .filter(Boolean)
+                          .join(", "),
+                    );
+                    setEditingContact((value) => !value);
+                    setContactSaved(false);
+                  }}
+                >
+                  {editingContact ? t.cancelEdit : t.editContact}
+                </Button>
+              </div>
+            )}
           </div>
           {loading ? (
             <LoadingState message={t.loading} />
           ) : profile ? (
             <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 text-sm">
               <div>
-                <dt className="text-xs font-semibold uppercase text-muted">{t.nameField}</dt>
-                <dd className="mt-0.5 font-medium text-ink">{profile.full_name}</dd>
+                <dt className="text-xs font-semibold uppercase text-muted">
+                  {t.nameField}
+                </dt>
+                <dd className="mt-0.5 font-medium text-ink">
+                  {profile.full_name}
+                </dd>
               </div>
               <div>
-                <dt className="text-xs font-semibold uppercase text-muted">{t.dobAgeField}</dt>
+                <dt className="text-xs font-semibold uppercase text-muted">
+                  {t.dobAgeField}
+                </dt>
                 <dd className="mt-0.5 text-ink">
                   {profile.date_of_birth ??
                     (profile.approximate_age !== null
@@ -692,30 +1265,83 @@ export function PatientPortalWorkspace({
                 </dd>
               </div>
               <div>
-                <dt className="text-xs font-semibold uppercase text-muted">{t.sexField}</dt>
+                <dt className="text-xs font-semibold uppercase text-muted">
+                  {t.sexField}
+                </dt>
                 <dd className="mt-0.5 text-ink capitalize">
                   {profile.sex ?? t.notRecorded}
                 </dd>
               </div>
               <div>
-                <dt className="text-xs font-semibold uppercase text-muted">{t.bloodField}</dt>
-                <dd className="mt-0.5 text-ink">{profile.blood_group ?? t.notRecorded}</dd>
+                <dt className="text-xs font-semibold uppercase text-muted">
+                  {t.bloodField}
+                </dt>
+                <dd className="mt-0.5 text-ink">
+                  {profile.blood_group ?? t.notRecorded}
+                </dd>
               </div>
               <div>
-                <dt className="text-xs font-semibold uppercase text-muted">{t.phoneField}</dt>
-                {editingContact ? <input className="mt-1 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" type="tel" maxLength={20} aria-label={t.phoneField} value={phoneDraft} onChange={(event) => setPhoneDraft(event.target.value)} /> : <dd className="mt-0.5 text-ink">{phoneOverride ?? profile.phone ?? t.notRecorded}</dd>}
+                <dt className="text-xs font-semibold uppercase text-muted">
+                  {t.phoneField}
+                </dt>
+                {editingContact ? (
+                  <input
+                    className="mt-1 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm"
+                    type="tel"
+                    maxLength={20}
+                    aria-label={t.phoneField}
+                    value={phoneDraft}
+                    onChange={(event) => setPhoneDraft(event.target.value)}
+                  />
+                ) : (
+                  <dd className="mt-0.5 text-ink">
+                    {phoneOverride ?? profile.phone ?? t.notRecorded}
+                  </dd>
+                )}
               </div>
               <div>
-                <dt className="text-xs font-semibold uppercase text-muted">{t.emailField}</dt>
-                <dd className="mt-0.5 text-ink">{profile.email ?? t.notRecorded}</dd>
+                <dt className="text-xs font-semibold uppercase text-muted">
+                  {t.emailField}
+                </dt>
+                <dd className="mt-0.5 text-ink">
+                  {profile.email ?? t.notRecorded}
+                </dd>
               </div>
               <div>
-                <dt className="text-xs font-semibold uppercase text-muted">{t.addressField}</dt>
-                {editingContact ? <textarea className="mt-1 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" rows={2} maxLength={300} aria-label={t.addressField} value={addressDraft} onChange={(event) => setAddressDraft(event.target.value)} /> : <dd className="mt-0.5 text-ink">{addressOverride ?? ([profile.address_line, profile.village, profile.district, profile.state].filter(Boolean).join(", ") || t.notRecorded)}</dd>}
+                <dt className="text-xs font-semibold uppercase text-muted">
+                  {t.addressField}
+                </dt>
+                {editingContact ? (
+                  <textarea
+                    className="mt-1 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm"
+                    rows={2}
+                    maxLength={300}
+                    aria-label={t.addressField}
+                    value={addressDraft}
+                    onChange={(event) => setAddressDraft(event.target.value)}
+                  />
+                ) : (
+                  <dd className="mt-0.5 text-ink">
+                    {addressOverride ??
+                      ([
+                        profile.address_line,
+                        profile.village,
+                        profile.district,
+                        profile.state,
+                      ]
+                        .filter(Boolean)
+                        .join(", ") ||
+                        t.notRecorded)}
+                  </dd>
+                )}
               </div>
               <div>
-                <dt className="text-xs font-semibold uppercase text-muted">{t.languageField}</dt>
-                <dd className="mt-0.5 text-ink uppercase">{profile.preferred_language}</dd>
+                <dt className="text-xs font-semibold uppercase text-muted">
+                  {t.languageField}
+                </dt>
+                <dd className="mt-0.5 text-ink uppercase">
+                  {profile.preferred_language}
+                </dd>
               </div>
               <div>
                 <dt className="text-xs font-semibold uppercase text-muted">
@@ -725,8 +1351,27 @@ export function PatientPortalWorkspace({
               </div>
             </dl>
           ) : null}
-          {editingContact && <div className="space-y-2 border-t border-line pt-4"><p className="text-xs text-muted">{t.demoEditNote}</p><Button type="button" onClick={() => { setPhoneOverride(phoneDraft.trim()); setAddressOverride(addressDraft.trim()); setEditingContact(false); setContactSaved(true); }}>{t.saveContact}</Button></div>}
-          {contactSaved && <p role="status" className="text-sm text-emerald-700">{t.demoEditNote}</p>}
+          {editingContact && (
+            <div className="space-y-2 border-t border-line pt-4">
+              <p className="text-xs text-muted">{t.demoEditNote}</p>
+              <Button
+                type="button"
+                onClick={() => {
+                  setPhoneOverride(phoneDraft.trim());
+                  setAddressOverride(addressDraft.trim());
+                  setEditingContact(false);
+                  setContactSaved(true);
+                }}
+              >
+                {t.saveContact}
+              </Button>
+            </div>
+          )}
+          {contactSaved && (
+            <p role="status" className="text-sm text-emerald-700">
+              {t.demoEditNote}
+            </p>
+          )}
         </Card>
       )}
 
@@ -755,7 +1400,11 @@ export function PatientPortalWorkspace({
                 className="space-y-4"
               >
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                  <FormField id="pat-req-doctor" label={t.requestDoctor} required>
+                  <FormField
+                    id="pat-req-doctor"
+                    label={t.requestDoctor}
+                    required
+                  >
                     <select
                       id="pat-req-doctor"
                       value={reqDoctorId}
@@ -794,7 +1443,9 @@ export function PatientPortalWorkspace({
                 </div>
 
                 <div className="space-y-2">
-                  <span className="text-sm font-medium text-ink">{t.requestSlots}</span>
+                  <span className="text-sm font-medium text-ink">
+                    {t.requestSlots}
+                  </span>
                   {reqSlots.length === 0 ? (
                     <p className="text-xs text-muted">
                       No active OPD schedule slots found on {reqDateIst}.
@@ -843,7 +1494,9 @@ export function PatientPortalWorkspace({
 
                 <div className="flex justify-end">
                   <Button type="submit" disabled={submittingReq || !reqStartAt}>
-                    {submittingReq ? t.submittingRequestBtn : t.submitRequestBtn}
+                    {submittingReq
+                      ? t.submittingRequestBtn
+                      : t.submitRequestBtn}
                   </Button>
                 </div>
               </form>
@@ -864,8 +1517,15 @@ export function PatientPortalWorkspace({
                   Close
                 </Button>
               </div>
-              <form onSubmit={(e) => void handleSelfCancelSubmit(e)} className="space-y-3">
-                <FormField id="pat-cancel-reason" label={t.cancelReasonPrompt} required>
+              <form
+                onSubmit={(e) => void handleSelfCancelSubmit(e)}
+                className="space-y-3"
+              >
+                <FormField
+                  id="pat-cancel-reason"
+                  label={t.cancelReasonPrompt}
+                  required
+                >
                   <input
                     id="pat-cancel-reason"
                     type="text"
@@ -891,7 +1551,10 @@ export function PatientPortalWorkspace({
             {loading ? (
               <LoadingState message={t.loading} />
             ) : !appointments || appointments.length === 0 ? (
-              <EmptyState title={t.appointmentsTitle} description={t.appointmentsEmpty} />
+              <EmptyState
+                title={t.appointmentsTitle}
+                description={t.appointmentsEmpty}
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
@@ -912,7 +1575,9 @@ export function PatientPortalWorkspace({
                         </td>
                         <td className="py-3 pr-4">{appt.start_at_ist}</td>
                         <td className="py-3 pr-4">
-                          <div className="font-medium text-ink">{appt.department_name}</div>
+                          <div className="font-medium text-ink">
+                            {appt.department_name}
+                          </div>
                           <div className="text-xs text-muted">
                             {appt.doctor_name}
                             {appt.consultation_room_label
@@ -921,7 +1586,10 @@ export function PatientPortalWorkspace({
                           </div>
                         </td>
                         <td className="py-3 pr-4">
-                          <StatusBadge label={appt.status} tone={statusTone(appt.status)} />
+                          <StatusBadge
+                            label={appt.status}
+                            tone={statusTone(appt.status)}
+                          />
                           {appt.reject_reason ? (
                             <div className="mt-1 text-xs text-red-700">
                               {appt.reject_reason}
@@ -934,7 +1602,8 @@ export function PatientPortalWorkspace({
                           ) : null}
                         </td>
                         <td className="py-3">
-                          {appt.status === "requested" || appt.status === "confirmed" ? (
+                          {appt.status === "requested" ||
+                          appt.status === "confirmed" ? (
                             <Button
                               type="button"
                               variant="secondary"
@@ -977,10 +1646,17 @@ export function PatientPortalWorkspace({
                   className="rounded-xl border border-line bg-canvas p-4 space-y-2"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-lg font-bold text-ink">{tok.token_number}</span>
-                    <StatusBadge label={tok.status} tone={statusTone(tok.status)} />
+                    <span className="text-lg font-bold text-ink">
+                      {tok.token_number}
+                    </span>
+                    <StatusBadge
+                      label={tok.status}
+                      tone={statusTone(tok.status)}
+                    />
                   </div>
-                  <p className="text-sm font-medium text-ink">{tok.department_name}</p>
+                  <p className="text-sm font-medium text-ink">
+                    {tok.department_name}
+                  </p>
                   <p className="text-xs text-muted">
                     {tok.queue_date}
                     {tok.counter_label ? ` • ${tok.counter_label}` : ""}
@@ -1001,7 +1677,10 @@ export function PatientPortalWorkspace({
           {loading || prescriptionLoading ? (
             <LoadingState message={t.loading} />
           ) : !prescriptions || prescriptions.length === 0 ? (
-            <EmptyState title={t.prescriptionsTitle} description={t.prescriptionsEmpty} />
+            <EmptyState
+              title={t.prescriptionsTitle}
+              description={t.prescriptionsEmpty}
+            />
           ) : (
             <div className="space-y-4">
               {prescriptions.map((rx) => (
@@ -1015,7 +1694,8 @@ export function PatientPortalWorkspace({
                         {rx.prescription_number}
                       </div>
                       <div className="text-xs text-muted">
-                        {rx.prescriber_name_snapshot} • {rx.department_name_snapshot}
+                        {rx.prescriber_name_snapshot} •{" "}
+                        {rx.department_name_snapshot}
                         {rx.finalized_at_ist ? ` • ${rx.finalized_at_ist}` : ""}
                       </div>
                     </div>
@@ -1027,7 +1707,14 @@ export function PatientPortalWorkspace({
                         void handleDownloadPdf(
                           rx.id,
                           `${rx.prescription_number}.pdf`,
-                          () => downloadPatientPrescriptionPdf(rx.id, true),
+                          () =>
+                            patientContext?.patientId
+                              ? downloadPatientPrescriptionPdf(
+                                  rx.id,
+                                  true,
+                                  patientContext.patientId,
+                                )
+                              : downloadPatientPrescriptionPdf(rx.id, true),
                         )
                       }
                     >
@@ -1039,17 +1726,26 @@ export function PatientPortalWorkspace({
                     {rx.items.map((item) => (
                       <li key={item.id} className="space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold">{item.medicine_name_snapshot}</span>{" "}
-                          {item.strength_snapshot ? `(${item.strength_snapshot})` : ""} —{" "}
-                          {item.dose} {item.dose_unit}, {item.route}, {item.frequency},{" "}
-                          {item.duration} {item.duration_unit}
+                          <span className="font-semibold">
+                            {item.medicine_name_snapshot}
+                          </span>{" "}
+                          {item.strength_snapshot
+                            ? `(${item.strength_snapshot})`
+                            : ""}{" "}
+                          — {item.dose} {item.dose_unit}, {item.route},{" "}
+                          {item.frequency}, {item.duration} {item.duration_unit}
                           {item.is_non_formulary && (
-                            <StatusBadge label={t.nonFormularyBadge} tone="warn" />
+                            <StatusBadge
+                              label={t.nonFormularyBadge}
+                              tone="warn"
+                            />
                           )}
                         </div>
-                        {item.is_non_formulary && item.non_formulary_reason?.trim() ? (
+                        {item.is_non_formulary &&
+                        item.non_formulary_reason?.trim() ? (
                           <div className="text-muted">
-                            {t.nfReasonPrefix}: {item.non_formulary_reason.trim()}
+                            {t.nfReasonPrefix}:{" "}
+                            {item.non_formulary_reason.trim()}
                           </div>
                         ) : null}
                       </li>
@@ -1061,11 +1757,41 @@ export function PatientPortalWorkspace({
           )}
           {prescriptionCount > 25 && (
             <div className="flex items-center gap-2">
-              <Button variant="secondary" disabled={loading || prescriptionLoading || prescriptionPage === 1}
-                onClick={() => void loadPrescriptionPage(prescriptionPage - 1)}>{lang === "te" ? "మునుపటి" : lang === "hi" ? "पिछला" : lang === "ur" ? "پچھلا" : "Previous"}</Button>
-              <span className="text-sm">{prescriptionPage} / {Math.ceil(prescriptionCount / 25)}</span>
-              <Button variant="secondary" disabled={loading || prescriptionLoading || prescriptionPage * 25 >= prescriptionCount}
-                onClick={() => void loadPrescriptionPage(prescriptionPage + 1)}>{lang === "te" ? "తదుపరి" : lang === "hi" ? "अगला" : lang === "ur" ? "اگلا" : "Next"}</Button>
+              <Button
+                variant="secondary"
+                disabled={
+                  loading || prescriptionLoading || prescriptionPage === 1
+                }
+                onClick={() => void loadPrescriptionPage(prescriptionPage - 1)}
+              >
+                {lang === "te"
+                  ? "మునుపటి"
+                  : lang === "hi"
+                    ? "पिछला"
+                    : lang === "ur"
+                      ? "پچھلا"
+                      : "Previous"}
+              </Button>
+              <span className="text-sm">
+                {prescriptionPage} / {Math.ceil(prescriptionCount / 25)}
+              </span>
+              <Button
+                variant="secondary"
+                disabled={
+                  loading ||
+                  prescriptionLoading ||
+                  prescriptionPage * 25 >= prescriptionCount
+                }
+                onClick={() => void loadPrescriptionPage(prescriptionPage + 1)}
+              >
+                {lang === "te"
+                  ? "తదుపరి"
+                  : lang === "hi"
+                    ? "अगला"
+                    : lang === "ur"
+                      ? "اگلا"
+                      : "Next"}
+              </Button>
             </div>
           )}
         </Card>
@@ -1080,16 +1806,35 @@ export function PatientPortalWorkspace({
           {loading ? (
             <LoadingState message={t.loading} />
           ) : !labReports || labReports.length === 0 ? (
-            <EmptyState title={getTabDisplayLabel("Laboratory Reports", lang)} description={lang === "te" ? "విడుదలైన ల్యాబ్ నివేదికలు అందుబాటులో లేవు." : lang === "hi" ? "कोई जारी प्रयोगशाला रिपोर्ट उपलब्ध नहीं है।" : lang === "ur" ? "کوئی جاری شدہ لیبارٹری رپورٹ دستیاب نہیں۔" : "No released laboratory reports are available."} />
+            <EmptyState
+              title={getTabDisplayLabel("Laboratory Reports", lang)}
+              description={
+                lang === "te"
+                  ? "విడుదలైన ల్యాబ్ నివేదికలు అందుబాటులో లేవు."
+                  : lang === "hi"
+                    ? "कोई जारी प्रयोगशाला रिपोर्ट उपलब्ध नहीं है।"
+                    : lang === "ur"
+                      ? "کوئی جاری شدہ لیبارٹری رپورٹ دستیاب نہیں۔"
+                      : "No released laboratory reports are available."
+              }
+            />
           ) : (
             <div className="space-y-4">
               {labReports.map((report) => (
-                <div key={report.id} className="rounded-xl border border-line bg-canvas p-4 space-y-3">
+                <div
+                  key={report.id}
+                  className="rounded-xl border border-line bg-canvas p-4 space-y-3"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="font-mono text-sm font-bold text-ink">{report.report_number}</div>
+                      <div className="font-mono text-sm font-bold text-ink">
+                        {report.report_number}
+                      </div>
                       <div className="text-xs text-muted">
-                        Order {report.order_number}{report.release_date_ist ? ` â€¢ Released ${report.release_date_ist}` : ""}
+                        Order {report.order_number}
+                        {report.release_date_ist
+                          ? ` â€¢ Released ${report.release_date_ist}`
+                          : ""}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1098,10 +1843,28 @@ export function PatientPortalWorkspace({
                         type="button"
                         variant="secondary"
                         disabled={downloadingId === report.id}
-                        onClick={() => void handleDownloadPdf(report.id, `${report.report_number}.pdf`, () => downloadPatientLabReportPdf(report.id, true))}
+                        onClick={() =>
+                          void handleDownloadPdf(
+                            report.id,
+                            `${report.report_number}.pdf`,
+                            () =>
+                              patientContext?.patientId
+                                ? downloadPatientLabReportPdf(
+                                    report.id,
+                                    true,
+                                    patientContext.patientId,
+                                  )
+                                : downloadPatientLabReportPdf(report.id, true),
+                          )
+                        }
                       >
-                        <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                        {downloadingId === report.id ? t.downloading : t.downloadPdf}
+                        <Download
+                          className="mr-1.5 h-4 w-4"
+                          aria-hidden="true"
+                        />
+                        {downloadingId === report.id
+                          ? t.downloading
+                          : t.downloadPdf}
                       </Button>
                     </div>
                   </div>
@@ -1118,10 +1881,30 @@ export function PatientPortalWorkspace({
                       <tbody className="divide-y divide-line">
                         {report.results.map((result) => (
                           <tr key={result.result_id}>
-                            <td className="py-2 pr-3 font-medium text-ink">{result.test_name}</td>
-                            <td className="py-2 pr-3">{result.result_value}{result.unit ? ` ${result.unit}` : ""}</td>
-                            <td className="py-2 pr-3">{Object.values(result.reference_range || {}).filter((value) => value !== null && value !== "").join(" â€“ ") || "â€”"}</td>
-                            <td className="py-2">{result.abnormal_flag ? <StatusBadge label={result.abnormal_flag} tone={result.is_critical ? "error" : "warn"} /> : "â€”"}</td>
+                            <td className="py-2 pr-3 font-medium text-ink">
+                              {result.test_name}
+                            </td>
+                            <td className="py-2 pr-3">
+                              {result.result_value}
+                              {result.unit ? ` ${result.unit}` : ""}
+                            </td>
+                            <td className="py-2 pr-3">
+                              {Object.values(result.reference_range || {})
+                                .filter(
+                                  (value) => value !== null && value !== "",
+                                )
+                                .join(" â€“ ") || "â€”"}
+                            </td>
+                            <td className="py-2">
+                              {result.abnormal_flag ? (
+                                <StatusBadge
+                                  label={result.abnormal_flag}
+                                  tone={result.is_critical ? "error" : "warn"}
+                                />
+                              ) : (
+                                "â€”"
+                              )}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -1145,25 +1928,65 @@ export function PatientPortalWorkspace({
           ) : !radiologyReports || radiologyReports.length === 0 ? (
             <EmptyState
               title={getTabDisplayLabel("Radiology Reports", lang)}
-              description={lang === "te" ? "విడుదలైన రేడియాలజీ నివేదికలు అందుబాటులో లేవు." : lang === "hi" ? "कोई जारी रेडियोलॉजी रिपोर्ट उपलब्ध नहीं है।" : lang === "ur" ? "کوئی جاری شدہ ریڈیولوجی رپورٹ دستیاب نہیں۔" : "No released radiology reports are available."}
+              description={
+                lang === "te"
+                  ? "విడుదలైన రేడియాలజీ నివేదికలు అందుబాటులో లేవు."
+                  : lang === "hi"
+                    ? "कोई जारी रेडियोलॉजी रिपोर्ट उपलब्ध नहीं है।"
+                    : lang === "ur"
+                      ? "کوئی جاری شدہ ریڈیولوجی رپورٹ دستیاب نہیں۔"
+                      : "No released radiology reports are available."
+              }
             />
           ) : (
             <div className="space-y-3">
               {radiologyReports.map((report) => (
-                <div key={report.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-canvas p-4">
+                <div
+                  key={report.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-canvas p-4"
+                >
                   <div>
-                    <div className="font-mono text-sm font-bold text-ink">{report.report_number}</div>
-                    <div className="text-sm text-muted">{report.procedure} · {report.modality}</div>
-                    <div className="text-xs text-muted">{lang === "te" ? "ఆర్డర్" : "Order"} {report.order_number} · {lang === "te" ? "విడుదల చేసినవి" : "Released"} {new Date(report.released_at).toLocaleString(lang === "te" ? "te-IN" : "en-IN", { dateStyle: "medium", timeStyle: "short" })}</div>
+                    <div className="font-mono text-sm font-bold text-ink">
+                      {report.report_number}
+                    </div>
+                    <div className="text-sm text-muted">
+                      {report.procedure} · {report.modality}
+                    </div>
+                    <div className="text-xs text-muted">
+                      {lang === "te" ? "ఆర్డర్" : "Order"} {report.order_number} ·{" "}
+                      {lang === "te" ? "విడుదల చేసినవి" : "Released"}{" "}
+                      {new Date(report.released_at).toLocaleString(
+                        lang === "te" ? "te-IN" : "en-IN",
+                        { dateStyle: "medium", timeStyle: "short" },
+                      )}
+                    </div>
                   </div>
                   <Button
                     type="button"
                     variant="secondary"
                     disabled={downloadingId === report.id}
-                    onClick={() => void handleDownloadPdf(report.id, `${report.report_number}.pdf`, () => downloadPatientRadiologyReportPdf(report.id, true))}
+                    onClick={() =>
+                      void handleDownloadPdf(
+                        report.id,
+                        `${report.report_number}.pdf`,
+                        () =>
+                          patientContext?.patientId
+                            ? downloadPatientRadiologyReportPdf(
+                                report.id,
+                                true,
+                                patientContext.patientId,
+                              )
+                            : downloadPatientRadiologyReportPdf(
+                                report.id,
+                                true,
+                              ),
+                      )
+                    }
                   >
                     <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                    {downloadingId === report.id ? t.downloading : t.downloadPdf}
+                    {downloadingId === report.id
+                      ? t.downloading
+                      : t.downloadPdf}
                   </Button>
                 </div>
               ))}
@@ -1182,7 +2005,10 @@ export function PatientPortalWorkspace({
             {loading ? (
               <LoadingState message={t.loading} />
             ) : !invoices || invoices.length === 0 ? (
-              <EmptyState title={t.invoicesTitle} description={t.invoicesEmpty} />
+              <EmptyState
+                title={t.invoicesTitle}
+                description={t.invoicesEmpty}
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
@@ -1199,8 +2025,12 @@ export function PatientPortalWorkspace({
                   <tbody className="divide-y divide-line">
                     {invoices.map((inv) => (
                       <tr key={inv.id}>
-                        <td className="py-3 pr-4 font-mono text-xs">{inv.invoice_number}</td>
-                        <td className="py-3 pr-4 text-xs">{inv.finalized_at_ist ?? "—"}</td>
+                        <td className="py-3 pr-4 font-mono text-xs">
+                          {inv.invoice_number}
+                        </td>
+                        <td className="py-3 pr-4 text-xs">
+                          {inv.finalized_at_ist ?? "—"}
+                        </td>
                         <td className="py-3 pr-4">
                           <CurrencyDisplay amount={inv.net_amount} />
                         </td>
@@ -1208,7 +2038,10 @@ export function PatientPortalWorkspace({
                           <CurrencyDisplay amount={inv.balance_due} />
                         </td>
                         <td className="py-3 pr-4">
-                          <StatusBadge label={inv.status} tone={statusTone(inv.status)} />
+                          <StatusBadge
+                            label={inv.status}
+                            tone={statusTone(inv.status)}
+                          />
                         </td>
                         <td className="py-3">
                           <Button
@@ -1219,11 +2052,21 @@ export function PatientPortalWorkspace({
                               void handleDownloadPdf(
                                 inv.id,
                                 `${inv.invoice_number}.pdf`,
-                                () => downloadPatientInvoicePdf(inv.id, true),
+                                () =>
+                                  patientContext?.patientId
+                                    ? downloadPatientInvoicePdf(
+                                        inv.id,
+                                        true,
+                                        patientContext.patientId,
+                                      )
+                                    : downloadPatientInvoicePdf(inv.id, true),
                               )
                             }
                           >
-                            <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                            <Download
+                              className="mr-1.5 h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
                             {t.downloadInvoicePdf}
                           </Button>
                         </td>
@@ -1243,7 +2086,10 @@ export function PatientPortalWorkspace({
             {loading ? (
               <LoadingState message={t.loading} />
             ) : !payments || payments.length === 0 ? (
-              <EmptyState title={t.paymentsTitle} description={t.paymentsEmpty} />
+              <EmptyState
+                title={t.paymentsTitle}
+                description={t.paymentsEmpty}
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
@@ -1260,9 +2106,15 @@ export function PatientPortalWorkspace({
                   <tbody className="divide-y divide-line">
                     {payments.map((pay) => (
                       <tr key={pay.id}>
-                        <td className="py-3 pr-4 font-mono text-xs">{pay.receipt_number}</td>
-                        <td className="py-3 pr-4 font-mono text-xs">{pay.invoice_number}</td>
-                        <td className="py-3 pr-4 uppercase text-xs">{pay.payment_method}</td>
+                        <td className="py-3 pr-4 font-mono text-xs">
+                          {pay.receipt_number}
+                        </td>
+                        <td className="py-3 pr-4 font-mono text-xs">
+                          {pay.invoice_number}
+                        </td>
+                        <td className="py-3 pr-4 uppercase text-xs">
+                          {pay.payment_method}
+                        </td>
                         <td className="py-3 pr-4">
                           <CurrencyDisplay amount={pay.amount} />
                         </td>
@@ -1276,11 +2128,21 @@ export function PatientPortalWorkspace({
                               void handleDownloadPdf(
                                 pay.id,
                                 `${pay.receipt_number}.pdf`,
-                                () => downloadPatientPaymentPdf(pay.id, true),
+                                () =>
+                                  patientContext?.patientId
+                                    ? downloadPatientPaymentPdf(
+                                        pay.id,
+                                        true,
+                                        patientContext.patientId,
+                                      )
+                                    : downloadPatientPaymentPdf(pay.id, true),
                               )
                             }
                           >
-                            <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                            <Download
+                              className="mr-1.5 h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
                             {t.downloadReceiptPdf}
                           </Button>
                         </td>
@@ -1306,7 +2168,9 @@ export function PatientPortalWorkspace({
               <MapPin className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
               {t.helpLocation}
             </p>
-            <p className="text-sm leading-relaxed text-muted">{t.helpGuidance}</p>
+            <p className="text-sm leading-relaxed text-muted">
+              {t.helpGuidance}
+            </p>
             <p className="text-xs text-muted">{t.helpPortalNote}</p>
             <div className="pt-1">
               <Link
@@ -1323,18 +2187,69 @@ export function PatientPortalWorkspace({
               <Heart className="h-5 w-5 text-primary" aria-hidden="true" />
               {t.unavailableNoticeTitle}
             </h2>
-            <p className="text-sm leading-relaxed text-muted">{t.unavailableNoticeBody}</p>
+            <p className="text-sm leading-relaxed text-muted">
+              {t.unavailableNoticeBody}
+            </p>
           </Card>
         </div>
       )}
 
-      {(selectedTab === "Health Progress" || selectedTab === "Insurance Information" || selectedTab === "Help & Contact") && (
+      {(selectedTab === "Health Progress" ||
+        selectedTab === "Insurance Information" ||
+        selectedTab === "Help & Contact") && (
         <>
-          {selectedTab === "Help & Contact" && <Card className="space-y-3 p-5"><div><h2 className="text-lg font-bold text-ink">{t.helpTitle}</h2><p className="mt-1 font-medium">{t.helpHospital}</p><p className="text-sm text-muted">{t.helpLocation}</p></div><p className="text-sm text-muted">{t.contactChannelsNote}</p><div className="flex flex-wrap gap-2">{import.meta.env.VITE_HOSPITAL_RECEPTION_PHONE ? <a className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-primary" href={`tel:${String(import.meta.env.VITE_HOSPITAL_RECEPTION_PHONE).replace(/[^+\d]/g, "")}`}>{t.callReception}</a> : <Button type="button" variant="secondary" disabled>{t.callReception}</Button>}{import.meta.env.VITE_HOSPITAL_RECEPTION_EMAIL ? <a className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-primary" href={`mailto:${import.meta.env.VITE_HOSPITAL_RECEPTION_EMAIL}`}>{t.emailReception}</a> : <Button type="button" variant="secondary" disabled>{t.emailReception}</Button>}</div></Card>}
+          {selectedTab === "Help & Contact" && (
+            <Card className="space-y-3 p-5">
+              <div>
+                <h2 className="text-lg font-bold text-ink">{t.helpTitle}</h2>
+                <p className="mt-1 font-medium">{t.helpHospital}</p>
+                <p className="text-sm text-muted">{t.helpLocation}</p>
+              </div>
+              <p className="text-sm text-muted">{t.contactChannelsNote}</p>
+              <div className="flex flex-wrap gap-2">
+                {import.meta.env.VITE_HOSPITAL_RECEPTION_PHONE ? (
+                  <a
+                    className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-primary"
+                    href={`tel:${String(import.meta.env.VITE_HOSPITAL_RECEPTION_PHONE).replace(/[^+\d]/g, "")}`}
+                  >
+                    {t.callReception}
+                  </a>
+                ) : (
+                  <Button type="button" variant="secondary" disabled>
+                    {t.callReception}
+                  </Button>
+                )}
+                {import.meta.env.VITE_HOSPITAL_RECEPTION_EMAIL ? (
+                  <a
+                    className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-primary"
+                    href={`mailto:${import.meta.env.VITE_HOSPITAL_RECEPTION_EMAIL}`}
+                  >
+                    {t.emailReception}
+                  </a>
+                ) : (
+                  <Button type="button" variant="secondary" disabled>
+                    {t.emailReception}
+                  </Button>
+                )}
+              </div>
+            </Card>
+          )}
           <PatientPortalDependencyPanel tab={selectedTab} language={lang} />
         </>
       )}
-      <PatientPortalClinicalSections section={CLINICAL_SECTIONS.includes(selectedTab as PatientPortalClinicalSection) ? selectedTab as PatientPortalClinicalSection : null} language={lang} />
+      <PatientPortalClinicalSections
+        key={patientContext?.patientId ?? "self"}
+        section={
+          CLINICAL_SECTIONS.includes(
+            selectedTab as PatientPortalClinicalSection,
+          )
+            ? (selectedTab as PatientPortalClinicalSection)
+            : null
+        }
+        language={lang}
+        patientContextId={patientContext?.patientId ?? null}
+        onSelectPatientContext={selectPatientContext}
+      />
     </div>
   );
 }

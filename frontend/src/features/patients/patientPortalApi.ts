@@ -200,7 +200,8 @@ export interface PatientPortalPayment {
   notes: string;
 }
 
-export type PatientContactCategory = "appointment" | "profile" | "records" | "billing" | "other";
+export type PatientContactCategory =
+  "appointment" | "profile" | "records" | "billing" | "other";
 export type PatientContactRequest = {
   id: string;
   reference: string;
@@ -406,8 +407,66 @@ export interface PaginatedResult<T> {
   totalCount: number;
 }
 
-async function listPaginated<T>(path: string, page = 1): Promise<PaginatedResult<T>> {
-  const res = await apiRequest<T[]>(`${path}?page=${page}&page_size=25`);
+export interface PatientPortalDelegation {
+  id: string;
+  patient: string;
+  patient_uhid: string;
+  patient_name: string;
+  guardian_user: string;
+  guardian_username: string;
+  guardian_record: string | null;
+  consent_record: string | null;
+  consent_status: string | null;
+  relationship: "parent" | "legal_guardian" | "spouse" | "child" | "caregiver";
+  verification_status: "pending" | "verified" | "rejected" | string;
+  status: "pending_consent" | "active" | "revoked" | "expired" | string;
+  scope_clinical: boolean;
+  scope_appointments: boolean;
+  scope_billing: boolean;
+  valid_from: string;
+  valid_until: string | null;
+  verified_at: string | null;
+  revoked_at: string | null;
+  revocation_reason: string;
+  created_at: string;
+}
+
+export interface PatientPortalDelegationLists {
+  as_guardian: PatientPortalDelegation[];
+  as_grantor: PatientPortalDelegation[];
+}
+
+export interface PatientPortalContextSelection {
+  patientId: string | null;
+  validUntil?: string | null;
+  patientName?: string;
+  patientUhid?: string;
+  scopeClinical: boolean;
+  scopeAppointments: boolean;
+  scopeBilling: boolean;
+}
+
+function contextHeaders(patientContextId?: string): HeadersInit | undefined {
+  return patientContextId
+    ? { "X-Patient-Context": patientContextId }
+    : undefined;
+}
+
+function patientContextRequest<T>(path: string, patientContextId?: string) {
+  return patientContextId
+    ? apiRequest<T>(path, { headers: contextHeaders(patientContextId) })
+    : apiRequest<T>(path);
+}
+
+async function listPaginated<T>(
+  path: string,
+  page = 1,
+  patientContextId?: string,
+): Promise<PaginatedResult<T>> {
+  const res = await patientContextRequest<T[]>(
+    `${path}?page=${page}&page_size=25`,
+    patientContextId,
+  );
   const pagination = res.meta?.pagination as { count?: unknown } | undefined;
   const rawCount = pagination?.count;
   const totalCount =
@@ -419,7 +478,8 @@ async function listPaginated<T>(path: string, page = 1): Promise<PaginatedResult
 }
 
 function makeDemoPdf(): Blob {
-  const stream = "BT /F1 14 Tf 50 740 Td (NextCare demo document - no patient report data) Tj ET";
+  const stream =
+    "BT /F1 14 Tf 50 740 Td (NextCare demo document - no patient report data) Tj ET";
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -429,15 +489,23 @@ function makeDemoPdf(): Blob {
   ];
   let pdf = "%PDF-1.4\n";
   const offsets = [0];
-  objects.forEach((object, index) => { offsets.push(pdf.length); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; });
+  objects.forEach((object, index) => {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
   const xref = pdf.length;
   pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const offset of offsets.slice(1)) pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  for (const offset of offsets.slice(1))
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
   return new Blob([pdf], { type: "application/pdf" });
 }
 
-async function downloadProtectedPdf(relativePath: string, download = true): Promise<Blob> {
+async function downloadProtectedPdf(
+  relativePath: string,
+  download = true,
+  patientContextId?: string,
+): Promise<Blob> {
   if (isMockMode) {
     await apiRequest<{ allowed: boolean }>(relativePath);
     return makeDemoPdf();
@@ -446,7 +514,10 @@ async function downloadProtectedPdf(relativePath: string, download = true): Prom
   const qs = download ? "?download=1" : "";
   const response = await fetch(`${base}${relativePath}${qs}`, {
     method: "GET",
-    headers: { Accept: "application/pdf" },
+    headers: {
+      Accept: "application/pdf",
+      ...(patientContextId ? { "X-Patient-Context": patientContextId } : {}),
+    },
     credentials: "include",
   });
   if (!response.ok) {
@@ -458,37 +529,70 @@ async function downloadProtectedPdf(relativePath: string, download = true): Prom
   return await response.blob();
 }
 
-export async function getPatientPortalOverview(): Promise<PatientPortalOverview> {
-  const res = await apiRequest<PatientPortalOverview>("/patient/overview/");
+export async function getPatientPortalOverview(
+  patientContextId?: string,
+): Promise<PatientPortalOverview> {
+  const res = await patientContextRequest<PatientPortalOverview>(
+    "/patient/overview/",
+    patientContextId,
+  );
   return res.data;
 }
 
-export async function getPatientPortalMe(): Promise<PatientPortalProfile> {
-  const res = await apiRequest<PatientPortalProfile>("/patient/me/");
+export async function getPatientPortalMe(
+  patientContextId?: string,
+): Promise<PatientPortalProfile> {
+  const res = await patientContextRequest<PatientPortalProfile>(
+    "/patient/me/",
+    patientContextId,
+  );
   return res.data;
 }
 
-export async function getPatientPortalClinicalRecords(): Promise<PatientPortalClinicalRecord> {
-  const res = await apiRequest<PatientPortalClinicalRecord>("/patient/clinical-records/");
+export async function getPatientPortalClinicalRecords(
+  patientContextId?: string,
+): Promise<PatientPortalClinicalRecord> {
+  const res = await patientContextRequest<PatientPortalClinicalRecord>(
+    "/patient/clinical-records/",
+    patientContextId,
+  );
   return res.data;
 }
 
-export async function getPatientPortalConsultations(): Promise<PatientPortalConsultations> {
-  const res = await apiRequest<PatientPortalConsultations>("/patient/consultations/");
+export async function getPatientPortalConsultations(
+  patientContextId?: string,
+): Promise<PatientPortalConsultations> {
+  const res = await patientContextRequest<PatientPortalConsultations>(
+    "/patient/consultations/",
+    patientContextId,
+  );
   return res.data;
 }
 
-export function listPatientPortalDischargeSummaries(page = 1) {
-  return listPaginated<PatientPortalDischargeSummary>("/patient/discharge-summaries/", page);
+export function listPatientPortalDischargeSummaries(
+  page = 1,
+  patientContextId?: string,
+) {
+  return listPaginated<PatientPortalDischargeSummary>(
+    "/patient/discharge-summaries/",
+    page,
+    patientContextId,
+  );
 }
 
-export function listPatientPortalFollowUpReminders() {
-  return apiRequest<PatientPortalFollowUpReminder[]>("/patient/follow-up-reminders/")
-    .then((res) => res.data);
+export function listPatientPortalFollowUpReminders(patientContextId?: string) {
+  return patientContextRequest<PatientPortalFollowUpReminder[]>(
+    "/patient/follow-up-reminders/",
+    patientContextId,
+  ).then((res) => res.data);
 }
 
-export function listPatientPortalFeedback(page = 1) {
-  return listPaginated<PatientPortalFeedback>("/patient/feedback/", page);
+export function listPatientPortalFeedback(page = 1, patientContextId?: string) {
+  return listPaginated<PatientPortalFeedback>(
+    "/patient/feedback/",
+    page,
+    patientContextId,
+  );
 }
 
 export async function submitPatientPortalFeedback(
@@ -498,30 +602,47 @@ export async function submitPatientPortalFeedback(
     comments?: string;
   },
   idempotencyKey: string,
+  patientContextId?: string,
 ): Promise<PatientPortalFeedback> {
   const res = await apiRequest<PatientPortalFeedback>("/patient/feedback/", {
     method: "POST",
-    headers: { "Idempotency-Key": idempotencyKey },
+    headers: {
+      "Idempotency-Key": idempotencyKey,
+      ...(patientContextId ? { "X-Patient-Context": patientContextId } : {}),
+    },
     body: JSON.stringify(payload),
   });
   return res.data;
 }
 
-export function listPatientPortalAppointments(page = 1) {
-  return listPaginated<PatientPortalAppointment>("/patient/appointments/", page);
+export function listPatientPortalAppointments(
+  page = 1,
+  patientContextId?: string,
+) {
+  return listPaginated<PatientPortalAppointment>(
+    "/patient/appointments/",
+    page,
+    patientContextId,
+  );
 }
 
-export function listPatientPortalDoctors(page = 1) {
-  return listPaginated<PatientPortalDoctorOption>("/patient/doctors/", page);
+export function listPatientPortalDoctors(page = 1, patientContextId?: string) {
+  return listPaginated<PatientPortalDoctorOption>(
+    "/patient/doctors/",
+    page,
+    patientContextId,
+  );
 }
 
 export async function getPatientPortalAvailability(
   doctorId: string,
   dateIst: string,
+  patientContextId?: string,
 ): Promise<PatientPortalAvailability> {
   const sp = new URLSearchParams({ doctor_id: doctorId, date: dateIst });
   const res = await apiRequest<PatientPortalAvailability>(
     `/patient/availability/?${sp.toString()}`,
+    { headers: contextHeaders(patientContextId) },
   );
   return res.data;
 }
@@ -536,12 +657,19 @@ export async function requestPatientPortalAppointment(
     remarks?: string;
   },
   idempotencyKey: string,
+  patientContextId?: string,
 ): Promise<PatientPortalAppointment> {
-  const res = await apiRequest<PatientPortalAppointment>("/patient/appointments/", {
-    method: "POST",
-    headers: { "Idempotency-Key": idempotencyKey },
-    body: JSON.stringify(payload),
-  });
+  const res = await apiRequest<PatientPortalAppointment>(
+    "/patient/appointments/",
+    {
+      method: "POST",
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+        ...(patientContextId ? { "X-Patient-Context": patientContextId } : {}),
+      },
+      body: JSON.stringify(payload),
+    },
+  );
   return res.data;
 }
 
@@ -549,12 +677,16 @@ export async function cancelPatientPortalAppointment(
   appointmentId: string,
   reason: string,
   idempotencyKey: string,
+  patientContextId?: string,
 ): Promise<PatientPortalAppointment> {
   const res = await apiRequest<PatientPortalAppointment>(
     `/patient/appointments/${encodeURIComponent(appointmentId)}/cancel/`,
     {
       method: "POST",
-      headers: { "Idempotency-Key": idempotencyKey },
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+        ...(patientContextId ? { "X-Patient-Context": patientContextId } : {}),
+      },
       body: JSON.stringify({ reason }),
     },
   );
@@ -562,106 +694,304 @@ export async function cancelPatientPortalAppointment(
 }
 
 export function createPatientAppointmentIdempotencyKey(action: string): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return `pat-${action}-${crypto.randomUUID()}`;
   }
   return `pat-${action}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
-export function listPatientPortalQueueStatus(page = 1) {
-  return listPaginated<PatientPortalQueueToken>("/patient/queue-status/", page);
+export function listPatientPortalQueueStatus(
+  page = 1,
+  patientContextId?: string,
+) {
+  return listPaginated<PatientPortalQueueToken>(
+    "/patient/queue-status/",
+    page,
+    patientContextId,
+  );
 }
 
-export function listPatientPortalPrescriptions(page = 1) {
-  return listPaginated<PatientPortalPrescription>("/patient/prescriptions/", page);
+export function listPatientPortalPrescriptions(
+  page = 1,
+  patientContextId?: string,
+) {
+  return listPaginated<PatientPortalPrescription>(
+    "/patient/prescriptions/",
+    page,
+    patientContextId,
+  );
 }
 
-export function listPatientPortalRadiologyReports(page = 1) {
-  return listPaginated<PatientPortalRadiologyReport>("/patient/radiology-reports/", page);
+export function listPatientPortalRadiologyReports(
+  page = 1,
+  patientContextId?: string,
+) {
+  return listPaginated<PatientPortalRadiologyReport>(
+    "/patient/radiology-reports/",
+    page,
+    patientContextId,
+  );
 }
 
-export function listPatientPortalLabReports(page = 1) {
-  return listPaginated<PatientPortalLabReport>("/patient/lab-reports/", page);
+export function listPatientPortalLabReports(
+  page = 1,
+  patientContextId?: string,
+) {
+  return listPaginated<PatientPortalLabReport>(
+    "/patient/lab-reports/",
+    page,
+    patientContextId,
+  );
 }
 
-export function listPatientPortalInvoices(page = 1) {
-  return listPaginated<PatientPortalInvoice>("/patient/invoices/", page);
+export function listPatientPortalInvoices(page = 1, patientContextId?: string) {
+  return listPaginated<PatientPortalInvoice>(
+    "/patient/invoices/",
+    page,
+    patientContextId,
+  );
 }
 
-export function listPatientPortalPayments(page = 1) {
-  return listPaginated<PatientPortalPayment>("/patient/payments/", page);
+export function listPatientPortalPayments(page = 1, patientContextId?: string) {
+  return listPaginated<PatientPortalPayment>(
+    "/patient/payments/",
+    page,
+    patientContextId,
+  );
+}
+
+export async function listPatientPortalDependents(): Promise<
+  PatientPortalDelegation[]
+> {
+  const response = await apiRequest<PatientPortalDelegation[]>(
+    "/patient/dependents/",
+  );
+  return response.data;
+}
+
+export async function listPatientPortalDelegations(): Promise<PatientPortalDelegationLists> {
+  const response = await apiRequest<PatientPortalDelegationLists>(
+    "/patient/delegations/",
+  );
+  return response.data;
+}
+
+export async function requestPatientPortalDelegation(
+  payload: {
+    patient_id: string;
+    relationship: PatientPortalDelegation["relationship"];
+    scope_clinical: boolean;
+    scope_appointments: boolean;
+    scope_billing: boolean;
+    valid_until?: string | null;
+  },
+  idempotencyKey: string,
+): Promise<PatientPortalDelegation> {
+  const response = await apiRequest<PatientPortalDelegation>(
+    "/patient/delegations/",
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    },
+  );
+  return response.data;
+}
+
+export async function verifyPatientPortalDelegation(
+  delegationId: string,
+  decision: "approve" | "reject",
+  idempotencyKey: string,
+): Promise<PatientPortalDelegation> {
+  const response = await apiRequest<PatientPortalDelegation>(
+    `/patient/delegations/${encodeURIComponent(delegationId)}/verify/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ decision }),
+    },
+  );
+  return response.data;
+}
+
+export async function revokePatientPortalDelegation(
+  delegationId: string,
+  reason: string,
+  idempotencyKey: string,
+): Promise<PatientPortalDelegation> {
+  const response = await apiRequest<PatientPortalDelegation>(
+    `/patient/delegations/${encodeURIComponent(delegationId)}/revoke/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ reason }),
+    },
+  );
+  return response.data;
 }
 
 export function listPatientPortalContactRequests(page = 1) {
-  return listPaginated<PatientContactRequest>("/patient/contact-requests/", page);
+  return listPaginated<PatientContactRequest>(
+    "/patient/contact-requests/",
+    page,
+  );
 }
 
 export async function getPatientPortalCoverage() {
-  if (!isMockMode) throw new Error("Demo coverage details are available only in mock preview mode.");
+  if (!isMockMode)
+    throw new Error(
+      "Demo coverage details are available only in mock preview mode.",
+    );
   return (await apiRequest<PatientPortalCoverage>("/patient/insurance/")).data;
 }
 
 export async function listPatientPortalHealthProgress() {
-  if (!isMockMode) throw new Error("Demo health progress is available only in mock preview mode.");
-  return (await apiRequest<PatientHealthProgressEvent[]>("/patient/health-progress/")).data;
+  if (!isMockMode)
+    throw new Error(
+      "Demo health progress is available only in mock preview mode.",
+    );
+  return (
+    await apiRequest<PatientHealthProgressEvent[]>("/patient/health-progress/")
+  ).data;
 }
 
-export async function createPatientContactRequest(payload: { category: PatientContactCategory; message: string }) {
-  if (!isMockMode) throw new Error("Reception contact requests are available only in the connected demo preview.");
-  const response = await apiRequest<PatientContactRequest>("/patient/contact-requests/", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+export async function createPatientContactRequest(payload: {
+  category: PatientContactCategory;
+  message: string;
+}) {
+  if (!isMockMode)
+    throw new Error(
+      "Reception contact requests are available only in the connected demo preview.",
+    );
+  const response = await apiRequest<PatientContactRequest>(
+    "/patient/contact-requests/",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
   return response.data;
 }
 
 export async function listReceptionPatientContactRequests() {
   if (!isMockMode) return [] as PatientContactRequest[];
-  return (await apiRequest<PatientContactRequest[]>("/reception/patient-contact-requests/")).data;
+  return (
+    await apiRequest<PatientContactRequest[]>(
+      "/reception/patient-contact-requests/",
+    )
+  ).data;
 }
 
-export async function acknowledgeReceptionPatientContactRequest(requestId: string) {
-  if (!isMockMode) throw new Error("Reception demo inbox is available only in mock preview mode.");
-  return (await apiRequest<PatientContactRequest>(`/reception/patient-contact-requests/${encodeURIComponent(requestId)}/acknowledge/`, { method: "POST", body: JSON.stringify({}) })).data;
+export async function acknowledgeReceptionPatientContactRequest(
+  requestId: string,
+) {
+  if (!isMockMode)
+    throw new Error(
+      "Reception demo inbox is available only in mock preview mode.",
+    );
+  return (
+    await apiRequest<PatientContactRequest>(
+      `/reception/patient-contact-requests/${encodeURIComponent(requestId)}/acknowledge/`,
+      { method: "POST", body: JSON.stringify({}) },
+    )
+  ).data;
 }
 
-export function downloadPatientPrescriptionPdf(prescriptionId: string, download = true) {
-  return downloadProtectedPdf(`/patient/prescriptions/${prescriptionId}/pdf/`, download);
+export function downloadPatientPrescriptionPdf(
+  prescriptionId: string,
+  download = true,
+  patientContextId?: string,
+) {
+  return downloadProtectedPdf(
+    `/patient/prescriptions/${prescriptionId}/pdf/`,
+    download,
+    patientContextId,
+  );
 }
 
-export function downloadPatientLabReportPdf(reportId: string, download = true) {
-  return downloadProtectedPdf(`/patient/lab-reports/${reportId}/pdf/`, download);
+export function downloadPatientLabReportPdf(
+  reportId: string,
+  download = true,
+  patientContextId?: string,
+) {
+  return downloadProtectedPdf(
+    `/patient/lab-reports/${reportId}/pdf/`,
+    download,
+    patientContextId,
+  );
 }
 
-export function downloadPatientInvoicePdf(invoiceId: string, download = true) {
-  return downloadProtectedPdf(`/patient/invoices/${invoiceId}/pdf/`, download);
+export function downloadPatientInvoicePdf(
+  invoiceId: string,
+  download = true,
+  patientContextId?: string,
+) {
+  return downloadProtectedPdf(
+    `/patient/invoices/${invoiceId}/pdf/`,
+    download,
+    patientContextId,
+  );
 }
 
-export function downloadPatientPaymentPdf(paymentId: string, download = true) {
-  return downloadProtectedPdf(`/patient/payments/${paymentId}/pdf/`, download);
+export function downloadPatientPaymentPdf(
+  paymentId: string,
+  download = true,
+  patientContextId?: string,
+) {
+  return downloadProtectedPdf(
+    `/patient/payments/${paymentId}/pdf/`,
+    download,
+    patientContextId,
+  );
 }
 
-export function downloadPatientRadiologyReportPdf(reportId: string, download = true) {
-  return downloadProtectedPdf(`/patient/radiology-reports/${encodeURIComponent(reportId)}/pdf/`, download);
+export function downloadPatientRadiologyReportPdf(
+  reportId: string,
+  download = true,
+  patientContextId?: string,
+) {
+  return downloadProtectedPdf(
+    `/patient/radiology-reports/${encodeURIComponent(reportId)}/pdf/`,
+    download,
+    patientContextId,
+  );
 }
 
-export function downloadPatientDischargeSummaryPdf(summaryId: string, download = true) {
+export function downloadPatientDischargeSummaryPdf(
+  summaryId: string,
+  download = true,
+  patientContextId?: string,
+) {
   return downloadProtectedPdf(
     `/patient/discharge-summaries/${encodeURIComponent(summaryId)}/pdf/`,
     download,
+    patientContextId,
   );
 }
 
-export function downloadPatientEncounterSummaryPdf(encounterId: string, download = true) {
+export function downloadPatientEncounterSummaryPdf(
+  encounterId: string,
+  download = true,
+  patientContextId?: string,
+) {
   return downloadProtectedPdf(
     `/patient/encounters/${encodeURIComponent(encounterId)}/discharge-summary-pdf/`,
     download,
+    patientContextId,
   );
 }
 
-export function downloadPatientCertificatePdf(certificateId: string, download = true) {
+export function downloadPatientCertificatePdf(
+  certificateId: string,
+  download = true,
+  patientContextId?: string,
+) {
   return downloadProtectedPdf(
     `/patient/certificates/${encodeURIComponent(certificateId)}/pdf/`,
     download,
+    patientContextId,
   );
 }

@@ -93,6 +93,12 @@ describe("PatientPortalWorkspace", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.spyOn(api, "getPatientPortalOverview").mockResolvedValue(mockOverview);
+    vi.spyOn(api, "getPatientPortalMe").mockResolvedValue(mockProfile);
+    vi.spyOn(api, "listPatientPortalDependents").mockResolvedValue([]);
+    vi.spyOn(api, "listPatientPortalDelegations").mockResolvedValue({
+      as_guardian: [],
+      as_grantor: [],
+    });
     vi.spyOn(api, "listPatientPortalAppointments").mockResolvedValue({
       items: [mockOverview.latest_appointment!],
       totalCount: 1,
@@ -181,6 +187,54 @@ describe("PatientPortalWorkspace", () => {
       ],
       totalCount: 1,
     });
+  });
+
+  it("adds authorized access navigation and clears the previous patient's view when switching context", async () => {
+    const dependent: api.PatientPortalDelegation = {
+      id: "del-1",
+      patient: "patient-dependent",
+      patient_uhid: "NC-DEPENDENT-1",
+      patient_name: "Dependent One",
+      guardian_user: "guardian",
+      guardian_username: "guardian",
+      guardian_record: null,
+      consent_record: "consent-1",
+      consent_status: "granted",
+      relationship: "parent",
+      verification_status: "verified",
+      status: "active",
+      scope_clinical: true,
+      scope_appointments: false,
+      scope_billing: false,
+      valid_from: "2026-12-19T00:00:00Z",
+      valid_until: "2027-12-19T00:00:00Z",
+      verified_at: "2026-12-19T00:00:00Z",
+      revoked_at: null,
+      revocation_reason: "",
+      created_at: "2026-12-19T00:00:00Z",
+    };
+    vi.mocked(api.listPatientPortalDependents).mockResolvedValue([dependent]);
+    vi.mocked(api.listPatientPortalDelegations).mockResolvedValue({
+      as_guardian: [dependent],
+      as_grantor: [],
+    });
+    renderTab("Overview");
+    expect(await screen.findByText("NC-2026-009999")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dependents & Authorized Access" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /View dependent: Dependent One/,
+      }),
+    );
+    await waitFor(() =>
+      expect(api.getPatientPortalMe).toHaveBeenCalledWith("patient-dependent"),
+    );
+    expect(screen.queryByText("NC-2026-009999")).toBeNull();
+    expect(
+      screen.getAllByText("Dependents & Authorized Access").length,
+    ).toBeGreaterThan(0);
   });
 
   it("renders authenticated overview with real UHID, summary metrics, and single v4-hero", async () => {
