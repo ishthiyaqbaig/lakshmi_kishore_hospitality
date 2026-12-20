@@ -615,6 +615,51 @@ def test_ipd_models_non_deletable_and_db_constraints():
 
 
 @pytest.mark.django_db
+def test_ipd_recommendation_inbox_is_scoped_and_ack_is_separate_from_admission():
+    env = _setup_ipd_env()
+    client = env["rec_client"]
+
+    inbox = client.get("/api/v1/ipd/recommendations/?page_size=50")
+    assert inbox.status_code == 200
+    item = inbox.json()["data"][0]
+    assert item["recommendation_number"] == env["adm_rec"].recommendation_number
+    assert item["patient_name"] == env["patient_1"].full_name
+    assert item["originating_doctor"] == env["doc_profile_1"].display_name
+    assert item["clinical_department"] == env["opd_dept"].name
+    assert item["status"] == AdmissionRecommendationStatus.RECOMMENDED
+    assert not Admission.objects.filter(patient=env["patient_1"]).exists()
+
+    ack_key = f"inbox-ack-{uuid.uuid4().hex}"
+    ack = client.post(
+        f"/api/v1/ipd/recommendations/{env['adm_rec'].id}/acknowledge/",
+        data={},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=ack_key,
+    )
+    assert ack.status_code == 200
+    env["adm_rec"].refresh_from_db()
+    assert env["adm_rec"].status == AdmissionRecommendationStatus.IPD_ACKNOWLEDGED
+    assert not Admission.objects.filter(patient=env["patient_1"]).exists()
+
+    doctor_view = env["doc_client"].get(
+        f"/api/v1/opd/encounters/{env['opd_enc'].id}/admission-recommendation/"
+    )
+    assert doctor_view.status_code == 200
+    assert doctor_view.json()["data"]["id"] == str(env["adm_rec"].id)
+    assert doctor_view.json()["data"]["status"] == AdmissionRecommendationStatus.IPD_ACKNOWLEDGED
+
+    replay = client.post(
+        f"/api/v1/ipd/recommendations/{env['adm_rec'].id}/acknowledge/",
+        data={},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=ack_key,
+    )
+    assert replay.status_code == 200
+    assert replay.json()["data"] == ack.json()["data"]
+    assert not Admission.objects.filter(patient=env["patient_1"]).exists()
+
+
+@pytest.mark.django_db
 def test_opd_recommendation_to_admission_bed_enforcement_and_rbac():
     env = _setup_ipd_env()
     doc_client = env["doc_client"]

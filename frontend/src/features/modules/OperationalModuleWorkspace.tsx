@@ -69,6 +69,30 @@ interface PendingRowAction {
   idempotencyKey?: string;
 }
 
+const IPD_INCOMING_RECOMMENDATIONS: ResourceConfig = {
+  title: "Incoming Recommendations",
+  permissionResource: "admission",
+  endpoint: "/ipd/recommendations/?page_size=50",
+  columns: [
+    { key: "recommendation_number", label: "Recommendation" },
+    { key: "patient_name", label: "Patient" },
+    { key: "originating_doctor", label: "Originating doctor" },
+    { key: "clinical_department", label: "Clinical department" },
+    { key: "admission_type", label: "Admission type" },
+    { key: "preferred_ward_type", label: "Preferred ward" },
+    { key: "status", label: "Status" },
+  ],
+  rowActions: [{
+    label: "Acknowledge recommendation",
+    endpointSuffix: "acknowledge/",
+    idempotencyHeader: "Idempotency-Key",
+    permissionResource: "admission",
+    permissionAction: "create",
+    confirmation: "Acknowledge this OPD admission recommendation. This only updates recommendation status; it does not create an admission or allocate a bed.",
+    fields: [],
+  }],
+};
+
 const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
   ER: [
     { title: "Emergency visits", permissionResource: "visit", endpoint: "/emergency/visits/?page_size=50", columns: [{ key: "visit_number", label: "Visit" }, { key: "patient_name", label: "Patient" }, { key: "arrival_mode", label: "Arrival" }, { key: "chief_complaint", label: "Presenting complaint" }, { key: "status", label: "Status" }], create: { title: "Register emergency visit", endpoint: "/emergency/visits/", permissionResource: "visit", note: "A known patient ID is required here. Unidentified-patient registration has its own identity-review workflow.", fields: [{ key: "patient_id", label: "Patient ID (UUID)", required: true }, { key: "department_id", label: "Department ID (UUID)" }, { key: "chief_complaint", label: "Presenting complaint", required: true }] }, rowActions: [{ label: "Record triage", endpointSuffix: "triage/", idempotencyHeader: "Idempotency-Key", permissionResource: "triage", permissionAction: "create", confirmation: "Record triage for this emergency visit. Enter the assessed urgency; the backend validates and audits this clinical decision.", fields: [{ key: "triage_category", label: "Triage category", type: "select", required: true, options: [{ value: "red", label: "Red — immediate" }, { value: "orange", label: "Orange — very urgent" }, { value: "yellow", label: "Yellow — urgent" }, { value: "green", label: "Green — standard" }, { value: "black", label: "Expectant / deceased" }] }, { key: "priority_score", label: "Priority score (1–5)", type: "number" }, { key: "is_retriage", label: "This is a re-triage", type: "checkbox" }, { key: "temperature_c", label: "Temperature (°C)", type: "number" }, { key: "pulse_bpm", label: "Pulse (bpm)", type: "number" }, { key: "respiratory_rate", label: "Respiratory rate", type: "number" }, { key: "systolic_bp_mmhg", label: "Systolic BP", type: "number" }, { key: "diastolic_bp_mmhg", label: "Diastolic BP", type: "number" }, { key: "spo2_percent", label: "SpO₂ (%)", type: "number" }, { key: "gcs_score", label: "GCS score", type: "number" }, { key: "pain_score", label: "Pain score", type: "number" }] }, { label: "Record clinical assessment", endpointSuffix: "assessments/", permissionResource: "assessment", permissionAction: "create", confirmation: "Record clinician-authored assessment and treatment actually provided. EMR synchronization is audited by the API.", fields: [{ key: "assessment_summary", label: "Assessment", type: "textarea", required: true }, { key: "treatment_given", label: "Treatment given", type: "textarea" }, { key: "provisional_diagnosis_text", label: "Provisional diagnosis" }, { key: "sync_to_emr", label: "Sync finalized note to EMR", type: "checkbox" }] }] },
@@ -210,6 +234,7 @@ const LINKED_RECORD_FIELDS: Record<string, LinkedRecordConfig> = {
   investigator_id: { endpoint: "/iam/users/?page_size=100", labelFields: ["username", "full_name"] },
   consent_record_id: { endpoint: "/telemedicine/consents/?page_size=100", labelFields: ["patient_name", "consent_type", "consent_status"] },
   beneficiary_id: { endpoint: "/government-schemes/beneficiaries/?page_size=100", labelFields: ["beneficiary_number", "patient_name", "scheme_name"] },
+  admission_recommendation_id: { endpoint: "/ipd/recommendations/?status=recommended&page_size=100", labelFields: ["recommendation_number", "patient_name", "clinical_department", "admission_type"] },
 };
 
 function linkedRecordLabel(record: JsonRecord, fields: readonly string[]): string {
@@ -300,7 +325,7 @@ export function OperationalModuleWorkspace({
   effectivePermissions: readonly EffectivePermission[];
 }) {
   const visibleResources = useMemo(
-    () => RESOURCES[moduleCode].filter((resource) => (resource.permissionResources ?? [resource.permissionResource]).every((permissionResource) => hasResourcePermission(effectivePermissions, moduleCode, permissionResource, "view"))),
+    () => (moduleCode === "IPD" ? [RESOURCES[moduleCode][0], IPD_INCOMING_RECOMMENDATIONS, ...RESOURCES[moduleCode].slice(1)] : RESOURCES[moduleCode]).filter((resource) => (resource.permissionResources ?? [resource.permissionResource]).every((permissionResource) => hasResourcePermission(effectivePermissions, moduleCode, permissionResource, "view"))),
     [effectivePermissions, moduleCode],
   );
   const [activeTitle, setActiveTitle] = useState(visibleResources[0]?.title ?? "");
@@ -321,7 +346,13 @@ export function OperationalModuleWorkspace({
   const [rowActionError, setRowActionError] = useState("");
   const [rowActionValues, setRowActionValues] = useState<Record<string, string | boolean>>({});
   const activeResource = visibleResources.find((resource) => resource.title === activeTitle) ?? visibleResources[0];
-  const createConfigs = activeResource ? [activeResource.create, ...(activeResource.additionalCreates ?? [])].filter((config): config is CreateConfig => Boolean(config)) : [];
+  const createConfigs = activeResource
+    ? [activeResource.create, ...(activeResource.additionalCreates ?? [])]
+      .filter((config): config is CreateConfig => Boolean(config))
+      .map((config) => moduleCode === "IPD" && activeResource.title === "Admissions" && config.endpoint === "/ipd/admissions/"
+        ? { ...config, fields: [{ key: "admission_recommendation_id", label: "Incoming recommendation (select when using OPD recommendation)" }, ...config.fields] }
+        : config)
+    : [];
   const availableRowActions = (activeResource?.rowActions ?? []).filter((action) => hasResourcePermission(effectivePermissions, moduleCode, action.permissionResource, action.permissionAction) && (action.requiredPermissions ?? []).every(({ resource, action: permissionAction }) => hasResourcePermission(effectivePermissions, moduleCode, resource, permissionAction)));
 
   async function submitCreate(event: FormEvent<HTMLFormElement>) {
