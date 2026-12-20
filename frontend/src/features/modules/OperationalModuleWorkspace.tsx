@@ -73,6 +73,30 @@ interface PendingRowAction {
   idempotencyKey?: string;
 }
 
+const IPD_INCOMING_RECOMMENDATIONS: ResourceConfig = {
+  title: "Incoming Recommendations",
+  permissionResource: "admission",
+  endpoint: "/ipd/recommendations/?page_size=50",
+  columns: [
+    { key: "recommendation_number", label: "Recommendation" },
+    { key: "patient_name", label: "Patient" },
+    { key: "originating_doctor", label: "Originating doctor" },
+    { key: "clinical_department", label: "Clinical department" },
+    { key: "admission_type", label: "Admission type" },
+    { key: "preferred_ward_type", label: "Preferred ward" },
+    { key: "status", label: "Status" },
+  ],
+  rowActions: [{
+    label: "Acknowledge recommendation",
+    endpointSuffix: "acknowledge/",
+    idempotencyHeader: "Idempotency-Key",
+    permissionResource: "admission",
+    permissionAction: "create",
+    confirmation: "Acknowledge this OPD admission recommendation. This only updates recommendation status; it does not create an admission or allocate a bed.",
+    fields: [],
+  }],
+};
+
 const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
   ER: [
     {
@@ -225,6 +249,7 @@ const LINKED_RECORD_FIELDS: Record<string, LinkedRecordConfig> = {
   investigator_id: { endpoint: "/iam/users/?page_size=100", labelFields: ["username", "full_name"] },
   consent_record_id: { endpoint: "/telemedicine/consents/?page_size=100", labelFields: ["patient_name", "consent_type", "consent_status"] },
   beneficiary_id: { endpoint: "/government-schemes/beneficiaries/?page_size=100", labelFields: ["beneficiary_number", "patient_name", "scheme_name"] },
+  admission_recommendation_id: { endpoint: "/ipd/recommendations/?status=recommended&page_size=100", labelFields: ["recommendation_number", "patient_name", "clinical_department", "admission_type"] },
 };
 
 function linkedRecordLabel(record: JsonRecord, fields: readonly string[]): string {
@@ -322,7 +347,7 @@ export function OperationalModuleWorkspace({
   initialResource?: string;
 }) {
   const visibleResources = useMemo(
-    () => RESOURCES[moduleCode].filter((resource) => (resource.permissionResources ?? [resource.permissionResource]).every((permissionResource) => hasResourcePermission(effectivePermissions, moduleCode, permissionResource, "view"))),
+    () => (moduleCode === "IPD" ? [IPD_INCOMING_RECOMMENDATIONS, ...RESOURCES[moduleCode]] : RESOURCES[moduleCode]).filter((resource) => (resource.permissionResources ?? [resource.permissionResource]).every((permissionResource) => hasResourcePermission(effectivePermissions, moduleCode, permissionResource, "view"))),
     [effectivePermissions, moduleCode],
   );
   const requestedResource = initialResource === "Discharge" ? "Admissions" : initialResource;
@@ -348,7 +373,11 @@ export function OperationalModuleWorkspace({
   const createConfigs = isDischargeView
     ? []
     : activeResource
-      ? [activeResource.create, ...(activeResource.additionalCreates ?? [])].filter((config): config is CreateConfig => Boolean(config))
+      ? [activeResource.create, ...(activeResource.additionalCreates ?? [])]
+        .filter((config): config is CreateConfig => Boolean(config))
+        .map((config) => moduleCode === "IPD" && activeResource.title === "Admissions" && config.endpoint === "/ipd/admissions/"
+          ? { ...config, fields: [{ key: "admission_recommendation_id", label: "Incoming recommendation (select when using OPD recommendation)" }, ...config.fields] }
+          : config)
       : [];
   const availableRowActions = (activeResource?.rowActions ?? []).filter((action) => hasResourcePermission(effectivePermissions, moduleCode, action.permissionResource, action.permissionAction) && (action.requiredPermissions ?? []).every(({ resource, action: permissionAction }) => hasResourcePermission(effectivePermissions, moduleCode, resource, permissionAction)));
 
