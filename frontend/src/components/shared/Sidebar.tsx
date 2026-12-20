@@ -1,5 +1,7 @@
 import type { WorkspaceGrantSummary } from "@/features/iam/authContextHelpers";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { PanelLeftClose, PanelLeftOpen, Video } from "lucide-react";
+import { moduleRouteIsAuthorized, type EffectivePermission } from "@/features/modules/moduleRegistry";
 import type { V4PortalMeta } from "@/features/iam/portals";
 import {
   getCoreText,
@@ -18,6 +20,7 @@ export interface SidebarProps {
   grants: WorkspaceGrantSummary[];
   activeGrantId: string;
   onSwitchGrant: (grantId: string) => void;
+  effectivePermissions?: readonly EffectivePermission[];
   language?: DashboardLanguage;
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
@@ -32,13 +35,23 @@ export function Sidebar({
   grants,
   activeGrantId,
   onSwitchGrant,
+  effectivePermissions = [],
   language,
   collapsed = false,
   onToggleCollapsed,
 }: SidebarProps) {
   const { language: ctxLanguage } = useI18n();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
   const lang = language ?? ctxLanguage;
   const portalName = getPortalDisplayName(portal.slug, portal.name, lang);
+  const canOpenTelemedicine = moduleRouteIsAuthorized(
+    "TEL",
+    portal.slug,
+    grants.map((grant) => grant.workspace_slug),
+    effectivePermissions,
+  );
+  const telemedicineActive = pathname.replace(/\/+$/, "") === "/portal/doctor/modules/TEL";
 
   return (
     <aside
@@ -100,6 +113,20 @@ export function Sidebar({
             </button>
           );
         })}
+        {canOpenTelemedicine && (
+          <button
+            type="button"
+            aria-current={telemedicineActive ? "page" : undefined}
+            onClick={() => navigate("/portal/doctor/modules/TEL")}
+            style={telemedicineActive ? { backgroundColor: portal.accent } : undefined}
+            className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors ${
+              telemedicineActive ? "text-white" : "text-ink hover:bg-canvas"
+            }`}
+          >
+            <Video className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {getTabDisplayLabel("Telemedicine", lang)}
+          </button>
+        )}
       </nav>}
     </aside>
   );

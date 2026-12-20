@@ -195,9 +195,9 @@ describe("module dashboard access", () => {
     expect(new Headers(call?.[1]?.headers).get("Idempotency-Key")).toBeTruthy();
   });
 
-  it("requires a backend booking approval grant and confirmation before approving telemedicine", async () => {
+  it("routes TEL to the dedicated telemedicine workspace and its authorized API", async () => {
     const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockResolvedValue({
-      data: [{ id: "consultation-uuid", consultation_number: "TEL-001" }],
+      data: [],
       meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
       links: null,
     });
@@ -211,17 +211,14 @@ describe("module dashboard access", () => {
         grants={[]}
         effectivePermissions={[
           { module_code: "FR-TEL", resource_code: "session", action: "view", scope_type: "hospital" },
-          { module_code: "FR-TEL", resource_code: "booking", action: "approve", scope_type: "hospital" },
         ]}
         onNavigatePath={() => {}}
       />,
     );
-    expect(await screen.findByRole("heading", { name: "Sessions" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Approve booking" }));
-    expect(screen.getByRole("group", { name: "Confirm workflow action" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Approve booking" }));
-    await screen.findByText("Approve booking completed.");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/telemedicine/bookings/consultation-uuid/approve/", { method: "POST" }));
+    expect(await screen.findByRole("heading", { name: "Telemedicine" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Availability & booking" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Consultations" })).toBeInTheDocument();
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/telemedicine/sessions/?page_size=100"));
   });
 
   it("requires both backend decision permissions before showing MRD review actions", async () => {

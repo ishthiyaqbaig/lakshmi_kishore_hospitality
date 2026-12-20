@@ -222,6 +222,7 @@ const TAB_TRANSLATIONS: Record<string, { en: string; te: string; hi?: string; ur
   Patients: { en: "Patients", te: "రోగులు", hi: "मरीज़", ur: "مریض" },
   Appointments: { en: "Appointments", te: "అపాయింట్‌మెంట్లు", hi: "अपॉइंटमेंट", ur: "اپائنٹمنٹس" },
   Queue: { en: "Queue", te: "క్యూ & టోకెన్లు", hi: "कतार", ur: "قطار" },
+  Telemedicine: { en: "Telemedicine", te: "టెలిమెడిసిన్", hi: "टेलीमेडिसिन", ur: "ٹیلی میڈیسن" },
   Consultations: { en: "Consultations", te: "సంప్రదింపులు" },
   Orders: { en: "Orders", te: "ఆదేశాలు / Rx" },
   "Assigned patients": { en: "Assigned patients", te: "కేటాయించిన రోగులు" },
