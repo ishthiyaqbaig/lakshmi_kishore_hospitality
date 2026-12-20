@@ -246,6 +246,161 @@ export interface PatientPortalOverview {
   active_queue_token: PatientPortalQueueToken | null;
 }
 
+export interface PatientPortalClinicalRecord {
+  patient_id: string;
+  uhid: string;
+  has_active_allergies: boolean;
+  allergies: Array<{
+    id: string;
+    substance: string;
+    reaction: string;
+    severity: string;
+    status: string;
+  }>;
+  completed_encounters: Array<{
+    id: string;
+    encounter_number: string;
+    department_name: string;
+    doctor_name: string | null;
+    visit_type: string;
+    reason: string;
+    follow_up: string;
+    completed_at_ist: string | null;
+    diagnoses: Array<{
+      id: string;
+      diagnosis_code: string;
+      diagnosis_text: string;
+      diagnosis_type: string;
+      is_primary: boolean;
+    }>;
+    clinical_notes: Array<{
+      id: string;
+      note_type: string;
+      note_status: string;
+      current_version: number;
+      finalized_at_ist: string | null;
+      content: string;
+    }>;
+    follow_up_plan: {
+      follow_up_date: string;
+      follow_up_department_name: string | null;
+      instructions: string;
+      warning_signs: string;
+      status: string;
+    } | null;
+  }>;
+  follow_up_history: Array<{
+    id: string;
+    encounter_id: string;
+    encounter_number: string;
+    follow_up_date: string;
+    follow_up_department_name: string | null;
+    instructions: string;
+    warning_signs: string;
+    status: string;
+  }>;
+  referrals: Array<{
+    id: string;
+    referral_number: string;
+    encounter_number: string;
+    referral_type: string;
+    target_department_name: string | null;
+    target_doctor_name: string | null;
+    external_facility_name: string;
+    urgency: string;
+    status: string;
+  }>;
+  certificates: Array<{
+    id: string;
+    certificate_number: string;
+    encounter_number: string;
+    certificate_type: string;
+    valid_from: string;
+    valid_to: string | null;
+    status: string;
+    issued_at_ist: string;
+  }>;
+}
+
+export interface PatientPortalConsultations {
+  patient_id: string;
+  uhid: string;
+  opd_consultations: Array<{
+    id: string;
+    encounter_number: string;
+    department_name: string;
+    doctor_name: string | null;
+    visit_type: string;
+    reason: string;
+    follow_up: string;
+    completed_at_ist: string | null;
+    finalized_notes_count: number;
+    finalized_prescriptions_count: number;
+  }>;
+  ipd_admissions: Array<{
+    id: string;
+    admission_number: string;
+    admission_category: string;
+    department_name: string;
+    attending_doctor_name: string | null;
+    status: string;
+    admitted_at: string | null;
+    discharged_at: string | null;
+    discharge_summary_id: string | null;
+  }>;
+}
+
+export interface PatientPortalDischargeSummary {
+  id: string;
+  summary_number: string;
+  admission: string;
+  admission_number: string;
+  encounter: string | null;
+  department_name: string;
+  discharge_type: string;
+  final_diagnosis: string;
+  hospital_course: string;
+  procedures_performed: string;
+  discharge_medications_note: string;
+  follow_up_instructions: string;
+  follow_up_date: string | null;
+  condition_at_discharge: string;
+  approved_at: string;
+  approved_at_ist: string;
+}
+
+export interface PatientPortalFollowUpReminder {
+  source: string;
+  reference_id: string;
+  reference_number: string;
+  due_date: string;
+  department_name: string | null;
+  doctor_name: string | null;
+  status: string;
+  instructions: string;
+  overdue: boolean;
+}
+
+export type PatientPortalFeedbackCategory =
+  | "consultation"
+  | "nursing"
+  | "diagnostics"
+  | "billing"
+  | "facility"
+  | "general";
+
+export interface PatientPortalFeedback {
+  id: string;
+  feedback_number: string;
+  patient: string;
+  encounter: string | null;
+  doctor: string | null;
+  rating: number;
+  category: PatientPortalFeedbackCategory;
+  comments: string;
+  submitted_at: string;
+}
+
 export interface PaginatedResult<T> {
   items: T[];
   totalCount: number;
@@ -310,6 +465,45 @@ export async function getPatientPortalOverview(): Promise<PatientPortalOverview>
 
 export async function getPatientPortalMe(): Promise<PatientPortalProfile> {
   const res = await apiRequest<PatientPortalProfile>("/patient/me/");
+  return res.data;
+}
+
+export async function getPatientPortalClinicalRecords(): Promise<PatientPortalClinicalRecord> {
+  const res = await apiRequest<PatientPortalClinicalRecord>("/patient/clinical-records/");
+  return res.data;
+}
+
+export async function getPatientPortalConsultations(): Promise<PatientPortalConsultations> {
+  const res = await apiRequest<PatientPortalConsultations>("/patient/consultations/");
+  return res.data;
+}
+
+export function listPatientPortalDischargeSummaries(page = 1) {
+  return listPaginated<PatientPortalDischargeSummary>("/patient/discharge-summaries/", page);
+}
+
+export function listPatientPortalFollowUpReminders() {
+  return apiRequest<PatientPortalFollowUpReminder[]>("/patient/follow-up-reminders/")
+    .then((res) => res.data);
+}
+
+export function listPatientPortalFeedback(page = 1) {
+  return listPaginated<PatientPortalFeedback>("/patient/feedback/", page);
+}
+
+export async function submitPatientPortalFeedback(
+  payload: {
+    rating: number;
+    category: PatientPortalFeedbackCategory;
+    comments?: string;
+  },
+  idempotencyKey: string,
+): Promise<PatientPortalFeedback> {
+  const res = await apiRequest<PatientPortalFeedback>("/patient/feedback/", {
+    method: "POST",
+    headers: { "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify(payload),
+  });
   return res.data;
 }
 
@@ -449,4 +643,25 @@ export function downloadPatientPaymentPdf(paymentId: string, download = true) {
 
 export function downloadPatientRadiologyReportPdf(reportId: string, download = true) {
   return downloadProtectedPdf(`/patient/radiology-reports/${encodeURIComponent(reportId)}/pdf/`, download);
+}
+
+export function downloadPatientDischargeSummaryPdf(summaryId: string, download = true) {
+  return downloadProtectedPdf(
+    `/patient/discharge-summaries/${encodeURIComponent(summaryId)}/pdf/`,
+    download,
+  );
+}
+
+export function downloadPatientEncounterSummaryPdf(encounterId: string, download = true) {
+  return downloadProtectedPdf(
+    `/patient/encounters/${encodeURIComponent(encounterId)}/discharge-summary-pdf/`,
+    download,
+  );
+}
+
+export function downloadPatientCertificatePdf(certificateId: string, download = true) {
+  return downloadProtectedPdf(
+    `/patient/certificates/${encodeURIComponent(certificateId)}/pdf/`,
+    download,
+  );
 }

@@ -24,6 +24,10 @@ import type { V4PortalMeta } from "@/features/iam/portals";
 import { triggerBlobDownload } from "@/features/payments/paymentUtils";
 import { getTabDisplayLabel, useI18n, type DashboardLanguage } from "@/lib/i18n/translations";
 import { PatientPortalDependencyPanel } from "./PatientPortalDependencyPanel";
+import {
+  PatientPortalClinicalSections,
+  type PatientPortalClinicalSection,
+} from "./PatientPortalClinicalSections";
 
 import {
   cancelPatientPortalAppointment,
@@ -227,6 +231,20 @@ const TEXT = {
   },
 };
 
+const CLINICAL_SECTIONS: PatientPortalClinicalSection[] = [
+  "Clinical History",
+  "Discharge Summaries",
+  "Follow-up Reminders",
+  "Feedback",
+];
+
+const CLINICAL_SECTION_LABELS: Record<DashboardLanguage, Record<PatientPortalClinicalSection, string>> = {
+  en: { "Clinical History": "Clinical History", "Discharge Summaries": "Discharge Summaries", "Follow-up Reminders": "Follow-up Reminders", Feedback: "Feedback" },
+  te: { "Clinical History": "వైద్య చరిత్ర", "Discharge Summaries": "డిశ్చార్జ్ సారాంశాలు", "Follow-up Reminders": "తదుపరి సందర్శన గుర్తింపులు", Feedback: "అభిప్రాయం" },
+  hi: { "Clinical History": "चिकित्सकीय इतिहास", "Discharge Summaries": "डिस्चार्ज सारांश", "Follow-up Reminders": "अनुवर्ती स्मरणपत्र", Feedback: "प्रतिक्रिया" },
+  ur: { "Clinical History": "طبی تاریخ", "Discharge Summaries": "ڈسچارج خلاصے", "Follow-up Reminders": "فالو اَپ یاددہانیاں", Feedback: "رائے" },
+};
+
 const PATIENT_HI = {
   eyebrow: "मेरी स्वास्थ्य सेवाएँ", welcomePrefix: "स्वागत है,", heroDesc: "आगामी अपॉइंटमेंट, कतार की स्थिति, सत्यापित नुस्खे और बिल रसीदें देखें।", refresh: "रीफ़्रेश", loading: "स्वास्थ्य रिकॉर्ड लोड हो रहे हैं…", loadErrorTitle: "मरीज के रिकॉर्ड लोड नहीं हो सके",
   kpiAppointments: "आगामी अपॉइंटमेंट", kpiQueue: "सक्रिय कतार टोकन", kpiPrescriptions: "अंतिम नुस्खे", kpiOutstanding: "बकाया राशि", nextAppointmentTitle: "अगला तय अपॉइंटमेंट", activeTokenTitle: "आज का कतार टोकन", noUpcomingAppointment: "कोई आगामी पुष्ट अपॉइंटमेंट नहीं है।", noActiveToken: "आज के लिए सक्रिय कतार टोकन जारी नहीं हुआ।",
@@ -284,6 +302,9 @@ export function PatientPortalWorkspace({
   const { language: ctxLang } = useI18n();
   const lang: DashboardLanguage = language ?? (ctxLang === "te" ? "te" : "en");
   const t = { ...TEXT[lang === "te" ? "te" : "en"], ...(lang === "hi" ? PATIENT_HI : lang === "ur" ? PATIENT_UR : {}) };
+  const [clinicalSection, setClinicalSection] = useState<PatientPortalClinicalSection | null>(null);
+  useEffect(() => setClinicalSection(null), [activeTab]);
+  const selectedTab = clinicalSection ?? activeTab;
   const [editingContact, setEditingContact] = useState(false);
   const [phoneDraft, setPhoneDraft] = useState("");
   const [addressDraft, setAddressDraft] = useState("");
@@ -508,6 +529,19 @@ export function PatientPortalWorkspace({
 
   return (
     <div className="space-y-5">
+      <nav dir={lang === "ur" ? "rtl" : "ltr"} aria-label="Patient health records" className="flex flex-wrap gap-2">
+        {CLINICAL_SECTIONS.map((section) => (
+          <button
+            key={section}
+            type="button"
+            aria-pressed={clinicalSection === section}
+            onClick={() => setClinicalSection(section)}
+            className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${clinicalSection === section ? "border-primary bg-primary text-white" : "border-line bg-canvas text-ink hover:border-primary"}`}
+          >
+            {CLINICAL_SECTION_LABELS[lang][section]}
+          </button>
+        ))}
+      </nav>
       {error && (
         <ErrorState
           title={t.loadErrorTitle}
@@ -516,7 +550,7 @@ export function PatientPortalWorkspace({
         />
       )}
 
-      {activeTab === "Overview" && (
+      {selectedTab === "Overview" && (
         <>
           <Card className="flex flex-wrap items-center justify-between gap-4 p-4">
             <div className="space-y-1">
@@ -631,7 +665,7 @@ export function PatientPortalWorkspace({
         </>
       )}
 
-      {activeTab === "My Profile" && (
+      {selectedTab === "My Profile" && (
         <Card className="space-y-4 p-6">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-lg font-bold text-ink flex items-center gap-2">
@@ -696,7 +730,7 @@ export function PatientPortalWorkspace({
         </Card>
       )}
 
-      {activeTab === "Appointments" && (
+      {selectedTab === "Appointments" && (
         <div className="space-y-4">
           {actionNotice && (
             <div
@@ -925,7 +959,7 @@ export function PatientPortalWorkspace({
         </div>
       )}
 
-      {activeTab === "Queue Status" && (
+      {selectedTab === "Queue Status" && (
         <Card className="space-y-4 p-6">
           <h2 className="text-lg font-bold text-ink flex items-center gap-2">
             <Clock className="h-5 w-5 text-primary" aria-hidden="true" />
@@ -958,7 +992,7 @@ export function PatientPortalWorkspace({
         </Card>
       )}
 
-      {activeTab === "Prescriptions" && (
+      {selectedTab === "Prescriptions" && (
         <Card className="space-y-4 p-6">
           <h2 className="text-lg font-bold text-ink flex items-center gap-2">
             <Pill className="h-5 w-5 text-primary" aria-hidden="true" />
@@ -1037,7 +1071,7 @@ export function PatientPortalWorkspace({
         </Card>
       )}
 
-      {activeTab === "Laboratory Reports" && (
+      {selectedTab === "Laboratory Reports" && (
         <Card className="space-y-4 p-6">
           <h2 className="text-lg font-bold text-ink flex items-center gap-2">
             <FileText className="h-5 w-5 text-primary" aria-hidden="true" />
@@ -1100,7 +1134,7 @@ export function PatientPortalWorkspace({
         </Card>
       )}
 
-      {activeTab === "Radiology Reports" && (
+      {selectedTab === "Radiology Reports" && (
         <Card className="space-y-4 p-6">
           <h2 className="text-lg font-bold text-ink flex items-center gap-2">
             <FileText className="h-5 w-5 text-primary" aria-hidden="true" />
@@ -1138,7 +1172,7 @@ export function PatientPortalWorkspace({
         </Card>
       )}
 
-      {activeTab === "Bills & Receipts" && (
+      {selectedTab === "Bills & Receipts" && (
         <div className="space-y-5">
           <Card className="space-y-4 p-6">
             <h2 className="text-lg font-bold text-ink flex items-center gap-2">
@@ -1260,7 +1294,7 @@ export function PatientPortalWorkspace({
         </div>
       )}
 
-      {activeTab === "Help & Support" && (
+      {selectedTab === "Help & Support" && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Card className="space-y-3 p-6">
             <h2 className="text-lg font-bold text-ink flex items-center gap-2">
@@ -1294,12 +1328,13 @@ export function PatientPortalWorkspace({
         </div>
       )}
 
-      {(activeTab === "Health Progress" || activeTab === "Insurance Information" || activeTab === "Help & Contact") && (
+      {(selectedTab === "Health Progress" || selectedTab === "Insurance Information" || selectedTab === "Help & Contact") && (
         <>
-          {activeTab === "Help & Contact" && <Card className="space-y-3 p-5"><div><h2 className="text-lg font-bold text-ink">{t.helpTitle}</h2><p className="mt-1 font-medium">{t.helpHospital}</p><p className="text-sm text-muted">{t.helpLocation}</p></div><p className="text-sm text-muted">{t.contactChannelsNote}</p><div className="flex flex-wrap gap-2">{import.meta.env.VITE_HOSPITAL_RECEPTION_PHONE ? <a className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-primary" href={`tel:${String(import.meta.env.VITE_HOSPITAL_RECEPTION_PHONE).replace(/[^+\d]/g, "")}`}>{t.callReception}</a> : <Button type="button" variant="secondary" disabled>{t.callReception}</Button>}{import.meta.env.VITE_HOSPITAL_RECEPTION_EMAIL ? <a className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-primary" href={`mailto:${import.meta.env.VITE_HOSPITAL_RECEPTION_EMAIL}`}>{t.emailReception}</a> : <Button type="button" variant="secondary" disabled>{t.emailReception}</Button>}</div></Card>}
-          <PatientPortalDependencyPanel tab={activeTab} language={lang} />
+          {selectedTab === "Help & Contact" && <Card className="space-y-3 p-5"><div><h2 className="text-lg font-bold text-ink">{t.helpTitle}</h2><p className="mt-1 font-medium">{t.helpHospital}</p><p className="text-sm text-muted">{t.helpLocation}</p></div><p className="text-sm text-muted">{t.contactChannelsNote}</p><div className="flex flex-wrap gap-2">{import.meta.env.VITE_HOSPITAL_RECEPTION_PHONE ? <a className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-primary" href={`tel:${String(import.meta.env.VITE_HOSPITAL_RECEPTION_PHONE).replace(/[^+\d]/g, "")}`}>{t.callReception}</a> : <Button type="button" variant="secondary" disabled>{t.callReception}</Button>}{import.meta.env.VITE_HOSPITAL_RECEPTION_EMAIL ? <a className="rounded-lg border border-line px-4 py-2 text-sm font-medium text-primary" href={`mailto:${import.meta.env.VITE_HOSPITAL_RECEPTION_EMAIL}`}>{t.emailReception}</a> : <Button type="button" variant="secondary" disabled>{t.emailReception}</Button>}</div></Card>}
+          <PatientPortalDependencyPanel tab={selectedTab} language={lang} />
         </>
       )}
+      <PatientPortalClinicalSections section={CLINICAL_SECTIONS.includes(selectedTab as PatientPortalClinicalSection) ? selectedTab as PatientPortalClinicalSection : null} language={lang} />
     </div>
   );
 }

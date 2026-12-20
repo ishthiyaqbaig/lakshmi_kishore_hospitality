@@ -77,10 +77,14 @@ const mockOverview: api.PatientPortalOverview = {
   },
 };
 
-function renderTab(tab: string, lang: "en" | "te" = "en") {
+function renderTab(tab: string, lang: "en" | "te" | "hi" | "ur" = "en") {
   return render(
     <MemoryRouter>
-      <PatientPortalWorkspace portal={PATIENT_PORTAL} activeTab={tab} language={lang} />
+      <PatientPortalWorkspace
+        portal={PATIENT_PORTAL}
+        activeTab={tab}
+        language={lang}
+      />
     </MemoryRouter>,
   );
 }
@@ -181,18 +185,71 @@ describe("PatientPortalWorkspace", () => {
 
   it("renders authenticated overview with real UHID, summary metrics, and single v4-hero", async () => {
     const { container } = renderTab("Overview");
-    expect(await screen.findByText(/Welcome, Demo Patient/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Welcome, Demo Patient/i),
+    ).toBeInTheDocument();
     expect(screen.getByText("NC-2026-009999")).toBeInTheDocument();
     expect(screen.getByText("APT-2026-001001")).toBeInTheDocument();
     expect(screen.getByText("Q-001")).toBeInTheDocument();
     expect(container.querySelectorAll(".v4-hero")).toHaveLength(0);
   });
 
+  it("keeps the existing portal and adds navigation to patient clinical sections", async () => {
+    vi.spyOn(api, "getPatientPortalClinicalRecords").mockResolvedValue({
+      patient_id: "pat-uuid-1",
+      uhid: "NC-2026-009999",
+      has_active_allergies: false,
+      allergies: [],
+      completed_encounters: [],
+      follow_up_history: [],
+      referrals: [],
+      certificates: [],
+    });
+    vi.spyOn(api, "getPatientPortalConsultations").mockResolvedValue({
+      patient_id: "pat-uuid-1",
+      uhid: "NC-2026-009999",
+      opd_consultations: [],
+      ipd_admissions: [],
+    });
+    const { container } = renderTab("Overview");
+    expect(
+      await screen.findByText(/Welcome, Demo Patient/i),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clinical History" }));
+    expect(
+      await screen.findByText("No completed clinical history is available."),
+    ).toBeInTheDocument();
+    expect(container.querySelectorAll(".v4-hero")).toHaveLength(0);
+  });
+
+  it("keeps all four language labels and applies RTL direction for Urdu navigation", () => {
+    const cases = [
+      ["en", "Clinical History", "ltr"],
+      ["te", "వైద్య చరిత్ర", "ltr"],
+      ["hi", "चिकित्सकीय इतिहास", "ltr"],
+      ["ur", "طبی تاریخ", "rtl"],
+    ] as const;
+    for (const [language, label, direction] of cases) {
+      const { unmount } = renderTab("Overview", language);
+      expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
+      expect(
+        screen.getByRole("navigation", { name: "Patient health records" }),
+      ).toHaveAttribute("dir", direction);
+      unmount();
+    }
+  });
+
   it("renders Prescriptions and Bills & Receipts tabs with PDF download handlers and no v4-hero", async () => {
     const pdfBlob = new Blob(["%PDF-1.4"], { type: "application/pdf" });
-    const rxSpy = vi.spyOn(api, "downloadPatientPrescriptionPdf").mockResolvedValue(pdfBlob);
-    const invSpy = vi.spyOn(api, "downloadPatientInvoicePdf").mockResolvedValue(pdfBlob);
-    const paySpy = vi.spyOn(api, "downloadPatientPaymentPdf").mockResolvedValue(pdfBlob);
+    const rxSpy = vi
+      .spyOn(api, "downloadPatientPrescriptionPdf")
+      .mockResolvedValue(pdfBlob);
+    const invSpy = vi
+      .spyOn(api, "downloadPatientInvoicePdf")
+      .mockResolvedValue(pdfBlob);
+    const paySpy = vi
+      .spyOn(api, "downloadPatientPaymentPdf")
+      .mockResolvedValue(pdfBlob);
     vi.spyOn(paymentUtils, "triggerBlobDownload").mockImplementation(() => {});
 
     const { container } = renderTab("Prescriptions");
@@ -205,7 +262,9 @@ describe("PatientPortalWorkspace", () => {
     });
 
     renderTab("Bills & Receipts");
-    expect((await screen.findAllByText("INV-2026-001001")).length).toBeGreaterThanOrEqual(1);
+    expect(
+      (await screen.findAllByText("INV-2026-001001")).length,
+    ).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("RCP-2026-001001")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Invoice PDF" }));
@@ -221,10 +280,22 @@ describe("PatientPortalWorkspace", () => {
 
   it("shows released radiology reports and downloads through the patient-scoped handler", async () => {
     vi.mocked(api.listPatientPortalRadiologyReports).mockResolvedValue({
-      items: [{ id: "rad-1", report_number: "RAD-DEMO-1001", order_number: "RAD-ORDER-DEMO-1001", procedure: "Demo chest imaging", modality: "X-ray", released_at: "2026-12-12T05:30:00Z", version: 1 }],
+      items: [
+        {
+          id: "rad-1",
+          report_number: "RAD-DEMO-1001",
+          order_number: "RAD-ORDER-DEMO-1001",
+          procedure: "Demo chest imaging",
+          modality: "X-ray",
+          released_at: "2026-12-12T05:30:00Z",
+          version: 1,
+        },
+      ],
       totalCount: 1,
     });
-    const download = vi.spyOn(api, "downloadPatientRadiologyReportPdf").mockResolvedValue(new Blob(["%PDF-1.4"], { type: "application/pdf" }));
+    const download = vi
+      .spyOn(api, "downloadPatientRadiologyReportPdf")
+      .mockResolvedValue(new Blob(["%PDF-1.4"], { type: "application/pdf" }));
     vi.spyOn(paymentUtils, "triggerBlobDownload").mockImplementation(() => {});
 
     renderTab("Radiology Reports");
@@ -237,7 +308,11 @@ describe("PatientPortalWorkspace", () => {
   it("loads older finalized prescriptions through the patient-scoped API", async () => {
     const list = vi.mocked(api.listPatientPortalPrescriptions);
     const first = await list(1);
-    const older = { ...first.items[0], id: "older-rx", prescription_number: "RX-OLDER" };
+    const older = {
+      ...first.items[0],
+      id: "older-rx",
+      prescription_number: "RX-OLDER",
+    };
     list.mockImplementation(async (page) => ({
       items: page === 2 ? [older] : first.items,
       totalCount: 26,
@@ -252,7 +327,10 @@ describe("PatientPortalWorkspace", () => {
 
   it("hides fake zero KPI cards on API error and renders Telugu localization", async () => {
     vi.spyOn(api, "getPatientPortalOverview").mockRejectedValue({
-      error: { code: "PERMISSION_DENIED", message: "No active patient profile is linked." },
+      error: {
+        code: "PERMISSION_DENIED",
+        message: "No active patient profile is linked.",
+      },
     });
 
     renderTab("Overview", "te");
@@ -304,24 +382,34 @@ describe("PatientPortalWorkspace", () => {
         },
       ],
     });
-    const reqSpy = vi.spyOn(api, "requestPatientPortalAppointment").mockResolvedValue({
-      ...mockOverview.latest_appointment!,
-      id: "appt-req-9",
-      appointment_number: "APT-2026-009999",
-      status: "requested",
-      booking_source: "portal",
-    });
-    const cancelSpy = vi.spyOn(api, "cancelPatientPortalAppointment").mockResolvedValue({
-      ...mockOverview.latest_appointment!,
-      status: "cancelled",
-      cancel_reason: "Travel postponed",
-    });
+    const reqSpy = vi
+      .spyOn(api, "requestPatientPortalAppointment")
+      .mockResolvedValue({
+        ...mockOverview.latest_appointment!,
+        id: "appt-req-9",
+        appointment_number: "APT-2026-009999",
+        status: "requested",
+        booking_source: "portal",
+      });
+    const cancelSpy = vi
+      .spyOn(api, "cancelPatientPortalAppointment")
+      .mockResolvedValue({
+        ...mockOverview.latest_appointment!,
+        status: "cancelled",
+        cancel_reason: "Travel postponed",
+      });
 
     renderTab("Appointments");
-    expect(await screen.findByText("Request an Appointment")).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "09:00–09:15" })).toBeEnabled();
+    expect(
+      await screen.findByText("Request an Appointment"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "09:00–09:15" }),
+    ).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Submit Appointment Request" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Submit Appointment Request" }),
+    );
     await waitFor(() => {
       expect(reqSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -336,9 +424,12 @@ describe("PatientPortalWorkspace", () => {
     expect(await screen.findByText(/status 'requested'/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    fireEvent.change(screen.getByLabelText(/Reason for cancelling appointment/i), {
-      target: { value: "Travel postponed" },
-    });
+    fireEvent.change(
+      screen.getByLabelText(/Reason for cancelling appointment/i),
+      {
+        target: { value: "Travel postponed" },
+      },
+    );
     fireEvent.click(screen.getByRole("button", { name: "Confirm Cancel" }));
     await waitFor(() => {
       expect(cancelSpy).toHaveBeenCalledWith(
