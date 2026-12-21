@@ -2,13 +2,14 @@ from rest_framework import serializers
 
 from .models import (
     AccountState,
+    BreakGlassEvent,
+    BreakGlassPolicy,
     Role,
     User,
     UserRole,
     UserSession,
     Workspace,
     WorkspaceGrant,
-    BreakGlassPolicy,
 )
 
 
@@ -52,8 +53,11 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
 
 class BreakGlassActivateSerializer(serializers.Serializer):
     patient_id = serializers.UUIDField()
-    reason_code = serializers.CharField(max_length=40)
-    reason_text = serializers.CharField(min_length=10, max_length=2000)
+    reason_code = serializers.ChoiceField(choices=(
+        "life_threatening_emergency", "unconscious_patient",
+        "critical_deterioration", "emergency_consultation",
+    ))
+    reason_text = serializers.CharField(min_length=10, max_length=2000, trim_whitespace=True)
     encounter_id = serializers.UUIDField(required=False, allow_null=True)
     step_up_password = serializers.CharField(write_only=True, trim_whitespace=False)
     confirm_emergency_need = serializers.BooleanField()
@@ -65,12 +69,58 @@ class BreakGlassActivateSerializer(serializers.Serializer):
 
 
 class BreakGlassEndSerializer(serializers.Serializer):
-    reason = serializers.CharField(max_length=500, required=False, allow_blank=True)
+    reason = serializers.ChoiceField(choices=(
+        "clinician_ended", "patient_care_handoff", "access_no_longer_needed",
+    ))
 
 
 class BreakGlassReviewSerializer(serializers.Serializer):
     outcome = serializers.ChoiceField(choices=("valid", "clarification_required", "policy_violation", "security_incident", "escalated"))
     notes = serializers.CharField(max_length=2000, required=False, allow_blank=True)
+
+
+class BreakGlassRevokeSerializer(serializers.Serializer):
+    reason = serializers.ChoiceField(choices=(
+        "policy_review", "security_concern", "access_no_longer_needed",
+    ))
+
+
+class BreakGlassAuditEventSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    event_time = serializers.DateTimeField()
+    action = serializers.CharField()
+    outcome = serializers.CharField()
+    actor_role_code = serializers.CharField()
+    reason = serializers.CharField()
+
+
+class BreakGlassGrantSerializer(serializers.ModelSerializer):
+    status = serializers.SerializerMethodField()
+    doctor_id = serializers.UUIDField(source="user_id", read_only=True)
+    hospital_id = serializers.UUIDField(read_only=True, allow_null=True)
+    user_session_id = serializers.UUIDField(read_only=True, allow_null=True)
+    workspace_grant_id = serializers.UUIDField(read_only=True, allow_null=True)
+    policy_id = serializers.UUIDField(read_only=True, allow_null=True)
+    class Meta:
+        model = BreakGlassEvent
+        fields = (
+            "id", "patient_id", "hospital_id", "doctor_id", "user_session_id",
+            "workspace_grant_id", "status", "reason_code", "justification",
+            "started_at", "expires_at", "ended_at", "revoked_at",
+            "revocation_reason", "policy_id", "policy_version",
+            "allowed_record_categories", "allowed_actions", "review_deadline_at",
+            "activation_audit_id", "end_audit_id", "revocation_audit_id",
+            "expiry_audit_id", "request_audit_id",
+        )
+        read_only_fields = fields
+
+    def get_status(self, event):
+        if event.revoked_at:
+            return "revoked"
+        if event.ended_at:
+            return "ended"
+        from django.utils import timezone
+        return "expired" if event.expires_at <= timezone.now() else "active"
 
 class BreakGlassPolicyWriteSerializer(serializers.Serializer):
     eligible_role_codes = serializers.ListField(child=serializers.CharField(max_length=60), min_length=1)
@@ -83,15 +133,32 @@ class BreakGlassPolicyWriteSerializer(serializers.Serializer):
     escalation_after_hours = serializers.IntegerField(min_value=1, max_value=720, required=False, allow_null=True)
     enabled = serializers.BooleanField(required=False, default=True)
     def validate_allowed_record_categories(self, value):
-        allowed = {"demographics", "encounters", "allergies", "medications", "diagnoses", "observations", "results", "documents"}
+        allowed = {
+            "demographics", "encounters", "allergies", "medications",
+            "diagnoses", "observations", "results", "documents",
+        }
         invalid = set(value) - allowed
-        if invalid: raise serializers.ValidationError("Unsupported record categories: " + ", ".join(sorted(invalid)))
+        if invalid:
+            raise serializers.ValidationError(
+                "Unsupported record categories: " + ", ".join(sorted(invalid))
+            )
         return list(dict.fromkeys(value))
+
     def validate_allowed_actions(self, value):
-        if set(value) != {"read"}: raise serializers.ValidationError("Emergency access currently supports only the read action.")
+        if set(value) != {"read"}:
+            raise serializers.ValidationError(
+                "Emergency access currently supports only the read action."
+            )
         return ["read"]
+
     def validate(self, attrs):
-        if attrs.get("escalation_after_hours") and attrs["escalation_after_hours"] > attrs["review_deadline_hours"]: raise serializers.ValidationError({"escalation_after_hours": "Must not exceed review_deadline_hours."})
+        if (
+            attrs.get("escalation_after_hours")
+            and attrs["escalation_after_hours"] > attrs["review_deadline_hours"]
+        ):
+            raise serializers.ValidationError(
+                {"escalation_after_hours": "Must not exceed review_deadline_hours."}
+            )
         return attrs
 
 class BreakGlassPolicySerializer(serializers.ModelSerializer):

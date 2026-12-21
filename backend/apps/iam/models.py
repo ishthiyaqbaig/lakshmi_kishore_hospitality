@@ -421,6 +421,32 @@ class BreakGlassEvent(models.Model):
     user_role = models.ForeignKey(UserRole, on_delete=models.PROTECT, related_name="break_glass_events", null=True, blank=True)
     user_session = models.ForeignKey(UserSession, on_delete=models.SET_NULL, related_name="break_glass_events", null=True, blank=True)
     hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT, related_name="break_glass_events", null=True, blank=True)
+    workspace_grant = models.ForeignKey(
+        WorkspaceGrant, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="break_glass_events",
+    )
+    policy = models.ForeignKey(
+        "iam.BreakGlassPolicy", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="grant_events",
+    )
+    policy_version = models.PositiveIntegerField(null=True, blank=True)
+    allowed_record_categories = models.JSONField(default=list, blank=True)
+    allowed_actions = models.JSONField(default=list, blank=True)
+    policy_duration_minutes = models.PositiveIntegerField(null=True, blank=True)
+    reauthentication_mode = models.CharField(max_length=40, blank=True, default="")
+    review_deadline_at = models.DateTimeField(null=True, blank=True)
+    justification = models.TextField(blank=True, default="")
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="revoked_break_glass_events",
+    )
+    revocation_reason = models.TextField(blank=True, default="")
+    activation_audit_id = models.UUIDField(null=True, blank=True)
+    end_audit_id = models.UUIDField(null=True, blank=True)
+    revocation_audit_id = models.UUIDField(null=True, blank=True)
+    expiry_audit_id = models.UUIDField(null=True, blank=True)
+    request_audit_id = models.UUIDField(null=True, blank=True)
     patient_id = models.UUIDField(db_index=True)
     reason_code = models.CharField(max_length=40)
     reason_text = models.TextField()
@@ -446,6 +472,22 @@ class BreakGlassEvent(models.Model):
             models.Index(fields=["user", "started_at"], name="idx_iam_bg_user_start"),
             models.Index(fields=["patient_id", "started_at"], name="idx_iam_bg_pat_start"),
         ]
+
+    def save(self, *args, **kwargs):
+        """Keep authorization snapshots immutable after grant creation."""
+        if not self._state.adding:
+            previous = type(self).objects.filter(pk=self.pk).values(
+                "user_id", "user_role_id", "user_session_id", "workspace_grant_id",
+                "hospital_id", "patient_id", "reason_code", "justification",
+                "policy_id", "policy_version", "allowed_record_categories",
+                "allowed_actions", "policy_duration_minutes", "reauthentication_mode",
+                "review_deadline_at", "started_at", "expires_at",
+            ).first()
+            if previous:
+                for field, old_value in previous.items():
+                    if getattr(self, field) != old_value:
+                        raise ValueError("Break-Glass grant authorization snapshots are immutable.")
+        return super().save(*args, **kwargs)
 
 
 class BreakGlassPolicy(models.Model):

@@ -342,6 +342,7 @@ export function WorkspaceView({
           language={language}
           defaultMode={safeActiveTab === "Overview" ? "worklist" : "all"}
           portal={portal}
+          roleCode={authorizedGrant.role_code}
           onOpenOrders={() => setActiveTab("Orders")}
           consultationId={encounterId}
           onOpenConsultation={(id) => navigate(`/portal/doctor/consultation/${id}`)}

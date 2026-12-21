@@ -16,6 +16,12 @@ NEXTCARE_ENABLE_DEMO_AUTH_FLOWS = (
     and NEXTCARE_ENVIRONMENT in {"local", "development", "test"}
     and os.environ.get("NEXTCARE_ENABLE_DEMO_AUTH_FLOWS", "false").lower() == "true"
 )
+# Emergency clinical access is opt-in at deployment.  It remains unavailable
+# until hospital security/governance explicitly enables it in a reviewed config.
+NEXTCARE_ENABLE_BREAK_GLASS = (
+    os.environ.get("NEXTCARE_ENABLE_BREAK_GLASS", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
 
 ALLOWED_HOSTS = [
     h.strip()
