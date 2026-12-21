@@ -27,7 +27,6 @@ import {
   extractApiErrorMessage,
   listAuditEventsPage,
   listDepartments,
-  listIamPermissions,
   listIamRoles,
   listIamUsers,
   listIamWorkspaces,
@@ -46,7 +45,6 @@ import {
   type AdminSpecialization,
   type AdminTariff,
   type AuditEventItem,
-  type IamPermissionCatalogItem,
   type IamRoleCatalogItem,
   type IamUserSummary,
   type IamWorkspaceCatalogItem,
@@ -238,7 +236,6 @@ export function AdministrationWorkspace({
   const [roles, setRoles] = useState<IamRoleCatalogItem[]>([]);
   const [iamUsers, setIamUsers] = useState<IamUserSummary[]>([]);
   const [workspaces, setWorkspaces] = useState<IamWorkspaceCatalogItem[]>([]);
-  const [permissions, setPermissions] = useState<IamPermissionCatalogItem[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
   const [auditCount, setAuditCount] = useState<number | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
@@ -307,13 +304,12 @@ export function AdministrationWorkspace({
     setLoading(true);
     setError(null);
     try {
-      const [depts, specs, svcs, tfs, roleList, permList, workspaceList] = await Promise.all([
+      const [depts, specs, svcs, tfs, roleList, workspaceList] = await Promise.all([
         listDepartments(),
         listSpecializations(),
         listServiceCatalog(),
         listTariffs(),
         listIamRoles(),
-        listIamPermissions(),
         listIamWorkspaces(),
       ]);
       setDepartments(depts);
@@ -328,7 +324,6 @@ export function AdministrationWorkspace({
         is_active: true,
       };
       setRoles(roleList.some((role) => role.code === bloodBankRole.code) ? roleList : [...roleList, bloodBankRole]);
-      setPermissions(permList);
       setWorkspaces(workspaceList);
       if (!newAccountRoleId && roleList[0]) setNewAccountRoleId(roleList[0].id);
       if (newAccountWorkspaceIds.length === 0 && workspaceList[0]) setNewAccountWorkspaceIds([workspaceList[0].id]);
@@ -637,7 +632,6 @@ export function AdministrationWorkspace({
                 { label: t.services, value: services.length, tab: "Configuration", section: "service-catalog" as ConfigSection },
                 { label: t.tariffs, value: tariffs.filter((item) => item.is_active).length, tab: "Configuration", section: "tariffs" as ConfigSection },
                 { label: t.roles, value: roles.length, tab: "Accounts" },
-                { label: t.perms, value: permissions.length, tab: "Accounts" },
                 { label: t.auditTotal, value: auditCount !== null ? auditCount : "—", tab: "Audit" },
               ].map((metric) => (
                 <button key={metric.label} type="button" onClick={() => { if (metric.section) setConfigSection(metric.section); onNavigateTab?.(metric.tab); }} className="rounded-xl border border-line bg-surface p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
@@ -726,32 +720,6 @@ export function AdministrationWorkspace({
                     rowKey={(r) => r.id}
                   />
                 ))}
-              </Card>
-
-              <Card className="space-y-4">
-                <div>
-                  <h2 className="text-lg font-semibold">Permission catalogue</h2>
-                  <p className="text-sm text-muted">
-                    Available module, resource, and action permissions enforced across hospital workspaces.
-                  </p>
-                </div>
-                {permissions.length === 0 ? (
-                  <EmptyState
-                    title="No permissions available"
-                    description="The IAM permission catalogue is empty."
-                  />
-                ) : (
-                  <DataTable
-                    columns={[
-                      { key: "module", header: "Module", render: (permission) => <code>{permission.module_code}</code> },
-                      { key: "resource", header: "Resource", render: (permission) => <code>{permission.resource_code}</code> },
-                      { key: "action", header: "Action", render: (permission) => permission.action },
-                      { key: "description", header: "Description", render: (permission) => permission.description || "—" },
-                    ]}
-                    rows={permissions}
-                    rowKey={(permission) => permission.id}
-                  />
-                )}
               </Card>
 
               <Card className="space-y-4">
