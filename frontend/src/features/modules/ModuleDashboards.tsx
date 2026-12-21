@@ -223,6 +223,7 @@ export function ModuleDashboard({
           language={language}
           defaultMode="worklist"
           portal={portal}
+          roleCode={roleCode}
         />
       );
       break;

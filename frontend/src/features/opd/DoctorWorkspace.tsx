@@ -370,6 +370,7 @@ export function DoctorWorkspace({
   language = "en",
   defaultMode = "worklist",
   portal,
+  roleCode,
   onOpenOrders,
   consultationId,
   onOpenConsultation,
@@ -377,6 +378,7 @@ export function DoctorWorkspace({
   language?: DashboardLanguage;
   defaultMode?: "worklist" | "all";
   portal?: V4PortalMeta;
+  roleCode?: string;
   onOpenOrders?: () => void;
   consultationId?: string;
   onOpenConsultation?: (encounterId: string) => void;
@@ -743,10 +745,14 @@ export function DoctorWorkspace({
             <Stethoscope className="h-5 w-5 text-primary" aria-hidden="true" />
             <h2 className="text-lg font-bold text-ink">{t.heading}</h2>
           </div>
-          <StatusBadge
-            label="Sync"
-            tone={wsConnected ? "ok" : "neutral"}
-          />
+          <div className="flex items-center gap-3">
+            {portal?.slug === "doctor" && roleCode === "R-03" && !isConsultationOnly && (
+              <Button type="button" variant="secondary" onClick={() => { window.location.href = "/portal/doctor/emergency-access"; }}>
+                {activeLanguage === "hi" ? "आपातकालीन पहुँच" : activeLanguage === "ur" ? "ہنگامی رسائی" : activeLanguage === "te" ? "అత్యవసర యాక్సెస్" : "Emergency Access"}
+              </Button>
+            )}
+            <StatusBadge label="Sync" tone={wsConnected ? "ok" : "neutral"} />
+          </div>
         </div>
         <p className="text-sm text-muted">{t.subtitle}</p>
       </Card>

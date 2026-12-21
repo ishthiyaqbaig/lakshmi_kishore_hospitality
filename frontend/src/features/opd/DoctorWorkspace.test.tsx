@@ -233,6 +233,17 @@ describe("DoctorWorkspace (FR-OPD)", () => {
     vi.spyOn(prescriptionApi, "listPrescriptionsApi").mockResolvedValue({ items: [], totalCount: 0 });
   });
 
+  it("shows emergency access only for the active R-03 Doctor workspace", () => {
+    const doctorPortal = V4_PORTALS.find((item) => item.slug === "doctor");
+    expect(doctorPortal).toBeDefined();
+    const { rerender } = render(
+      <DoctorWorkspace language="en" portal={doctorPortal} roleCode="R-04" />,
+    );
+    expect(screen.queryByRole("button", { name: "Emergency Access" })).not.toBeInTheDocument();
+    rerender(<DoctorWorkspace language="en" portal={doctorPortal} roleCode="R-03" />);
+    expect(screen.getByRole("button", { name: "Emergency Access" })).toBeInTheDocument();
+  });
+
   it("uses the selected Hindi and Urdu preference without losing the active encounter or unsaved notes", async () => {
     const preferences = (lang: number) => ({
       lang,
