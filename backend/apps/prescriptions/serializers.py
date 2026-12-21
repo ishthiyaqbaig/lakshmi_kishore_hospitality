@@ -247,6 +247,13 @@ class PrescriptionSerializer(serializers.ModelSerializer):
     finalized_by_name = serializers.SerializerMethodField()
     cancelled_by_id = serializers.UUIDField(read_only=True, allow_null=True)
     cancelled_by_name = serializers.SerializerMethodField()
+    amended_from_id = serializers.UUIDField(read_only=True, allow_null=True)
+    amended_from_number = serializers.SerializerMethodField()
+    amendment_reason = serializers.CharField(read_only=True)
+    superseded_by_id = serializers.SerializerMethodField()
+    superseded_by_number = serializers.SerializerMethodField()
+    superseded_by_status = serializers.SerializerMethodField()
+    amendment_history = serializers.SerializerMethodField()
     has_non_formulary = serializers.SerializerMethodField()
     items = PrescriptionItemSerializer(many=True, read_only=True)
 
@@ -284,10 +291,102 @@ class PrescriptionSerializer(serializers.ModelSerializer):
             "cancelled_by_name",
             "cancelled_at",
             "cancellation_reason",
+            "amended_from_id",
+            "amended_from_number",
+            "amendment_reason",
+            "superseded_by_id",
+            "superseded_by_number",
+            "superseded_by_status",
+            "amendment_history",
             "version",
             "items",
             "created_at",
             "updated_at",
+        ]
+
+    def _successor(self, obj: Prescription) -> Prescription | None:
+        return obj.amendments.all().first() if hasattr(obj, "amendments") else None
+
+    def get_amended_from_number(self, obj: Prescription) -> str | None:
+        return obj.amended_from.prescription_number if obj.amended_from_id else None
+
+    def get_superseded_by_id(self, obj: Prescription) -> str | None:
+        child = self._successor(obj)
+        return str(child.id) if child is not None else None
+
+    def get_superseded_by_number(self, obj: Prescription) -> str | None:
+        child = self._successor(obj)
+        return child.prescription_number if child is not None else None
+
+    def get_superseded_by_status(self, obj: Prescription) -> str | None:
+        child = self._successor(obj)
+        return child.status if child is not None else None
+
+    def get_amendment_history(self, obj: Prescription) -> list[dict[str, Any]]:
+        if not obj.amended_from_id and self._successor(obj) is None:
+            return []
+        chain: list[Prescription] = []
+        seen: set[Any] = {obj.id}
+        cursor = obj
+        for _ in range(20):
+            if not cursor.amended_from_id:
+                break
+            parent = (
+                Prescription.objects.filter(id=cursor.amended_from_id)
+                .only(
+                    "id",
+                    "prescription_number",
+                    "status",
+                    "version",
+                    "amended_from_id",
+                    "amendment_reason",
+                    "created_at",
+                    "finalized_at",
+                    "cancelled_at",
+                )
+                .first()
+            )
+            if parent is None or parent.id in seen:
+                break
+            seen.add(parent.id)
+            chain.append(parent)
+            cursor = parent
+        chain.reverse()
+        chain.append(obj)
+        cursor = obj
+        for _ in range(20):
+            nxt = (
+                Prescription.objects.filter(amended_from_id=cursor.id)
+                .only(
+                    "id",
+                    "prescription_number",
+                    "status",
+                    "version",
+                    "amended_from_id",
+                    "amendment_reason",
+                    "created_at",
+                    "finalized_at",
+                    "cancelled_at",
+                )
+                .first()
+            )
+            if nxt is None or nxt.id in seen:
+                break
+            seen.add(nxt.id)
+            chain.append(nxt)
+            cursor = nxt
+        return [
+            {
+                "id": str(row.id),
+                "prescription_number": row.prescription_number,
+                "status": row.status,
+                "version": row.version,
+                "amendment_reason": row.amendment_reason or "",
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+                "finalized_at": row.finalized_at.isoformat() if row.finalized_at else None,
+                "cancelled_at": row.cancelled_at.isoformat() if row.cancelled_at else None,
+            }
+            for row in chain
         ]
 
     def get_patient_name(self, obj: Prescription) -> str:
@@ -514,5 +613,22 @@ class PrescriptionCancelSerializer(serializers.Serializer):
         if len(cleaned) < 3:
             raise serializers.ValidationError(
                 "Cancellation reason must be at least 3 non-whitespace characters."
+            )
+        return cleaned
+
+
+class PrescriptionAmendSerializer(serializers.Serializer):
+    amendment_reason = serializers.CharField(
+        max_length=1000, allow_blank=False, trim_whitespace=True
+    )
+    expected_version = serializers.IntegerField(
+        min_value=1, required=False, allow_null=True
+    )
+
+    def validate_amendment_reason(self, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError(
+                "Amendment reason must be at least 3 non-whitespace characters."
             )
         return cleaned

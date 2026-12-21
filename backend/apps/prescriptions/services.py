@@ -136,13 +136,20 @@ def _prescription_queryset():
         "prescribed_by",
         "finalized_by",
         "cancelled_by",
+        "amended_from",
     ).prefetch_related(
         Prefetch(
             "items",
             queryset=PrescriptionItem.objects.select_related("medicine").order_by(
                 "line_number"
             ),
-        )
+        ),
+        Prefetch(
+            "amendments",
+            queryset=Prescription.objects.only(
+                "id", "prescription_number", "status", "amended_from_id"
+            ).order_by("created_at"),
+        ),
     )
 
 
@@ -1810,3 +1817,278 @@ def cancel_prescription(
         raise
 
     return PrescriptionMutationResult(status_code=200, payload=payload)
+
+
+def amend_prescription(
+    request,
+    prescription_id_raw: str,
+    validated_data: dict[str, Any],
+    *,
+    raw_idempotency_key: str | None,
+) -> PrescriptionMutationResult:
+    """Atomically supersede a finalized prescription with a linked draft preserving snapshots & lineage."""
+    idempotency_key = validate_idempotency_key(raw_idempotency_key)
+    rx_uuid = _parse_uuid_or_404(prescription_id_raw, "Prescription")
+    reason = validated_data["amendment_reason"].strip()
+
+    def _pre_check():
+        doctor_ctx = resolve_active_r03_doctor_context(
+            request=request,
+            required_permissions=(
+                ("FR-RX", "prescription", PermissionAction.CREATE),
+                ("FR-RX", "prescription", PermissionAction.CANCEL),
+            ),
+            audit_module_code="FR-RX",
+            audit_resource_type="Prescription",
+        )
+        preview = (
+            Prescription.objects.select_related(
+                "encounter", "encounter__doctor__user", "department"
+            )
+            .filter(id=rx_uuid)
+            .first()
+        )
+        if preview is not None:
+            authorize_doctor_encounter_access(
+                preview.encounter,
+                request=request,
+                doctor_ctx=doctor_ctx,
+                required_permissions=(
+                    ("FR-RX", "prescription", PermissionAction.CREATE),
+                    ("FR-RX", "prescription", PermissionAction.CANCEL),
+                ),
+                audit_module_code="FR-RX",
+            )
+
+    _pre_check()
+
+    lease = acquire_idempotency_lease(
+        scope=f"FR-RX:amend_prescription:{rx_uuid}",
+        actor_user=request.user,
+        idempotency_key=idempotency_key,
+        request_sha256=compute_request_sha256(
+            {
+                "prescription_id": str(rx_uuid),
+                "amendment_reason": reason,
+                "expected_version": validated_data.get("expected_version"),
+            }
+        ),
+        pre_replay_check=_pre_check,
+    )
+    if lease.outcome == "replay":
+        return PrescriptionMutationResult(status_code=200, payload=lease.cached_body or {})
+
+    corr_id = getattr(request, "request_id", None) or uuid.uuid4()
+    denial_sink: dict[str, Any] = {}
+
+    def _attempt() -> dict[str, Any]:
+        for attempt in range(MAX_SERIALIZATION_RETRIES):
+            try:
+                with transaction.atomic():
+                    rx_head = (
+                        Prescription.objects.filter(id=rx_uuid)
+                        .values("id", "encounter_id")
+                        .first()
+                    )
+                    if rx_head is None:
+                        raise NextCareApiError(
+                            code="RESOURCE_NOT_FOUND",
+                            message="Prescription was not found.",
+                            status_code=404,
+                        )
+                    encounter = (
+                        Encounter.objects.select_for_update(of=("self",))
+                        .select_related("patient", "department", "doctor", "doctor__user")
+                        .get(id=rx_head["encounter_id"])
+                    )
+                    original = (
+                        _prescription_queryset()
+                        .select_for_update(of=("self",))
+                        .get(id=rx_uuid)
+                    )
+                    doctor_ctx = resolve_active_r03_doctor_context(
+                        request=request,
+                        required_permissions=(
+                            ("FR-RX", "prescription", PermissionAction.CREATE),
+                            ("FR-RX", "prescription", PermissionAction.CANCEL),
+                        ),
+                        target_department_id=original.department_id,
+                        target_resource_id=original.id,
+                        audit_module_code="FR-RX",
+                        audit_resource_type="Prescription",
+                        record_denial_audit=False,
+                        denial_sink=denial_sink,
+                    )
+                    authorize_doctor_encounter_access(
+                        encounter,
+                        request=request,
+                        doctor_ctx=doctor_ctx,
+                        required_permissions=(
+                            ("FR-RX", "prescription", PermissionAction.CREATE),
+                            ("FR-RX", "prescription", PermissionAction.CANCEL),
+                        ),
+                        audit_module_code="FR-RX",
+                        record_denial_audit=False,
+                        denial_sink=denial_sink,
+                    )
+                    if original.doctor_id != doctor_ctx.doctor_profile.id:
+                        _record_denial_and_raise(
+                            request=request,
+                            actor_user=request.user,
+                            actor_role_code="R-03",
+                            resource_id=original.id,
+                            reason=f"not_assigned_prescriber:{original.id}",
+                            message="Only the prescribing assigned doctor may amend this prescription.",
+                            denial_sink=denial_sink,
+                        )
+                    _validate_encounter_for_rx_write(encounter)
+
+                    if original.status != PrescriptionStatus.FINALIZED:
+                        raise NextCareApiError(
+                            code="INVALID_PRESCRIPTION_TRANSITION",
+                            message=f"Only finalized prescriptions can be amended (current status '{original.status}').",
+                            status_code=409,
+                            details={"current_status": original.status},
+                        )
+                    if Prescription.objects.filter(amended_from=original).exists():
+                        raise NextCareApiError(
+                            code="PRESCRIPTION_ALREADY_AMENDED",
+                            message="This prescription has already been amended.",
+                            status_code=409,
+                        )
+                    expected_version = validated_data.get("expected_version")
+                    if (
+                        expected_version is not None
+                        and original.version != expected_version
+                    ):
+                        raise NextCareApiError(
+                            code="VERSION_CONFLICT",
+                            message="Prescription was modified concurrently.",
+                            status_code=409,
+                        )
+
+                    now = timezone.now()
+                    replacement_number, _, _ = allocate_sequence_number(
+                        "PRESCRIPTION", default_prefix="RX", default_padding=6
+                    )
+                    replacement = Prescription.objects.create(
+                        prescription_number=replacement_number,
+                        encounter=encounter,
+                        patient=encounter.patient,
+                        doctor=doctor_ctx.doctor_profile,
+                        department=encounter.department,
+                        prescribed_by=doctor_ctx.user,
+                        prescriber_name_snapshot=doctor_ctx.user.full_name,
+                        prescriber_registration_number_snapshot=(
+                            doctor_ctx.doctor_profile.registration_number or ""
+                        ),
+                        department_name_snapshot=encounter.department.name,
+                        status=PrescriptionStatus.DRAFT,
+                        clinical_instructions=original.clinical_instructions,
+                        valid_until=original.valid_until,
+                        non_formulary_review_confirmed=False,
+                        amended_from=original,
+                        amendment_reason=reason,
+                        version=1,
+                    )
+                    for src_item in original.items.all().order_by("line_number"):
+                        PrescriptionItem.objects.create(
+                            prescription=replacement,
+                            line_number=src_item.line_number,
+                            medicine=src_item.medicine,
+                            is_non_formulary=src_item.is_non_formulary,
+                            non_formulary_reason=src_item.non_formulary_reason,
+                            medicine_code_snapshot=src_item.medicine_code_snapshot,
+                            medicine_name_snapshot=src_item.medicine_name_snapshot,
+                            generic_name_snapshot=src_item.generic_name_snapshot,
+                            brand_name_snapshot=src_item.brand_name_snapshot,
+                            strength_snapshot=src_item.strength_snapshot,
+                            dosage_form_snapshot=src_item.dosage_form_snapshot,
+                            dose=src_item.dose,
+                            dose_unit=src_item.dose_unit,
+                            route=src_item.route,
+                            frequency=src_item.frequency,
+                            duration=src_item.duration,
+                            duration_unit=src_item.duration_unit,
+                            quantity=src_item.quantity,
+                            instructions=src_item.instructions,
+                            substitution_allowed=src_item.substitution_allowed,
+                        )
+
+                    original.status = PrescriptionStatus.CANCELLED
+                    original.cancelled_by = doctor_ctx.user
+                    original.cancelled_at = now
+                    original.cancellation_reason = (
+                        f"Amended to {replacement_number}: {reason}"[:1000]
+                    )
+                    original.version += 1
+                    original.save()
+
+                    replacement = _prescription_queryset().get(id=replacement.id)
+                    body = PrescriptionSerializer(replacement).data
+
+                    record_audit_event(
+                        request=request,
+                        actor_user=doctor_ctx.user,
+                        actor_role_code="R-03",
+                        action="prescription.amended",
+                        module_code="FR-RX",
+                        resource_type="Prescription",
+                        resource_id=original.id,
+                        outcome=AuditOutcome.SUCCESS,
+                        before_snapshot={
+                            "prescription_number": original.prescription_number,
+                            "status": PrescriptionStatus.FINALIZED,
+                            "version": original.version - 1,
+                        },
+                        after_snapshot={
+                            "original_id": str(original.id),
+                            "original_status": original.status,
+                            "replacement_id": str(replacement.id),
+                            "replacement_number": replacement.prescription_number,
+                            "replacement_status": replacement.status,
+                        },
+                        reason=reason,
+                    )
+                    transaction.on_commit(
+                        lambda p=original, c=corr_id: _safe_emit_rx_realtime(
+                            event_type="prescription.cancelled",
+                            prescription=p,
+                            correlation_id=c,
+                        )
+                    )
+                    complete_idempotency_lease(
+                        lease_id=lease.lease_id,
+                        lease_token=lease.lease_token,
+                        response_status=201,
+                        response_body=body,
+                    )
+                    return body
+            except OperationalError as exc:
+                if _is_transient_pg_error(exc) and attempt < MAX_SERIALIZATION_RETRIES - 1:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
+        raise RuntimeError("Exceeded retry limit amending prescription.")
+
+    try:
+        payload = _attempt()
+    except PermissionDenied:
+        if denial_sink:
+            record_audit_event(**denial_sink)
+        release_failed_idempotency_lease(
+            lease_id=lease.lease_id,
+            lease_token=lease.lease_token,
+            error_code="PERMISSION_DENIED",
+        )
+        raise
+    except Exception as exc:
+        err_code = getattr(exc, "code", None) or exc.__class__.__name__
+        release_failed_idempotency_lease(
+            lease_id=lease.lease_id,
+            lease_token=lease.lease_token,
+            error_code=str(err_code),
+        )
+        raise
+
+    return PrescriptionMutationResult(status_code=201, payload=payload)

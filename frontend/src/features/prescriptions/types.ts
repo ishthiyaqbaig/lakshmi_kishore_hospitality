@@ -12,7 +12,18 @@ export type MedicineDosageForm =
   | "powder"
   | "solution";
 
-export type PrescriptionDurationUnit = "hours" | "days" | "weeks" | "months";
+export type PrescriptionDurationUnit = "hours" | "days" | "weeks" | "months" | "doses";
+
+export interface PrescriptionAmendmentHistoryItem {
+  id: string;
+  prescription_number: string;
+  status: PrescriptionStatus;
+  version: number;
+  amendment_reason: string;
+  created_at: string | null;
+  finalized_at: string | null;
+  cancelled_at: string | null;
+}
 
 export interface MedicineRecord {
   id: string;
@@ -87,6 +98,13 @@ export interface PrescriptionRecord {
   cancelled_by_name: string | null;
   cancelled_at: string | null;
   cancellation_reason: string;
+  amended_from_id?: string | null;
+  amended_from_number?: string | null;
+  amendment_reason?: string;
+  superseded_by_id?: string | null;
+  superseded_by_number?: string | null;
+  superseded_by_status?: PrescriptionStatus | null;
+  amendment_history?: PrescriptionAmendmentHistoryItem[];
   version: number;
   items: PrescriptionItemRecord[];
   created_at: string;

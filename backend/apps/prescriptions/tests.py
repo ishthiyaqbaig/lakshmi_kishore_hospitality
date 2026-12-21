@@ -1339,3 +1339,290 @@ def test_non_formulary_mixed_prescription_validation_safety_pdf_emr_and_isolatio
         == 409
     )
     assert Medicine.objects.count() == initial_med_count
+
+
+@pytest.mark.django_db(transaction=True)
+def test_rx_amendment_lineage_doses_unit_retry_safety_and_pdf_verification():
+    fx = seed_appointment_fixtures()
+    _grant_que_permissions()
+    _seed_approved_counters(fx["opd_dept"], fx["rec_dept"])
+    rx_fx = _seed_rx_fixtures(fx)
+    _, enc = _checked_in_encounter(fx, hour=12, minute=0, key_suffix="amd1")
+
+    doc1 = APIClient()
+    _attach_session(doc1, fx["doc_user_1"], fx["doc1_grant"])
+    doc_peer = APIClient()
+    _attach_session(doc_peer, rx_fx["peer_doc_user"], rx_fx["peer_doc_grant"])
+    phm = APIClient()
+    _attach_session(phm, rx_fx["phm_user"], rx_fx["phm_grant"])
+
+    # 1. Create draft using 'doses' duration unit and verify persistence + finalization retry idempotency
+    create_res = doc1.post(
+        "/api/v1/prescriptions/",
+        data={
+            "encounter_id": str(enc.id),
+            "clinical_instructions": "Take loading doses as directed.",
+            "items": [
+                {
+                    "medicine_id": str(rx_fx["med_para"].id),
+                    "dose": "1",
+                    "dose_unit": "tablet",
+                    "route": "oral",
+                    "frequency": "STAT",
+                    "duration": 6,
+                    "duration_unit": "doses",
+                    "quantity": "6",
+                    "instructions": "Supervised doses",
+                }
+            ],
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-doses-create",
+    )
+    assert create_res.status_code == 201
+    orig_id = create_res.json()["data"]["id"]
+    assert create_res.json()["data"]["items"][0]["duration_unit"] == "doses"
+
+    # Amending a DRAFT must fail (409)
+    assert (
+        doc1.post(
+            f"/api/v1/prescriptions/{orig_id}/amend/",
+            data={"amendment_reason": "Cannot amend draft"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rx-amend-draft-reject",
+        ).status_code
+        == 409
+    )
+
+    # Finalize + replay retry safety
+    fin_first = doc1.post(
+        f"/api/v1/prescriptions/{orig_id}/finalize/",
+        data={"expected_version": 1},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-fin-retry-key",
+    )
+    assert fin_first.status_code == 200
+    fin_replay = doc1.post(
+        f"/api/v1/prescriptions/{orig_id}/finalize/",
+        data={"expected_version": 1},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-fin-retry-key",
+    )
+    assert fin_replay.status_code == 200
+    assert fin_replay.json()["data"]["version"] == fin_first.json()["data"]["version"] == 2
+
+    # 2. Unauthorized amendment attempts rejected
+    assert (
+        phm.post(
+            f"/api/v1/prescriptions/{orig_id}/amend/",
+            data={"amendment_reason": "Pharmacist cannot amend"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rx-amend-phm",
+        ).status_code
+        == 403
+    )
+    assert (
+        doc_peer.post(
+            f"/api/v1/prescriptions/{orig_id}/amend/",
+            data={"amendment_reason": "Peer doctor cannot amend"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rx-amend-peer",
+        ).status_code
+        == 403
+    )
+    assert (
+        doc1.post(
+            f"/api/v1/prescriptions/{orig_id}/amend/",
+            data={"amendment_reason": "x"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rx-amend-short",
+        ).status_code
+        == 400
+    )
+
+    # Cross-hospital R-03 doctor isolation on amend
+    from apps.administration.models import Department, HospitalProfile, Specialization
+    from apps.appointments.models import DoctorProfile
+    from apps.iam.models import (
+        AccountState,
+        IdentityType,
+        Role,
+        User,
+        UserRole,
+        Workspace,
+        WorkspaceGrant,
+    )
+
+    hosp_b = HospitalProfile.objects.create(hospital_code="RX-HOSP-B", hospital_name="Branch B", is_active=True)
+    dept_b = Department.objects.create(hospital=hosp_b, code="OPD-RXB", name="OPD B", is_clinical=True, allows_appointments=True, is_active=True)
+    doc_b_user = User.objects.create_user(username="doc.rx.hospb", first_name="Doc", last_name="B", identity_type=IdentityType.STAFF, account_state=AccountState.ACTIVE, is_active=True)
+    spec_b, _ = Specialization.objects.get_or_create(code="GEN", defaults={"name": "General"})
+    DoctorProfile.objects.create(user=doc_b_user, department=dept_b, specialization=spec_b, registration_number="REG-RXB")
+    doc_b_ur = UserRole.objects.create(user=doc_b_user, role=Role.objects.get(code="R-03"), department=dept_b, is_active=True, valid_from=timezone.now(), assigned_by=fx["rec_user"])
+    doc_b_grant = WorkspaceGrant.objects.create(user_role=doc_b_ur, workspace=Workspace.objects.get(slug="doctor"), valid_from=timezone.now(), approved_by=fx["rec_user"])
+    doc_b_client = APIClient()
+    _attach_session(doc_b_client, doc_b_user, doc_b_grant)
+    assert (
+        doc_b_client.post(
+            f"/api/v1/prescriptions/{orig_id}/amend/",
+            data={"amendment_reason": "Cross hospital attempt"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rx-amend-cross-hosp",
+        ).status_code
+        in (403, 404)
+    )
+
+    # 3. Transaction rollback test: simulated failure during item cloning leaves original FINALIZED and creates 0 new drafts
+    from unittest.mock import patch
+
+    pre_count = Prescription.objects.count()
+    with patch(
+        "apps.prescriptions.services.PrescriptionItem.objects.create",
+        side_effect=RuntimeError("Simulated DB failure"),
+    ):
+        rollback_res = doc1.post(
+            f"/api/v1/prescriptions/{orig_id}/amend/",
+            data={"amendment_reason": "Rollback test"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rx-amend-rollback",
+        )
+    assert rollback_res.status_code == 500
+    assert Prescription.objects.count() == pre_count
+    assert Prescription.objects.get(id=orig_id).status == PrescriptionStatus.FINALIZED
+
+    # 4. Authorized atomic amendment + replay + duplicate rejection
+    amd_res = doc1.post(
+        f"/api/v1/prescriptions/{orig_id}/amend/",
+        data={"amendment_reason": "Adjust dosing duration to 10 doses.", "expected_version": 2},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-amend-ok-1",
+    )
+    assert amd_res.status_code == 201
+    amd_data = amd_res.json()["data"]
+    repl_id = amd_data["id"]
+    assert amd_data["status"] == PrescriptionStatus.DRAFT
+    assert amd_data["amended_from_id"] == orig_id
+    assert amd_data["amended_from_number"] == fin_first.json()["data"]["prescription_number"]
+    assert amd_data["amendment_reason"] == "Adjust dosing duration to 10 doses."
+    assert amd_data["items"][0]["duration_unit"] == "doses"
+    assert len(amd_data["amendment_history"]) == 2
+
+    # Same key replay returns 200 without duplicating replacement
+    amd_replay = doc1.post(
+        f"/api/v1/prescriptions/{orig_id}/amend/",
+        data={"amendment_reason": "Adjust dosing duration to 10 doses.", "expected_version": 2},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-amend-ok-1",
+    )
+    assert amd_replay.status_code == 200
+    assert amd_replay.json()["data"]["id"] == repl_id
+    assert Prescription.objects.filter(amended_from_id=orig_id).count() == 1
+
+    # Second distinct amendment of already-amended original fails closed (409)
+    assert (
+        doc1.post(
+            f"/api/v1/prescriptions/{orig_id}/amend/",
+            data={"amendment_reason": "Duplicate branch attempt"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rx-amend-dup",
+        ).status_code
+        == 409
+    )
+
+    # Original preserved in DB with CANCELLED status & immutable items; audit logged
+    orig_after = Prescription.objects.get(id=orig_id)
+    assert orig_after.status == PrescriptionStatus.CANCELLED
+    assert orig_after.cancellation_reason.startswith(f"Amended to {amd_data['prescription_number']}")
+    assert orig_after.items.count() == 1
+    assert AuditEvent.objects.filter(
+        action="prescription.amended",
+        module_code="FR-RX",
+        resource_id=uuid.UUID(orig_id),
+        outcome=AuditOutcome.SUCCESS,
+    ).exists()
+
+    # Pharmacist cannot read replacement while still a DRAFT (403)
+    assert phm.get(f"/api/v1/prescriptions/{repl_id}/").status_code == 403
+
+    # Update replacement draft to 10 doses & finalize
+    upd_repl = doc1.patch(
+        f"/api/v1/prescriptions/{repl_id}/",
+        data={
+            "clinical_instructions": "Extended course: 10 doses.",
+            "items": [
+                {
+                    "medicine_id": str(rx_fx["med_para"].id),
+                    "dose": "1",
+                    "dose_unit": "tablet",
+                    "route": "oral",
+                    "frequency": "STAT",
+                    "duration": 10,
+                    "duration_unit": "doses",
+                    "quantity": "10",
+                }
+            ],
+            "expected_version": 1,
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-amend-patch-1",
+    )
+    assert upd_repl.status_code == 200
+    fin_repl = doc1.post(
+        f"/api/v1/prescriptions/{repl_id}/finalize/",
+        data={"expected_version": 2},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-amend-fin-1",
+    )
+    assert fin_repl.status_code == 200
+    fin_repl_data = fin_repl.json()["data"]
+    assert fin_repl_data["status"] == PrescriptionStatus.FINALIZED
+    assert [e["prescription_number"] for e in fin_repl_data["amendment_history"]] == [
+        orig_after.prescription_number,
+        fin_repl_data["prescription_number"],
+    ]
+
+    # Pharmacist sees finalized replacement and PDF includes amendment lineage + 'doses' unit
+    assert phm.get(f"/api/v1/prescriptions/{repl_id}/").status_code == 200
+    with patch("apps.prescriptions.pdf.build_hospital_pdf_document", return_value=b"%PDF-1.4\n") as pdf_builder:
+        repl_pdf = phm.get(f"/api/v1/prescriptions/{repl_id}/pdf/")
+        assert repl_pdf.status_code == 200
+        repl_meta = dict(pdf_builder.call_args.kwargs["metadata_rows"])
+        assert orig_after.prescription_number in repl_meta["Amended From"]
+        assert "10 doses" in pdf_builder.call_args.kwargs["table_rows"][0][4]
+
+        orig_pdf = phm.get(f"/api/v1/prescriptions/{orig_id}/pdf/")
+        assert orig_pdf.status_code == 200
+        orig_meta = dict(pdf_builder.call_args.kwargs["metadata_rows"])
+        assert orig_meta["Superseded By"] == fin_repl_data["prescription_number"]
+
+    # DB constraints block self-amendment & second successor at ORM level
+    from django.db import IntegrityError
+
+    with pytest.raises(IntegrityError):
+        Prescription.objects.create(
+            prescription_number="RX-DUP-SUCC",
+            encounter=enc,
+            patient=enc.patient,
+            doctor=fx["doc_profile_1"],
+            department=enc.department,
+            prescribed_by=fx["doc_user_1"],
+            amended_from=orig_after,
+            status=PrescriptionStatus.DRAFT,
+        )
+
+    # Cancel retry idempotency on finalized replacement
+    cancel_payload = {"cancellation_reason": "Patient allergy update", "expected_version": 3}
+    c1 = doc1.post(
+        f"/api/v1/prescriptions/{repl_id}/cancel/",
+        data=cancel_payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-cancel-retry-1",
+    )
+    c2 = doc1.post(
+        f"/api/v1/prescriptions/{repl_id}/cancel/",
+        data=cancel_payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-cancel-retry-1",
+    )
+    assert c1.status_code == 200 and c2.status_code == 200
+    assert c1.json()["data"]["version"] == c2.json()["data"]["version"] == 4

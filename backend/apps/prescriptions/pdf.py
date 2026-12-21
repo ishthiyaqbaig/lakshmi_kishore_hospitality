@@ -60,6 +60,33 @@ def render_prescription_pdf(prescription: Prescription) -> bytes:
             ("Cancellation Reason", escape(prescription.cancellation_reason))
         )
 
+    amended_from = getattr(prescription, "amended_from", None)
+    amended_from_num = getattr(amended_from, "prescription_number", None)
+    if isinstance(amended_from_num, str) and amended_from_num:
+        amend_reason = getattr(prescription, "amendment_reason", "")
+        reason_str = amend_reason.strip() if isinstance(amend_reason, str) else ""
+        label = (
+            f"{amended_from_num} ({reason_str})"
+            if reason_str
+            else amended_from_num
+        )
+        metadata_rows.append(("Amended From", escape(label)))
+
+    amendments_mgr = getattr(prescription, "amendments", None)
+    superseded_child = None
+    if hasattr(amendments_mgr, "all"):
+        all_children = amendments_mgr.all()
+        if isinstance(all_children, (list, tuple)) or hasattr(all_children, "first"):
+            first_child = all_children[0] if isinstance(all_children, (list, tuple)) and all_children else (
+                all_children.first() if hasattr(all_children, "first") else None
+            )
+            if first_child is not None and isinstance(
+                getattr(first_child, "prescription_number", None), str
+            ):
+                superseded_child = first_child
+    if superseded_child is not None:
+        metadata_rows.append(("Superseded By", escape(superseded_child.prescription_number)))
+
     table_headers = [
         "#",
         "Medicine / Strength / Form",
@@ -131,6 +158,14 @@ def render_prescription_pdf(prescription: Prescription) -> bytes:
         f"Prescription ID: {escape(str(prescription.id))} • Issued under Hospital FR-RX workflow.",
         "Physical / institutional clinician verification applies to printed prescriptions.",
     ]
+    if isinstance(amended_from_num, str) and amended_from_num:
+        notes.append(
+            f"Amendment lineage: supersedes prior prescription {escape(amended_from_num)}."
+        )
+    if superseded_child is not None:
+        notes.append(
+            f"Superseded by replacement prescription {escape(superseded_child.prescription_number)}."
+        )
     if has_non_formulary:
         notes.append(
             "Lines marked [NON-FORMULARY] were prescribed outside the active medicine catalogue with clinician justification and limited automated checks."
