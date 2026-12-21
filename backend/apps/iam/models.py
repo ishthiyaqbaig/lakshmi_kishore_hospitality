@@ -397,19 +397,39 @@ class PasswordRecoveryChallenge(models.Model):
         ]
 
 
+class BreakGlassEligibility(models.Model):
+    """An explicit, individually approved emergency-access eligibility grant."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user_role = models.OneToOneField(UserRole, on_delete=models.PROTECT, related_name="break_glass_eligibility")
+    granted_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name="granted_break_glass_eligibilities")
+    granted_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="revoked_break_glass_eligibilities")
+
+    class Meta:
+        db_table = "iam_break_glass_eligibilities"
+
+
 class BreakGlassEvent(models.Model):
-    """Schema reservation for audited break-glass access (not active in Task 02; patient_id decoupled)."""
+    """Patient-specific, temporary and independently reviewable emergency access."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(
         User, on_delete=models.PROTECT, related_name="break_glass_events"
     )
+    user_role = models.ForeignKey(UserRole, on_delete=models.PROTECT, related_name="break_glass_events", null=True, blank=True)
+    user_session = models.ForeignKey(UserSession, on_delete=models.SET_NULL, related_name="break_glass_events", null=True, blank=True)
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT, related_name="break_glass_events", null=True, blank=True)
     patient_id = models.UUIDField(db_index=True)
     reason_code = models.CharField(max_length=40)
     reason_text = models.TextField()
+    encounter_id = models.UUIDField(null=True, blank=True)
+    step_up_verified_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField()
     expires_at = models.DateTimeField(db_index=True)
     ended_at = models.DateTimeField(null=True, blank=True)
+    ended_reason = models.CharField(max_length=40, blank=True, default="")
     reviewed_by = models.ForeignKey(
         User,
         on_delete=models.SET_NULL,

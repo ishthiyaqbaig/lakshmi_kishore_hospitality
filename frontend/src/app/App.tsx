@@ -8,6 +8,7 @@ import { PortalLogin } from "@/features/iam/PortalLogin";
 import { WorkspaceView } from "@/features/iam/WorkspaceView";
 import { AccountAccessPage } from "@/features/administration/AccountAccessPage";
 import { TariffDetailPage } from "@/features/administration/TariffDetailPage";
+import { BreakGlassPage } from "@/features/iam/BreakGlassPage";
 import { PhoneBooking } from "@/app/PhoneBooking";
 import { PublicCare } from "@/app/PublicCare";
 import { PublicQueueDisplay } from "@/features/queue/PublicQueueDisplay";
@@ -68,6 +69,7 @@ function RoutedApplication() {
         <Route path="/phone-booking" element={<PhoneBooking />} />
         <Route path="/portal/administration/accounts/:userId" element={<AccountAccessPage />} />
         <Route path="/portal/administration/tariffs/:tariffId" element={<TariffDetailPage />} />
+        <Route path="/portal/:slug/emergency-access" element={<BreakGlassPage />} />
         <Route path="/portal/:slug/modules/:moduleId" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/portal/:slug/modules" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/portal/:slug/consultation/:encounterId" element={<WorkspaceView language={preferredLanguage} />} />

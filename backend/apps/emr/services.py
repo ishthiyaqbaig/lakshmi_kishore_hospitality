@@ -32,7 +32,7 @@ from apps.common.realtime import (
     emit_workspace_event,
 )
 from apps.iam.models import AccountState, PermissionAction, WorkspaceGrant
-from apps.iam.services import active_grants_for_user, has_scoped_permission
+from apps.iam.services import active_break_glass_for_request, active_grants_for_user, has_scoped_permission
 from apps.opd.models import Encounter, EncounterStatus
 from apps.opd.services import (
     DEFAULT_OPD_READ_PERMISSIONS,
@@ -351,7 +351,10 @@ def _authorize_emr_viewer_for_patient(
             patient_id=patient.id,
             department_id=nurse_ctx.department_id,
         ).exists()
-        if not has_dept_encounter:
+        emergency_grant = active_break_glass_for_request(
+            request, patient_id=patient.id, hospital_id=patient.hospital_id
+        )
+        if not has_dept_encounter and emergency_grant is None:
             _record_emr_denial_and_raise(
                 request=request,
                 actor_user=nurse_ctx.user,
@@ -361,6 +364,8 @@ def _authorize_emr_viewer_for_patient(
                 reason=f"no_department_encounter_for_patient:{patient.id}",
                 message="Nursing EMR read access is restricted to patients with encounters in your department.",
             )
+        if emergency_grant is not None:
+            record_audit_event(request=request, actor_user=nurse_ctx.user, actor_role_code="R-04", action="break_glass.patient_scope_used", module_code="FR-IAM", resource_type="BreakGlassEvent", resource_id=emergency_grant.id, patient_id=patient.id, outcome=AuditOutcome.SUCCESS)
         return patient, nurse_ctx
 
     return _authorize_doctor_for_patient(
@@ -459,7 +464,10 @@ def _authorize_doctor_for_patient(
         doctor_id=doctor_ctx.doctor_profile.id,
         department_id=doctor_ctx.department_id,
     ).exists()
-    if not has_assigned_care:
+    emergency_grant = active_break_glass_for_request(
+        request, patient_id=patient.id, hospital_id=patient.hospital_id
+    )
+    if not has_assigned_care and emergency_grant is None:
         _record_emr_denial_and_raise(
             request=request,
             actor_user=doctor_ctx.user,
@@ -471,6 +479,8 @@ def _authorize_doctor_for_patient(
             record_denial_audit=record_denial_audit,
             denial_sink=denial_sink,
         )
+    if emergency_grant is not None:
+        record_audit_event(request=request, actor_user=doctor_ctx.user, actor_role_code=doctor_ctx.role_code, action="break_glass.patient_scope_used", module_code="FR-IAM", resource_type="BreakGlassEvent", resource_id=emergency_grant.id, patient_id=patient.id, outcome=AuditOutcome.SUCCESS)
     return patient, doctor_ctx
 
 

@@ -49,6 +49,29 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
     new_password = serializers.CharField(write_only=True, min_length=15, max_length=128)
 
 
+class BreakGlassActivateSerializer(serializers.Serializer):
+    patient_id = serializers.UUIDField()
+    reason_code = serializers.CharField(max_length=40)
+    reason_text = serializers.CharField(min_length=10, max_length=2000)
+    encounter_id = serializers.UUIDField(required=False, allow_null=True)
+    step_up_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    confirm_emergency_need = serializers.BooleanField()
+
+    def validate_confirm_emergency_need(self, value):
+        if not value:
+            raise serializers.ValidationError("Emergency-care confirmation is required.")
+        return value
+
+
+class BreakGlassEndSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True)
+
+
+class BreakGlassReviewSerializer(serializers.Serializer):
+    outcome = serializers.ChoiceField(choices=("valid", "clarification_required", "policy_violation", "security_incident", "escalated"))
+    notes = serializers.CharField(max_length=2000, required=False, allow_blank=True)
+
+
 class WorkspaceSelectSerializer(serializers.Serializer):
     grant_id = serializers.UUIDField()
 

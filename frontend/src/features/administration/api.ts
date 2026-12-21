@@ -120,6 +120,13 @@ export interface IamWorkspaceGrant {
   created_at: string;
 }
 
+export interface BreakGlassEligibility {
+  eligible: boolean;
+  role_code: string;
+  granted_at: string | null;
+  revoked_at?: string | null;
+}
+
 export interface AuditEventItem {
   id: string;
   event_time: string;
@@ -424,6 +431,21 @@ export async function assignIamUserRole(userId: string, payload: {
 
 export async function revokeIamUserRole(userId: string, userRoleId: string): Promise<IamUserRoleAssignment> {
   const res = await apiRequest<IamUserRoleAssignment>(`/iam/users/${userId}/roles/${userRoleId}/`, { method: "DELETE" });
+  return res.data;
+}
+
+export async function getBreakGlassEligibility(userId: string, userRoleId: string): Promise<BreakGlassEligibility> {
+  const res = await apiRequest<BreakGlassEligibility>(`/iam/users/${userId}/roles/${userRoleId}/emergency-access/`);
+  return res.data;
+}
+
+export async function grantBreakGlassEligibility(userId: string, userRoleId: string): Promise<BreakGlassEligibility> {
+  const res = await apiRequest<BreakGlassEligibility>(`/iam/users/${userId}/roles/${userRoleId}/emergency-access/`, { method: "POST" });
+  return res.data;
+}
+
+export async function revokeBreakGlassEligibility(userId: string, userRoleId: string): Promise<BreakGlassEligibility> {
+  const res = await apiRequest<BreakGlassEligibility>(`/iam/users/${userId}/roles/${userRoleId}/emergency-access/`, { method: "DELETE" });
   return res.data;
 }
 

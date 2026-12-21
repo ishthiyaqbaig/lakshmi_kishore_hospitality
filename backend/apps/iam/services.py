@@ -21,6 +21,8 @@ from apps.audit.models import AuditEvent, AuditOutcome
 from .authentication import hash_session_token
 from .models import (
     AccountState,
+    BreakGlassEligibility,
+    BreakGlassEvent,
     IdentityType,
     PermissionAction,
     PasswordRecoveryChallenge,
@@ -38,6 +40,8 @@ from .models import (
 
 RECOVERY_MAX_ATTEMPTS = 5
 RECOVERY_MAX_REQUESTS_PER_HOUR = 5
+BREAK_GLASS_DURATION = timedelta(minutes=30)
+BREAK_GLASS_ELIGIBLE_ROLE_CODES = ("R-03", "R-04")
 
 
 class PasswordRecoveryError(Exception):
@@ -260,6 +264,7 @@ def _record_audit(
     action: str,
     resource_type: str,
     resource_id=None,
+    patient_id=None,
     outcome: str = AuditOutcome.SUCCESS,
     reason: str = "",
 ):
@@ -271,12 +276,73 @@ def _record_audit(
         module_code="FR-IAM",
         resource_type=resource_type,
         resource_id=resource_id,
+        patient_id=patient_id,
         outcome=outcome,
         reason=reason,
         ip_address=_client_ip(request) if request is not None else None,
         user_agent=(request.META.get("HTTP_USER_AGENT", "")[:500] if request else ""),
         request_id=request_id,
     )
+
+
+class BreakGlassError(Exception):
+    pass
+
+
+def _break_glass_session(request, user: User) -> UserSession:
+    session = getattr(request, "auth", None)
+    if not isinstance(session, UserSession) or session.user_id != user.id:
+        raise BreakGlassError("A valid tracked session is required.")
+    return session
+
+
+@transaction.atomic
+def activate_break_glass(request, *, patient_id, reason_code: str, reason_text: str, encounter_id=None, step_up_password: str):
+    """Activate one narrow, same-hospital emergency grant after fresh re-authentication."""
+    from apps.patients.models import Patient
+
+    user = request.user
+    session = _break_glass_session(request, user)
+    grant = active_grants_for_user(user).filter(id=session.active_grant_id).select_related("user_role__role", "user_role__department__hospital").first()
+    now = timezone.now()
+    if not grant or grant.user_role.role.code not in BREAK_GLASS_ELIGIBLE_ROLE_CODES:
+        raise BreakGlassError("The active clinical role is not eligible for emergency access.")
+    eligibility = BreakGlassEligibility.objects.select_for_update().filter(user_role=grant.user_role, revoked_at__isnull=True).first()
+    if eligibility is None:
+        raise BreakGlassError("No active emergency-access eligibility is assigned to this clinical role.")
+    if not user.check_password(step_up_password):
+        _record_audit(request, actor_user=user, actor_role_code=grant.user_role.role.code, action="break_glass.activation_denied", resource_type="BreakGlassEvent", outcome=AuditOutcome.DENIED, reason="step_up_failed")
+        raise BreakGlassError("Step-up verification failed.")
+    patient = Patient.objects.select_related("hospital").filter(id=patient_id).first()
+    if patient is None or grant.user_role.department_id is None or patient.hospital_id != grant.user_role.department.hospital_id:
+        _record_audit(request, actor_user=user, actor_role_code=grant.user_role.role.code, action="break_glass.activation_denied", resource_type="Patient", resource_id=patient_id, outcome=AuditOutcome.DENIED, reason="cross_hospital_or_missing_patient")
+        raise BreakGlassError("Emergency access is limited to a patient in your hospital.")
+    active = BreakGlassEvent.objects.select_for_update().filter(user=user, ended_at__isnull=True, expires_at__gt=now).first()
+    if active:
+        raise BreakGlassError("Only one active emergency-access grant is permitted.")
+    event = BreakGlassEvent.objects.create(user=user, user_role=grant.user_role, user_session=session, hospital_id=patient.hospital_id, patient_id=patient.id, reason_code=reason_code, reason_text=reason_text, encounter_id=encounter_id, step_up_verified_at=now, started_at=now, expires_at=now + BREAK_GLASS_DURATION)
+    _record_audit(request, actor_user=user, actor_role_code=grant.user_role.role.code, action="break_glass.activated", resource_type="BreakGlassEvent", resource_id=event.id, patient_id=patient.id, reason=reason_code)
+    return event
+
+
+def active_break_glass_for_request(request, *, patient_id, hospital_id) -> BreakGlassEvent | None:
+    """Return only a live, session-bound, same-hospital grant for the selected patient."""
+    session = getattr(request, "auth", None)
+    if not isinstance(session, UserSession):
+        return None
+    return BreakGlassEvent.objects.filter(user=request.user, user_session=session, patient_id=patient_id, hospital_id=hospital_id, ended_at__isnull=True, expires_at__gt=timezone.now(), user_role__is_active=True, user_role__break_glass_eligibility__revoked_at__isnull=True).filter(Q(user_role__valid_until__isnull=True) | Q(user_role__valid_until__gt=timezone.now())).first()
+
+
+@transaction.atomic
+def end_break_glass(request, *, event: BreakGlassEvent, reason: str, revoked: bool = False) -> BreakGlassEvent:
+    now = timezone.now()
+    locked = BreakGlassEvent.objects.select_for_update().get(id=event.id)
+    if locked.ended_at is None:
+        locked.ended_at = now
+        locked.ended_reason = "revoked" if revoked else "ended"
+        locked.save(update_fields=["ended_at", "ended_reason"])
+        _record_audit(request, actor_user=request.user, action="break_glass.revoked" if revoked else "break_glass.ended", resource_type="BreakGlassEvent", resource_id=locked.id, patient_id=locked.patient_id, reason=reason)
+    return locked
 
 
 def active_grants_for_user(user: User):

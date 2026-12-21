@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const localPort = process.env.NEXTCARE_E2E_PORT ?? "5174";
 const baseURL = process.env.NEXTCARE_E2E_BASE_URL ?? `http://127.0.0.1:${localPort}`;
+const executablePath = process.env.NEXTCARE_E2E_BROWSER_PATH;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -14,6 +15,7 @@ export default defineConfig({
     baseURL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    launchOptions: executablePath ? { executablePath } : undefined,
     ...devices["Desktop Chrome"],
   },
   webServer: process.env.NEXTCARE_E2E_BASE_URL
