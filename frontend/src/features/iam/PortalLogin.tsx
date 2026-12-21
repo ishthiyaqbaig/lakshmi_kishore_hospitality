@@ -172,6 +172,10 @@ export function PortalLogin() {
   const modal = modalCopy[lang];
   const portal = findPortalBySlug(slug);
   const isUnifiedLogin = !slug;
+  const isPatientBookingLogin = location.pathname === "/login/patient";
+  // This registration endpoint is deliberately available only in the local
+  // preview. Production patient onboarding belongs to the identity service.
+  const patientRegistrationEnabled = isPatientBookingLogin && import.meta.env.DEV;
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -402,6 +406,29 @@ export function PortalLogin() {
                 </h2>
                 <p className="mt-4 text-lg text-[#c8deef]">{copy.intro}</p>
               </div>
+              {isPatientBookingLogin && (
+                <section className="rounded-lg border border-[#56cbd0]/60 bg-[#21425e]/70 p-4" aria-label="New patient registration">
+                  <p className="font-extrabold text-white">New patient?</p>
+                  <p className="mt-1 text-sm leading-6 text-[#c8deef]">
+                    Create your patient account first, then continue to book with your selected doctor.
+                  </p>
+                  {patientRegistrationEnabled && (
+                    <button
+                      type="button"
+                      className="mt-3 font-extrabold text-[#7ce4e7] underline underline-offset-4 hover:text-white"
+                      onClick={() => {
+                        setAccountOpen(true);
+                        setRecoveryOpen(false);
+                        setOtpStage("details");
+                        setOtpError("");
+                        setOtpSuccess("");
+                      }}
+                    >
+                      {copy.create}
+                    </button>
+                  )}
+                </section>
+              )}
               <label className="block text-sm font-extrabold text-[#d4eaff]">
                 {copy.email}
                 <input
@@ -458,7 +485,7 @@ export function PortalLogin() {
                 >
                   {copy.forgot}
                 </button>
-                {demoAuthFlowsEnabled && <button
+                {!isPatientBookingLogin && demoAuthFlowsEnabled && <button
                   type="button"
                   onClick={() => {
                     setAccountOpen(true);
@@ -474,7 +501,7 @@ export function PortalLogin() {
             </form>
           </section>
         </section>
-        {(recoveryOpen || (demoAuthFlowsEnabled && accountOpen)) && (
+        {(recoveryOpen || ((demoAuthFlowsEnabled || patientRegistrationEnabled) && accountOpen)) && (
           <div
             className="auth-modal"
             role="dialog"
