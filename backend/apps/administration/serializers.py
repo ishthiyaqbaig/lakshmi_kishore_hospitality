@@ -362,6 +362,25 @@ class TariffPatchSerializer(serializers.Serializer):
         )
 
 
+class TariffRevisionCreateSerializer(serializers.Serializer):
+    """Schedule a replacement rate without rewriting the rate used by past charges."""
+
+    unit_price = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.00")
+    )
+    effective_from = serializers.DateTimeField()
+    effective_to = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    is_active = serializers.BooleanField(required=False, default=True)
+
+    def validate(self, attrs):
+        effective_to = attrs.get("effective_to")
+        if effective_to is not None and effective_to <= attrs["effective_from"]:
+            raise serializers.ValidationError(
+                {"effective_to": "effective_to must be later than effective_from."}
+            )
+        return attrs
+
+
 class DocumentNumberSequenceSerializer(serializers.ModelSerializer):
     class Meta:
         model = DocumentNumberSequence

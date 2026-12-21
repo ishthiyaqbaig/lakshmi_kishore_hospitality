@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import uuid
 from datetime import timedelta
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from asgiref.sync import async_to_sync
 from django.conf import settings
+from django.core import mail
 from django.core.management import call_command
 from django.db import transaction
 from django.test import override_settings
@@ -26,6 +28,7 @@ from apps.iam.models import (
     User,
     UserRole,
     UserSession,
+    PasswordRecoveryChallenge,
     Workspace,
     WorkspaceGrant,
 )
@@ -647,6 +650,63 @@ def test_local_demo_opt_in_creates_only_an_unusable_password_patient_identity(ia
     user = User.objects.get(username="9876543210", identity_type=IdentityType.PATIENT)
     assert not user.has_usable_password()
     assert "nc_session_token" not in client.session
+
+
+@pytest.mark.db
+@override_settings(
+    NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED=True,
+    NEXTCARE_FRONTEND_BASE_URL="https://nextcare.test",
+    DEFAULT_FROM_EMAIL="no-reply@nextcare.test",
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+)
+def test_email_password_reset_is_single_use_and_revokes_sessions(iam_fixture):
+    user = iam_fixture["rec_user"]
+    user.email = f"{user.username}@nextcare.test"
+    user.save(update_fields=["email", "updated_at"])
+    client = APIClient()
+    login_response = client.post(
+        "/api/v1/auth/login/",
+        {"username": user.username, "password": "TestStaff!Password1", "workspace_slug": "reception"},
+        format="json",
+    )
+    assert login_response.status_code == 200
+    assert UserSession.objects.filter(user=user, revoked_at__isnull=True).exists()
+
+    response = client.post(
+        "/api/v1/auth/password/reset/request/",
+        {"identifier": user.email, "channel": "email"},
+        format="json",
+    )
+    assert response.status_code == 202
+    assert len(mail.outbox) == 1
+    match = re.search(r"challenge=([^&]+)&code=([^\s]+)", mail.outbox[0].body)
+    assert match
+    challenge_id, code = match.groups()
+
+    verified = client.post(
+        "/api/v1/auth/password/reset/verify/",
+        {"challenge_id": challenge_id, "code": code},
+        format="json",
+    )
+    assert verified.status_code == 200
+    proof = verified.json()["data"]["reset_proof"]
+    confirmed = client.post(
+        "/api/v1/auth/password/reset/confirm/",
+        {"challenge_id": challenge_id, "reset_proof": proof, "new_password": "A safer test passphrase 2026"},
+        format="json",
+    )
+    assert confirmed.status_code == 200
+    user.refresh_from_db()
+    assert user.check_password("A safer test passphrase 2026")
+    assert not UserSession.objects.filter(user=user, revoked_at__isnull=True).exists()
+    assert PasswordRecoveryChallenge.objects.get(id=challenge_id).consumed_at is not None
+
+    replay = client.post(
+        "/api/v1/auth/password/reset/confirm/",
+        {"challenge_id": challenge_id, "reset_proof": proof, "new_password": "A different test passphrase 2026"},
+        format="json",
+    )
+    assert replay.status_code == 400
 
 
 @pytest.mark.db

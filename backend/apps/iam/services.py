@@ -6,10 +6,14 @@ from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.conf import settings
 from django.contrib.auth import login, logout
+from django.contrib.auth.hashers import check_password, make_password
+from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import PermissionDenied
+from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models import Q
 from django.middleware.csrf import get_token
+from django.utils.module_loading import import_string
 from django.utils import timezone
 
 from apps.audit.models import AuditEvent, AuditOutcome
@@ -19,6 +23,8 @@ from .models import (
     AccountState,
     IdentityType,
     PermissionAction,
+    PasswordRecoveryChallenge,
+    PasswordRecoveryChannel,
     PortalAudience,
     RolePermission,
     ScopeType,
@@ -28,6 +34,164 @@ from .models import (
     Workspace,
     WorkspaceGrant,
 )
+
+
+RECOVERY_MAX_ATTEMPTS = 5
+RECOVERY_MAX_REQUESTS_PER_HOUR = 5
+
+
+class PasswordRecoveryError(Exception):
+    """A deliberately non-enumerating password recovery failure."""
+
+
+def _recovery_user_for_identifier(identifier: str, channel: str) -> User | None:
+    value = (identifier or "").strip()
+    if not value:
+        return None
+    candidates = User.objects.filter(
+        Q(username__iexact=value) | Q(email__iexact=value) | Q(phone=value)
+    ).distinct()
+    if candidates.count() != 1:
+        return None
+    user = candidates.first()
+    if not user or not user.is_active or user.account_state != AccountState.ACTIVE:
+        return None
+    if channel == PasswordRecoveryChannel.EMAIL and not user.email:
+        return None
+    if channel == PasswordRecoveryChannel.MOBILE and not user.phone:
+        return None
+    return user
+
+
+def _deliver_password_recovery(*, channel: str, recipient: str, challenge_id, code: str) -> None:
+    """Use approved configuration-backed delivery only; no fallback credentials."""
+    if channel == PasswordRecoveryChannel.EMAIL:
+        if (
+            not getattr(settings, "NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED", False)
+            or not getattr(settings, "NEXTCARE_FRONTEND_BASE_URL", "")
+            or not getattr(settings, "DEFAULT_FROM_EMAIL", "")
+        ):
+            raise PasswordRecoveryError("email delivery is not configured")
+        reset_url = (
+            f"{settings.NEXTCARE_FRONTEND_BASE_URL.rstrip('/')}/login"
+            f"?recovery_challenge={challenge_id}&code={code}"
+        )
+        sent = send_mail(
+            subject="NextCare password reset",
+            message=(
+                "A password reset was requested for your NextCare account. "
+                f"Use this single-use link within 15 minutes: {reset_url}"
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[recipient],
+            fail_silently=False,
+        )
+        if sent != 1:
+            raise PasswordRecoveryError("email delivery did not confirm acceptance")
+        return
+
+    sender_path = getattr(settings, "NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER", "").strip()
+    if not sender_path:
+        raise PasswordRecoveryError("SMS delivery is not configured")
+    sender = import_string(sender_path)
+    sender(recipient=recipient, code=code, expires_in_seconds=300)
+
+
+def request_password_recovery(request, *, identifier: str, channel: str) -> uuid.UUID:
+    """Create and deliver one recovery challenge without exposing account existence."""
+    user = _recovery_user_for_identifier(identifier, channel)
+    if user is None:
+        _record_audit(request, action="auth.password_recovery_requested", resource_type="PasswordRecovery", outcome=AuditOutcome.DENIED, reason="unmatched_identifier")
+        return uuid.uuid4()
+
+    now = timezone.now()
+    recent_count = PasswordRecoveryChallenge.objects.filter(
+        user=user, created_at__gte=now - timedelta(hours=1)
+    ).count()
+    if recent_count >= RECOVERY_MAX_REQUESTS_PER_HOUR:
+        _record_audit(request, actor_user=user, action="auth.password_recovery_requested", resource_type="PasswordRecovery", outcome=AuditOutcome.DENIED, reason="rate_limited")
+        return uuid.uuid4()
+
+    code = secrets.token_urlsafe(32) if channel == PasswordRecoveryChannel.EMAIL else f"{secrets.randbelow(1_000_000):06d}"
+    recipient = user.email if channel == PasswordRecoveryChannel.EMAIL else user.phone
+    try:
+        with transaction.atomic():
+            PasswordRecoveryChallenge.objects.filter(
+                user=user, consumed_at__isnull=True, invalidated_at__isnull=True
+            ).update(invalidated_at=now)
+            challenge = PasswordRecoveryChallenge.objects.create(
+                user=user,
+                channel=channel,
+                secret_hash=make_password(code),
+                expires_at=now + timedelta(minutes=15 if channel == PasswordRecoveryChannel.EMAIL else 5),
+                requested_ip=_client_ip(request),
+            )
+            _deliver_password_recovery(
+                channel=channel, recipient=recipient, challenge_id=challenge.id, code=code
+            )
+            _record_audit(request, actor_user=user, action="auth.password_recovery_requested", resource_type="PasswordRecovery", resource_id=challenge.id)
+            return challenge.id
+    except Exception:
+        # Preserve non-enumeration and do not leave an actionable challenge when
+        # delivery is unavailable or rejected.
+        _record_audit(request, actor_user=user, action="auth.password_recovery_delivery_failed", resource_type="PasswordRecovery", outcome=AuditOutcome.FAILURE)
+        return uuid.uuid4()
+
+
+def verify_password_recovery(request, *, challenge_id, code: str) -> str:
+    now = timezone.now()
+    with transaction.atomic():
+        challenge = PasswordRecoveryChallenge.objects.select_for_update().filter(id=challenge_id).first()
+        if (
+            challenge is None
+            or challenge.consumed_at is not None
+            or challenge.invalidated_at is not None
+            or challenge.expires_at <= now
+            or challenge.attempt_count >= RECOVERY_MAX_ATTEMPTS
+        ):
+            raise PasswordRecoveryError("invalid challenge")
+        if not check_password(code, challenge.secret_hash):
+            challenge.attempt_count += 1
+            if challenge.attempt_count >= RECOVERY_MAX_ATTEMPTS:
+                challenge.invalidated_at = now
+            challenge.save(update_fields=["attempt_count", "invalidated_at"])
+            _record_audit(request, actor_user=challenge.user, action="auth.password_recovery_verify_failed", resource_type="PasswordRecovery", resource_id=challenge.id, outcome=AuditOutcome.FAILURE)
+            raise PasswordRecoveryError("invalid challenge")
+        proof = secrets.token_urlsafe(32)
+        challenge.verified_at = now
+        challenge.reset_proof_hash = make_password(proof)
+        challenge.save(update_fields=["verified_at", "reset_proof_hash"])
+        _record_audit(request, actor_user=challenge.user, action="auth.password_recovery_verified", resource_type="PasswordRecovery", resource_id=challenge.id)
+        return proof
+
+
+def confirm_password_recovery(request, *, challenge_id, reset_proof: str, new_password: str) -> None:
+    now = timezone.now()
+    with transaction.atomic():
+        challenge = PasswordRecoveryChallenge.objects.select_for_update().select_related("user").filter(id=challenge_id).first()
+        if (
+            challenge is None
+            or challenge.verified_at is None
+            or challenge.consumed_at is not None
+            or challenge.invalidated_at is not None
+            or challenge.expires_at <= now
+            or not challenge.reset_proof_hash
+            or not check_password(reset_proof, challenge.reset_proof_hash)
+        ):
+            raise PasswordRecoveryError("invalid reset proof")
+        validate_password(new_password, challenge.user)
+        challenge.user.set_password(new_password)
+        challenge.user.password_changed_at = now
+        challenge.user.failed_login_count = 0
+        challenge.user.locked_until = None
+        challenge.user.save(update_fields=["password", "password_changed_at", "failed_login_count", "locked_until", "updated_at"])
+        UserSession.objects.filter(user=challenge.user, revoked_at__isnull=True).update(
+            revoked_at=now, revoked_reason="password_reset"
+        )
+        challenge.consumed_at = now
+        challenge.reset_proof_hash = ""
+        challenge.save(update_fields=["consumed_at", "reset_proof_hash"])
+        _record_audit(request, actor_user=challenge.user, action="auth.password_reset", resource_type="PasswordRecovery", resource_id=challenge.id)
 
 # Explicit mapping from V4 workspace slugs to the operational permission tuples
 # evaluated for department-scoped WebSocket authorization. Unrelated hospital-wide

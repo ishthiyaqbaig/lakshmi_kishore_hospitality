@@ -43,6 +43,7 @@ from .serializers import (
     SpecializationSerializer,
     TariffCreateSerializer,
     TariffPatchSerializer,
+    TariffRevisionCreateSerializer,
     TariffResolveSerializer,
     TariffSerializer,
 )
@@ -59,6 +60,7 @@ from .services import (
     update_hospital_profile,
     update_service,
     update_tariff,
+    create_tariff_revision,
 )
 
 
@@ -599,6 +601,48 @@ class TariffDetailPatchView(APIView):
             operation="updated",
         )
         return api_success(TariffSerializer(updated).data, request=request)
+
+
+class TariffRevisionCreateView(APIView):
+    permission_classes = [PortalPermission]
+    required_permissions = [("FR-ADM", "tariff", PermissionAction.CONFIGURE)]
+    allowed_role_codes = ("R-01",)
+    audit_module_code = "FR-ADM"
+    audit_resource_type = "Tariff"
+
+    @extend_schema(
+        summary="Schedule a new INR tariff version",
+        request=TariffRevisionCreateSerializer,
+        responses={201: TariffSerializer, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Administration"],
+    )
+    def post(self, request, pk):
+        tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
+        serializer = TariffRevisionCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        revision = create_tariff_revision(
+            request=request, tariff=tariff, validated_data=dict(serializer.validated_data)
+        )
+        _notify_adm_master_changed(
+            request, resource_type="tariff", resource_id=revision.id,
+            label=f"Tariff {revision.service.service_code}", operation="versioned",
+        )
+        return api_success(TariffSerializer(revision).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class TariffHistoryView(APIView):
+    permission_classes = [PortalPermission]
+    required_permissions = [("FR-ADM", "tariff", PermissionAction.VIEW)]
+    allowed_role_codes = ("R-01", "R-10", "R-11", "R-05")
+    audit_module_code = "FR-ADM"
+    audit_resource_type = "Tariff"
+
+    def get(self, request, pk):
+        tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
+        versions = Tariff.objects.select_related("service").filter(
+            service=tariff.service, payer_category=tariff.payer_category
+        ).order_by("-effective_from", "-created_at")
+        return api_success(TariffSerializer(versions, many=True).data, request=request)
 
 
 class DocumentSequenceListCreateView(APIView):

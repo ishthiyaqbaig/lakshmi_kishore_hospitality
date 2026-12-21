@@ -40,6 +40,9 @@ from .serializers import (
     DemoPatientRegistrationRequestSerializer,
     LoginRequestSerializer,
     PermissionCatalogSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
+    PasswordResetVerifySerializer,
     PortalSummarySerializer,
     RoleCatalogSerializer,
     UnifiedLoginRequestSerializer,
@@ -63,8 +66,12 @@ from .services import (
     admin_save_workspace_grant,
     authenticate_portal_login,
     authenticate_unified_login,
+    confirm_password_recovery,
     logout_session,
+    PasswordRecoveryError,
+    request_password_recovery,
     select_workspace_grant,
+    verify_password_recovery,
 )
 
 
@@ -314,6 +321,51 @@ class UnifiedLoginView(APIView):
             "user": {"id": str(user.id), "username": user.username, "full_name": user.full_name, "identity_type": user.identity_type},
             "active_workspace": {"grant_id": str(matching_grant.id), "slug": workspace.slug, "name": workspace.name, "portal_index": workspace.portal_index, "audience": workspace.audience, "role_code": matching_grant.user_role.role.code},
         }, request=request)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class PasswordResetRequestView(APIView):
+    """Start reset without leaking whether the requested account exists."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        challenge_id = request_password_recovery(request, **serializer.validated_data)
+        return api_success(
+            {"accepted": True, "challenge_id": str(challenge_id), "message": "If the account is eligible, recovery instructions have been sent."},
+            request=request,
+            status=202,
+        )
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class PasswordResetVerifyView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PasswordResetVerifySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            proof = verify_password_recovery(request, **serializer.validated_data)
+        except PasswordRecoveryError:
+            return api_error(code="INVALID_RECOVERY_CHALLENGE", message="Recovery verification could not be completed.", status_code=400, request=request)
+        return api_success({"reset_proof": proof}, request=request)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class PasswordResetConfirmView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            confirm_password_recovery(request, **serializer.validated_data)
+        except PasswordRecoveryError:
+            return api_error(code="INVALID_RECOVERY_CHALLENGE", message="Password reset could not be completed.", status_code=400, request=request)
+        return api_success({"reset": True}, request=request)
 
 
 class LogoutView(APIView):
