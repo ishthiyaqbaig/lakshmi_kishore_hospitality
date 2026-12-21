@@ -33,6 +33,22 @@ class UnifiedLoginRequestSerializer(serializers.Serializer):
     )
 
 
+class PasswordResetRequestSerializer(serializers.Serializer):
+    identifier = serializers.CharField(max_length=254)
+    channel = serializers.ChoiceField(choices=("email", "mobile"))
+
+
+class PasswordResetVerifySerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField()
+    code = serializers.CharField(max_length=128, trim_whitespace=True)
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField()
+    reset_proof = serializers.CharField(max_length=128, trim_whitespace=True)
+    new_password = serializers.CharField(write_only=True, min_length=15, max_length=128)
+
+
 class WorkspaceSelectSerializer(serializers.Serializer):
     grant_id = serializers.UUIDField()
 

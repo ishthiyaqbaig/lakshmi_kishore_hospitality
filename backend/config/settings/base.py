@@ -211,6 +211,19 @@ NEXTCARE_PATIENT_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60
 NEXTCARE_STAFF_SESSION_IDLE_SECONDS = 15 * 60
 NEXTCARE_PATIENT_SESSION_IDLE_SECONDS = 30 * 60
 
+# Password recovery remains fail-closed until a delivery channel is explicitly
+# enabled.  SMTP is delegated to Django's standard email configuration.  SMS is
+# an approved deployment adapter exposed as a dotted callable path; no vendor
+# credentials or test OTPs belong in the application source.
+NEXTCARE_FRONTEND_BASE_URL = os.environ.get("NEXTCARE_FRONTEND_BASE_URL", "").strip()
+NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED = (
+    os.environ.get("NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED", "false").lower() == "true"
+)
+NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER = os.environ.get(
+    "NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER", ""
+).strip()
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "")
+
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOWED_ORIGINS = [
     o.strip()
