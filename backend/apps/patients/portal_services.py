@@ -177,6 +177,22 @@ def resolve_portal_patient_context(
                 )
                 raise PermissionDenied("You are not authorized to access this patient record.")
 
+            if self_patient is not None and self_patient.hospital_id != target.hospital_id:
+                record_audit_event(
+                    request=request,
+                    actor_user=user,
+                    actor_role_code="R-14",
+                    action="fr_por.delegation_access_denied",
+                    module_code="FR-POR",
+                    resource_type="Patient",
+                    resource_id=target.id,
+                    outcome=AuditOutcome.DENIED,
+                    reason="cross_hospital_delegation_denied",
+                )
+                raise PermissionDenied(
+                    "You are not authorized to access this patient record."
+                )
+
             delegation = (
                 PatientPortalDelegation.objects.select_related(
                     "consent_record", "guardian_record", "patient"
@@ -242,6 +258,20 @@ def resolve_portal_patient_context(
             reason="missing_or_merged_patient_profile",
         )
         raise PermissionDenied("No active patient profile is linked to this account.")
+
+    if target.identity_status != IdentityStatus.VERIFIED:
+        record_audit_event(
+            request=request,
+            actor_user=user,
+            actor_role_code="R-14",
+            action="fr_por.unverified_patient_denied",
+            module_code="FR-POR",
+            resource_type="Patient",
+            resource_id=target.id,
+            outcome=AuditOutcome.DENIED,
+            reason="patient_identity_not_verified",
+        )
+        raise PermissionDenied("Verified patient identity is required for portal record access.")
 
     if touch_activity:
         days = get_result_inactivity_days()

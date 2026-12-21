@@ -546,3 +546,39 @@ def test_patient_portal_identity_isolation_release_gates_and_pdfs():
     patient_a.identity_status = IdentityStatus.MERGED
     patient_a.save(update_fields=["identity_status"])
     assert client_a.get("/api/v1/patient/me/").status_code == 403
+
+
+@pytest.mark.django_db
+def test_unverified_linked_patient_cannot_access_portal_records():
+    hospital = HospitalProfile.objects.create(
+        hospital_code="LKSH-PORTAL-UNVERIFIED",
+        hospital_name="Synthetic Unverified Identity Hospital",
+        registration_number="TEST-REG-UNVERIFIED",
+        state="Andhra Pradesh",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+        is_active=True,
+    )
+    patient = Patient.objects.create(
+        hospital=hospital,
+        uhid="NC-PT-UNVERIFIED-ONLY",
+        patient_type=PatientType.REGULAR,
+        first_name="Unverified",
+        last_name="Synthetic",
+        age_years_estimate=29,
+        identity_status=IdentityStatus.UNVERIFIED,
+    )
+    _ensure_patient_account(
+        username="portal.patient.unverified.only",
+        password="Str0ngPatient#Test99",
+        link_patient=patient,
+    )
+
+    client = _login_client(
+        "portal.patient.unverified.only", "Str0ngPatient#Test99", "patient"
+    )
+    assert client.get("/api/v1/patient/me/").status_code == 403
+    assert client.get("/api/v1/patient/overview/").status_code == 403
+    assert AuditEvent.objects.filter(
+        action="fr_por.unverified_patient_denied", outcome=AuditOutcome.DENIED
+    ).exists()
