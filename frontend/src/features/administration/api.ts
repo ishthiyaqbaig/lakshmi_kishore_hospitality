@@ -316,6 +316,22 @@ export async function patchTariff(
   return res.data;
 }
 
+export async function createTariffRevision(
+  id: string,
+  payload: { unit_price: string; effective_from: string; effective_to?: string | null; is_active?: boolean },
+): Promise<AdminTariff> {
+  const res = await apiRequest<AdminTariff>(`/admin/tariffs/${id}/revisions/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function listTariffHistory(id: string): Promise<AdminTariff[]> {
+  const res = await apiRequest<AdminTariff[]>(`/admin/tariffs/${id}/history/`);
+  return asArray<AdminTariff>(res.data);
+}
+
 export async function resolveTariff(
   serviceCode: string,
   payerCategory = "SELF_PAY",

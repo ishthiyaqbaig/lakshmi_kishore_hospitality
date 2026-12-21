@@ -364,6 +364,39 @@ class MfaDevice(models.Model):
         db_table = "iam_mfa_devices"
 
 
+class PasswordRecoveryChannel(models.TextChoices):
+    EMAIL = "email", "Email"
+    MOBILE = "mobile", "Mobile"
+
+
+class PasswordRecoveryChallenge(models.Model):
+    """Single-use, delivery-backed password recovery challenge.
+
+    Only a password hash of the OTP/token and reset proof are stored.  The raw
+    values exist only in the delivery message or the caller's one-time response.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="password_recovery_challenges")
+    channel = models.CharField(max_length=12, choices=PasswordRecoveryChannel.choices)
+    secret_hash = models.CharField(max_length=255)
+    reset_proof_hash = models.CharField(max_length=255, blank=True, default="")
+    expires_at = models.DateTimeField(db_index=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    invalidated_at = models.DateTimeField(null=True, blank=True)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    requested_ip = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "iam_password_recovery_challenges"
+        indexes = [
+            models.Index(fields=["user", "created_at"], name="idx_iam_recovery_user_created"),
+            models.Index(fields=["expires_at", "consumed_at"], name="idx_iam_recovery_expiry_used"),
+        ]
+
+
 class BreakGlassEvent(models.Model):
     """Schema reservation for audited break-glass access (not active in Task 02; patient_id decoupled)."""
 
