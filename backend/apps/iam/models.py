@@ -446,3 +446,27 @@ class BreakGlassEvent(models.Model):
             models.Index(fields=["user", "started_at"], name="idx_iam_bg_user_start"),
             models.Index(fields=["patient_id", "started_at"], name="idx_iam_bg_pat_start"),
         ]
+
+
+class BreakGlassPolicy(models.Model):
+    """Hospital policy; grants snapshot its effective scope at activation."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT, related_name="break_glass_policies")
+    version = models.PositiveIntegerField(default=1)
+    status = models.CharField(max_length=16, default="draft")
+    enabled = models.BooleanField(default=True)
+    eligible_role_codes = models.JSONField(default=list)
+    duration_minutes = models.PositiveIntegerField()
+    review_deadline_hours = models.PositiveIntegerField()
+    allowed_record_categories = models.JSONField(default=list)
+    allowed_actions = models.JSONField(default=list)
+    reauthentication_mode = models.CharField(max_length=40, default="password")
+    notification_recipient_groups = models.JSONField(default=list)
+    escalation_after_hours = models.PositiveIntegerField(null=True, blank=True)
+    cross_hospital_enabled = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "iam_break_glass_policies"
+        constraints = [models.UniqueConstraint(fields=["hospital"], condition=models.Q(status="published"), name="uq_iam_one_published_bg_policy")]

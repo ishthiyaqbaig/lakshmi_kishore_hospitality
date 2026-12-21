@@ -8,7 +8,7 @@ from .views import (
     UserListView,
     UserRoleAssignmentDetailView,
     UserRoleAssignmentsView,
-    UserRoleBreakGlassEligibilityView,
+    BreakGlassActivateView, BreakGlassActiveView, BreakGlassEndView,
     UserSessionRevokeView,
     UserSessionsView,
     UserWorkspaceGrantDetailView,
@@ -27,11 +27,9 @@ urlpatterns = [
         UserRoleAssignmentDetailView.as_view(),
         name="iam-user-role-detail",
     ),
-    path(
-        "users/<uuid:user_id>/roles/<uuid:user_role_id>/emergency-access/",
-        UserRoleBreakGlassEligibilityView.as_view(),
-        name="iam-user-role-break-glass-eligibility",
-    ),
+    path("break-glass/grants/", BreakGlassActivateView.as_view(), name="break-glass-grants-create"),
+    path("break-glass/grants/mine/", BreakGlassActiveView.as_view(), name="break-glass-grants-mine"),
+    path("break-glass/grants/<uuid:event_id>/end/", BreakGlassEndView.as_view(), name="break-glass-grants-end"),
     path(
         "users/<uuid:user_id>/roles/<uuid:user_role_id>/workspaces/",
         UserWorkspaceGrantsView.as_view(),

@@ -21,8 +21,8 @@ from apps.audit.models import AuditEvent, AuditOutcome
 from .authentication import hash_session_token
 from .models import (
     AccountState,
-    BreakGlassEligibility,
     BreakGlassEvent,
+    BreakGlassPolicy,
     IdentityType,
     PermissionAction,
     PasswordRecoveryChallenge,
@@ -305,11 +305,14 @@ def activate_break_glass(request, *, patient_id, reason_code: str, reason_text: 
     session = _break_glass_session(request, user)
     grant = active_grants_for_user(user).filter(id=session.active_grant_id).select_related("user_role__role", "user_role__department__hospital").first()
     now = timezone.now()
-    if not grant or grant.user_role.role.code not in BREAK_GLASS_ELIGIBLE_ROLE_CODES:
-        raise BreakGlassError("The active clinical role is not eligible for emergency access.")
-    eligibility = BreakGlassEligibility.objects.select_for_update().filter(user_role=grant.user_role, revoked_at__isnull=True).first()
-    if eligibility is None:
-        raise BreakGlassError("No active emergency-access eligibility is assigned to this clinical role.")
+    if not grant or grant.workspace.slug != "doctor":
+        raise BreakGlassError("An active Doctor workspace grant is required.")
+    hospital_id = grant.user_role.department.hospital_id if grant.user_role.department_id else None
+    policy = BreakGlassPolicy.objects.select_for_update().filter(hospital_id=hospital_id, status="published", enabled=True).first()
+    if policy is None or grant.user_role.role.code not in policy.eligible_role_codes:
+        raise BreakGlassError("No published emergency-access policy authorizes this role.")
+    if policy.cross_hospital_enabled or policy.reauthentication_mode != "password":
+        raise BreakGlassError("The policy requests an unsupported emergency-access capability.")
     if not user.check_password(step_up_password):
         _record_audit(request, actor_user=user, actor_role_code=grant.user_role.role.code, action="break_glass.activation_denied", resource_type="BreakGlassEvent", outcome=AuditOutcome.DENIED, reason="step_up_failed")
         raise BreakGlassError("Step-up verification failed.")
@@ -320,7 +323,7 @@ def activate_break_glass(request, *, patient_id, reason_code: str, reason_text: 
     active = BreakGlassEvent.objects.select_for_update().filter(user=user, ended_at__isnull=True, expires_at__gt=now).first()
     if active:
         raise BreakGlassError("Only one active emergency-access grant is permitted.")
-    event = BreakGlassEvent.objects.create(user=user, user_role=grant.user_role, user_session=session, hospital_id=patient.hospital_id, patient_id=patient.id, reason_code=reason_code, reason_text=reason_text, encounter_id=encounter_id, step_up_verified_at=now, started_at=now, expires_at=now + BREAK_GLASS_DURATION)
+    event = BreakGlassEvent.objects.create(user=user, user_role=grant.user_role, user_session=session, hospital_id=patient.hospital_id, patient_id=patient.id, reason_code=reason_code, reason_text=reason_text, encounter_id=encounter_id, step_up_verified_at=now, started_at=now, expires_at=now + timedelta(minutes=policy.duration_minutes))
     _record_audit(request, actor_user=user, actor_role_code=grant.user_role.role.code, action="break_glass.activated", resource_type="BreakGlassEvent", resource_id=event.id, patient_id=patient.id, reason=reason_code)
     return event
 
@@ -330,7 +333,7 @@ def active_break_glass_for_request(request, *, patient_id, hospital_id) -> Break
     session = getattr(request, "auth", None)
     if not isinstance(session, UserSession):
         return None
-    return BreakGlassEvent.objects.filter(user=request.user, user_session=session, patient_id=patient_id, hospital_id=hospital_id, ended_at__isnull=True, expires_at__gt=timezone.now(), user_role__is_active=True, user_role__break_glass_eligibility__revoked_at__isnull=True).filter(Q(user_role__valid_until__isnull=True) | Q(user_role__valid_until__gt=timezone.now())).first()
+    return BreakGlassEvent.objects.filter(user=request.user, user_session=session, patient_id=patient_id, hospital_id=hospital_id, ended_at__isnull=True, expires_at__gt=timezone.now(), user_role__is_active=True).filter(Q(user_role__valid_until__isnull=True) | Q(user_role__valid_until__gt=timezone.now())).first()
 
 
 @transaction.atomic

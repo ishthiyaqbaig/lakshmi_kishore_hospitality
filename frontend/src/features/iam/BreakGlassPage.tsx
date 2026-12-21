@@ -23,21 +23,21 @@ export function BreakGlassPage() {
   const remaining = useMemo(() => active ? Math.max(0, Math.ceil((new Date(active.expires_at).getTime() - Date.now()) / 60000)) : 0, [active]);
 
   const refresh = async () => {
-    try { setActive((await apiRequest<ActiveGrant>("/auth/emergency-access/active/")).data); } catch { setActive(null); }
+    try { setActive((await apiRequest<ActiveGrant>("/iam/break-glass/grants/mine/")).data); } catch { setActive(null); }
   };
   useEffect(() => { void refresh(); }, []);
 
   const activate = async (event: React.FormEvent) => {
     event.preventDefault(); setError(""); setBusy(true);
     try {
-      const result = await apiRequest<NonNullable<ActiveGrant>>("/auth/emergency-access/activate/", { method: "POST", body: JSON.stringify({ patient_id: patientId, reason_code: reasonCode, reason_text: reasonText, step_up_password: password, confirm_emergency_need: confirmed }) });
+      const result = await apiRequest<NonNullable<ActiveGrant>>("/iam/break-glass/grants/", { method: "POST", body: JSON.stringify({ patient_id: patientId, reason_code: reasonCode, reason_text: reasonText, step_up_password: password, confirm_emergency_need: confirmed }) });
       setPassword(""); setActive(result.data);
     } catch { setError("Emergency access could not be activated. Check eligibility, patient hospital, justification, and step-up verification."); }
     finally { setBusy(false); }
   };
   const end = async () => {
     if (!active) return; setBusy(true); setError("");
-    try { await apiRequest(`/auth/emergency-access/${active.id}/end/`, { method: "POST", body: JSON.stringify({ reason: "clinician_ended" }) }); setActive(null); }
+    try { await apiRequest(`/iam/break-glass/grants/${active.id}/end/`, { method: "POST", body: JSON.stringify({ reason: "clinician_ended" }) }); setActive(null); }
     catch { setError("Emergency access could not be ended."); } finally { setBusy(false); }
   };
 
