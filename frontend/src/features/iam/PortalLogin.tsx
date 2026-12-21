@@ -173,9 +173,10 @@ export function PortalLogin() {
   const portal = findPortalBySlug(slug);
   const isUnifiedLogin = !slug;
   const isPatientBookingLogin = location.pathname === "/login/patient";
+  const showsPatientAccountEntry = isUnifiedLogin || isPatientBookingLogin;
   // This registration endpoint is deliberately available only in the local
   // preview. Production patient onboarding belongs to the identity service.
-  const patientRegistrationEnabled = isPatientBookingLogin && import.meta.env.DEV;
+  const patientRegistrationEnabled = showsPatientAccountEntry && import.meta.env.DEV;
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -406,11 +407,15 @@ export function PortalLogin() {
                 </h2>
                 <p className="mt-4 text-lg text-[#c8deef]">{copy.intro}</p>
               </div>
-              {isPatientBookingLogin && (
+              {showsPatientAccountEntry && (
                 <section className="rounded-lg border border-[#56cbd0]/60 bg-[#21425e]/70 p-4" aria-label="New patient registration">
-                  <p className="font-extrabold text-white">New patient?</p>
+                  <p className="font-extrabold text-white">
+                    {isPatientBookingLogin ? "New patient?" : "New to NextCare?"}
+                  </p>
                   <p className="mt-1 text-sm leading-6 text-[#c8deef]">
-                    Create your patient account first, then continue to book with your selected doctor.
+                    {isPatientBookingLogin
+                      ? "Create your patient account first, then continue to book with your selected doctor."
+                      : "Create your patient account to book appointments and manage your care."}
                   </p>
                   {patientRegistrationEnabled && (
                     <button
@@ -485,7 +490,7 @@ export function PortalLogin() {
                 >
                   {copy.forgot}
                 </button>
-                {!isPatientBookingLogin && demoAuthFlowsEnabled && <button
+                {!showsPatientAccountEntry && demoAuthFlowsEnabled && <button
                   type="button"
                   onClick={() => {
                     setAccountOpen(true);
