@@ -50,6 +50,10 @@ class AssetSerializer(serializers.ModelSerializer):
     responsible_employee_name = serializers.CharField(
         source="responsible_employee.full_name", read_only=True, default=""
     )
+    latest_calibration_date = serializers.SerializerMethodField()
+    next_calibration_due_date = serializers.SerializerMethodField()
+    calibration_status = serializers.SerializerMethodField()
+    is_clinically_available = serializers.SerializerMethodField()
 
     class Meta:
         model = Asset
@@ -87,6 +91,10 @@ class AssetSerializer(serializers.ModelSerializer):
             "operational_status",
             "condition",
             "linked_cssd_equipment_id",
+            "latest_calibration_date",
+            "next_calibration_due_date",
+            "calibration_status",
+            "is_clinically_available",
             "is_active",
             "created_at",
             "updated_at",
@@ -97,6 +105,10 @@ class AssetSerializer(serializers.ModelSerializer):
             "department_name",
             "responsible_employee_name",
             "net_book_value",
+            "latest_calibration_date",
+            "next_calibration_due_date",
+            "calibration_status",
+            "is_clinically_available",
             "created_at",
             "updated_at",
         ]
@@ -104,6 +116,97 @@ class AssetSerializer(serializers.ModelSerializer):
             "asset_code": {"required": False, "allow_blank": True},
             "asset_tag_number": {"required": False, "allow_blank": True},
         }
+
+    def validate_serial_number(self, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    def _get_latest_calibration(self, obj: Asset) -> CalibrationRecord | None:
+        prefetched = getattr(obj, "_prefetched_objects_cache", {}).get("calibrations")
+        if prefetched is not None:
+            return prefetched[0] if prefetched else None
+        return obj.calibrations.order_by("-calibration_date", "-created_at").first()
+
+    def _compute_calibration_status(self, obj: Asset) -> tuple[str, CalibrationRecord | None]:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .models import CalibrationResult
+
+        latest = self._get_latest_calibration(obj)
+        if latest is None:
+            if getattr(obj.category, "requires_calibration", False):
+                return ("uncalibrated", None)
+            return ("not_required", None)
+        if latest.result == CalibrationResult.FAILED:
+            return ("failed", latest)
+        today = timezone.localdate()
+        if latest.due_date < today:
+            return ("overdue", latest)
+        if latest.due_date <= today + timedelta(days=30):
+            return ("due_soon", latest)
+        return ("current", latest)
+
+    def get_latest_calibration_date(self, obj: Asset):
+        _, latest = self._compute_calibration_status(obj)
+        return latest.calibration_date.isoformat() if latest else None
+
+    def get_next_calibration_due_date(self, obj: Asset):
+        _, latest = self._compute_calibration_status(obj)
+        return latest.due_date.isoformat() if latest else None
+
+    def get_calibration_status(self, obj: Asset) -> str:
+        status_code, _ = self._compute_calibration_status(obj)
+        return status_code
+
+    def get_is_clinically_available(self, obj: Asset) -> bool:
+        if not obj.is_active:
+            return False
+        if obj.operational_status not in {
+            AssetStatus.AVAILABLE,
+            AssetStatus.ALLOCATED,
+            AssetStatus.OPERATIONAL,
+        }:
+            return False
+        cal_status, _ = self._compute_calibration_status(obj)
+        return cal_status not in {"failed", "overdue"}
+
+
+class AssetUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Asset
+        fields = [
+            "serial_number",
+            "barcode_value",
+            "qr_code_payload",
+            "name",
+            "category",
+            "asset_type",
+            "description",
+            "manufacturer",
+            "model_number",
+            "acquisition_source",
+            "procurement_reference",
+            "invoice_reference",
+            "supplier_name",
+            "purchase_date",
+            "commissioning_date",
+            "acquisition_cost",
+            "useful_life_years",
+            "residual_value",
+            "depreciation_method",
+            "location_label",
+            "condition",
+        ]
+
+    def validate_serial_number(self, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class AssetAllocateSerializer(serializers.Serializer):
@@ -354,6 +457,8 @@ class WorkOrderCloseSerializer(serializers.Serializer):
 class CalibrationRecordSerializer(serializers.ModelSerializer):
     asset_code = serializers.CharField(source="asset.asset_code", read_only=True)
     asset_name = serializers.CharField(source="asset.name", read_only=True)
+    calibration_status = serializers.SerializerMethodField()
+    is_overdue = serializers.SerializerMethodField()
 
     class Meta:
         model = CalibrationRecord
@@ -368,6 +473,8 @@ class CalibrationRecordSerializer(serializers.ModelSerializer):
             "due_date",
             "provider_name",
             "result",
+            "calibration_status",
+            "is_overdue",
             "certificate_reference",
             "performed_by_name",
             "approved_by_id",
@@ -379,10 +486,33 @@ class CalibrationRecordSerializer(serializers.ModelSerializer):
             "calibration_number",
             "asset_code",
             "asset_name",
+            "calibration_status",
+            "is_overdue",
             "approved_by_id",
             "created_at",
         ]
         extra_kwargs = {"calibration_number": {"required": False, "allow_blank": True}}
+
+    def get_calibration_status(self, obj: CalibrationRecord) -> str:
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from .models import CalibrationResult
+
+        if obj.result == CalibrationResult.FAILED:
+            return "failed"
+        today = timezone.localdate()
+        if obj.due_date < today:
+            return "overdue"
+        if obj.due_date <= today + timedelta(days=30):
+            return "due_soon"
+        return "current"
+
+    def get_is_overdue(self, obj: CalibrationRecord) -> bool:
+        from django.utils import timezone
+
+        return obj.due_date < timezone.localdate()
 
 
 class WarrantyAmcContractSerializer(serializers.ModelSerializer):
@@ -410,6 +540,29 @@ class WarrantyAmcContractSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["id", "asset_code", "asset_name", "created_at"]
+
+
+class WarrantyAmcContractUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = WarrantyAmcContract
+        fields = [
+            "contract_type",
+            "provider_name",
+            "start_date",
+            "end_date",
+            "renewal_date",
+            "contract_value",
+            "service_frequency",
+            "coverage_details",
+            "contact_info",
+            "status",
+        ]
+        extra_kwargs = {f: {"required": False} for f in fields}
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError("Provide at least one contract field to update.")
+        return attrs
 
 
 class AssetVerificationResultSerializer(serializers.ModelSerializer):
@@ -488,3 +641,13 @@ class AssetDisposalRecordSerializer(serializers.ModelSerializer):
             "finance_posting_reference",
             "created_at",
         ]
+
+
+class AssetDisposalRejectSerializer(serializers.Serializer):
+    reason = serializers.CharField(min_length=3, max_length=1000)
+
+    def validate_reason(self, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError("Rejection reason must be at least 3 characters.")
+        return cleaned
