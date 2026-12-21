@@ -26,6 +26,7 @@ from .models import (
     AccountState,
     BreakGlassEligibility,
     BreakGlassEvent,
+    BreakGlassPolicy,
     Permission,
     PermissionAction,
     Role,
@@ -43,6 +44,8 @@ from .serializers import (
     BreakGlassActivateSerializer,
     BreakGlassEndSerializer,
     BreakGlassReviewSerializer,
+    BreakGlassPolicySerializer,
+    BreakGlassPolicyWriteSerializer,
     AdminWorkspaceGrantSummarySerializer,
     DemoPatientRegistrationRequestSerializer,
     LoginRequestSerializer,
@@ -453,6 +456,93 @@ class BreakGlassReviewView(APIView):
         event.save(update_fields=["reviewed_by", "reviewed_at", "review_outcome"])
         record_audit_event(request=request, actor_user=request.user, action="break_glass.reviewed", module_code="FR-IAM", resource_type="BreakGlassEvent", resource_id=event.id, patient_id=event.patient_id, outcome=AuditOutcome.SUCCESS, reason=serializer.validated_data.get("notes", ""))
         return api_success({"id": str(event.id), "review_outcome": event.review_outcome, "reviewed_at": event.reviewed_at}, request=request)
+
+
+class BreakGlassPolicyBaseView(APIView):
+    permission_classes = [PortalPermission]
+    required_permissions = [("FR-IAM", "users", PermissionAction.ADMINISTER_ACCESS)]
+    allowed_workspaces = ("administration",)
+
+    def qs(self, request):
+        department = getattr(request.active_grant.user_role, "department", None)
+        return BreakGlassPolicy.objects.filter(hospital_id=department.hospital_id) if department else BreakGlassPolicy.objects.none()
+
+
+class BreakGlassPolicyActiveView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .services import active_grants_for_user
+        session = getattr(request, "auth", None)
+        grant = active_grants_for_user(request.user).filter(id=getattr(session, "active_grant_id", None)).select_related("user_role__department").first()
+        hospital_id = grant.user_role.department.hospital_id if grant and grant.user_role.department_id else None
+        policy = BreakGlassPolicy.objects.filter(hospital_id=hospital_id, status="published", enabled=True).first() if hospital_id else None
+        return api_success(BreakGlassPolicySerializer(policy).data if policy else None, request=request)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class BreakGlassPolicyListView(BreakGlassPolicyBaseView):
+    def get(self, request):
+        return api_success(BreakGlassPolicySerializer(self.qs(request).order_by("-version"), many=True).data, request=request)
+
+    def post(self, request):
+        department = getattr(request.active_grant.user_role, "department", None)
+        if not department:
+            return api_error(code="BREAK_GLASS_HOSPITAL_SCOPE_REQUIRED", message="Active administration grant requires a hospital department scope.", status_code=403, request=request)
+        serializer = BreakGlassPolicyWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            latest = self.qs(request).select_for_update().order_by("-version").first()
+            policy = BreakGlassPolicy.objects.create(hospital_id=department.hospital_id, version=(latest.version + 1 if latest else 1), status="draft", cross_hospital_enabled=False, **serializer.validated_data)
+        record_audit_event(request=request, actor_user=request.user, action="break_glass.policy_created", module_code="FR-IAM", resource_type="BreakGlassPolicy", resource_id=policy.id, outcome=AuditOutcome.SUCCESS)
+        return api_success(BreakGlassPolicySerializer(policy).data, request=request, status=201)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class BreakGlassPolicyDetailView(BreakGlassPolicyBaseView):
+    def patch(self, request, policy_id):
+        policy = get_object_or_404(self.qs(request), id=policy_id)
+        if policy.status != "draft":
+            return api_error(code="BREAK_GLASS_POLICY_LOCKED", message="Only draft policies may be changed.", status_code=409, request=request)
+        serializer = BreakGlassPolicyWriteSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        for field, value in serializer.validated_data.items():
+            setattr(policy, field, value)
+        policy.save()
+        record_audit_event(request=request, actor_user=request.user, action="break_glass.policy_updated", module_code="FR-IAM", resource_type="BreakGlassPolicy", resource_id=policy.id, outcome=AuditOutcome.SUCCESS)
+        return api_success(BreakGlassPolicySerializer(policy).data, request=request)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class BreakGlassPolicyLifecycleView(BreakGlassPolicyBaseView):
+    expected_status = next_status = action_name = ""
+
+    def post(self, request, policy_id):
+        with transaction.atomic():
+            policy = get_object_or_404(self.qs(request).select_for_update(), id=policy_id)
+            if policy.status != self.expected_status:
+                return api_error(code="BREAK_GLASS_POLICY_TRANSITION_INVALID", message=f"Policy must be {self.expected_status} before it can be {self.next_status}.", status_code=409, request=request)
+            if self.next_status == "approved" and policy.submitted_by_id == request.user.id:
+                return api_error(code="BREAK_GLASS_POLICY_SELF_APPROVAL_FORBIDDEN", message="The submitting administrator cannot approve this policy.", status_code=403, request=request)
+            now = timezone.now(); policy.status = self.next_status
+            if self.next_status == "submitted": policy.submitted_by, policy.submitted_at = request.user, now
+            elif self.next_status == "approved": policy.approved_by, policy.approved_at = request.user, now
+            else:
+                BreakGlassPolicy.objects.filter(hospital_id=policy.hospital_id, status="published").exclude(id=policy.id).update(status="superseded")
+                policy.published_by, policy.published_at = request.user, now
+            policy.save()
+        record_audit_event(request=request, actor_user=request.user, action=f"break_glass.policy_{self.action_name}", module_code="FR-IAM", resource_type="BreakGlassPolicy", resource_id=policy.id, outcome=AuditOutcome.SUCCESS)
+        return api_success(BreakGlassPolicySerializer(policy).data, request=request)
+
+
+class BreakGlassPolicySubmitView(BreakGlassPolicyLifecycleView):
+    expected_status, next_status, action_name = "draft", "submitted", "submitted"
+
+class BreakGlassPolicyApproveView(BreakGlassPolicyLifecycleView):
+    expected_status, next_status, action_name = "submitted", "approved", "approved"
+
+class BreakGlassPolicyPublishView(BreakGlassPolicyLifecycleView):
+    expected_status, next_status, action_name = "approved", "published", "published"
 
 
 class MeView(APIView):

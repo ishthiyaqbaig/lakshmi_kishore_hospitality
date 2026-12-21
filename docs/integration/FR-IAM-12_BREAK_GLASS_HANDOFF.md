@@ -1,8 +1,9 @@
 # FR-IAM-12 — Break-Glass API handoff
 
-**Status: proposed interface contract — pending joint approval.** This is the
-boundary between the Admin policy owner and the Doctor/clinical-grant owner. It
-does not claim the routes below are already operational.
+**Status: policy API implemented; cross-owner clinical-grant contract pending joint approval.**
+The policy routes below are operational. The Doctor/clinical-grant owner must
+approve the grant routes and security tests before emergency patient-record
+access is enabled.
 
 ## Shared namespace and ownership
 
@@ -19,6 +20,31 @@ The published policy has: `id`, `hospital_id`, `version`, `status`, `enabled`,
 `allowed_record_categories`, `allowed_actions`, `reauthentication_mode`,
 `notification_recipient_groups`, `escalation_after_hours`, and
 `cross_hospital_enabled`.
+
+## Policy lifecycle and authorization
+
+`POST policies/` always creates a hospital-scoped `draft`; the hospital is
+derived from the administrator's active Administration workspace grant, never
+from request input. `PATCH policies/{id}/` is permitted only while draft.
+The lifecycle is `draft → submitted → approved → published`; a submitter cannot
+approve their own policy. Publishing supersedes the previous published policy
+for that hospital. All lifecycle transitions emit shared IAM audit events.
+
+The policy routes require the existing canonical permission
+`FR-IAM:users:administer_access` in the Administration workspace. Monitoring,
+revocation and per-grant event-history permissions are **owned by the clinical
+grant implementation and are not yet approved**; that owner must propose and
+add their canonical permissions without duplicating the policy permission.
+
+## Supported effective scope
+
+The enforced record-category vocabulary is `demographics`, `encounters`,
+`allergies`, `medications`, `diagnoses`, `observations`, `results`, and
+`documents`. The only currently supported action is `read`. `reauthentication_mode`
+is `password`; cross-hospital access is always false. Policy duration is 1–240
+minutes, review deadline 1–720 hours, and escalation may not exceed the review
+deadline. These are implementation safeguards, not a substitute for joint
+governance approval.
 
 ## Non-negotiable enforcement
 

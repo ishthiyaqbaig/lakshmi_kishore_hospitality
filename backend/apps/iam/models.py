@@ -464,6 +464,12 @@ class BreakGlassPolicy(models.Model):
     notification_recipient_groups = models.JSONField(default=list)
     escalation_after_hours = models.PositiveIntegerField(null=True, blank=True)
     cross_hospital_enabled = models.BooleanField(default=False)
+    submitted_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name="submitted_break_glass_policies")
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name="approved_break_glass_policies")
+    approved_at = models.DateTimeField(null=True, blank=True)
+    published_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name="published_break_glass_policies")
+    published_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

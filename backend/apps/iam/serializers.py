@@ -8,6 +8,7 @@ from .models import (
     UserSession,
     Workspace,
     WorkspaceGrant,
+    BreakGlassPolicy,
 )
 
 
@@ -70,6 +71,34 @@ class BreakGlassEndSerializer(serializers.Serializer):
 class BreakGlassReviewSerializer(serializers.Serializer):
     outcome = serializers.ChoiceField(choices=("valid", "clarification_required", "policy_violation", "security_incident", "escalated"))
     notes = serializers.CharField(max_length=2000, required=False, allow_blank=True)
+
+class BreakGlassPolicyWriteSerializer(serializers.Serializer):
+    eligible_role_codes = serializers.ListField(child=serializers.CharField(max_length=60), min_length=1)
+    duration_minutes = serializers.IntegerField(min_value=1, max_value=240)
+    review_deadline_hours = serializers.IntegerField(min_value=1, max_value=720)
+    allowed_record_categories = serializers.ListField(child=serializers.CharField(max_length=60), min_length=1)
+    allowed_actions = serializers.ListField(child=serializers.CharField(max_length=30), min_length=1)
+    reauthentication_mode = serializers.ChoiceField(choices=("password",))
+    notification_recipient_groups = serializers.ListField(child=serializers.CharField(max_length=80), required=False, default=list)
+    escalation_after_hours = serializers.IntegerField(min_value=1, max_value=720, required=False, allow_null=True)
+    enabled = serializers.BooleanField(required=False, default=True)
+    def validate_allowed_record_categories(self, value):
+        allowed = {"demographics", "encounters", "allergies", "medications", "diagnoses", "observations", "results", "documents"}
+        invalid = set(value) - allowed
+        if invalid: raise serializers.ValidationError("Unsupported record categories: " + ", ".join(sorted(invalid)))
+        return list(dict.fromkeys(value))
+    def validate_allowed_actions(self, value):
+        if set(value) != {"read"}: raise serializers.ValidationError("Emergency access currently supports only the read action.")
+        return ["read"]
+    def validate(self, attrs):
+        if attrs.get("escalation_after_hours") and attrs["escalation_after_hours"] > attrs["review_deadline_hours"]: raise serializers.ValidationError({"escalation_after_hours": "Must not exceed review_deadline_hours."})
+        return attrs
+
+class BreakGlassPolicySerializer(serializers.ModelSerializer):
+    hospital_id = serializers.UUIDField(source="hospital_id", read_only=True)
+    class Meta:
+        model = BreakGlassPolicy
+        fields = ("id", "hospital_id", "version", "status", "enabled", "eligible_role_codes", "duration_minutes", "review_deadline_hours", "allowed_record_categories", "allowed_actions", "reauthentication_mode", "notification_recipient_groups", "escalation_after_hours", "cross_hospital_enabled", "created_at", "updated_at", "submitted_at", "approved_at", "published_at")
 
 
 class WorkspaceSelectSerializer(serializers.Serializer):
