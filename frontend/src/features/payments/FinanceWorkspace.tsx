@@ -36,9 +36,9 @@ import {
   getCollectionsSummary,
   listPaymentsPage,
   listRefundsPage,
+  PAYMENT_METHODS,
   rejectRefund,
   type CollectionsSummary,
-  type PaymentMethod,
   type PaymentRecord,
   type RefundRecord,
 } from "./api";
@@ -118,6 +118,12 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
   // Ledger tab filters (Payments + Refunds)
   const [ledgerPayments, setLedgerPayments] = useState<PaymentRecord[]>([]);
   const [ledgerCount, setLedgerCount] = useState(0);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerHasNext, setLedgerHasNext] = useState<boolean | null>(null);
+  const [ledgerHasPrevious, setLedgerHasPrevious] = useState<boolean | null>(
+    null,
+  );
+  const [ledgerRequestFailed, setLedgerRequestFailed] = useState(false);
   const [ledgerSearch, setLedgerSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [methodFilter, setMethodFilter] = useState("");
@@ -126,16 +132,27 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
   const [toDate, setToDate] = useState("");
 
   const [ledgerRefunds, setLedgerRefunds] = useState<RefundRecord[]>([]);
+  const [refundPage, setRefundPage] = useState(1);
+  const [refundHasNext, setRefundHasNext] = useState<boolean | null>(null);
+  const [refundHasPrevious, setRefundHasPrevious] = useState<boolean | null>(
+    null,
+  );
+  const [refreshingRefunds, setRefreshingRefunds] = useState(false);
+  const [refundRequestFailed, setRefundRequestFailed] = useState(false);
   const [refundStatusFilter, setRefundStatusFilter] = useState("");
   const [refundSearch, setRefundSearch] = useState("");
   const [debouncedRefundSearch, setDebouncedRefundSearch] = useState("");
 
   // Independent Approve / Reject modals
-  const [pendingApproveRefund, setPendingApproveRefund] = useState<RefundRecord | null>(null);
+  const [pendingApproveRefund, setPendingApproveRefund] =
+    useState<RefundRecord | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
-  const [approveAttemptMap, setApproveAttemptMap] = useState<Record<string, string>>({});
+  const [approveAttemptMap, setApproveAttemptMap] = useState<
+    Record<string, string>
+  >({});
 
-  const [pendingRejectRefund, setPendingRejectRefund] = useState<RefundRecord | null>(null);
+  const [pendingRejectRefund, setPendingRejectRefund] =
+    useState<RefundRecord | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
   const [rejectError, setRejectError] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -183,6 +200,7 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
   const fetchLedgerData = useCallback(async () => {
     const seq = ++ledgerReqSeqRef.current;
     setRefreshing(true);
+    setLedgerRequestFailed(false);
     setError(null);
     try {
       const page = await listPaymentsPage({
@@ -191,52 +209,74 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
         status: statusFilter || undefined,
         from: fromDate || undefined,
         to: toDate || undefined,
+        page: String(ledgerPage),
         page_size: "50",
       });
       if (seq !== ledgerReqSeqRef.current) return;
       setLedgerPayments(page.items);
       setLedgerCount(page.totalCount);
+      setLedgerHasNext(page.hasNext);
+      setLedgerHasPrevious(page.hasPrevious);
     } catch (err) {
       if (seq !== ledgerReqSeqRef.current) return;
+      setLedgerRequestFailed(true);
       setError(extractApiErrorMessage(err));
     } finally {
       if (seq === ledgerReqSeqRef.current) {
         setRefreshing(false);
       }
     }
-  }, [debouncedSearch, fromDate, methodFilter, statusFilter, toDate]);
+  }, [
+    debouncedSearch,
+    fromDate,
+    ledgerPage,
+    methodFilter,
+    statusFilter,
+    toDate,
+  ]);
 
   const fetchLedgerRefunds = useCallback(async () => {
     const seq = ++refundsReqSeqRef.current;
+    setRefreshingRefunds(true);
+    setRefundRequestFailed(false);
     try {
       const page = await listRefundsPage({
         status: refundStatusFilter || undefined,
         search: debouncedRefundSearch || undefined,
+        page: String(refundPage),
         page_size: "50",
       });
       if (seq !== refundsReqSeqRef.current) return;
       setLedgerRefunds(page.items);
+      setRefundHasNext(page.hasNext);
+      setRefundHasPrevious(page.hasPrevious);
     } catch (err) {
       if (seq !== refundsReqSeqRef.current) return;
-      setError(extractApiErrorMessage(err));
-    }
-  }, [debouncedRefundSearch, refundStatusFilter]);
-
-  const fetchReportRange = useCallback(async (fromVal: string, toVal: string) => {
-    setReportLoading(true);
-    setError(null);
-    try {
-      const summary = await getCollectionsSummary({
-        from: fromVal || undefined,
-        to: toVal || undefined,
-      });
-      setReportSummary(summary);
-    } catch (err) {
+      setRefundRequestFailed(true);
       setError(extractApiErrorMessage(err));
     } finally {
-      setReportLoading(false);
+      if (seq === refundsReqSeqRef.current) setRefreshingRefunds(false);
     }
-  }, []);
+  }, [debouncedRefundSearch, refundPage, refundStatusFilter]);
+
+  const fetchReportRange = useCallback(
+    async (fromVal: string, toVal: string) => {
+      setReportLoading(true);
+      setError(null);
+      try {
+        const summary = await getCollectionsSummary({
+          from: fromVal || undefined,
+          to: toVal || undefined,
+        });
+        setReportSummary(summary);
+      } catch (err) {
+        setError(extractApiErrorMessage(err));
+      } finally {
+        setReportLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     let active = true;
@@ -442,44 +482,19 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
   }
 
   const effectiveSummary = reportSummary ?? todaySummary;
-  const methodRows: {
-    method: PaymentMethod;
-    gross: string;
-    refunded: string;
-    net: string;
-    count: number;
-  }[] = [
-    {
-      method: "cash",
-      gross: effectiveSummary?.methods?.cash?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.cash?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.cash?.amount ??
-        effectiveSummary?.methods?.cash?.amount ??
-        "0.00",
-      count: effectiveSummary?.net_methods?.cash?.count ?? effectiveSummary?.methods?.cash?.count ?? 0,
-    },
-    {
-      method: "card",
-      gross: effectiveSummary?.methods?.card?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.card?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.card?.amount ??
-        effectiveSummary?.methods?.card?.amount ??
-        "0.00",
-      count: effectiveSummary?.net_methods?.card?.count ?? effectiveSummary?.methods?.card?.count ?? 0,
-    },
-    {
-      method: "upi",
-      gross: effectiveSummary?.methods?.upi?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.upi?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.upi?.amount ??
-        effectiveSummary?.methods?.upi?.amount ??
-        "0.00",
-      count: effectiveSummary?.net_methods?.upi?.count ?? effectiveSummary?.methods?.upi?.count ?? 0,
-    },
-  ];
+  const methodRows = PAYMENT_METHODS.map(({ value: method }) => ({
+    method,
+    gross: effectiveSummary?.methods?.[method]?.amount ?? "0.00",
+    refunded: effectiveSummary?.refund_methods?.[method]?.amount ?? "0.00",
+    net:
+      effectiveSummary?.net_methods?.[method]?.amount ??
+      effectiveSummary?.methods?.[method]?.amount ??
+      "0.00",
+    count:
+      effectiveSummary?.net_methods?.[method]?.count ??
+      effectiveSummary?.methods?.[method]?.count ??
+      0,
+  }));
 
   return (
     <div className="space-y-5">
@@ -510,9 +525,7 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                 </h2>
                 <StatusBadge label={ft.badge} tone="ok" />
               </div>
-              <p className="mt-2 text-sm text-indigo-50">
-                {ft.subtitle}
-              </p>
+              <p className="mt-2 text-sm text-indigo-50">{ft.subtitle}</p>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button
                   type="button"
@@ -524,10 +537,18 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                 </Button>
                 {onNavigateTab && (
                   <>
-                    <Button type="button" variant="secondary" onClick={() => onNavigateTab("Ledger")}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => onNavigateTab("Ledger")}
+                    >
                       {ft.openLedger}
                     </Button>
-                    <Button type="button" variant="secondary" onClick={() => onNavigateTab("Reports")}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => onNavigateTab("Reports")}
+                    >
                       {ft.openReports}
                     </Button>
                   </>
@@ -541,7 +562,10 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
             <h3 className="text-base font-semibold text-ink">
               {ft.todayTitle}
             </h3>
-            <PaymentCollectionsSummaryGrid summary={todaySummary} language={lang} />
+            <PaymentCollectionsSummaryGrid
+              summary={todaySummary}
+              language={lang}
+            />
           </Card>
 
           <Card className="space-y-3">
@@ -550,9 +574,7 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                 <h3 className="text-base font-semibold text-ink">
                   {ft.pendingRefundTitle}
                 </h3>
-                <p className="text-xs text-muted">
-                  {ft.pendingRefundDesc}
-                </p>
+                <p className="text-xs text-muted">{ft.pendingRefundDesc}</p>
               </div>
               <StatusBadge
                 label={`${pendingRefunds.length} pending`}
@@ -607,7 +629,10 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                   <SearchInput
                     id="finance-ledger-search"
                     value={ledgerSearch}
-                    onChange={setLedgerSearch}
+                    onChange={(value) => {
+                      setLedgerPage(1);
+                      setLedgerSearch(value);
+                    }}
                     placeholder="Search receipt #, payment #, invoice #, reference..."
                     ariaLabel="Search ledger"
                   />
@@ -617,20 +642,28 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                 <select
                   id="finance-method-filter"
                   value={methodFilter}
-                  onChange={(e) => setMethodFilter(e.target.value)}
+                  onChange={(e) => {
+                    setLedgerPage(1);
+                    setMethodFilter(e.target.value);
+                  }}
                   className={PAYMENT_SELECT_CLASS}
                 >
                   <option value="">All methods</option>
-                  <option value="cash">Cash</option>
-                  <option value="card">Card</option>
-                  <option value="upi">UPI</option>
+                  {PAYMENT_METHODS.map(({ value, label }) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
               </FormField>
               <FormField label="Status" id="finance-status-filter">
                 <select
                   id="finance-status-filter"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setLedgerPage(1);
+                    setStatusFilter(e.target.value);
+                  }}
                   className={PAYMENT_SELECT_CLASS}
                 >
                   <option value="">All statuses</option>
@@ -644,7 +677,10 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                   id="finance-from-date"
                   type="date"
                   value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
+                  onChange={(e) => {
+                    setLedgerPage(1);
+                    setFromDate(e.target.value);
+                  }}
                   className={PAYMENT_INPUT_CLASS}
                 />
               </FormField>
@@ -653,13 +689,20 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                   id="finance-to-date"
                   type="date"
                   value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
+                  onChange={(e) => {
+                    setLedgerPage(1);
+                    setToDate(e.target.value);
+                  }}
                   className={PAYMENT_INPUT_CLASS}
                 />
               </FormField>
             </div>
 
-            {(ledgerSearch || methodFilter || statusFilter || fromDate || toDate) && (
+            {(ledgerSearch ||
+              methodFilter ||
+              statusFilter ||
+              fromDate ||
+              toDate) && (
               <div>
                 <Button
                   type="button"
@@ -670,6 +713,7 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                     setStatusFilter("");
                     setFromDate("");
                     setToDate("");
+                    setLedgerPage(1);
                   }}
                 >
                   Clear Ledger Filters
@@ -684,6 +728,39 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
               emptyTitle="No matching receipts"
               emptyDescription="Adjust the search or IST date range filters to inspect posted payments."
             />
+            {ledgerRequestFailed && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={refreshing}
+                onClick={() => void fetchLedgerData()}
+              >
+                Retry payment page
+              </Button>
+            )}
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-muted">Page {ledgerPage}</span>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={
+                    refreshing || ledgerPage === 1 || ledgerHasPrevious !== true
+                  }
+                  onClick={() => setLedgerPage((page) => Math.max(1, page - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={refreshing || ledgerHasNext !== true}
+                  onClick={() => setLedgerPage((page) => page + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
           </Card>
 
           <Card className="space-y-4">
@@ -695,7 +772,10 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                 <SearchInput
                   id="finance-refunds-search"
                   value={refundSearch}
-                  onChange={setRefundSearch}
+                  onChange={(value) => {
+                    setRefundPage(1);
+                    setRefundSearch(value);
+                  }}
                   placeholder="Search refund #, payment #, invoice #, reason..."
                   ariaLabel="Search refunds ledger"
                 />
@@ -704,7 +784,10 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                   name="refundStatusFilter"
                   aria-label="Filter refunds by status"
                   value={refundStatusFilter}
-                  onChange={(e) => setRefundStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setRefundPage(1);
+                    setRefundStatusFilter(e.target.value);
+                  }}
                   className={PAYMENT_SELECT_CLASS}
                 >
                   <option value="">All statuses</option>
@@ -723,6 +806,48 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
               emptyTitle="No refund records"
               emptyDescription="Refund requests and audit decisions appear here."
             />
+            {refundRequestFailed && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={refreshingRefunds}
+                onClick={() => void fetchLedgerRefunds()}
+              >
+                Retry refund page
+              </Button>
+            )}
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-muted">
+                Refund page {refundPage}
+              </span>
+              {refreshingRefunds && (
+                <span role="status" className="text-xs text-muted">
+                  Loading refunds...
+                </span>
+              )}
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={
+                    refreshingRefunds ||
+                    refundPage === 1 ||
+                    refundHasPrevious !== true
+                  }
+                  onClick={() => setRefundPage((page) => Math.max(1, page - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={refreshingRefunds || refundHasNext !== true}
+                  onClick={() => setRefundPage((page) => page + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
           </Card>
         </div>
       )}
@@ -736,7 +861,8 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
                   Collections Breakdown Report (IST)
                 </h3>
                 <p className="text-xs text-muted">
-                  Inspect gross collections by payment time, completed refunds by completion time, and net totals.
+                  Inspect gross collections by payment time, completed refunds
+                  by completion time, and net totals.
                 </p>
               </div>
               <div className="flex flex-wrap items-end gap-3">
@@ -817,9 +943,16 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
           <Card className="space-y-2" role="status">
             <h2 className="text-lg font-semibold">Expenses API unavailable</h2>
             <p className="text-sm text-muted">
-              This backend does not expose an expense workflow. No sample totals or actions are shown in the live workspace.
+              This backend does not expose an expense workflow. No sample totals
+              or actions are shown in the live workspace.
             </p>
-            <Button type="button" disabled title="No supported expense API is available">Add expense unavailable</Button>
+            <Button
+              type="button"
+              disabled
+              title="No supported expense API is available"
+            >
+              Add expense unavailable
+            </Button>
           </Card>
         </div>
       )}
@@ -850,14 +983,21 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
           className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
         >
           <Card className="max-w-md w-full space-y-4">
-            <h2 id="reject-refund-dialog-title" className="text-lg font-semibold text-ink">
+            <h2
+              id="reject-refund-dialog-title"
+              className="text-lg font-semibold text-ink"
+            >
               Reject Refund {pendingRejectRefund.refund_number}
             </h2>
             <p className="text-sm text-muted">
-              Rejecting releases the INR {pendingRejectRefund.amount} reservation on{" "}
-              {pendingRejectRefund.payment_number} without affecting invoice balance or collections.
+              Rejecting releases the INR {pendingRejectRefund.amount}{" "}
+              reservation on {pendingRejectRefund.payment_number} without
+              affecting invoice balance or collections.
             </p>
-            <form onSubmit={(e) => void handleConfirmReject(e)} className="space-y-3">
+            <form
+              onSubmit={(e) => void handleConfirmReject(e)}
+              className="space-y-3"
+            >
               <FormField
                 label="Rejection Reason"
                 id="reject-refund-reason"

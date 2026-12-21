@@ -1,7 +1,7 @@
 # Finance Policy Dependencies
 
-**Status date:** 2026-12-18
-**Repository baseline:** `integration/full-stack-44-modules` at `146260185386461fb0d039c95f856ecb8ad63ed8`
+**Status date:** 2026-12-19
+**Repository baseline:** `integration/full-stack-44-modules` at `ad5a9ed84fcc226d1e41e8fed6480a37539aec7b`
 **Decision status:** All seven required accounting policy decisions are `POLICY_PENDING`. No production defaults are inferred.
 
 | Decision | Why it is required | Dependent features | Expected configuration / implementation point | Approval and unblock evidence |
@@ -24,4 +24,38 @@
 
 ## Dependency evidence needed before activation
 
+### Current code-inspection additions (2026-12-19)
+
+- Expense/petty-cash authorization limits, categories, settlement and evidence retention are also unresolved prerequisites before those workflows can be designed safely.
+- The attached implementation handover states a `NUMERIC(14,2)` convention, while Finance currently uses `NUMERIC(18,2)` and other source modules use 14,2 for some transaction values. FR-FIN itself does not set a precision. Treat this as a schema design review, not an approved instruction to narrow ledger fields: verify business range and existing-data impact before any migration.
+- The current status of all SRS features and code evidence is in [`FIN_CODE_LEVEL_INSPECTION_REPORT.md`](../intern-3/FIN_CODE_LEVEL_INSPECTION_REPORT.md).
+
 Store each approval in a versioned policy record or controlled configuration with approver, effective date, source document, and tests for both accepted and rejected inputs. Add synthetic examples and expected reconciliations. Do not activate production posting/reporting merely because a configuration field has a value; record the approving authority and retain an audit trail.
+
+## Voucher policy decisions — POLICY_PENDING
+
+No separate signed voucher approval register or named hospital approver was found in the checkout. The authorized owner for each item below is the Hospital Finance Owner/controller once appointed; BIL/PAY items also require the relevant source-module owner. The current Finance tracker provides status only, not signed values or names. Requirement traceability uses FR-FIN Section 4.3(G), because official sub-requirement IDs were not supplied.
+
+| Decision ID | Exact question | Why required / affected workflow | Authorized hospital owner | Status | Can proceed without approval? |
+|---|---|---|---|---|---|
+| FIN-VCH-001 | What human voucher-number prefix, format, sequence scope, reset point and gap/reissue rules are approved? | Receipt, payment and contra numbering, search, audit and reconciliation. | Hospital Finance Owner/controller; not named in recorded decisions. | POLICY_PENDING | Draft capture may use its UUID primary key and optional external reference, but must not issue a human voucher number. |
+| FIN-VCH-002 | Which receipt cash/bank account and income/receivable account mappings are approved, and how is receipt recognition selected for each source? | Receipt posting and avoiding duplicate revenue versus receivable settlement. | Hospital Finance Owner/controller; Billing/Payments owners for source-origin receipts. | POLICY_PENDING | Capture an unposted draft only. Account selection, approval, journal creation and posting are blocked. |
+| FIN-VCH-003 | Which transaction systems own patient collections and what stable source ID, lifecycle, reversal/refund and replay contract identifies an already-accounted receipt? | Receipt duplicate prevention and BIL/PAY reconciliation. | Hospital Finance Owner/controller plus Billing and Payments owners; names not recorded. | POLICY_PENDING | Local draft capture is not a Billing/Payments receipt substitute; source-linked capture and any posting remain blocked. |
+| FIN-VCH-004 | Which expense/payable and cash/bank account mappings apply to payment vouchers; how are supplier-payable settlement and overpayment identified? | Payment voucher accounting, AP balance and duplicate payment prevention. | Hospital Finance Owner/controller plus Procurement/Payments owners; names not recorded. | POLICY_PENDING | No payment voucher workflow or posting may be enabled. |
+| FIN-VCH-005 | Which account classifications are eligible as source/destination accounts for cash/bank contra transfers? | Contra validation; arbitrary asset, income or expense accounts must not be treated as eligible. | Hospital Finance Owner/controller; not named. | POLICY_PENDING | No contra voucher or posting may be enabled. |
+| FIN-VCH-006 | Which role may create, submit, approve, reject and post each voucher type, and must approver/poster differ from creator and submitter? | Maker-checker separation, API permission catalog and frontend action visibility. | Hospital Finance Owner/controller; role matrix not supplied. | POLICY_PENDING | Reuse existing journal grants only for unposted receipt draft capture; no approval/post permissions or transitions are added. |
+| FIN-VCH-007 | What monetary approval thresholds and escalation rules apply? | Voucher approval and any higher-value posting review. | Hospital Finance Owner/controller; not named. | POLICY_PENDING | No voucher approval or posting. |
+| FIN-VCH-008 | Which states may be cancelled or edited, and what must be retained after rejection? | Draft/submitted/approved cancellation and rejected history behavior. | Hospital Finance Owner/controller; not named. | POLICY_PENDING | Current receipt capture stays editable only while draft and cannot be deleted; no cancellation or resubmission action exists. |
+| FIN-VCH-009 | Which reversal/adjustment roles, reason codes and period behavior apply to posted vouchers? | Corrections, closed periods and linked journal reversal. | Hospital Finance Owner/controller; not named. | POLICY_PENDING | Voucher posting and reversal are unavailable. |
+| FIN-VCH-010 | Which evidence files are mandatory by voucher type, and what retention/scanning policy applies? | Receipt/payment/contra attachments and evidence access. | Hospital Finance Owner/controller plus records/security owner; names not recorded. | POLICY_PENDING | No voucher attachment workflow is enabled; the journal-only quarantined attachment feature is not reused without an approved voucher linkage. |
+| FIN-VCH-011 | Which fiscal period/date rules apply to receipts captured before period close and later approved for posting? | Period assignment, back-dated receipt and closed-period posting behavior. | Hospital Finance Owner/controller; fiscal calendar/adjustment approval remain pending. | POLICY_PENDING | Receipt draft capture records its receipt date only; no period is assigned and no posting is allowed. |
+
+## Payment and Contra Voucher Draft Capture (2026-12-19)
+
+- Payment draft capture is implemented at `/api/v1/finance/payment-vouchers/` and `/api/v1/finance/payment-vouchers/{voucher_id}/`; Contra draft capture is implemented at `/api/v1/finance/contra-vouchers/` and `/api/v1/finance/contra-vouchers/{voucher_id}/`. List/create and detail/PATCH use existing Finance workspace grants, hospital scope, paginated listing, audit history, and create idempotency. OpenAPI paths and schemas are present.
+- Both resources are DRAFT-only. Payment records capture payee, date, positive INR Decimal(18,2), optional active same-hospital Procurement Supplier and Finance cost centre, and an existing payroll-compatible mode descriptor. Contra records capture date, positive INR Decimal(18,2), and either both unassigned bank references or two distinct active same-hospital registered bank accounts. The latter do not create a cash account taxonomy or imply an executed bank transfer.
+- Finance migration `0012_payment_contra_voucher_drafts.py` adds the tables, check constraints, indexes, protected foreign keys, and PostgreSQL guards against status/currency/lifecycle changes, deletion, and invalid cross-hospital references. It depends on Finance `0011_receipt_voucher_drafts` and Procurement `0003_purchasereturnline_inventory_batch_id_and_more`. Migration drift check found no model changes missing from migrations. The migration was exercised only through pytest migrations against the disposable loopback PostgreSQL test database; no shared database was accessed.
+- Backend: `python -m pytest apps/finance/tests.py -k 'payment_voucher or contra_voucher or receipt_voucher' --basetemp 'C:\Users\black\AppData\Local\Temp\nextcare-finance-voucher-combined-20261219' --tb=short -q` from `backend`, using `..\.venv\Scripts\python.exe` and `config.settings.test` with `DATABASE_URL` targeting `127.0.0.1:55441`: **38 passed, 55 deselected in 545.46s**. Separate Contra run: **13 passed, 80 deselected in 302.62s**.
+- Frontend: the four focused Payment, Contra, Receipt, and accounting workspace suites passed **19/19**. Scoped ESLint and Prettier passed. OpenAPI YAML parsed (754 paths). Django system check and `makemigrations finance --check --dry-run` passed; scoped Ruff passed using the repository `.venv`; `git diff --check` passed.
+- No workflow for submit, approval, journal generation/posting, GL integration, payment execution, bank transfer, attachments, cash accounts, or policy-derived mappings was added. Finance remains PARTIAL and is not accepted/release-ready. Voucher numbering, approval/role matrix, payment policy, account taxonomy/mappings, period assignment, evidence/retention requirements, and eligible contra/payment classifications remain POLICY_PENDING.
+- No dependencies were installed, no Git write operation was run, and no application runtime was started for this work. Preserve all existing user and developer changes.

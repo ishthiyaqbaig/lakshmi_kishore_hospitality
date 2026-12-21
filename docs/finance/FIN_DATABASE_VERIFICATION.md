@@ -1,17 +1,21 @@
 # Finance Database and Migration Verification
 
-**Date:** 2026-12-18
+**Date:** 2026-12-19 (current source inspection supplement)
 **Result:** **FINANCE TEST MIGRATIONS AND COVERED TRIGGERS VERIFIED IN A DISPOSABLE TEST DATABASE; RELEASE GATE STILL OPEN**
 **Database access:** One read-only identity query verified the isolated loopback base database. Finance pytest then wrote only to its generated disposable test database; no shared or production database was accessed.
 
 ## Environment safety findings
 
+### Current inspection supplement
+
+The current migration inventory is `0001_initial.py` through `0010_secure_journal_attachments.py`; the Finance chain is linear. Migration 0002 originally protects posted-entry/line mutation and is extended by lifecycle trigger code in 0004. Later migrations add account metadata/hierarchy, cost-centre and tenant guards, bank import/direction/history protections, and attachment quarantine/immutability. The latest recorded all-nine backend run completed 137/137 tests on a freshly initialized loopback-only PostgreSQL 18 cluster; pytest dropped its generated database and the cluster was stopped. This inspection did not apply a standalone migration or access shared/production databases. Explicit migration forward/reverse and concurrency stress validation remain release gates.
+
 - `backend/config/settings/test.py` imports `.base` and does not override `DATABASES` with a dedicated test host/database. Isolation therefore depends on the process-scoped connection override used for each test command.
 - `backend/config/settings/base.py` reads `DATABASE_URL`; absent that, it uses `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, and `POSTGRES_PORT` (default host `127.0.0.1`).
 - `backend/pytest.ini` selects `config.settings.test` and marks DB tests, but does not itself guarantee an isolated disposable server or credentials.
-- A disposable PostgreSQL 18 cluster is now running locally on loopback only (`127.0.0.1:55439`); the empty database is `nextcare_finance_test`. Django confirmed its server address, port, database and role. This is separate from the system PostgreSQL service and Neon.
-- Django's test runner derives `test_nextcare_finance_test` from this explicit target by default. Any database test command must set the loopback-only `DATABASE_URL` in that process and verify the target before execution.
-- Therefore test settings can inherit the ordinary configured database target unless each command explicitly overrides `DATABASE_URL`. The prepared final-stage commands pin and verify the loopback target before pytest can create its test database. Do not run DB tests or migrations without that override.
+- Historical isolated test setup: a disposable PostgreSQL 18 cluster was run locally on loopback only (`127.0.0.1:55439`). The latest all-nine run used process-scoped test configuration against that temporary cluster; the cluster is now stopped.
+- The test runner derives a temporary test database from the explicit base target. Any future database test command must set the loopback-only `DATABASE_URL` in that process and verify the target before execution.
+- Therefore test settings can inherit the ordinary configured database target unless each command explicitly overrides `DATABASE_URL`. The previous test commands pinned and verified the loopback target before pytest could create its disposable test database. Do not run DB tests or migrations without that override.
 - No environment variable values were read into this report or printed.
 
 ## Migration chain â€” static inspection only
@@ -79,3 +83,20 @@ Remove-Item Env:DATABASE_URL
 ```
 
 The first command verifies the destination before the test runner may create its test database. It printed `127.0.0.1 55439 nextcare_finance_test test_nextcare_finance_test`. Finance result: **42 passed**. Test execution wrote only to the generated test database in this disposable local cluster. The separately running PostgreSQL service on its default port is not an approved target.
+## Receipt draft database continuation — 2026-12-19
+
+Migration `0011_receipt_voucher_drafts.py` adds a hospital-scoped receipt draft table, positive `NUMERIC(18,2)` amount validation, draft-only state and null journal-link constraints. A PostgreSQL trigger blocks hard deletion and immutable identity/creator changes. The app has no journal-link or posting transition. Migration 0011 depends on 0010 and is tested only against the task-created disposable PostgreSQL server bound to `127.0.0.1`; final runtime status is in `FIN_TEST_EXECUTION_REPORT.md`.
+
+### Final runtime evidence (2026-12-19)
+
+Migration 0011 and focused receipt database/API tests ran only inside pytest's generated test database against the disposable loopback PostgreSQL server on `127.0.0.1:55440`: **13 passed**. The earlier pending-result note is superseded. No shared, staging, production or Neon database was accessed.
+
+## Payment and Contra Voucher Draft Capture (2026-12-19)
+
+- Payment draft capture is implemented at `/api/v1/finance/payment-vouchers/` and `/api/v1/finance/payment-vouchers/{voucher_id}/`; Contra draft capture is implemented at `/api/v1/finance/contra-vouchers/` and `/api/v1/finance/contra-vouchers/{voucher_id}/`. List/create and detail/PATCH use existing Finance workspace grants, hospital scope, paginated listing, audit history, and create idempotency. OpenAPI paths and schemas are present.
+- Both resources are DRAFT-only. Payment records capture payee, date, positive INR Decimal(18,2), optional active same-hospital Procurement Supplier and Finance cost centre, and an existing payroll-compatible mode descriptor. Contra records capture date, positive INR Decimal(18,2), and either both unassigned bank references or two distinct active same-hospital registered bank accounts. The latter do not create a cash account taxonomy or imply an executed bank transfer.
+- Finance migration `0012_payment_contra_voucher_drafts.py` adds the tables, check constraints, indexes, protected foreign keys, and PostgreSQL guards against status/currency/lifecycle changes, deletion, and invalid cross-hospital references. It depends on Finance `0011_receipt_voucher_drafts` and Procurement `0003_purchasereturnline_inventory_batch_id_and_more`. Migration drift check found no model changes missing from migrations. The migration was exercised only through pytest migrations against the disposable loopback PostgreSQL test database; no shared database was accessed.
+- Backend: `python -m pytest apps/finance/tests.py -k 'payment_voucher or contra_voucher or receipt_voucher' --basetemp 'C:\Users\black\AppData\Local\Temp\nextcare-finance-voucher-combined-20261219' --tb=short -q` from `backend`, using `..\.venv\Scripts\python.exe` and `config.settings.test` with `DATABASE_URL` targeting `127.0.0.1:55441`: **38 passed, 55 deselected in 545.46s**. Separate Contra run: **13 passed, 80 deselected in 302.62s**.
+- Frontend: the four focused Payment, Contra, Receipt, and accounting workspace suites passed **19/19**. Scoped ESLint and Prettier passed. OpenAPI YAML parsed (754 paths). Django system check and `makemigrations finance --check --dry-run` passed; scoped Ruff passed using the repository `.venv`; `git diff --check` passed.
+- No workflow for submit, approval, journal generation/posting, GL integration, payment execution, bank transfer, attachments, cash accounts, or policy-derived mappings was added. Finance remains PARTIAL and is not accepted/release-ready. Voucher numbering, approval/role matrix, payment policy, account taxonomy/mappings, period assignment, evidence/retention requirements, and eligible contra/payment classifications remain POLICY_PENDING.
+- No dependencies were installed, no Git write operation was run, and no application runtime was started for this work. Preserve all existing user and developer changes.

@@ -8,7 +8,7 @@ paths:
   /api/health/:
     get:
       operationId: api_health_retrieve
-      description: Liveness probe — confirms Django process is responsive.
+      description: Liveness probe â€” confirms Django process is responsive.
       summary: Process health check
       tags:
       - System
@@ -25,7 +25,7 @@ paths:
   /api/ready/:
     get:
       operationId: api_ready_retrieve
-      description: Readiness probe — verifies PostgreSQL and Redis reachability without
+      description: Readiness probe â€” verifies PostgreSQL and Redis reachability without
         leaking secrets.
       summary: Database and Redis readiness check
       tags:
@@ -9710,8 +9710,14 @@ paths:
   /api/v1/finance/accounts/:
     get:
       operationId: api_v1_finance_accounts_list
-      tags:
-      - api
+      description: Requires an authenticated Finance workspace grant with `account:view`. Accounts are restricted to the active grant's hospital.
+      parameters:
+      - {in: query, name: account_type, schema: {type: string, enum: [asset, liability, equity, revenue, expense]}}
+      - {in: query, name: is_active, schema: {type: boolean}}
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
       security:
       - cookieAuth: []
       responses:
@@ -9719,14 +9725,15 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/FinanceAccount'
+                $ref: '#/components/schemas/FinanceAccountListEnvelope'
           description: ''
+        '400': {description: Invalid account filter., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance account view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     post:
       operationId: api_v1_finance_accounts_create
-      tags:
-      - api
+      description: Requires `account:configure` in the active Finance hospital.
+      tags: [Finance]
       requestBody:
         content:
           application/json:
@@ -9746,11 +9753,15 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FinanceAccount'
+                $ref: '#/components/schemas/FinanceAccountEnvelope'
           description: ''
+        '400': {description: Invalid account or parent account., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance account configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/accounts/{account_id}/:
     get:
       operationId: api_v1_finance_accounts_retrieve
+      description: Requires `account:view`; record access is restricted to the active grant's hospital.
       parameters:
       - in: path
         name: account_id
@@ -9758,8 +9769,7 @@ paths:
           type: string
           format: uuid
         required: true
-      tags:
-      - api
+      tags: [Finance]
       security:
       - cookieAuth: []
       responses:
@@ -9767,10 +9777,14 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FinanceAccount'
+                $ref: '#/components/schemas/FinanceAccountEnvelope'
           description: ''
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance account view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Account not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     patch:
       operationId: api_v1_finance_accounts_partial_update
+      description: Requires `account:configure`; record access is restricted to the active grant's hospital.
       parameters:
       - in: path
         name: account_id
@@ -9778,8 +9792,7 @@ paths:
           type: string
           format: uuid
         required: true
-      tags:
-      - api
+      tags: [Finance]
       requestBody:
         content:
           application/json:
@@ -9798,13 +9811,497 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FinanceAccount'
+                $ref: '#/components/schemas/FinanceAccountEnvelope'
           description: ''
+        '400': {description: Invalid account update., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance account configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Account not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/receipt-vouchers/:
+    get:
+      operationId: api_v1_finance_receipt_vouchers_list
+      description: Requires `journal_entry:view`. Returns hospital-scoped, unposted receipt drafts only; filters include search, receipt date, payment mode, and draft status. This route does not create or expose a journal posting.
+      parameters:
+      - in: query
+        name: search
+        schema: {type: string}
+      - in: query
+        name: from
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        schema: {type: string, format: date}
+      - in: query
+        name: payment_mode
+        schema: {type: string}
+      - in: query
+        name: status
+        schema: {type: string, enum: [draft]}
+      - in: query
+        name: page
+        schema: {type: integer, minimum: 1}
+      - in: query
+        name: page_size
+        schema: {type: integer, minimum: 1, maximum: 100}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Paginated receipt draft list.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceReceiptVoucherPage'}
+        '400': {description: Invalid filters., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_receipt_vouchers_create
+      description: Requires `journal_entry:create`. Saves an idempotent draft capture only. It has no account mapping or journal and cannot affect the General Ledger. Voucher numbering, receipt recognition, mappings, approval, and posting remain policy-gated.
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 120}
+      tags: [Finance]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinanceReceiptVoucherRequest'}
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Idempotent replay of an earlier create request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceReceiptVoucherEnvelope'}
+        '201':
+          description: Receipt draft created; no journal was posted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceReceiptVoucherEnvelope'}
+        '400': {description: Invalid receipt details or missing idempotency key., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal create permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '409': {description: Idempotency key conflict or request already in progress., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/receipt-vouchers/{voucher_id}/:
+    get:
+      operationId: api_v1_finance_receipt_vouchers_retrieve
+      description: Requires `journal_entry:view`. Returns the hospital-scoped receipt draft and its audit history.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Receipt draft details and audit events.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceReceiptVoucherDetailEnvelope'}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Receipt voucher not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    patch:
+      operationId: api_v1_finance_receipt_vouchers_partial_update
+      description: Requires `journal_entry:update`. Draft data only; status and journal linkage are read-only.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PatchedFinanceReceiptVoucherRequest'}
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          description: Updated receipt draft.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinanceReceiptVoucherEnvelope'}
+        '400': {description: Invalid receipt details., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal update permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Receipt voucher not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/payment-vouchers/:
+    get:
+      operationId: api_v1_finance_payment_vouchers_list
+      description: Requires `journal_entry:view`. Returns hospital-scoped, unposted payment proposals only; filters include payee/reference search, payment date and draft status. It never executes or posts a payment.
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: from, schema: {type: string, format: date}}
+      - {in: query, name: to, schema: {type: string, format: date}}
+      - {in: query, name: status, schema: {type: string, enum: [draft]}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200':
+          description: Paginated payment draft list.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FinancePaymentVoucherPage'}
+        '400': {description: Invalid filters., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_payment_vouchers_create
+      description: Requires `journal_entry:create`. Creates an idempotent draft proposal only. It does not execute a transaction, create a journal or post. Amounts are INR; optional mode values are descriptive metadata only.
+      parameters:
+      - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 120}}
+      tags: [Finance]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinancePaymentVoucherRequest'}
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Idempotent replay., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePaymentVoucherEnvelope'}}}}
+        '201': {description: Draft created; no payment executed., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePaymentVoucherEnvelope'}}}}
+        '400': {description: Invalid proposal or missing idempotency key., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal create permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '409': {description: Idempotency key conflict or request already in progress., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/payment-vouchers/{voucher_id}/:
+    parameters:
+    - {in: path, name: voucher_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_payment_vouchers_retrieve
+      description: Requires `journal_entry:view`. Returns a hospital-scoped payment draft and audit history.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Payment draft detail., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePaymentVoucherDetailEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Draft not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    patch:
+      operationId: api_v1_finance_payment_vouchers_partial_update
+      description: Requires `journal_entry:update`. Only draft fields can be edited; lifecycle and payment execution are unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PatchedFinancePaymentVoucherRequest'}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Updated payment draft., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePaymentVoucherEnvelope'}}}}
+        '400': {description: Invalid draft fields., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal update permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Draft not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/contra-vouchers/:
+    get:
+      operationId: api_v1_finance_contra_vouchers_list
+      description: Requires `journal_entry:view`. Returns unposted hospital-scoped transfer proposals only. Account filters accept bank-account UUIDs.
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: from, schema: {type: string, format: date}}
+      - {in: query, name: to, schema: {type: string, format: date}}
+      - {in: query, name: source_bank_account_id, schema: {type: string, format: uuid}}
+      - {in: query, name: destination_bank_account_id, schema: {type: string, format: uuid}}
+      - {in: query, name: status, schema: {type: string, enum: [draft]}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Paginated contra draft list., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceContraVoucherPage'}}}}
+        '400': {description: Invalid filters., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_contra_vouchers_create
+      description: Requires `journal_entry:create`. Creates an idempotent draft proposal only. Both bank accounts may be left unassigned; if assigned they must be active, distinct, and in this hospital. No transfer is initiated and no journal is created.
+      parameters:
+      - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 120}}
+      tags: [Finance]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinanceContraVoucherRequest'}
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Idempotent replay., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceContraVoucherEnvelope'}}}}
+        '201': {description: Draft created; no transfer executed., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceContraVoucherEnvelope'}}}}
+        '400': {description: Invalid transfer proposal or missing idempotency key., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal create permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '409': {description: Idempotency key conflict or request already in progress., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/contra-vouchers/{voucher_id}/:
+    parameters:
+    - {in: path, name: voucher_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_contra_vouchers_retrieve
+      description: Requires `journal_entry:view`. Returns a hospital-scoped contra draft and audit history.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Contra draft detail., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceContraVoucherDetailEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Draft not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    patch:
+      operationId: api_v1_finance_contra_vouchers_partial_update
+      description: Requires `journal_entry:update`. Only draft fields can be edited; lifecycle and bank transfer execution are unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PatchedFinanceContraVoucherRequest'}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Updated contra draft., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceContraVoucherEnvelope'}}}}
+        '400': {description: Invalid draft fields., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal update permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Draft not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/petty-cash-funds/:
+    get:
+      operationId: api_v1_finance_petty_cash_funds_list
+      description: Requires `petty_cash_fund:view`. Lists hospital-scoped fund registers only; balances and transactions are not included.
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: is_active, schema: {type: boolean}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Fund register page., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashFundPage'}}}}
+        '403': {description: Petty cash fund view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_petty_cash_funds_create
+      description: Requires `petty_cash_fund:configure`. Creates an audited fund register without assigning cash or accounting treatment.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinancePettyCashFundRequest'}
+      responses:
+        '201': {description: Fund register created., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashFundEnvelope'}}}}
+        '400': {description: Invalid or duplicate fund code., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Petty cash fund configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/petty-cash-funds/{fund_id}/:
+    parameters:
+    - {in: path, name: fund_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_petty_cash_fund_retrieve
+      description: Requires `petty_cash_fund:view`.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Hospital-scoped fund., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashFundEnvelope'}}}}
+        '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    patch:
+      operationId: api_v1_finance_petty_cash_fund_update
+      description: Requires `petty_cash_fund:configure`. Updates code, name or active state and records an audit event.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PatchedFinancePettyCashFundRequest'}
+      responses:
+        '200': {description: Fund updated., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashFundEnvelope'}}}}
+        '400': {description: Invalid or duplicate fund code., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Petty cash fund configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/expense-categories/:
+    get:
+      operationId: api_v1_finance_expense_categories_list
+      description: Requires `expense_category:view`. Returns hospital-scoped categories and subcategories. Optional filters are search, is_active, and parent_id.
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: is_active, schema: {type: boolean}}
+      - {in: query, name: parent_id, schema: {type: string, format: uuid}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Paginated expense categories., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseCategoryPage'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Expense category view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_expense_categories_create
+      description: Requires `expense_category:configure`. Creates a root category or a subcategory under a same-hospital root category.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinanceExpenseCategoryRequest'}
+      responses:
+        '201': {description: Category created and audited., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseCategoryEnvelope'}}}}
+        '400': {description: Invalid or duplicate category., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Expense category configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/expense-categories/{category_id}/:
+    parameters:
+    - {in: path, name: category_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_expense_categories_retrieve
+      description: Requires `expense_category:view`. Hospital scoped.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Expense category., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseCategoryEnvelope'}}}}
+        '403': {description: Expense category view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Category not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    patch:
+      operationId: api_v1_finance_expense_categories_partial_update
+      description: Requires `expense_category:configure`. Supports rename and activation/deactivation; categories cannot be deleted.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PatchedFinanceExpenseCategoryRequest'}
+      responses:
+        '200': {description: Updated and audited category., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseCategoryEnvelope'}}}}
+        '400': {description: Invalid category change., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Expense category configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Category not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/expenses/:
+    get:
+      operationId: api_v1_finance_expenses_list
+      description: Requires `journal_entry:view`. Returns unposted expense drafts for the active hospital. Filters include date bounds, cost_centre_id, draft status, and search across payee, description, and reference. Existing drafts may have no category; newly created drafts require an active category/subcategory pair. This endpoint does not approve, pay, or post expenses.
+      parameters:
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: from, schema: {type: string, format: date}}
+      - {in: query, name: to, schema: {type: string, format: date}}
+      - {in: query, name: cost_centre_id, schema: {type: string, format: uuid}}
+      - {in: query, name: status, schema: {type: string, enum: [draft]}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Paginated unclassified expense drafts., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseDraftPage'}}}}
+        '400': {description: Invalid date, cost centre, or status filter., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_expenses_create
+      description: Requires `journal_entry:create` and `expense_category:view`. Captures an idempotent expense draft with an active same-hospital category/subcategory pair. Currency is INR; account, tax, period, approval, payment, and journal fields are not accepted. No approval, payment, or posting occurs.
+      parameters:
+      - {in: header, name: Idempotency-Key, required: true, schema: {type: string, minLength: 1, maxLength: 120}}
+      tags: [Finance]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinanceExpenseDraftRequest'}
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Idempotent replay of an earlier create request., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseDraftEnvelope'}}}}
+        '201': {description: Draft created; no accounting or payment action occurred., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseDraftEnvelope'}}}}
+        '400': {description: Invalid expense details or missing idempotency key., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal create permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '409': {description: Idempotency key conflict or request already in progress., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/expenses/{expense_id}/evidence/:
+    parameters:
+    - {in: path, name: expense_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_expenses_evidence_list
+      description: Requires `expense_evidence:view`. Lists hospital-scoped evidence with quarantine and scan state.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Expense evidence list., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseEvidencePage'}}}}
+        '403': {description: Expense evidence view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Expense not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_expenses_evidence_create
+      description: Requires `expense_evidence:create`. Uploads immutable evidence to quarantine. A clean configured scan is required before download.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {$ref: '#/components/schemas/FinanceExpenseEvidenceUpload'}
+      responses:
+        '201': {description: Evidence uploaded to quarantine., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseEvidenceEnvelope'}}}}
+        '400': {description: Invalid document reference or file., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Expense evidence create permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Expense not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/expense-evidence/{evidence_id}/download/:
+    parameters:
+    - {in: path, name: evidence_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_expense_evidence_download
+      description: Requires `expense_evidence:view`. Only clean scanned evidence can be downloaded.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Private evidence file., content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+        '403': {description: Evidence scan is incomplete or access is denied., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Evidence not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/expenses/{expense_id}/:
+    parameters:
+    - {in: path, name: expense_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_expenses_retrieve
+      description: Requires `journal_entry:view`. Returns an expense draft and its audit history, scoped to the active hospital.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Expense draft detail and audit history., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseDraftDetailEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Expense draft not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    patch:
+      operationId: api_v1_finance_expenses_partial_update
+      description: Requires `journal_entry:update`. Updates draft capture fields only. Category changes require an active same-hospital parent/subcategory pair; unchanged legacy uncategorized drafts remain editable. Approval, payment, and journal linkage are unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PatchedFinanceExpenseDraftRequest'}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Updated expense draft., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceExpenseDraftEnvelope'}}}}
+        '400': {description: Invalid expense details., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal update permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Expense draft not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/journal-entries/:
     get:
       operationId: api_v1_finance_journal_entries_list
-      tags:
-      - api
+      description: Requires `journal_entry:view`. Records are restricted to the active grant's hospital.
+      parameters:
+      - {in: query, name: status, schema: {$ref: '#/components/schemas/JournalEntryStatusEnum'}}
+      - {in: query, name: period_id, schema: {type: string, format: uuid}}
+      - {in: query, name: fiscal_year_id, schema: {type: string, format: uuid}}
+      - {in: query, name: from, schema: {type: string, format: date}}
+      - {in: query, name: to, schema: {type: string, format: date}}
+      - {in: query, name: search, schema: {type: string}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
       security:
       - cookieAuth: []
       responses:
@@ -9812,14 +10309,15 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/JournalEntry'
+                $ref: '#/components/schemas/JournalEntryListEnvelope'
           description: ''
+        '400': {description: Invalid journal filters., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     post:
       operationId: api_v1_finance_journal_entries_create
-      tags:
-      - api
+      description: Requires `journal_entry:create` in the active Finance hospital. Creates a journal draft.
+      tags: [Finance]
       requestBody:
         content:
           application/json:
@@ -9839,12 +10337,15 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/JournalEntry'
+                $ref: '#/components/schemas/JournalEntryEnvelope'
           description: ''
+        '400': {description: Invalid journal draft or line validation failure., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Journal create permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/journal-entries/{entry_id}/:
     get:
       operationId: api_v1_finance_journal_entries_retrieve
-      description: Requires an authenticated Finance workspace grant with `journal_entry:view`. Record access is restricted to the grant's hospital.
+      description: Requires `journal_entry:view`; record access is restricted to the active grant's hospital.
       parameters:
       - in: path
         name: entry_id
@@ -9862,15 +10363,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/JournalEntry'
-        '401':
-          description: Authentication required.
-        '403':
-          description: Finance view permission required.
-        '404':
-          description: Entry not found in the active hospital.
+                $ref: '#/components/schemas/JournalEntryEnvelope'
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Journal view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Entry not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     patch:
       operationId: api_v1_finance_journal_entries_partial_update
+      description: Requires `journal_entry:update`; only an editable draft in the active grant's hospital can be updated.
       parameters:
       - in: path
         name: entry_id
@@ -9878,8 +10377,7 @@ paths:
           type: string
           format: uuid
         required: true
-      tags:
-      - api
+      tags: [Finance]
       requestBody:
         content:
           application/json:
@@ -9898,8 +10396,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/JournalEntry'
+                $ref: '#/components/schemas/JournalEntryEnvelope'
           description: ''
+        '400': {description: Invalid journal update or lifecycle state., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Journal update permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Entry not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/journal-entries/{entry_id}/attachments/:
     get:
       operationId: finance_journal_attachments_list
@@ -9971,6 +10473,7 @@ paths:
   /api/v1/finance/journal-entries/{entry_id}/post/:
     post:
       operationId: api_v1_finance_journal_entries_post_create
+      description: Requires `journal_entry:release` in the active Finance hospital. Posts an approved journal using the Finance posting workflow.
       parameters:
       - in: path
         name: entry_id
@@ -9984,11 +10487,15 @@ paths:
       - cookieAuth: []
       responses:
         '200':
+          description: Journal entry posted.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/JournalEntry'
-          description: ''
+                $ref: '#/components/schemas/JournalEntryEnvelope'
+        '400': {description: Entry is not approved, is unbalanced, or its period is closed., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal release permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Journal not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/ledger/{account_id}/:
     get:
       operationId: api_v1_finance_ledger_retrieve
@@ -10014,6 +10521,7 @@ paths:
   /api/v1/finance/payroll-batches/{batch_id}/post/:
     post:
       operationId: api_v1_finance_payroll_batches_post_create
+      description: Requires `journal_entry:release` in the active Finance hospital. Consumes and posts the specified hospital-scoped Payroll accounting batch.
       parameters:
       - in: path
         name: batch_id
@@ -10027,16 +10535,27 @@ paths:
       - cookieAuth: []
       responses:
         '201':
+          description: Payroll accounting batch posted as a Finance journal.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/JournalEntry'
-          description: ''
+                $ref: '#/components/schemas/JournalEntryEnvelope'
+        '400': {description: Batch is invalid or cannot be posted., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal release permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Batch not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/periods/:
     get:
       operationId: api_v1_finance_periods_list
-      tags:
-      - api
+      description: Requires `period:view`; results are restricted to the active grant's hospital.
+      parameters:
+      - {in: query, name: fiscal_year_id, schema: {type: string, format: uuid}}
+      - {in: query, name: status, schema: {type: string, enum: [open, closed]}}
+      - {in: query, name: from, schema: {type: string, format: date}}
+      - {in: query, name: to, schema: {type: string, format: date}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
       security:
       - cookieAuth: []
       responses:
@@ -10044,10 +10563,12 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/FinancialPeriod'
+                $ref: '#/components/schemas/FinancialPeriodListEnvelope'
           description: ''
+        '400': {description: Invalid period filters., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Fiscal year filter not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     post:
       operationId: api_v1_finance_periods_create
       tags:
@@ -10071,11 +10592,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FinancialPeriod'
+                $ref: '#/components/schemas/FinancialPeriodEnvelope'
           description: ''
   /api/v1/finance/periods/{period_id}/close/:
     post:
       operationId: api_v1_finance_periods_close_create
+      description: Requires `period:configure` in the active Finance hospital.
       parameters:
       - in: path
         name: period_id
@@ -10092,8 +10614,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/FinancialPeriod'
+                $ref: '#/components/schemas/FinancialPeriodEnvelope'
           description: ''
+        '400': {description: Period cannot be closed in its current state., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Period not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/posting-mappings/:
     get:
       operationId: api_v1_finance_posting_mappings_list
@@ -10471,8 +10997,9 @@ paths:
       tags: [Finance]
       security: [{cookieAuth: []}]
       responses:
-        '200': {description: Cost centres, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
-        '403': {description: Cost centre view permission required.}
+        '200': {description: Cost centres in the standard response envelope with pagination metadata., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceCostCentreListEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Cost centre view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     post:
       operationId: api_v1_finance_cost_centres_create
       description: Requires `cost_centre:configure`. No accounting allocation rules are applied.
@@ -10491,9 +11018,10 @@ paths:
       tags: [Finance]
       security: [{cookieAuth: []}]
       responses:
-        '201': {description: Cost centre created.}
-        '400': {description: Invalid or duplicate code, or department outside active hospital.}
-        '403': {description: Cost centre configure permission required.}
+        '201': {description: Cost centre created., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceCostCentreEnvelope'}}}}
+        '400': {description: Invalid or duplicate code, or department outside active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Cost centre configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/cost-centres/{cost_centre_id}/:
     get:
       operationId: api_v1_finance_cost_centres_retrieve
@@ -10506,9 +11034,10 @@ paths:
       tags: [Finance]
       security: [{cookieAuth: []}]
       responses:
-        '200': {description: Cost centre.}
-        '403': {description: Cost centre view permission required.}
-        '404': {description: Cost centre not found in active hospital.}
+        '200': {description: Cost centre., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceCostCentreEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Cost centre view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Cost centre not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     patch:
       operationId: api_v1_finance_cost_centres_partial_update
       description: Requires `cost_centre:configure`; hard deletion is not supported. Code and name are immutable after a journal line references the cost centre; deactivate it instead.
@@ -10658,16 +11187,16 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
-        '401':
-          description: Authentication required.
-        '403':
-          description: Finance report permission required.
+                $ref: '#/components/schemas/FinanceAuditListEnvelope'
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance report permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/fiscal-years/:
     get:
       operationId: api_v1_finance_fiscal_years_list
       description: Requires `period:view`; hospital-scoped and paginated.
+      parameters:
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
       tags:
       - Finance
       security:
@@ -10678,12 +11207,13 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/FiscalYearListEnvelope'
         '401':
           description: Authentication required.
+          content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}
         '403':
           description: Finance period view permission required.
+          content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}
     post:
       operationId: api_v1_finance_fiscal_years_create
       description: Requires `period:configure`. Date ranges cannot overlap within a hospital.
@@ -10708,14 +11238,16 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: true
+                $ref: '#/components/schemas/FiscalYearEnvelope'
         '400':
           description: Validation or overlap error.
+          content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}
         '401':
           description: Authentication required.
+          content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}
         '403':
           description: Finance period configure permission required.
+          content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}
   /api/v1/finance/fiscal-years/{fiscal_year_id}/:
     get:
       operationId: api_v1_finance_fiscal_years_retrieve
@@ -10729,9 +11261,10 @@ paths:
       security:
       - cookieAuth: []
       responses:
-        '200': {description: Fiscal year, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
-        '403': {description: Finance period view permission required.}
-        '404': {description: Fiscal year not found in the active hospital.}
+        '200': {description: Fiscal year, content: {application/json: {schema: {$ref: '#/components/schemas/FiscalYearEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Fiscal year not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/fiscal-years/{fiscal_year_id}/close/:
     post:
       operationId: api_v1_finance_fiscal_years_close_create
@@ -10745,10 +11278,11 @@ paths:
       security:
       - cookieAuth: []
       responses:
-        '200': {description: Closed fiscal year.}
-        '400': {description: Open periods or unresolved journals prevent close.}
-        '403': {description: Finance period configure permission required.}
-        '404': {description: Fiscal year not found in the active hospital.}
+        '200': {description: Closed fiscal year., content: {application/json: {schema: {$ref: '#/components/schemas/FiscalYearEnvelope'}}}}
+        '400': {description: Open periods or unresolved journals prevent close., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Fiscal year not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/periods/{period_id}/:
     get:
       operationId: api_v1_finance_periods_retrieve
@@ -10762,9 +11296,10 @@ paths:
       security:
       - cookieAuth: []
       responses:
-        '200': {description: Financial period, content: {application/json: {schema: {type: object, additionalProperties: true}}}}
-        '403': {description: Finance period view permission required.}
-        '404': {description: Period not found in the active hospital.}
+        '200': {description: Financial period, content: {application/json: {schema: {$ref: '#/components/schemas/FinancialPeriodEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Period not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     patch:
       operationId: api_v1_finance_periods_partial_update
       description: Requires `period:configure`. Only an open period without journals can be edited; overlapping or closed fiscal-year assignments are rejected.
@@ -10788,14 +11323,15 @@ paths:
       security:
       - cookieAuth: []
       responses:
-        '200': {description: Updated financial period.}
-        '400': {description: Period is closed, has journals or overlaps another period.}
-        '403': {description: Finance period configure permission required.}
-        '404': {description: Period not found in active hospital.}
+        '200': {description: Updated financial period., content: {application/json: {schema: {$ref: '#/components/schemas/FinancialPeriodEnvelope'}}}}
+        '400': {description: Period is closed, has journals or overlaps another period., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Period not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/journal-entries/{entry_id}/submit/:
     post:
       operationId: api_v1_finance_journal_entries_submit_create
-      description: Requires `journal_entry:update`; draft content is validated and frozen on submission.
+      description: Requires `journal_entry:submit` in the active Finance hospital; draft content is validated and frozen on submission.
       parameters:
       - in: path
         name: entry_id
@@ -10805,14 +11341,15 @@ paths:
       security:
       - cookieAuth: []
       responses:
-        '200': {description: Submitted journal entry.}
-        '400': {description: Invalid state, unbalanced entry or closed period.}
-        '403': {description: Finance journal update permission required.}
-        '404': {description: Journal not found in active hospital.}
+        '200': {description: Submitted journal entry., content: {application/json: {schema: {$ref: '#/components/schemas/JournalEntryEnvelope'}}}}
+        '400': {description: Invalid state, unbalanced entry or closed period., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal submit permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Journal not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/journal-entries/{entry_id}/approve/:
     post:
       operationId: api_v1_finance_journal_entries_approve_create
-      description: Requires `journal_entry:approve`; creator and submitter cannot approve their own entry.
+      description: Requires `journal_entry:approve` in the active Finance hospital; creator and submitter cannot approve their own entry.
       parameters:
       - in: path
         name: entry_id
@@ -10822,14 +11359,15 @@ paths:
       security:
       - cookieAuth: []
       responses:
-        '200': {description: Approved journal entry.}
-        '400': {description: Invalid state or maker-checker violation.}
-        '403': {description: Finance journal approval permission required.}
-        '404': {description: Journal not found in active hospital.}
+        '200': {description: Approved journal entry., content: {application/json: {schema: {$ref: '#/components/schemas/JournalEntryEnvelope'}}}}
+        '400': {description: Invalid state or maker-checker violation., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal approval permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Journal not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/journal-entries/{entry_id}/reject/:
     post:
       operationId: api_v1_finance_journal_entries_reject_create
-      description: Requires `journal_entry:approve`; a nonempty reason is required and maker-checker separation applies.
+      description: Requires `journal_entry:reject` in the active Finance hospital; a nonempty reason is required and maker-checker separation applies.
       parameters:
       - in: path
         name: entry_id
@@ -10848,14 +11386,15 @@ paths:
       security:
       - cookieAuth: []
       responses:
-        '200': {description: Rejected journal entry.}
-        '400': {description: Missing reason, invalid state or maker-checker violation.}
-        '403': {description: Finance journal approval permission required.}
-        '404': {description: Journal not found in active hospital.}
+        '200': {description: Rejected journal entry., content: {application/json: {schema: {$ref: '#/components/schemas/JournalEntryEnvelope'}}}}
+        '400': {description: Missing reason, invalid state or maker-checker violation., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal reject permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Journal not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/journal-entries/{entry_id}/reverse/:
     post:
       operationId: api_v1_finance_journal_entries_reverse_create
-      description: Requires `journal_entry:approve`; creates a linked reversal draft in an open period. The reversal requires the normal approval and posting workflow.
+      description: Requires `journal_entry:reverse` in the active Finance hospital; creates a linked reversal draft in an open period. The reversal requires the normal approval and posting workflow.
       parameters:
       - in: path
         name: entry_id
@@ -10876,10 +11415,11 @@ paths:
       security:
       - cookieAuth: []
       responses:
-        '201': {description: Linked reversal draft.}
-        '400': {description: Invalid source, period, date or reason.}
-        '403': {description: Finance journal approval permission required.}
-        '404': {description: Journal or period not found in active hospital.}
+        '201': {description: Linked reversal draft., content: {application/json: {schema: {$ref: '#/components/schemas/JournalEntryEnvelope'}}}}
+        '400': {description: Invalid source, period, date or reason., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance journal reverse permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Journal or period not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/reports/profit-and-loss/:
     get:
       operationId: api_v1_finance_profit_and_loss_retrieve
@@ -10904,6 +11444,35 @@ paths:
         '200': {description: Provisional profit and loss movement report.}
         '400': {description: Invalid date filter.}
         '403': {description: Finance report permission required.}
+  /api/v1/finance/reports/department-revenue-expense/:
+    get:
+      operationId: api_v1_finance_department_revenue_expense_retrieve
+      description: Requires `report:view`; aggregates posted revenue and expense journal movements by explicit journal-line cost-centre department attribution. Unattributed movements remain separate and the report is marked incomplete pending approved account/department policy.
+      parameters:
+      - in: query
+        name: from
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        schema: {type: string, format: date}
+      - in: query
+        name: period_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: fiscal_year_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: department_id
+        description: Optional department belonging to the active hospital.
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Posted revenue/expense movement by department and an unattributed reconciliation bucket. `complete` remains false until account/department policy is approved.}
+        '400': {description: Invalid or conflicting date, period, or fiscal-year filter.}
+        '403': {description: Finance report permission required.}
+        '404': {description: Department, period, or fiscal year not found in active hospital.}
   /api/v1/finance/reports/balance-sheet/:
     get:
       operationId: api_v1_finance_balance_sheet_retrieve
@@ -41666,7 +42235,7 @@ paths:
       operationId: api_v1_queue_tokens_priority_create
       description: Update queue token priority (1 Emergency .. 5 Routine) with version
         check.
-      summary: Update queue token priority (1 highest – 5 lowest)
+      summary: Update queue token priority (1 highest â€“ 5 lowest)
       parameters:
       - in: path
         name: token_id
@@ -48942,12 +49511,12 @@ components:
       - asa_vi
       type: string
       description: |-
-        * `asa_i` - ASA I — Healthy Patient
-        * `asa_ii` - ASA II — Mild Systemic Disease
-        * `asa_iii` - ASA III — Severe Systemic Disease
-        * `asa_iv` - ASA IV — Constant Threat to Life
-        * `asa_v` - ASA V — Moribund Patient
-        * `asa_vi` - ASA VI — Brain-Dead Organ Donor
+        * `asa_i` - ASA I â€” Healthy Patient
+        * `asa_ii` - ASA II â€” Mild Systemic Disease
+        * `asa_iii` - ASA III â€” Severe Systemic Disease
+        * `asa_iv` - ASA IV â€” Constant Threat to Life
+        * `asa_v` - ASA V â€” Moribund Patient
+        * `asa_vi` - ASA VI â€” Brain-Dead Organ Donor
     Asset:
       type: object
       properties:
@@ -58678,10 +59247,10 @@ components:
       type: string
       description: |-
         * `not_required` - Permanent Identity Confirmed at Registration
-        * `pending_reconciliation` - Temporary Identity — Pending Reconciliation
-        * `pending_merge_approval` - Merge Requested — Pending Verification
-        * `reconciled_promoted` - Reconciled — Promoted to Permanent UHID
-        * `reconciled_merged` - Reconciled — Merged into Permanent UHID
+        * `pending_reconciliation` - Temporary Identity â€” Pending Reconciliation
+        * `pending_merge_approval` - Merge Requested â€” Pending Verification
+        * `reconciled_promoted` - Reconciled â€” Promoted to Permanent UHID
+        * `reconciled_merged` - Reconciled â€” Merged into Permanent UHID
     ErStatOrderTypeEnum:
       enum:
       - laboratory
@@ -58703,11 +59272,11 @@ components:
       - black
       type: string
       description: |-
-        * `red` - Red — Resuscitation / Immediate
-        * `orange` - Orange — Very Urgent
-        * `yellow` - Yellow — Urgent
-        * `green` - Green — Standard
-        * `black` - Black — Expectant / Deceased
+        * `red` - Red â€” Resuscitation / Immediate
+        * `orange` - Orange â€” Very Urgent
+        * `yellow` - Yellow â€” Urgent
+        * `green` - Green â€” Standard
+        * `black` - Black â€” Expectant / Deceased
     ErVisitStatusEnum:
       enum:
       - registered
@@ -62065,9 +62634,9 @@ components:
       - level_3_critical
       type: string
       description: |-
-        * `level_1_hdu` - Level 1 — High Dependency Unit (HDU)
-        * `level_2_step_down` - Level 2 — Step-Down / Intermediate
-        * `level_3_critical` - Level 3 — Full Intensive Care
+        * `level_1_hdu` - Level 1 â€” High Dependency Unit (HDU)
+        * `level_2_step_down` - Level 2 â€” Step-Down / Intermediate
+        * `level_3_critical` - Level 3 â€” Full Intensive Care
     IcuAdmissionSourceEnum:
       enum:
       - ipd_transfer
@@ -79306,7 +79875,7 @@ components:
     PatientSummary:
       type: object
       description: Contract-aligned patient directory summary (`GET /api/v1/patients/`
-        — zero clinical notes).
+        â€” zero clinical notes).
       properties:
         id:
           type: string
@@ -79699,6 +80268,11 @@ components:
         batch_reference:
           type: string
           maxLength: 48
+        hospital_id:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
         payroll_run:
           type: string
           format: uuid
@@ -91455,7 +92029,7 @@ components:
       type: object
       properties:
         data: {$ref: '#/components/schemas/FinanceBankAccount'}
-        meta: {type: object}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
     FinanceBankAccountListEnvelope:
@@ -91464,14 +92038,14 @@ components:
         data:
           type: array
           items: {$ref: '#/components/schemas/FinanceBankAccount'}
-        meta: {type: object}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
     FinanceBankStatementLineEnvelope:
       type: object
       properties:
         data: {$ref: '#/components/schemas/FinanceBankStatementLine'}
-        meta: {type: object}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
     FinanceBankStatementLineListEnvelope:
@@ -91480,7 +92054,7 @@ components:
         data:
           type: array
           items: {$ref: '#/components/schemas/FinanceBankStatementLine'}
-        meta: {type: object}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
     FinanceBankImportListEnvelope:
@@ -91489,14 +92063,14 @@ components:
         data:
           type: array
           items: {$ref: '#/components/schemas/FinanceBankImportSummary'}
-        meta: {type: object}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
     FinanceBankImportResultEnvelope:
       type: object
       properties:
         data: {$ref: '#/components/schemas/FinanceBankImportResult'}
-        meta: {type: object}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
     FinanceJournalAttachment:
@@ -91532,6 +92106,581 @@ components:
           type: array
           items: {$ref: '#/components/schemas/FinanceJournalAttachment'}
         meta: {type: object}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePaginationMeta:
+      type: object
+      properties:
+        page: {type: integer, minimum: 1}
+        page_size: {type: integer, minimum: 1, maximum: 100}
+        count: {type: integer, minimum: 0}
+        total_pages: {type: integer, minimum: 0}
+        next: {type: string, format: uri, nullable: true}
+        previous: {type: string, format: uri, nullable: true}
+      required: [page, page_size, count, total_pages, next, previous]
+    FinanceResponseMeta:
+      type: object
+      properties:
+        request_id: {type: string, format: uuid, nullable: true}
+        timestamp: {type: string, format: date-time}
+        pagination:
+          allOf:
+          - {$ref: '#/components/schemas/FinancePaginationMeta'}
+          nullable: true
+      required: [request_id, timestamp, pagination]
+    FinanceErrorEnvelope:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string}
+            message: {type: string}
+            details: {}
+            request_id: {type: string, format: uuid, nullable: true}
+            retryable: {type: boolean}
+            field_errors: {type: object, additionalProperties: true, nullable: true}
+          required: [code, message, details, request_id, retryable, field_errors]
+      required: [error]
+    FiscalYear:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        name: {type: string, maxLength: 120}
+        starts_on: {type: string, format: date}
+        ends_on: {type: string, format: date}
+        status: {type: string, enum: [open, closed], readOnly: true}
+        closed_at: {type: string, format: date-time, nullable: true, readOnly: true}
+        closed_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
+        created_at: {type: string, format: date-time, readOnly: true}
+      required: [id, name, starts_on, ends_on, status, closed_at, closed_by_id, created_at]
+    FinanceCostCentre:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        code: {type: string, maxLength: 40}
+        name: {type: string, maxLength: 160}
+        description: {type: string, maxLength: 500}
+        department: {type: string, format: uuid, nullable: true}
+        department_name: {type: string, nullable: true, readOnly: true}
+        is_active: {type: boolean}
+        created_at: {type: string, format: date-time, readOnly: true}
+        updated_at: {type: string, format: date-time, readOnly: true}
+      required: [id, code, name, description, department, department_name, is_active, created_at, updated_at]
+    FinanceCostCentreEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceCostCentre'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceCostCentreListEnvelope:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceCostCentre'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceAuditEvent:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        event_time: {type: string, format: date-time}
+        actor_user_id: {type: string, format: uuid, nullable: true}
+        actor: {type: string, nullable: true}
+        action: {type: string}
+        resource_type: {type: string}
+        resource_id: {type: string}
+        outcome: {type: string}
+        reason: {type: string, nullable: true}
+        before_snapshot: {type: object, nullable: true}
+        after_snapshot: {type: object, nullable: true}
+      required: [id, event_time, actor_user_id, actor, action, resource_type, resource_id, outcome, reason, before_snapshot, after_snapshot]
+    FinanceAuditListEnvelope:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceAuditEvent'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceAccountEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceAccount'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceAccountListEnvelope:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceAccount'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FiscalYearEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FiscalYear'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FiscalYearListEnvelope:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FiscalYear'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancialPeriodEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinancialPeriod'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancialPeriodListEnvelope:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinancialPeriod'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    JournalEntryEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/JournalEntry'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    JournalEntryListEnvelope:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/JournalEntry'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceReceiptVoucher:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        received_from: {type: string, maxLength: 200}
+        received_on: {type: string, format: date}
+        amount: {type: string, format: decimal, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        payment_mode: {type: string, maxLength: 40}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+        status: {type: string, enum: [draft]}
+        journal_entry: {type: string, format: uuid, nullable: true}
+        created_by_id: {type: string, format: uuid, nullable: true}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+      required: [id, received_from, received_on, amount, payment_mode, reference_number, narration, status, journal_entry, created_by_id, created_at, updated_at]
+    FinanceReceiptVoucherRequest:
+      type: object
+      properties:
+        received_from: {type: string, minLength: 1, maxLength: 200}
+        received_on: {type: string, format: date}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        payment_mode: {type: string, minLength: 1, maxLength: 40}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+      required: [received_from, received_on, amount, payment_mode]
+    PatchedFinanceReceiptVoucherRequest:
+      type: object
+      description: All request properties are optional for a draft PATCH.
+      properties:
+        received_from: {type: string, minLength: 1, maxLength: 200}
+        received_on: {type: string, format: date}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        payment_mode: {type: string, minLength: 1, maxLength: 40}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+    FinanceReceiptVoucherEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceReceiptVoucher'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceReceiptVoucherDetail:
+      allOf:
+      - {$ref: '#/components/schemas/FinanceReceiptVoucher'}
+      - type: object
+        properties:
+          audit_history:
+            type: array
+            items:
+              type: object
+              properties:
+                id: {type: string, format: uuid}
+                event_time: {type: string, format: date-time}
+                actor: {type: string, nullable: true}
+                action: {type: string}
+                outcome: {type: string}
+                before_snapshot: {type: object, nullable: true}
+                after_snapshot: {type: object, nullable: true}
+              required: [id, event_time, actor, action, outcome, before_snapshot, after_snapshot]
+    FinanceReceiptVoucherDetailEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceReceiptVoucherDetail'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceReceiptVoucherPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceReceiptVoucher'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceReceiptVoucherListEnvelope:
+      $ref: '#/components/schemas/FinanceReceiptVoucherPage'
+    FinancePaymentVoucher:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        payee_name: {type: string, maxLength: 200}
+        payee_type: {type: string, maxLength: 40}
+        supplier_id: {type: string, format: uuid, nullable: true}
+        payment_date: {type: string, format: date}
+        amount: {type: string, format: decimal, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        currency_code: {type: string, enum: [INR]}
+        payment_mode: {type: string, enum: ['', bank_transfer, cheque, cash]}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+        cost_centre_id: {type: string, format: uuid, nullable: true}
+        status: {type: string, enum: [draft]}
+        created_by_id: {type: string, format: uuid, nullable: true}
+        created_at: {type: string, format: date-time}
+        updated_by_id: {type: string, format: uuid, nullable: true}
+        updated_at: {type: string, format: date-time}
+      required: [id, payee_name, payee_type, supplier_id, payment_date, amount, currency_code, payment_mode, reference_number, narration, cost_centre_id, status, created_by_id, created_at, updated_by_id, updated_at]
+    FinancePaymentVoucherRequest:
+      type: object
+      properties:
+        payee_name: {type: string, minLength: 1, maxLength: 200}
+        payee_type: {type: string, maxLength: 40}
+        supplier_id: {type: string, format: uuid, nullable: true}
+        payment_date: {type: string, format: date}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        payment_mode: {type: string, enum: ['', bank_transfer, cheque, cash]}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+        cost_centre_id: {type: string, format: uuid, nullable: true}
+      required: [payee_name, payment_date, amount]
+    PatchedFinancePaymentVoucherRequest:
+      type: object
+      description: All writable fields are optional for draft PATCH; hospital, status, currency, and execution references are server controlled.
+      properties:
+        payee_name: {type: string, minLength: 1, maxLength: 200}
+        payee_type: {type: string, maxLength: 40}
+        supplier_id: {type: string, format: uuid, nullable: true}
+        payment_date: {type: string, format: date}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        payment_mode: {type: string, enum: ['', bank_transfer, cheque, cash]}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+        cost_centre_id: {type: string, format: uuid, nullable: true}
+    FinancePaymentVoucherEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinancePaymentVoucher'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePaymentVoucherDetailEnvelope:
+      type: object
+      properties:
+        data:
+          allOf:
+          - {$ref: '#/components/schemas/FinancePaymentVoucher'}
+          - type: object
+            properties:
+              audit_history:
+                type: array
+                items: {$ref: '#/components/schemas/FinanceVoucherAuditEvent'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePaymentVoucherPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinancePaymentVoucher'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePaymentVoucherListEnvelope:
+      $ref: '#/components/schemas/FinancePaymentVoucherPage'
+    FinanceContraVoucher:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        transfer_date: {type: string, format: date}
+        source_bank_account_id: {type: string, format: uuid, nullable: true}
+        source_bank_account_code: {type: string, nullable: true}
+        destination_bank_account_id: {type: string, format: uuid, nullable: true}
+        destination_bank_account_code: {type: string, nullable: true}
+        amount: {type: string, format: decimal, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        currency_code: {type: string, enum: [INR]}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+        status: {type: string, enum: [draft]}
+        created_by_id: {type: string, format: uuid, nullable: true}
+        created_at: {type: string, format: date-time}
+        updated_by_id: {type: string, format: uuid, nullable: true}
+        updated_at: {type: string, format: date-time}
+      required: [id, transfer_date, source_bank_account_id, source_bank_account_code, destination_bank_account_id, destination_bank_account_code, amount, currency_code, reference_number, narration, status, created_by_id, created_at, updated_by_id, updated_at]
+    FinanceContraVoucherRequest:
+      type: object
+      properties:
+        transfer_date: {type: string, format: date}
+        source_bank_account_id: {type: string, format: uuid, nullable: true}
+        destination_bank_account_id: {type: string, format: uuid, nullable: true}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+      required: [transfer_date, amount]
+    PatchedFinanceContraVoucherRequest:
+      type: object
+      description: All writable fields are optional for draft PATCH; hospital, status, currency and transfer execution are server controlled.
+      properties:
+        transfer_date: {type: string, format: date}
+        source_bank_account_id: {type: string, format: uuid, nullable: true}
+        destination_bank_account_id: {type: string, format: uuid, nullable: true}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\d{1,16}(\.\d{1,2})?$'}
+        reference_number: {type: string, maxLength: 120}
+        narration: {type: string, maxLength: 500}
+    FinanceContraVoucherEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceContraVoucher'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceContraVoucherDetailEnvelope:
+      type: object
+      properties:
+        data:
+          allOf:
+          - {$ref: '#/components/schemas/FinanceContraVoucher'}
+          - type: object
+            properties:
+              audit_history:
+                type: array
+                items: {$ref: '#/components/schemas/FinanceVoucherAuditEvent'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceContraVoucherPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceContraVoucher'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceContraVoucherListEnvelope:
+      $ref: '#/components/schemas/FinanceContraVoucherPage'
+    FinanceVoucherAuditEvent:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        event_time: {type: string, format: date-time}
+        actor: {type: string, nullable: true}
+        action: {type: string}
+        outcome: {type: string}
+        before_snapshot: {type: object, nullable: true}
+        after_snapshot: {type: object, nullable: true}
+      required: [id, event_time, actor, action, outcome, before_snapshot, after_snapshot]
+    FinanceExpenseEvidence:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        expense_id: {type: string, format: uuid, readOnly: true}
+        original_filename: {type: string, maxLength: 255, readOnly: true}
+        document_reference: {type: string, maxLength: 120, readOnly: true}
+        evidence_type: {type: string, enum: [supplier_invoice_bill, employee_receipt, employee_claim_details, petty_cash_receipt, petty_cash_exception_justification, recurring_period_invoice, approved_advance_request, advance_settlement, emergency_expense_evidence], readOnly: true}
+        mime_type: {type: string, maxLength: 120, readOnly: true}
+        file_size_bytes: {type: integer, minimum: 1, readOnly: true}
+        sha256_checksum: {type: string, pattern: '^[a-f0-9]{64}$', readOnly: true}
+        status: {type: string, enum: [quarantined, safe, rejected], readOnly: true}
+        uploaded_by_id: {type: string, format: uuid, readOnly: true}
+        created_at: {type: string, format: date-time, readOnly: true}
+        scanned_at: {type: string, format: date-time, nullable: true, readOnly: true}
+        download_url: {type: string, readOnly: true}
+      required: [id, expense_id, original_filename, document_reference, evidence_type, mime_type, file_size_bytes, sha256_checksum, status, uploaded_by_id, created_at, scanned_at, download_url]
+    FinanceExpenseEvidenceUpload:
+      type: object
+      properties:
+        file: {type: string, format: binary}
+        document_reference: {type: string, minLength: 1, maxLength: 120}
+        evidence_type: {type: string, enum: [supplier_invoice_bill, employee_receipt, employee_claim_details, petty_cash_receipt, petty_cash_exception_justification, recurring_period_invoice, approved_advance_request, advance_settlement, emergency_expense_evidence]}
+      required: [file, document_reference, evidence_type]
+    FinanceExpenseEvidenceEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceExpenseEvidence'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseEvidencePage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceExpenseEvidence'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePettyCashFund:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        code: {type: string, minLength: 1, maxLength: 40}
+        name: {type: string, minLength: 1, maxLength: 120}
+        is_active: {type: boolean}
+        created_at: {type: string, format: date-time, readOnly: true}
+        updated_at: {type: string, format: date-time, readOnly: true}
+      required: [id, code, name, is_active, created_at, updated_at]
+    FinancePettyCashFundRequest:
+      type: object
+      properties:
+        code: {type: string, minLength: 1, maxLength: 40}
+        name: {type: string, minLength: 1, maxLength: 120}
+      required: [code, name]
+    PatchedFinancePettyCashFundRequest:
+      type: object
+      properties:
+        code: {type: string, minLength: 1, maxLength: 40}
+        name: {type: string, minLength: 1, maxLength: 120}
+        is_active: {type: boolean}
+    FinancePettyCashFundEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinancePettyCashFund'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePettyCashFundPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinancePettyCashFund'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseCategory:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        parent_id: {type: string, format: uuid, nullable: true}
+        name: {type: string, minLength: 1, maxLength: 120}
+        is_active: {type: boolean}
+        created_at: {type: string, format: date-time, readOnly: true}
+        updated_at: {type: string, format: date-time, readOnly: true}
+      required: [id, parent_id, name, is_active, created_at, updated_at]
+    FinanceExpenseCategoryRequest:
+      type: object
+      properties:
+        parent_id: {type: string, format: uuid, nullable: true}
+        name: {type: string, minLength: 1, maxLength: 120}
+        is_active: {type: boolean}
+      required: [name]
+    PatchedFinanceExpenseCategoryRequest:
+      type: object
+      properties:
+        parent_id: {type: string, format: uuid, nullable: true}
+        name: {type: string, minLength: 1, maxLength: 120}
+        is_active: {type: boolean}
+    FinanceExpenseCategoryEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceExpenseCategory'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseCategoryPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceExpenseCategory'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseDraft:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        expense_date: {type: string, format: date}
+        payee_name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, minLength: 1, maxLength: 500}
+        expense_type: {type: string, enum: [vendor_expense, employee_reimbursement, petty_cash_expense, recurring_expense, advance_expense, emergency_operational_expense], nullable: true}
+        employee_claim_details: {type: string, maxLength: 1000}
+        emergency_justification: {type: string, maxLength: 1000}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\\d{1,16}(\\.\\d{1,2})?$'}
+        currency_code: {type: string, enum: [INR], readOnly: true}
+        reference_number: {type: string, maxLength: 120}
+        cost_centre_id: {type: string, format: uuid, nullable: true}
+        category_id: {type: string, format: uuid, nullable: true, description: Null only for legacy drafts created before category integration.}
+        subcategory_id: {type: string, format: uuid, nullable: true, description: Null only for legacy drafts created before category integration.}
+        status: {type: string, enum: [draft], readOnly: true}
+        created_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
+        created_at: {type: string, format: date-time, readOnly: true}
+        updated_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
+        updated_at: {type: string, format: date-time, readOnly: true}
+      required: [id, expense_date, payee_name, description, expense_type, employee_claim_details, emergency_justification, amount, currency_code, reference_number, cost_centre_id, status, created_by_id, created_at, updated_by_id, updated_at]
+    FinanceExpenseDraftRequest:
+      type: object
+      properties:
+        expense_date: {type: string, format: date}
+        payee_name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, minLength: 1, maxLength: 500}
+        expense_type: {type: string, enum: [vendor_expense, employee_reimbursement, petty_cash_expense, recurring_expense, advance_expense, emergency_operational_expense]}
+        employee_claim_details: {type: string, maxLength: 1000}
+        emergency_justification: {type: string, maxLength: 1000}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\\d{1,16}(\\.\\d{1,2})?$'}
+        reference_number: {type: string, maxLength: 120}
+        cost_centre_id: {type: string, format: uuid, nullable: true}
+        category_id: {type: string, format: uuid}
+        subcategory_id: {type: string, format: uuid}
+      required: [expense_date, payee_name, description, expense_type, amount, category_id, subcategory_id]
+    PatchedFinanceExpenseDraftRequest:
+      type: object
+      description: Writable expense capture fields are optional for PATCH; hospital, currency, status, approval and journal fields are server controlled or unavailable.
+      properties:
+        expense_date: {type: string, format: date}
+        payee_name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, minLength: 1, maxLength: 500}
+        expense_type: {type: string, enum: [vendor_expense, employee_reimbursement, petty_cash_expense, recurring_expense, advance_expense, emergency_operational_expense], nullable: true}
+        employee_claim_details: {type: string, maxLength: 1000}
+        emergency_justification: {type: string, maxLength: 1000}
+        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\\d{1,16}(\\.\\d{1,2})?$'}
+        reference_number: {type: string, maxLength: 120}
+        cost_centre_id: {type: string, format: uuid, nullable: true}
+        category_id: {type: string, format: uuid}
+        subcategory_id: {type: string, format: uuid}
+    FinanceExpenseDraftEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceExpenseDraft'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseDraftDetailEnvelope:
+      type: object
+      properties:
+        data:
+          allOf:
+          - {$ref: '#/components/schemas/FinanceExpenseDraft'}
+          - type: object
+            properties:
+              audit_history:
+                type: array
+                items: {$ref: '#/components/schemas/FinanceVoucherAuditEvent'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseDraftPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceExpenseDraft'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
   securitySchemes:

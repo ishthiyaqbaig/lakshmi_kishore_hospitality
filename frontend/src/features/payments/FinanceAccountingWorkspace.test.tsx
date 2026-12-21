@@ -11,6 +11,28 @@ import { FinanceAccountingWorkspace } from "./FinanceAccountingWorkspace";
 const api = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock("@/lib/api/client", () => ({ apiRequest: api.request }));
 
+function success<T>(data: T) {
+  const isList = Array.isArray(data);
+  return {
+    data,
+    meta: {
+      request_id: "request-test",
+      timestamp: "2026-04-18T10:00:00Z",
+      pagination: isList
+        ? {
+            page: 1,
+            page_size: 20,
+            count: data.length,
+            total_pages: 1,
+            next: null,
+            previous: null,
+          }
+        : null,
+    },
+    links: isList ? { next: null, previous: null } : null,
+  };
+}
+
 const currentUser = "maker-1";
 const account = {
   id: "account-1",
@@ -65,8 +87,7 @@ function auth(): AuthContextValue {
 function mockRecords(journals = [submitted]) {
   api.request.mockImplementation(async (path: string) => {
     if (path.includes("/attachments/"))
-      return {
-        data: [
+      return success([
           {
             id: "attachment-1",
             entry: "journal-1",
@@ -78,11 +99,9 @@ function mockRecords(journals = [submitted]) {
             scanned_at: null,
             created_at: "2026-01-10T10:00:00Z",
           },
-        ],
-      };
+        ]);
     if (path.startsWith("/finance/dashboard/"))
-      return {
-        data: {
+      return success({
           income: "40.00",
           expenses: "10.00",
           net_operating_balance: "30.00",
@@ -140,15 +159,42 @@ function mockRecords(journals = [submitted]) {
             },
           ],
           recent_transactions: [],
-        },
-      };
+        });
+    if (path.startsWith("/finance/reports/department-revenue-expense/"))
+      return success({
+          from: null,
+          to: null,
+          period_id: null,
+          fiscal_year_id: null,
+          department_filter_id: null,
+          source: "posted_journal_lines",
+          classification_source: "FinanceAccount.account_type",
+          attribution_source: "JournalLine.cost_centre.department",
+          includes_opening_balances: false,
+          complete: false,
+          completeness_reasons: ["policy pending"],
+          reconciles_to_posted_movement: true,
+          totals: { revenue: "20.00", expenses: "5.00", net_result: "15.00" },
+          attributed: { revenue: "15.00", expenses: "3.00" },
+          unattributed: { revenue: "5.00", expenses: "2.00" },
+          departments: [
+            {
+              department_id: "dept-1",
+              department_code: "OPD",
+              department_name: "Outpatient",
+              revenue: "15.00",
+              expenses: "3.00",
+              net_result: "12.00",
+            },
+          ],
+        });
     if (path.startsWith("/finance/audit-history/"))
-      return { data: { results: [] } };
-    if (path.startsWith("/finance/accounts/")) return { data: [account] };
-    if (path.startsWith("/finance/fiscal-years/")) return { data: [] };
-    if (path.startsWith("/finance/periods/")) return { data: [period] };
-    if (path.startsWith("/finance/journal-entries/")) return { data: journals };
-    return { data: {} };
+      return success({ results: [] });
+    if (path.startsWith("/finance/accounts/")) return success([account]);
+    if (path.startsWith("/finance/fiscal-years/")) return success([]);
+    if (path.startsWith("/finance/periods/")) return success([period]);
+    if (path.startsWith("/finance/journal-entries/")) return success(journals);
+    return success({});
   });
 }
 
@@ -259,6 +305,108 @@ describe("FinanceAccountingWorkspace", () => {
       screen.getByText(/Unmatched 0 · Matched 0 · Reconciled 0/),
     ).toBeInTheDocument();
     expect(screen.getAllByText("Unavailable").length).toBeGreaterThan(0);
+  });
+
+  it("does not list implemented bank and cost-centre workspaces as unavailable", async () => {
+    render(
+      <AuthContext.Provider value={auth()}>
+        <FinanceAccountingWorkspace
+          permissions={[
+            {
+              module_code: "FR-FIN",
+              resource_code: "report",
+              action: "view",
+            },
+            {
+              module_code: "FR-FIN",
+              resource_code: "bank_account",
+              action: "view",
+            },
+            {
+              module_code: "FR-FIN",
+              resource_code: "cost_centre",
+              action: "view",
+            },
+          ]}
+        />
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Other Finance Workflows" }),
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Bank & Reconciliation" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Cost Centres" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Bank accounts and statement reconciliation"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Cost centres and department attribution"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Expense classification, approval and reporting"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Expense draft capture is available; categories, account mappings/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Petty cash register and reconciliation"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Inventory and asset financial posting"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows provisional department totals and requests report filters", async () => {
+    render(
+      <AuthContext.Provider value={auth()}>
+        <FinanceAccountingWorkspace
+          permissions={[
+            {
+              module_code: "FR-FIN",
+              resource_code: "report",
+              action: "view",
+            },
+          ]}
+        />
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Department Revenue & Expense",
+      }),
+    );
+    expect(
+      await screen.findByText("Department revenue and expense"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("OPD · Outpatient").length).toBeGreaterThan(1);
+    expect(
+      screen.getByText(/Unattributed: revenue 5.00, expenses 2.00/),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("From"), {
+      target: { value: "2026-04-01" },
+    });
+    fireEvent.change(screen.getByLabelText("To"), {
+      target: { value: "2026-04-30" },
+    });
+    fireEvent.change(screen.getByLabelText("Department"), {
+      target: { value: "dept-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate report" }));
+    await waitFor(() =>
+      expect(api.request).toHaveBeenCalledWith(
+        "/finance/reports/department-revenue-expense/?from=2026-04-01&to=2026-04-30&department_id=dept-1",
+      ),
+    );
   });
 
   it("shows quarantined journal evidence without exposing a download link", async () => {

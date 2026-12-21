@@ -1,29 +1,33 @@
 # FR-FIN Assessment, Implementation and Verification Tracker
 
-**Baseline:** `integration/full-stack-44-modules` / `146260185386461fb0d039c95f856ecb8ad63ed8` (2026-12-18). Branch was already two commits behind origin; no fetch or Git write was done.
+**Baseline:** `integration/full-stack-44-modules` / `ad5a9ed84fcc226d1e41e8fed6480a37539aec7b` (2026-12-19; after `git fetch origin`). Local HEAD is one commit ahead of the fetched remote parent; rebase was blocked by preserved unstaged/untracked worktree changes.
 **Scope:** FIN only, plus the narrow Finance workspace mount, IAM permission catalog and Finance OpenAPI entries.
 **Overall:** **PARTIAL**. Core accounting lifecycle plus provisional statements, cost centres and CSV bank reconciliation are implemented in the worktree. The focused Finance suite verified 42 cases on disposable PostgreSQL; concurrency stress, complete API authorization and substantial operational/policy-bound workflows remain incomplete.
 
 ## Source limits
 
-The official hospital SRS/FR-FIN DOCX and Intern 3 allocation PDF were unavailable. The user approved using supplied criteria and keeping policy-dependent items blocked. No accounting policy is invented here.
+The supplied hospital DOCX is available; its Section 4.3(G) FR-FIN requirements were used for the current code inspection. A separate Intern 3 allocation PDF was not available. No accounting policy is invented here.
+
+## Current source inspection supplement — 2026-12-19
+
+Created [`docs/intern-3/FIN_CODE_LEVEL_INSPECTION_REPORT.md`](../intern-3/FIN_CODE_LEVEL_INSPECTION_REPORT.md) with current source inventory, SRS traceability, API/frontend/backend evidence, integrity/security findings, integration blockers, policy register and acceptance sequence. Existing detailed Finance reports were updated rather than duplicating all requested matrices. No application code or migrations were changed by this inspection. Existing Finance backend suite evidence at this same HEAD is included in the supplement; missing features remain unaccepted.
 
 ## Stage 1 — Assessment
 
 | Area | Current assessment | Main files |
 |---|---|---|
-| Chart of accounts | Hospital-scoped hierarchy, duplicate-code checks, classification and normal-balance metadata, lifecycle controls. Runtime/DB checks blocked. | `backend/apps/finance/models.py`, `serializers.py`, `views.py` |
-| Fiscal years and periods | FY lifecycle; legacy nullable period-FY relation; linked and unlinked overlap checks under hospital lock; period close guards. Migrations unapplied. | `services.py`, `views.py`, `migrations/0004`–`0007` |
-| Journals and approval | Draft, submit, approve/reject, post, reversal; server permissions, maker-checker, audit and row locking. Runtime checks blocked. | Finance `models.py`, `services.py`, `views.py`, `tests.py` |
-| Database integrity | Posted journal trigger protections, same-hospital line/account/cost-centre guards, bank import/match scope/history, configurable direction and attachment quarantine/immutability triggers in unapplied migrations. | `migrations/0004`–`0010` |
-| GL and trial balance | Posted-line views, filters, balances and CSV export. | `views.py`, `FinanceAccountingWorkspace.tsx` |
+| Chart of accounts | Hospital-scoped hierarchy, duplicate-code checks, classification/normal-balance metadata and lifecycle controls. Covered tests passed in the latest isolated PostgreSQL run; approved production COA remains pending. | `backend/apps/finance/models.py`, `serializers.py`, `views.py` |
+| Fiscal years and periods | FY lifecycle; legacy nullable period-FY relation; linked/unlinked overlap checks and close guards. Covered DB tests passed; concurrency stress and fiscal calendar approval remain. | `services.py`, `views.py`, `migrations/0004`–`0007` |
+| Journals and approval | Draft, submit, approve/reject, post, reversal; backend permissions, maker-checker, audit and row locks. Covered API/DB tests passed; the complete role matrix and concurrent stress remain. | Finance `models.py`, `services.py`, `views.py`, `tests.py` |
+| Database integrity | Posted journal trigger protections, same-hospital line/account/cost-centre guards, bank import/match scope/history, configurable direction and attachment quarantine/immutability triggers. Covered trigger tests ran in disposable PostgreSQL; release database migrations remain unapplied. | `migrations/0004`–`0010` |
+| GL and trial balance | Posted-line views, filters, balances and CSV export; core reconciliation tests passed in the latest isolated suite. | `views.py`, `FinanceAccountingWorkspace.tsx` |
 | P&L and balance sheet | Provisional posted-movement reports with incomplete-opening-balance indicators. | `views.py`, Finance workspace |
-| Cost centres | Hospital-scoped master, optional journal-line attribution and department FK scope guard. Department reporting/mandatory attribution not implemented. | `models.py`, `migrations/0006`, views/UI |
+| Cost centres and department report | Hospital-scoped master and optional journal-line attribution; new posted revenue/expense report groups only explicit cost-centre department links and reports unattributed movements separately. API regressions passed 2/2 on isolated loopback PostgreSQL. | `models.py`, `views.py`, `urls.py`, `tests.py`, Finance workspace, OpenAPI contract; no migration |
 | Bank reconciliation | Bank reference configuration, exact-file replay idempotence, preservation of identical transaction rows, manual exact-date/amount/direction posted-line match, reasoned reconciliation and audit. Without a bank-provided stable transaction ID, partial-overlap row deduplication cannot be guaranteed. No direct bank connectivity or automatic matching. | `models.py`, `services.py`, `views.py`, `migrations/0008`-`0009`, Finance workspace |
 | Journal attachments | Private append-only upload/download API and UI, random storage path, MIME/signature/size checks, checksum, quarantine, configurable scanner and immutable scan transition. Inactive for downloads until scanner is configured; DB/runtime tests and retention approval pending. | `models.py`, `attachment_services.py`, `tasks.py`, `views.py`, migration `0010`, Finance workspace |
 | Vouchers, AR/AP, supplier invoices, expenses, petty cash | Not implemented as FIN workflows; source ownership/policies unavailable. | No FIN-owned implementation found |
-| Cash flow, tax, department reports | Not implemented; classifications and legal/attribution policy unavailable. | No FIN report implementation found |
-| Integration | INS/GOV settlement outboxes and PRL batch posting are implemented in source; database tests pending. BIL/PAY expose notifications only, and PRO has an AP handoff but no approved Finance consumer. | `services.py`, `FIN_INTEGRATION_CONTRACTS.md`, source modules |
+| Cash flow and tax | Not implemented; cash-flow classifications and tax policy are unavailable. | No FIN report implementation found |
+| Integration | INS/GOV settlement outboxes and PRL batch posting are implemented and covered by isolated tests. BIL/PAY expose notifications only, and PRO has an AP handoff but no approved Finance consumer. | `services.py`, `FIN_INTEGRATION_CONTRACTS.md`, source modules |
 | UI/API contract | Finance workspace and static OpenAPI entries include the current live FIN route set. Static only; runtime-generated schema not verified. | `frontend/src/features/payments/FinanceAccountingWorkspace.tsx`, `contracts/openapi/nextcare-v1.yaml` |
 
 ## Stage 2 — Implementation plan
@@ -31,6 +35,13 @@ The official hospital SRS/FR-FIN DOCX and Intern 3 allocation PDF were unavailab
 Priority is accounting integrity first (period/COA/journal validation; maker-checker; posting/reversal; DB triggers), then ledger/report visibility and operational extensions only where source contracts and policy are clear. Financial workflows that require approval limits, tax treatment, opening balances, allocation rules or upstream ownership remain blocked rather than guessed.
 
 ## Stage 3 — Work completed in this worktree
+
+### Department revenue/expense report continuation — 2026-12-19
+
+- Added an API and Finance workspace report for posted revenue and expense movements grouped by explicitly linked cost-centre department. Lines without department attribution are retained in a separate unattributed total; no allocation policy is guessed.
+- Added hospital-scoped department filtering, existing date/period/fiscal-year filters, two-decimal debit/credit direction calculations, and a matching OpenAPI path. No schema migration was required.
+- Focused verification: backend API tests **2/2 passed** on a disposable loopback PostgreSQL database; Finance workspace tests **5/5 passed**; Ruff, scoped ESLint, and scoped Prettier passed.
+- Status remains **PARTIAL** because department attribution is optional, the API explicitly flags the result incomplete, and full reconciliation/approval of classification and allocation policy is outstanding.
 
 - Added account metadata and lifecycle validation, strict fiscal year boundaries, optional period fiscal-year linkage preserving legacy rows, and linked/unlinked overlap validation.
 - Added journal approval and maker-checker actions, reversal linkage, posted immutability trigger protections, hospital-scope constraints and audit-backed critical services.
@@ -99,3 +110,16 @@ Existing PRL payroll and INS/GOV settlement paths remain as implemented, but the
 ## Safety record
 
 No migrations applied; no shared Neon or production database accessed; no dependencies installed; no environment/credential files changed; and no Git write operation performed. One read-only identity query verified the local loopback cluster. Pre-existing developer modifications and untracked files were preserved. No module outside FIN was started.
+## Receipt voucher draft continuation � 2026-12-19
+
+Implemented audited, hospital-scoped receipt draft create/list/detail/edit with idempotent creation. Migration `0011_receipt_voucher_drafts.py` adds draft-only database constraints and immutable identity guards. Permission-checked API, OpenAPI entries and Finance UI are included. No approval/post authority or accounting recognition is inferred. Payment and contra remain unimplemented pending policy/source-owner decisions.
+
+## Payment and Contra Voucher Draft Capture (2026-12-19)
+
+- Payment draft capture is implemented at `/api/v1/finance/payment-vouchers/` and `/api/v1/finance/payment-vouchers/{voucher_id}/`; Contra draft capture is implemented at `/api/v1/finance/contra-vouchers/` and `/api/v1/finance/contra-vouchers/{voucher_id}/`. List/create and detail/PATCH use existing Finance workspace grants, hospital scope, paginated listing, audit history, and create idempotency. OpenAPI paths and schemas are present.
+- Both resources are DRAFT-only. Payment records capture payee, date, positive INR Decimal(18,2), optional active same-hospital Procurement Supplier and Finance cost centre, and an existing payroll-compatible mode descriptor. Contra records capture date, positive INR Decimal(18,2), and either both unassigned bank references or two distinct active same-hospital registered bank accounts. The latter do not create a cash account taxonomy or imply an executed bank transfer.
+- Finance migration `0012_payment_contra_voucher_drafts.py` adds the tables, check constraints, indexes, protected foreign keys, and PostgreSQL guards against status/currency/lifecycle changes, deletion, and invalid cross-hospital references. It depends on Finance `0011_receipt_voucher_drafts` and Procurement `0003_purchasereturnline_inventory_batch_id_and_more`. Migration drift check found no model changes missing from migrations. The migration was exercised only through pytest migrations against the disposable loopback PostgreSQL test database; no shared database was accessed.
+- Backend: `python -m pytest apps/finance/tests.py -k 'payment_voucher or contra_voucher or receipt_voucher' --basetemp 'C:\Users\black\AppData\Local\Temp\nextcare-finance-voucher-combined-20261219' --tb=short -q` from `backend`, using `..\.venv\Scripts\python.exe` and `config.settings.test` with `DATABASE_URL` targeting `127.0.0.1:55441`: **38 passed, 55 deselected in 545.46s**. Separate Contra run: **13 passed, 80 deselected in 302.62s**.
+- Frontend: the four focused Payment, Contra, Receipt, and accounting workspace suites passed **19/19**. Scoped ESLint and Prettier passed. OpenAPI YAML parsed (754 paths). Django system check and `makemigrations finance --check --dry-run` passed; scoped Ruff passed using the repository `.venv`; `git diff --check` passed.
+- No workflow for submit, approval, journal generation/posting, GL integration, payment execution, bank transfer, attachments, cash accounts, or policy-derived mappings was added. Finance remains PARTIAL and is not accepted/release-ready. Voucher numbering, approval/role matrix, payment policy, account taxonomy/mappings, period assignment, evidence/retention requirements, and eligible contra/payment classifications remain POLICY_PENDING.
+- No dependencies were installed, no Git write operation was run, and no application runtime was started for this work. Preserve all existing user and developer changes.

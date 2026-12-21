@@ -12,6 +12,13 @@ import { Card } from "@/components/ui/card";
 import { AuthContext } from "@/features/iam/authContextHelpers";
 import { apiRequest, apiUrl } from "@/lib/api/client";
 
+import { FinanceReceiptVoucherDraftWorkspace } from "./FinanceReceiptVoucherDraftWorkspace";
+import { FinancePaymentVoucherDraftWorkspace } from "./FinancePaymentVoucherDraftWorkspace";
+import { FinanceContraVoucherDraftWorkspace } from "./FinanceContraVoucherDraftWorkspace";
+import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
+import { FinanceExpenseCategoryWorkspace } from "./FinanceExpenseCategoryWorkspace";
+import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
+
 type Permission = {
   module_code: string;
   resource_code: string;
@@ -203,6 +210,28 @@ type StatementData = {
     balance?: string;
   }>;
 };
+type DepartmentReportData = {
+  from: string | null;
+  to: string | null;
+  period_id: string | null;
+  fiscal_year_id: string | null;
+  department_filter_id: string | null;
+  source: string;
+  complete: boolean;
+  completeness_reasons: string[];
+  totals: { revenue: string; expenses: string; net_result: string };
+  attributed: { revenue: string; expenses: string };
+  unattributed: { revenue: string; expenses: string };
+  reconciles_to_posted_movement: boolean;
+  departments: Array<{
+    department_id: string;
+    department_code: string;
+    department_name: string;
+    revenue: string;
+    expenses: string;
+    net_result: string;
+  }>;
+};
 
 async function list<T>(path: string): Promise<T[]> {
   const result = await apiRequest<T[] | { results: T[] }>(path);
@@ -255,6 +284,13 @@ export function FinanceAccountingWorkspace({
     ["Chart of Accounts", allowed(permissions, "account", "view")],
     ["Fiscal Years & Periods", allowed(permissions, "period", "view")],
     ["Cost Centres", allowed(permissions, "cost_centre", "view")],
+    ["Expense Categories", allowed(permissions, "expense_category", "view")],
+    [
+      "Petty Cash Funds",
+      allowed(permissions, "petty_cash_fund", "view") ||
+        allowed(permissions, "petty_cash_fund", "configure"),
+    ],
+    ["Department Revenue & Expense", allowed(permissions, "report", "view")],
     ["Bank & Reconciliation", allowed(permissions, "bank_account", "view")],
     ["Journals", allowed(permissions, "journal_entry", "view")],
     ["General Ledger", allowed(permissions, "report", "view")],
@@ -262,6 +298,26 @@ export function FinanceAccountingWorkspace({
     ["Profit and Loss", allowed(permissions, "report", "view")],
     ["Balance Sheet", allowed(permissions, "report", "view")],
     ["Finance Audit History", allowed(permissions, "report", "view")],
+    [
+      "Receipt Vouchers",
+      allowed(permissions, "journal_entry", "view") ||
+        allowed(permissions, "journal_entry", "create"),
+    ],
+    [
+      "Payment Vouchers",
+      allowed(permissions, "journal_entry", "view") ||
+        allowed(permissions, "journal_entry", "create"),
+    ],
+    [
+      "Contra Vouchers",
+      allowed(permissions, "journal_entry", "view") ||
+        allowed(permissions, "journal_entry", "create"),
+    ],
+    [
+      "Expense Drafts",
+      allowed(permissions, "journal_entry", "view") ||
+        allowed(permissions, "journal_entry", "create"),
+    ],
     ["Other Finance Workflows", allowed(permissions, "report", "view")],
   ]
     .filter((item) => item[1])
@@ -315,6 +371,16 @@ export function FinanceAccountingWorkspace({
   const [trial, setTrial] = useState<TrialData | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [statement, setStatement] = useState<StatementData | null>(null);
+  const [departmentReport, setDepartmentReport] =
+    useState<DepartmentReportData | null>(null);
+  const [departmentReportFilter, setDepartmentReportFilter] = useState({
+    from: "",
+    to: "",
+    period_id: "",
+    fiscal_year_id: "",
+    department_id: "",
+  });
+  const [departmentReportLoading, setDepartmentReportLoading] = useState(false);
   const [statementFilter, setStatementFilter] = useState({ from: "", to: "" });
   const [dashboardScope, setDashboardScope] = useState({
     fiscal_year_id: "",
@@ -415,6 +481,19 @@ export function FinanceAccountingWorkspace({
       void apiRequest<StatementData>("/finance/reports/balance-sheet/" + qs)
         .then((response) => setStatement(response.data))
         .catch(() => setError("Balance Sheet report could not be loaded."));
+    } else if (activeSection === "Department Revenue & Expense") {
+      setDepartmentReportLoading(true);
+      void apiRequest<DepartmentReportData>(
+        "/finance/reports/department-revenue-expense/" +
+          query(departmentReportFilter),
+      )
+        .then((response) => setDepartmentReport(response.data))
+        .catch(() =>
+          setError(
+            "Department revenue and expense report could not be loaded.",
+          ),
+        )
+        .finally(() => setDepartmentReportLoading(false));
     } else if (activeSection === "Finance Audit History") {
       void list<{
         id: string;
@@ -428,7 +507,13 @@ export function FinanceAccountingWorkspace({
         .then(setAuditRows)
         .catch(() => setError("Finance audit history could not be loaded."));
     }
-  }, [activeSection, dashboardScope, permissions, statementFilter]);
+  }, [
+    activeSection,
+    dashboardScope,
+    departmentReportFilter,
+    permissions,
+    statementFilter,
+  ]);
 
   useEffect(() => {
     if (!selectedBankAccount || !allowed(permissions, "bank_statement", "view"))
@@ -803,6 +888,26 @@ export function FinanceAccountingWorkspace({
       (!accountStatusFilter ||
         String(account.is_active) === accountStatusFilter),
   );
+  const departmentOptions = new Map<
+    string,
+    { id: string; code: string; name: string }
+  >();
+  for (const centre of costCentres) {
+    if (centre.department && centre.department_name) {
+      departmentOptions.set(centre.department, {
+        id: centre.department,
+        code: "",
+        name: centre.department_name,
+      });
+    }
+  }
+  for (const department of departmentReport?.departments ?? []) {
+    departmentOptions.set(department.department_id, {
+      id: department.department_id,
+      code: department.department_code,
+      name: department.department_name,
+    });
+  }
 
   return (
     <div className="space-y-4">
@@ -1198,6 +1303,161 @@ export function FinanceAccountingWorkspace({
             </Card>
           </div>
         )}
+
+      {activeSection === "Department Revenue & Expense" && !loading && (
+        <div className="space-y-4">
+          <Card>
+            <form
+              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const values = new FormData(event.currentTarget);
+                setDepartmentReportFilter({
+                  from: String(values.get("from") ?? ""),
+                  to: String(values.get("to") ?? ""),
+                  period_id: String(values.get("period_id") ?? ""),
+                  fiscal_year_id: String(values.get("fiscal_year_id") ?? ""),
+                  department_id: String(values.get("department_id") ?? ""),
+                });
+              }}
+            >
+              <label className="text-sm">
+                From
+                <input
+                  name="from"
+                  type="date"
+                  className="mt-1 w-full rounded border p-2"
+                  defaultValue={departmentReportFilter.from}
+                />
+              </label>
+              <label className="text-sm">
+                To
+                <input
+                  name="to"
+                  type="date"
+                  className="mt-1 w-full rounded border p-2"
+                  defaultValue={departmentReportFilter.to}
+                />
+              </label>
+              <label className="text-sm">
+                Period
+                <select
+                  name="period_id"
+                  className="mt-1 w-full rounded border p-2"
+                  defaultValue={departmentReportFilter.period_id}
+                >
+                  <option value="">All periods</option>
+                  {periods.map((period) => (
+                    <option key={period.id} value={period.id}>
+                      {period.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-sm">
+                Fiscal year
+                <select
+                  name="fiscal_year_id"
+                  className="mt-1 w-full rounded border p-2"
+                  defaultValue={departmentReportFilter.fiscal_year_id}
+                >
+                  <option value="">All fiscal years</option>
+                  {years.map((year) => (
+                    <option key={year.id} value={year.id}>
+                      {year.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-sm">
+                Department
+                <select
+                  name="department_id"
+                  className="mt-1 w-full rounded border p-2"
+                  defaultValue={departmentReportFilter.department_id}
+                >
+                  <option value="">All departments</option>
+                  {[...departmentOptions.values()].map((department) => (
+                    <option key={department.id} value={department.id}>
+                      {[department.code, department.name]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex items-end">
+                <Button disabled={departmentReportLoading}>
+                  Generate report
+                </Button>
+              </div>
+            </form>
+          </Card>
+          {departmentReportLoading && (
+            <Card role="status">Loading department report…</Card>
+          )}
+          {departmentReport && !departmentReportLoading && (
+            <Card className="space-y-3">
+              <h3 className="font-semibold">Department revenue and expense</h3>
+              <p role="status" className="text-sm text-amber-800">
+                Provisional posted movement. No unassigned journal amounts are
+                allocated to departments. Approved account classification and
+                department attribution policy is still required.
+              </p>
+              <p className="text-sm">
+                Revenue {departmentReport.totals.revenue} · Expenses{" "}
+                {departmentReport.totals.expenses} · Net result{" "}
+                {departmentReport.totals.net_result}
+              </p>
+              <p className="text-sm text-muted">
+                Attributed: revenue {departmentReport.attributed.revenue},
+                expenses {departmentReport.attributed.expenses}. Unattributed:
+                revenue {departmentReport.unattributed.revenue}, expenses{" "}
+                {departmentReport.unattributed.expenses}.
+              </p>
+              {departmentReport.departments.length ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[620px] text-left text-sm">
+                    <thead>
+                      <tr>
+                        {["Department", "Revenue", "Expense", "Net result"].map(
+                          (label) => (
+                            <th key={label} className="p-2">
+                              {label}
+                            </th>
+                          ),
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {departmentReport.departments.map((department) => (
+                        <tr key={department.department_id} className="border-t">
+                          <td className="p-2">
+                            {[
+                              department.department_code,
+                              department.department_name,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </td>
+                          <td className="p-2">{department.revenue}</td>
+                          <td className="p-2">{department.expenses}</td>
+                          <td className="p-2">{department.net_result}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-sm text-muted">
+                  No posted department-attributed movement matches these
+                  filters.
+                </p>
+              )}
+            </Card>
+          )}
+        </div>
+      )}
 
       {activeSection === "Finance Audit History" && !loading && (
         <Card className="overflow-x-auto">
@@ -1718,31 +1978,129 @@ export function FinanceAccountingWorkspace({
         <Card className="space-y-3">
           <h3 className="font-semibold">Additional Finance workflows</h3>
           <p className="text-sm text-muted">
-            These workflows are not active until canonical ownership, accounting
-            mappings and hospital policy are approved.
+            Implemented Finance workspaces remain available in the navigation.
+            The items below are blocked until their accounting rules and source
+            contracts are approved.
+          </p>
+          <p className="text-sm text-amber-800">
+            Receipt, payment and contra draft capture are available. Approval
+            and posting remain unavailable until Finance policy is approved.
           </p>
           <ul className="grid gap-2 sm:grid-cols-2">
             {[
-              "Receipt, payment and contra vouchers",
-              "Accounts receivable and payment allocation",
-              "Accounts payable and supplier accounting",
-              "Expenses and petty cash",
-              "Bank accounts and statement reconciliation",
-              "Cost centres and department attribution",
-              "Cash flow report",
-              "Tax and statutory reports",
-              "Financial export",
-              "Finance configuration",
-            ].map((name) => (
+              {
+                name: "Accounts receivable and payment allocation",
+                blocker:
+                  "Waiting for approved Billing and Payments accounting contracts.",
+              },
+              {
+                name: "Accounts payable and supplier accounting",
+                blocker:
+                  "Waiting for the Procurement invoice and AP handoff contract.",
+              },
+              {
+                name: "Expense classification, approval and reporting",
+                blocker:
+                  "Expense draft capture is available; categories, account mappings, supporting evidence, approval and reporting rules need Finance approval.",
+              },
+              {
+                name: "Petty cash register and reconciliation",
+                blocker:
+                  "A fund register is available, but no petty-cash ledger is active. Custodian roles, opening balance source, replenishment/count controls, approval rules and account mappings need Finance approval.",
+              },
+              {
+                name: "Inventory and asset financial posting",
+                blocker:
+                  "No approved Inventory/Asset event with source identity, valuation, posting date, correction and acknowledgement semantics is connected to Finance.",
+              },
+              {
+                name: "Department allocation rules",
+                blocker:
+                  "Reports retain unattributed amounts; required allocation rules are pending approval.",
+              },
+              {
+                name: "Cash flow report",
+                blocker:
+                  "Operating, investing and financing classifications need Finance approval.",
+              },
+              {
+                name: "Tax and statutory reports",
+                blocker:
+                  "Tax jurisdiction, rates, basis and account mappings need Finance/Legal approval.",
+              },
+              {
+                name: "Additional financial exports",
+                blocker:
+                  "Export scope and authorization remain to be confirmed; the current trial-balance export is separate.",
+              },
+              {
+                name: "Voucher approval and posting",
+                blocker:
+                  "Draft capture is available; approval roles and posting mappings are pending.",
+              },
+              {
+                name: "Financial adjustments and reopening",
+                blocker:
+                  "Adjustment approval and period-reopening rules need Finance approval.",
+              },
+            ].map(({ name, blocker }) => (
               <li key={name} className="rounded border p-3 text-sm">
                 <strong>{name}</strong>
-                <p className="mt-1 text-muted">
-                  Unavailable — policy or integration contract required.
-                </p>
+                <p className="mt-1 text-muted">Unavailable — {blocker}</p>
               </li>
             ))}
           </ul>
         </Card>
+      )}
+
+      {activeSection === "Receipt Vouchers" && !loading && (
+        <FinanceReceiptVoucherDraftWorkspace
+          canView={allowed(permissions, "journal_entry", "view")}
+          canCreate={allowed(permissions, "journal_entry", "create")}
+          canEdit={allowed(permissions, "journal_entry", "update")}
+        />
+      )}
+
+      {activeSection === "Payment Vouchers" && !loading && (
+        <FinancePaymentVoucherDraftWorkspace
+          canView={allowed(permissions, "journal_entry", "view")}
+          canCreate={allowed(permissions, "journal_entry", "create")}
+          canEdit={allowed(permissions, "journal_entry", "update")}
+        />
+      )}
+
+      {activeSection === "Contra Vouchers" && !loading && (
+        <FinanceContraVoucherDraftWorkspace
+          canView={allowed(permissions, "journal_entry", "view")}
+          canCreate={allowed(permissions, "journal_entry", "create")}
+          canEdit={allowed(permissions, "journal_entry", "update")}
+          canViewBankAccounts={allowed(permissions, "bank_account", "view")}
+        />
+      )}
+
+      {activeSection === "Expense Drafts" && !loading && (
+        <FinanceExpenseDraftWorkspace
+          canView={allowed(permissions, "journal_entry", "view")}
+          canCreate={allowed(permissions, "journal_entry", "create")}
+          canEdit={allowed(permissions, "journal_entry", "update")}
+          canViewCategories={allowed(permissions, "expense_category", "view")}
+          canViewEvidence={allowed(permissions, "expense_evidence", "view")}
+          canUploadEvidence={allowed(permissions, "expense_evidence", "create")}
+        />
+      )}
+
+      {activeSection === "Expense Categories" && !loading && (
+        <FinanceExpenseCategoryWorkspace
+          canView={allowed(permissions, "expense_category", "view")}
+          canConfigure={allowed(permissions, "expense_category", "configure")}
+        />
+      )}
+
+      {activeSection === "Petty Cash Funds" && !loading && (
+        <FinancePettyCashFundWorkspace
+          canView={allowed(permissions, "petty_cash_fund", "view")}
+          canConfigure={allowed(permissions, "petty_cash_fund", "configure")}
+        />
       )}
 
       {activeSection === "Chart of Accounts" && !loading && (

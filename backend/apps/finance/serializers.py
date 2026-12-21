@@ -1,12 +1,24 @@
 from rest_framework import serializers
 
+from apps.payroll.models import PayrollPaymentMode
+from apps.procurement.models import Supplier
+
 from .models import (
     FinanceAccount,
     FinanceBankAccount,
     FinanceBankStatementLine,
+    FinanceContraVoucher,
     FinanceCostCentre,
+    FinanceExpenseCategory,
+    FinanceExpenseDraft,
+    FinanceExpenseEvidence,
+    FinanceExpenseEvidenceType,
+    FinanceExpenseType,
+    FinancePettyCashFund,
     FinanceJournalAttachment,
+    FinancePaymentVoucher,
     FinancePostingMapping,
+    FinanceReceiptVoucher,
     FinancialPeriod,
     FiscalYear,
     JournalEntry,
@@ -16,6 +28,43 @@ from .models import (
 
 class FinanceJournalAttachmentUploadSerializer(serializers.Serializer):
     file = serializers.FileField()
+
+
+class FinanceExpenseEvidenceUploadSerializer(serializers.Serializer):
+    file = serializers.FileField()
+    document_reference = serializers.CharField(max_length=120, trim_whitespace=True)
+    evidence_type = serializers.ChoiceField(choices=FinanceExpenseEvidenceType.choices)
+
+    def validate_document_reference(self, value):
+        if not value:
+            raise serializers.ValidationError("Document reference is required.")
+        return value
+
+
+class FinanceExpenseEvidenceSerializer(serializers.ModelSerializer):
+    download_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FinanceExpenseEvidence
+        fields = [
+            "id",
+            "expense_id",
+            "original_filename",
+            "document_reference",
+            "evidence_type",
+            "mime_type",
+            "file_size_bytes",
+            "sha256_checksum",
+            "status",
+            "uploaded_by_id",
+            "created_at",
+            "scanned_at",
+            "download_url",
+        ]
+        read_only_fields = fields
+
+    def get_download_url(self, obj):
+        return f"/api/v1/finance/expense-evidence/{obj.id}/download/"
 
 
 class FinanceJournalAttachmentSerializer(serializers.ModelSerializer):
@@ -34,6 +83,530 @@ class FinanceJournalAttachmentSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
+
+class FinanceReceiptVoucherSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FinanceReceiptVoucher
+        fields = [
+            "id",
+            "received_from",
+            "received_on",
+            "amount",
+            "payment_mode",
+            "reference_number",
+            "narration",
+            "status",
+            "journal_entry",
+            "created_by_id",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "status",
+            "journal_entry",
+            "created_by_id",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_received_from(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Payer or source is required.")
+        return value
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Amount must be greater than zero.")
+        return value
+
+    def validate_payment_mode(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Payment mode is required.")
+        return value
+
+    def validate(self, attrs):
+        blocked_fields = {
+            "hospital",
+            "hospital_id",
+            "status",
+            "journal_entry",
+            "account",
+            "account_id",
+            "period",
+            "period_id",
+        }
+        supplied = blocked_fields.intersection(self.initial_data)
+        if supplied:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is unavailable for an unposted receipt draft."
+                    for field in sorted(supplied)
+                }
+            )
+        return attrs
+
+
+class FinancePaymentVoucherSerializer(serializers.ModelSerializer):
+    supplier_id = serializers.UUIDField(required=False, allow_null=True)
+    cost_centre_id = serializers.UUIDField(required=False, allow_null=True)
+    payment_mode = serializers.ChoiceField(
+        choices=PayrollPaymentMode.choices, required=False, allow_blank=True
+    )
+    currency_code = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = FinancePaymentVoucher
+        fields = [
+            "id",
+            "payee_name",
+            "payee_type",
+            "supplier_id",
+            "payment_date",
+            "amount",
+            "currency_code",
+            "payment_mode",
+            "reference_number",
+            "narration",
+            "cost_centre_id",
+            "status",
+            "created_by_id",
+            "created_at",
+            "updated_by_id",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "currency_code",
+            "status",
+            "created_by_id",
+            "created_at",
+            "updated_by_id",
+            "updated_at",
+        ]
+
+    def validate_payee_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Payee name is required.")
+        return value
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Amount must be greater than zero.")
+        return value
+
+    def validate(self, attrs):
+        blocked_fields = {
+            "hospital",
+            "hospital_id",
+            "status",
+            "is_active",
+            "currency",
+            "currency_code",
+            "journal",
+            "journal_entry",
+            "journal_entry_id",
+            "period",
+            "period_id",
+            "account",
+            "account_id",
+            "paid_at",
+            "executed_at",
+            "payment_id",
+        }
+        supplied = blocked_fields.intersection(self.initial_data)
+        if supplied:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is server-controlled or unsupported for draft capture."
+                    for field in sorted(supplied)
+                }
+            )
+        hospital_id = self.context["hospital_id"]
+        supplier_id = attrs.get(
+            "supplier_id", getattr(self.instance, "supplier_id", None)
+        )
+        if (
+            supplier_id
+            and not Supplier.objects.filter(
+                id=supplier_id, hospital_id=hospital_id, is_active=True
+            ).exists()
+        ):
+            raise serializers.ValidationError(
+                {"supplier_id": "Supplier must be active and belong to this hospital."}
+            )
+        cost_centre_id = attrs.get(
+            "cost_centre_id", getattr(self.instance, "cost_centre_id", None)
+        )
+        if (
+            cost_centre_id
+            and not FinanceCostCentre.objects.filter(
+                id=cost_centre_id, hospital_id=hospital_id, is_active=True
+            ).exists()
+        ):
+            raise serializers.ValidationError(
+                {
+                    "cost_centre_id": "Cost centre must be active and belong to this hospital."
+                }
+            )
+        return attrs
+
+
+class FinanceContraVoucherSerializer(serializers.ModelSerializer):
+    source_bank_account_id = serializers.UUIDField(required=False, allow_null=True)
+    destination_bank_account_id = serializers.UUIDField(required=False, allow_null=True)
+    currency_code = serializers.CharField(read_only=True)
+    source_bank_account_code = serializers.CharField(
+        source="source_bank_account.code", read_only=True, allow_null=True
+    )
+    destination_bank_account_code = serializers.CharField(
+        source="destination_bank_account.code", read_only=True, allow_null=True
+    )
+
+    class Meta:
+        model = FinanceContraVoucher
+        fields = [
+            "id",
+            "transfer_date",
+            "source_bank_account_id",
+            "source_bank_account_code",
+            "destination_bank_account_id",
+            "destination_bank_account_code",
+            "amount",
+            "currency_code",
+            "reference_number",
+            "narration",
+            "status",
+            "created_by_id",
+            "created_at",
+            "updated_by_id",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "source_bank_account_code",
+            "destination_bank_account_code",
+            "currency_code",
+            "status",
+            "created_by_id",
+            "created_at",
+            "updated_by_id",
+            "updated_at",
+        ]
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Amount must be greater than zero.")
+        return value
+
+    def validate(self, attrs):
+        blocked_fields = {
+            "hospital",
+            "hospital_id",
+            "status",
+            "is_active",
+            "currency",
+            "currency_code",
+            "journal",
+            "journal_entry",
+            "journal_entry_id",
+            "period",
+            "period_id",
+            "account",
+            "account_id",
+            "transfer_id",
+            "transferred_at",
+            "executed_at",
+        }
+        supplied = blocked_fields.intersection(self.initial_data)
+        if supplied:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is server-controlled or unsupported for draft capture."
+                    for field in sorted(supplied)
+                }
+            )
+        hospital_id = self.context["hospital_id"]
+        source_id = attrs.get(
+            "source_bank_account_id",
+            getattr(self.instance, "source_bank_account_id", None),
+        )
+        destination_id = attrs.get(
+            "destination_bank_account_id",
+            getattr(self.instance, "destination_bank_account_id", None),
+        )
+        if bool(source_id) != bool(destination_id):
+            raise serializers.ValidationError(
+                "Assign both bank accounts together, or leave both unassigned."
+            )
+        if source_id and source_id == destination_id:
+            raise serializers.ValidationError(
+                {"destination_bank_account_id": "Source and destination must differ."}
+            )
+        if source_id:
+            accounts = FinanceBankAccount.objects.filter(
+                id__in={source_id, destination_id},
+                hospital_id=hospital_id,
+                is_active=True,
+                finance_account__hospital_id=hospital_id,
+                finance_account__is_active=True,
+            )
+            if accounts.count() != 2:
+                raise serializers.ValidationError(
+                    {
+                        "source_bank_account_id": "Both bank accounts must be active and belong to this hospital."
+                    }
+                )
+        return attrs
+
+
+class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
+    expense_type = serializers.ChoiceField(
+        choices=FinanceExpenseType.choices, required=False, allow_null=True
+    )
+    cost_centre_id = serializers.UUIDField(required=False, allow_null=True)
+    category_id = serializers.UUIDField(required=False)
+    subcategory_id = serializers.UUIDField(required=False)
+    currency_code = serializers.CharField(read_only=True)
+
+    class Meta:
+        model = FinanceExpenseDraft
+        fields = [
+            "id",
+            "expense_date",
+            "payee_name",
+            "description",
+            "expense_type",
+            "employee_claim_details",
+            "emergency_justification",
+            "amount",
+            "currency_code",
+            "reference_number",
+            "cost_centre_id",
+            "category_id",
+            "subcategory_id",
+            "status",
+            "created_by_id",
+            "created_at",
+            "updated_by_id",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "currency_code",
+            "status",
+            "created_by_id",
+            "created_at",
+            "updated_by_id",
+            "updated_at",
+        ]
+
+    def validate_payee_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Payee name is required.")
+        return value
+
+    def validate_description(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Expense description is required.")
+        return value
+
+    def validate_amount(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("Amount must be greater than zero.")
+        return value
+
+    def validate(self, attrs):
+        writable_fields = {
+            "expense_date",
+            "payee_name",
+            "description",
+            "expense_type",
+            "employee_claim_details",
+            "emergency_justification",
+            "amount",
+            "reference_number",
+            "cost_centre_id",
+            "category_id",
+            "subcategory_id",
+        }
+        supplied = set(self.initial_data) - writable_fields
+        if supplied:
+            raise serializers.ValidationError(
+                {
+                    field: "This field is unsupported for expense draft capture."
+                    for field in sorted(supplied)
+                }
+            )
+
+        expense_type = attrs.get("expense_type", getattr(self.instance, "expense_type", None))
+        if self.instance is None and not expense_type:
+            raise serializers.ValidationError({"expense_type": "Select an expense type."})
+        claim_details = attrs.get("employee_claim_details", getattr(self.instance, "employee_claim_details", ""))
+        emergency_justification = attrs.get("emergency_justification", getattr(self.instance, "emergency_justification", ""))
+        if expense_type == FinanceExpenseType.EMPLOYEE_REIMBURSEMENT and not str(claim_details).strip():
+            raise serializers.ValidationError({"employee_claim_details": "Claim details are required for employee reimbursements."})
+        if expense_type == FinanceExpenseType.EMERGENCY and not str(emergency_justification).strip():
+            raise serializers.ValidationError({"emergency_justification": "A justification is required for emergency expenses."})
+        if "employee_claim_details" in attrs:
+            attrs["employee_claim_details"] = str(attrs["employee_claim_details"]).strip()
+        if "emergency_justification" in attrs:
+            attrs["emergency_justification"] = str(attrs["emergency_justification"]).strip()
+
+        hospital_id = self.context["hospital_id"]
+        cost_centre_id = attrs.get(
+            "cost_centre_id", getattr(self.instance, "cost_centre_id", None)
+        )
+        if (
+            cost_centre_id
+            and not FinanceCostCentre.objects.filter(
+                id=cost_centre_id, hospital_id=hospital_id, is_active=True
+            ).exists()
+        ):
+            raise serializers.ValidationError(
+                {
+                    "cost_centre_id": (
+                        "Cost centre must be active and belong to this hospital."
+                    )
+                }
+            )
+        category_id = attrs.get(
+            "category_id", getattr(self.instance, "category_id", None)
+        )
+        subcategory_id = attrs.get(
+            "subcategory_id", getattr(self.instance, "subcategory_id", None)
+        )
+        category_changed = bool(
+            {"category_id", "subcategory_id"} & set(self.initial_data)
+        )
+        if self.instance is None and (not category_id or not subcategory_id):
+            raise serializers.ValidationError(
+                {"category_id": "An active category and subcategory are required."}
+            )
+        if bool(category_id) != bool(subcategory_id):
+            raise serializers.ValidationError(
+                {
+                    "subcategory_id": "Category and subcategory must be selected together."
+                }
+            )
+        if (
+            category_id
+            and subcategory_id
+            and (self.instance is None or category_changed)
+        ):
+            category = FinanceExpenseCategory.objects.filter(
+                id=category_id,
+                hospital_id=hospital_id,
+                parent__isnull=True,
+                is_active=True,
+            ).first()
+            subcategory = FinanceExpenseCategory.objects.filter(
+                id=subcategory_id,
+                hospital_id=hospital_id,
+                parent_id=category_id,
+                is_active=True,
+            ).first()
+            if category is None or subcategory is None:
+                raise serializers.ValidationError(
+                    {
+                        "subcategory_id": "Select an active subcategory under an active category in this hospital."
+                    }
+                )
+        return attrs
+
+
+class FinanceExpenseCategorySerializer(serializers.ModelSerializer):
+    parent_id = serializers.UUIDField(required=False, allow_null=True)
+
+    class Meta:
+        model = FinanceExpenseCategory
+        fields = ["id", "parent_id", "name", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Category name is required.")
+        return value
+
+    def validate(self, attrs):
+        if set(self.initial_data) - {"parent_id", "name", "is_active"}:
+            raise serializers.ValidationError("Unsupported expense category field.")
+        parent_id = attrs.get("parent_id", getattr(self.instance, "parent_id", None))
+        if parent_id:
+            parent = FinanceExpenseCategory.objects.filter(
+                id=parent_id, hospital_id=self.context["hospital_id"]
+            ).first()
+            if parent is None:
+                raise serializers.ValidationError(
+                    {"parent_id": "Parent must belong to this hospital."}
+                )
+            if parent.parent_id:
+                raise serializers.ValidationError(
+                    {"parent_id": "Expense categories support two levels only."}
+                )
+            if not parent.is_active and attrs.get(
+                "is_active", getattr(self.instance, "is_active", True)
+            ):
+                raise serializers.ValidationError(
+                    {"parent_id": "An active subcategory requires an active parent."}
+                )
+        if (
+            self.instance
+            and self.instance.parent_id
+            and attrs.get("parent_id", self.instance.parent_id)
+            != self.instance.parent_id
+        ):
+            raise serializers.ValidationError(
+                {"parent_id": "Subcategory parent cannot be changed after creation."}
+            )
+        if (
+            self.instance
+            and self.instance.parent_id is None
+            and attrs.get("is_active") is False
+        ) and self.instance.subcategories.filter(is_active=True).exists():
+            raise serializers.ValidationError(
+                {"is_active": "Deactivate active subcategories first."}
+            )
+        return attrs
+
+
+class FinancePettyCashFundSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FinancePettyCashFund
+        fields = ["id", "code", "name", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+        validators = []
+
+    def validate_code(self, value):
+        value = value.strip().upper()
+        if not value:
+            raise serializers.ValidationError("Fund code is required.")
+        qs = FinancePettyCashFund.objects.filter(
+            hospital_id=self.context["hospital_id"], code=value
+        )
+        if self.instance:
+            qs = qs.exclude(id=self.instance.id)
+        if qs.exists():
+            raise serializers.ValidationError("Fund code already exists.")
+        return value
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Fund name is required.")
+        return value
+
+    def validate(self, attrs):
+        if set(self.initial_data) - {"code", "name", "is_active"}:
+            raise serializers.ValidationError("Unsupported petty cash fund field.")
+        return attrs
 
 
 class FinanceAccountSerializer(serializers.ModelSerializer):

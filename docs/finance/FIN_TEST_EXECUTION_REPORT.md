@@ -1,7 +1,7 @@
 # FR-FIN Test and Verification Report
 
-**Date:** 2026-12-18
-**Branch / HEAD:** `integration/full-stack-44-modules` / `146260185386461fb0d039c95f856ecb8ad63ed8`
+**Date:** 2026-12-19 (current inspection supplement)
+**Branch / HEAD:** `integration/full-stack-44-modules` / `ad5a9ed84fcc226d1e41e8fed6480a37539aec7b`
 
 ## Isolated database
 
@@ -53,6 +53,14 @@ The OpenAPI and all-suite rows below may reflect earlier executions. The dashboa
 
 ## Safety record
 
+## Department revenue/expense report continuation — 2026-12-19
+
+- Backend command from `backend`: `& 'D:\lakshmi_kishore_hospitality\.venv\Scripts\python.exe' -m pytest apps/finance/tests.py -k 'department_revenue_expense_report'` with process-scoped `DATABASE_URL` directed to `postgresql://postgres@127.0.0.1:55440/postgres` and `DJANGO_SETTINGS_MODULE=config.settings.test`.
+- Final result after independently asserting period-only and fiscal-year-only filters: **2 passed, 53 deselected in 653.00s**. Pytest applied migrations only to its generated `test_postgres` database on the verified local server (`127.0.0.1:55440`); no shared database was used. The disposable server and task-created temporary cluster were stopped and removed after the run.
+- Frontend command from `frontend`: `node_modules/.bin/vitest.cmd run src/features/payments/FinanceAccountingWorkspace.test.tsx`; result **1 file, 5 tests passed**.
+- Scoped checks: Ruff for `views.py`, `urls.py`, `tests.py` PASS; ESLint for the changed workspace and test PASS; Prettier check for both files PASS; OpenAPI YAML parse and route/path count check PASS (35 Finance URL patterns and 35 Finance OpenAPI paths).
+- No full Finance or project-wide suite was run in this continuation. No standalone migration, Django check, generated OpenAPI schema validation, frontend build, or integration run was executed. No dependencies were installed.
+
 ## Dashboard trend continuation
 
 - `npm.cmd test -- --run src/features/payments/FinanceAccountingWorkspace.test.tsx`: **4 passed** (executed 2026-12-18).
@@ -87,9 +95,45 @@ Only the isolated local PostgreSQL cluster was accessed; pytest wrote fixtures o
 - The working-tree backend and Vite frontend were served on `127.0.0.1:18000` and `127.0.0.1:15173` during the isolated preview. Those processes and the loopback-only PostgreSQL cluster were stopped after switching to the Docker/Neon preview; the synthetic database files remain in the OS temp directory and the cluster is stopped.
 - The rest of Finance remains partial: policy-dependent Cash Flow, tax and opening-balance reporting are inactive; BIL/PAY/PRO accounting contracts and associated vouchers/subledgers remain owner-coordination blockers; attachment downloads remain fail-closed until a scanner is configured. Dashboard preview success does not imply full Finance acceptance.
 
+## Current nine-module verification evidence (2026-12-19)
+
+- Command: `python -m pytest apps\finance apps\insurance apps\government_schemes apps\reporting apps\billing apps\payments apps\hr apps\attendance apps\payroll --basetemp <fresh-temp-path> --tb=short -q` from `backend`, with a process-scoped `DATABASE_URL` to a newly initialized PostgreSQL 18 cluster on `127.0.0.1:55439`.
+- Result: **137 passed in 744.76s**. An initial run had four Windows temp-path setup errors; rerunning with a fresh isolated `--basetemp` completed successfully.
+- The generated pytest database was confirmed dropped. The disposable loopback server was stopped. No Neon/shared/production database was accessed for this test run.
+- Full frontend command: `npm.cmd test -- --reporter=dot`; result **43 files passed, 187 tests passed in 72.14s**. Existing jsdom navigation, React `act`, and duplicate-key diagnostics were warnings/noise; no test failed.
+- These results are project-wide test evidence, not proof that Finance requirements without implementation or tests are complete. This audit turn itself did not run tests, migrations or database requests.
+
 ## Docker/Neon preview
 
 - Started Docker Desktop and the Compose services `redis`, `api-web`, `realtime-asgi`, `frontend`, and `nginx`. Celery worker/beat and the profiled local database service were not started.
 - The root `.env.local` database host is a Neon endpoint. The live `/api/ready/` endpoint returned `database: ok` and `redis: ok`; the database readiness check executes `SELECT 1`. No login was performed, no Finance records were seeded, and no migrations were run against Neon.
 - Docker frontend and backend are reachable through Nginx at `http://127.0.0.1:8080`; `/login/finance` returned HTTP 200 and the Finance login page was opened in Chrome.
 - Existing Finance preview limitations remain. This confirms service/database readiness and route availability, not full functionality or accounting acceptance.
+## Receipt voucher draft continuation � 2026-12-19
+
+- Frontend focused suite: 10 passed across receipt and Finance workspace tests.
+- Static checks: Finance Ruff, scoped ESLint/Prettier, OpenAPI YAML parsing, Django system check, migration dry-run with explicit loopback `DATABASE_URL`, and `git diff --check` passed.
+- Backend command: `python -m pytest apps/finance/tests.py -k "receipt_voucher or department_revenue_expense_report" --tb=short` from backend, using `config.settings.test` and task-created PostgreSQL at `127.0.0.1:55440`. Record the final console result after it exits.
+- No shared database or dependency installation was used. Pytest's generated migration execution does not authorize applying migration 0011 elsewhere.
+
+### Final result addendum (2026-12-19)
+
+The focused command completed: `python -m pytest apps/finance/tests.py -k "receipt_voucher or department_revenue_expense_report" --tb=short` � **13 passed, 53 deselected in 272.71s** on the disposable PostgreSQL server at loopback `127.0.0.1:55440`. The earlier sentence saying the result was pending is superseded by this completed result. The test-created database was disposable and the server has been stopped.
+
+## Payment and Contra Voucher Draft Capture (2026-12-19)
+
+- Payment draft capture is implemented at `/api/v1/finance/payment-vouchers/` and `/api/v1/finance/payment-vouchers/{voucher_id}/`; Contra draft capture is implemented at `/api/v1/finance/contra-vouchers/` and `/api/v1/finance/contra-vouchers/{voucher_id}/`. List/create and detail/PATCH use existing Finance workspace grants, hospital scope, paginated listing, audit history, and create idempotency. OpenAPI paths and schemas are present.
+- Both resources are DRAFT-only. Payment records capture payee, date, positive INR Decimal(18,2), optional active same-hospital Procurement Supplier and Finance cost centre, and an existing payroll-compatible mode descriptor. Contra records capture date, positive INR Decimal(18,2), and either both unassigned bank references or two distinct active same-hospital registered bank accounts. The latter do not create a cash account taxonomy or imply an executed bank transfer.
+- Finance migration `0012_payment_contra_voucher_drafts.py` adds the tables, check constraints, indexes, protected foreign keys, and PostgreSQL guards against status/currency/lifecycle changes, deletion, and invalid cross-hospital references. It depends on Finance `0011_receipt_voucher_drafts` and Procurement `0003_purchasereturnline_inventory_batch_id_and_more`. Migration drift check found no model changes missing from migrations. The migration was exercised only through pytest migrations against the disposable loopback PostgreSQL test database; no shared database was accessed.
+- Backend: `python -m pytest apps/finance/tests.py -k 'payment_voucher or contra_voucher or receipt_voucher' --basetemp 'C:\Users\black\AppData\Local\Temp\nextcare-finance-voucher-combined-20261219' --tb=short -q` from `backend`, using `..\.venv\Scripts\python.exe` and `config.settings.test` with `DATABASE_URL` targeting `127.0.0.1:55441`: **38 passed, 55 deselected in 545.46s**. Separate Contra run: **13 passed, 80 deselected in 302.62s**.
+- Frontend: the four focused Payment, Contra, Receipt, and accounting workspace suites passed **19/19**. Scoped ESLint and Prettier passed. OpenAPI YAML parsed (754 paths). Django system check and `makemigrations finance --check --dry-run` passed; scoped Ruff passed using the repository `.venv`; `git diff --check` passed.
+- No workflow for submit, approval, journal generation/posting, GL integration, payment execution, bank transfer, attachments, cash accounts, or policy-derived mappings was added. Finance remains PARTIAL and is not accepted/release-ready. Voucher numbering, approval/role matrix, payment policy, account taxonomy/mappings, period assignment, evidence/retention requirements, and eligible contra/payment classifications remain POLICY_PENDING.
+- No dependencies were installed, no Git write operation was run, and no application runtime was started for this work. Preserve all existing user and developer changes.
+
+### Voucher regression command and cleanup record (2026-12-19)
+
+- Exact backend invocation from `backend` (process-scoped environment only): `$env:DATABASE_URL='postgresql://postgres@127.0.0.1:55441/postgres'; $env:DJANGO_SETTINGS_MODULE='config.settings.test'; ..\.venv\Scripts\python.exe -m pytest apps/finance/tests.py -k 'payment_voucher or contra_voucher or receipt_voucher' --basetemp 'C:\Users\black\AppData\Local\Temp\nextcare-finance-voucher-combined-20261219' --tb=short -q` — **38 passed, 55 deselected in 545.46s**.
+- Exact standalone Contra result: **13 passed, 80 deselected in 302.62s** against a fresh pytest database on the same verified loopback-only PostgreSQL cluster.
+- The generated pytest database was absent after test teardown. PostgreSQL 18 was stopped cleanly and the task-created local cluster directory and pytest basetemp were confirmed removed. No Neon, shared, staging, or production database was contacted.
+- Frontend command: `npm.cmd test -- --run src/features/payments/FinanceContraVoucherDraftWorkspace.test.tsx src/features/payments/FinancePaymentVoucherDraftWorkspace.test.tsx src/features/payments/FinanceReceiptVoucherDraftWorkspace.test.tsx src/features/payments/FinanceAccountingWorkspace.test.tsx` — **4 files passed, 19 tests passed**.
+- Scoped Ruff, ESLint, Prettier, OpenAPI YAML parsing, Django `check`, Finance migration dry-run, and `git diff --check` passed. No dependencies were installed. Finance remains PARTIAL; these tests do not verify posting, execution, period assignment, or policy-dependent accounting rules.

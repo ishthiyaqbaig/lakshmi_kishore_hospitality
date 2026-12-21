@@ -1,10 +1,14 @@
 # FR-FIN Integration Contract Inventory
 
-**Date:** 2026-12-18
+**Date:** 2026-12-19 (current source inspection supplement)
 **Scope:** Static inspection of existing Finance integration producers/consumers. No upstream code changed.
 **Status:** Existing PRL/INS/GOV contracts documented from code; proposed BIL/PAY/PRO contracts remain **OWNER_APPROVAL_PENDING**.
 
 ## Existing source contracts
+
+### Current inspection supplement
+
+The supplied SRS FR-FIN requirement explicitly includes Billing, Payments, Procurement and Payroll integration. Static source inspection reconfirms Finance consumers for PRL accounting batches and INS/GOV settlement outboxes. BIL/PAY events are not durable accounting contracts, and Procurement exposes an AP handoff without a registered Finance consumer. No upstream business code was modified. Full details and acceptance dependencies are in [`FIN_CODE_LEVEL_INSPECTION_REPORT.md`](../intern-3/FIN_CODE_LEVEL_INSPECTION_REPORT.md).
 
 ### Payroll (FR-PRL)
 
@@ -71,3 +75,25 @@ Before adding them, the relevant owners must approve:
 5. Audit/correlation IDs, access scope, privacy classification and retention.
 
 Finance policy is separately pending for fiscal boundaries, COA taxonomy/mappings, opening balances, bank CSV semantics, tax and cash-flow classifications, and approval roles. The focused Finance database suite passed on isolated PostgreSQL, but producer-consumer replay, ownership, authorization and concurrency behavior remain unverified until owners approve contracts and focused integration tests are added.
+## Receipt draft integration boundary — 2026-12-19
+
+Receipt draft capture is manual local data only. It consumes no Billing or Payments event/API and creates no journal or ledger movement. Source owners must agree stable IDs, lifecycle, refunds/reversals, idempotency and ownership before source-integrated workflows are built. Payment and contra have no cross-module runtime evidence.
+
+## Payment and Contra Voucher Draft Capture (2026-12-19)
+
+- Payment draft capture is implemented at `/api/v1/finance/payment-vouchers/` and `/api/v1/finance/payment-vouchers/{voucher_id}/`; Contra draft capture is implemented at `/api/v1/finance/contra-vouchers/` and `/api/v1/finance/contra-vouchers/{voucher_id}/`. List/create and detail/PATCH use existing Finance workspace grants, hospital scope, paginated listing, audit history, and create idempotency. OpenAPI paths and schemas are present.
+- Both resources are DRAFT-only. Payment records capture payee, date, positive INR Decimal(18,2), optional active same-hospital Procurement Supplier and Finance cost centre, and an existing payroll-compatible mode descriptor. Contra records capture date, positive INR Decimal(18,2), and either both unassigned bank references or two distinct active same-hospital registered bank accounts. The latter do not create a cash account taxonomy or imply an executed bank transfer.
+- Finance migration `0012_payment_contra_voucher_drafts.py` adds the tables, check constraints, indexes, protected foreign keys, and PostgreSQL guards against status/currency/lifecycle changes, deletion, and invalid cross-hospital references. It depends on Finance `0011_receipt_voucher_drafts` and Procurement `0003_purchasereturnline_inventory_batch_id_and_more`. Migration drift check found no model changes missing from migrations. The migration was exercised only through pytest migrations against the disposable loopback PostgreSQL test database; no shared database was accessed.
+- Backend: `python -m pytest apps/finance/tests.py -k 'payment_voucher or contra_voucher or receipt_voucher' --basetemp 'C:\Users\black\AppData\Local\Temp\nextcare-finance-voucher-combined-20261219' --tb=short -q` from `backend`, using `..\.venv\Scripts\python.exe` and `config.settings.test` with `DATABASE_URL` targeting `127.0.0.1:55441`: **38 passed, 55 deselected in 545.46s**. Separate Contra run: **13 passed, 80 deselected in 302.62s**.
+- Frontend: the four focused Payment, Contra, Receipt, and accounting workspace suites passed **19/19**. Scoped ESLint and Prettier passed. OpenAPI YAML parsed (754 paths). Django system check and `makemigrations finance --check --dry-run` passed; scoped Ruff passed using the repository `.venv`; `git diff --check` passed.
+- No workflow for submit, approval, journal generation/posting, GL integration, payment execution, bank transfer, attachments, cash accounts, or policy-derived mappings was added. Finance remains PARTIAL and is not accepted/release-ready. Voucher numbering, approval/role matrix, payment policy, account taxonomy/mappings, period assignment, evidence/retention requirements, and eligible contra/payment classifications remain POLICY_PENDING.
+- No dependencies were installed, no Git write operation was run, and no application runtime was started for this work. Preserve all existing user and developer changes.
+
+
+## Payroll hospital-scope contract continuation â€” 2026-12-19
+
+The old Finance consumer rejected all payroll posting whenever the deployment had more than one active hospital. Removing only that count check would be unsafe because `PayrollRun` and the old `PayrollAccountingBatch` did not identify a hospital and payroll totals aggregated records across employees.
+
+The local implementation now partitions approved employee payroll records by `employee.department.hospital_id`, creates one batch per hospital, validates grouped amounts against the approved run totals, and omits zero-value accounting lines. `PayrollAccountingBatch` carries a nullable hospital FK and is unique by run and hospital. Finance only posts a batch for its matching hospital; the Payroll batch list is tenant-filtered and returns `hospital_id`.
+
+Migration `backend/apps/payroll/migrations/0002_payroll_accounting_batch_hospital.py` backfills only legacy batches whose employee records identify exactly one hospital. Ambiguous/empty historical batches remain unassigned and unpostable. Reverse migration is guarded while any batches exist to prevent losing hospital ownership or collapsing multiple batches. This migration is created but not applied. Runtime migration, trigger and integration tests await an approved isolated loopback PostgreSQL database. The shared hospital resolver still requires department-scoped grants when multiple hospitals are active.

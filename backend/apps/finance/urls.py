@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     BalanceSheetView,
+    DepartmentRevenueExpenseView,
     FinanceAccountDetailView,
     FinanceAccountListCreateView,
     FinanceAuditHistoryView,
@@ -11,11 +12,25 @@ from .views import (
     FinanceBankStatementLineListView,
     FinanceBankStatementMatchView,
     FinanceBankStatementReconcileView,
+    FinanceContraVoucherDetailView,
+    FinanceContraVoucherListCreateView,
     FinanceCostCentreDetailView,
     FinanceCostCentreListCreateView,
     FinanceDashboardView,
+    FinanceExpenseCategoryDetailView,
+    FinanceExpenseCategoryListCreateView,
+    FinanceExpenseDraftDetailView,
+    FinanceExpenseDraftListCreateView,
+    FinanceExpenseEvidenceDownloadView,
+    FinanceExpenseEvidenceListCreateView,
+    FinancePettyCashFundDetailView,
+    FinancePettyCashFundListCreateView,
     FinanceJournalAttachmentDownloadView,
+    FinancePaymentVoucherDetailView,
+    FinancePaymentVoucherListCreateView,
     FinancePostingMappingView,
+    FinanceReceiptVoucherDetailView,
+    FinanceReceiptVoucherListCreateView,
     FinancialPeriodCloseView,
     FinancialPeriodDetailView,
     FinancialPeriodListCreateView,
@@ -38,6 +53,76 @@ from .views import (
 )
 
 urlpatterns = [
+    path(
+        "expenses/<uuid:expense_id>/evidence/",
+        FinanceExpenseEvidenceListCreateView.as_view(),
+        name="fin-expense-evidence",
+    ),
+    path(
+        "expense-evidence/<uuid:evidence_id>/download/",
+        FinanceExpenseEvidenceDownloadView.as_view(),
+        name="fin-expense-evidence-download",
+    ),
+    path(
+        "expense-categories/",
+        FinanceExpenseCategoryListCreateView.as_view(),
+        name="fin-expense-categories",
+    ),
+    path(
+        "expense-categories/<uuid:category_id>/",
+        FinanceExpenseCategoryDetailView.as_view(),
+        name="fin-expense-category-detail",
+    ),
+    path(
+        "petty-cash-funds/",
+        FinancePettyCashFundListCreateView.as_view(),
+        name="fin-petty-cash-funds",
+    ),
+    path(
+        "petty-cash-funds/<uuid:fund_id>/",
+        FinancePettyCashFundDetailView.as_view(),
+        name="fin-petty-cash-fund-detail",
+    ),
+    path(
+        "payment-vouchers/",
+        FinancePaymentVoucherListCreateView.as_view(),
+        name="fin-payment-vouchers",
+    ),
+    path(
+        "payment-vouchers/<uuid:voucher_id>/",
+        FinancePaymentVoucherDetailView.as_view(),
+        name="fin-payment-voucher-detail",
+    ),
+    path(
+        "contra-vouchers/",
+        FinanceContraVoucherListCreateView.as_view(),
+        name="fin-contra-vouchers",
+    ),
+    path(
+        "contra-vouchers/<uuid:voucher_id>/",
+        FinanceContraVoucherDetailView.as_view(),
+        name="fin-contra-voucher-detail",
+    ),
+    path(
+        "receipt-vouchers/",
+        FinanceReceiptVoucherListCreateView.as_view(),
+        name="fin-receipt-vouchers",
+    ),
+    path(
+        "receipt-vouchers/<uuid:voucher_id>/",
+        FinanceReceiptVoucherDetailView.as_view(),
+        name="fin-receipt-voucher-detail",
+    ),
+    path(
+        "expenses/",
+        FinanceExpenseDraftListCreateView.as_view(),
+        name="fin-expense-drafts",
+    ),
+    path(
+        "expenses/<uuid:expense_id>/",
+        FinanceExpenseDraftDetailView.as_view(),
+        name="fin-expense-draft-detail",
+    ),
     path(
         "bank-accounts/",
         FinanceBankAccountListCreateView.as_view(),
@@ -84,6 +169,11 @@ urlpatterns = [
         "reports/profit-and-loss/",
         ProfitAndLossView.as_view(),
         name="fin-profit-and-loss",
+    ),
+    path(
+        "reports/department-revenue-expense/",
+        DepartmentRevenueExpenseView.as_view(),
+        name="fin-department-revenue-expense",
     ),
     path(
         "reports/balance-sheet/", BalanceSheetView.as_view(), name="fin-balance-sheet"

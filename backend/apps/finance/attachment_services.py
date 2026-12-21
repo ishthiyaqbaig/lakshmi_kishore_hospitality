@@ -11,7 +11,15 @@ from rest_framework.exceptions import ValidationError
 
 from apps.common.audit import record_audit_event
 
-from .models import FinanceAttachmentStatus, FinanceJournalAttachment, JournalEntry
+from .models import (
+    FinanceAttachmentStatus,
+    FinanceExpenseDraft,
+    FinanceExpenseEvidence,
+    FinanceExpenseEvidenceType,
+    FinanceExpenseType,
+    FinanceJournalAttachment,
+    JournalEntry,
+)
 
 logger = logging.getLogger("nextcare.finance.attachments")
 MAX_FINANCE_ATTACHMENT_BYTES = 10 * 1024 * 1024
@@ -42,9 +50,9 @@ def _safe_original_filename(uploaded_file):
     return name[:255] or "attachment"
 
 
-def _validate_attachment(uploaded_file):
+def _validate_attachment(uploaded_file, *, evidence_label="journal attachment"):
     if uploaded_file is None:
-        raise ValidationError({"file": "A journal attachment file is required."})
+        raise ValidationError({"file": f"A {evidence_label} file is required."})
     if uploaded_file.size <= 0 or uploaded_file.size > MAX_FINANCE_ATTACHMENT_BYTES:
         raise ValidationError({"file": "File size must be between 1 byte and 10 MB."})
 
@@ -55,7 +63,7 @@ def _validate_attachment(uploaded_file):
     allowed_types = ALLOWED_FINANCE_ATTACHMENT_FORMATS.get(extension)
     if allowed_types is None:
         raise ValidationError(
-            {"file": "Allowed journal attachment types are PDF, PNG, JPEG and DOCX."}
+            {"file": f"Allowed {evidence_label} types are PDF, PNG, JPEG and DOCX."}
         )
 
     allowed_mimes, magic_prefixes = allowed_types
@@ -205,6 +213,168 @@ def scan_journal_attachment(*, attachment_id):
             module_code="FR-FIN",
             resource_type="FinanceJournalAttachment",
             resource_id=attachment.id,
+            after_snapshot={"status": status, "scanned_at": scanned_at.isoformat()},
+        )
+    return status
+
+
+def _enqueue_expense_evidence_scan(evidence_id):
+    from .tasks import scan_finance_expense_evidence_task
+
+    try:
+        scan_finance_expense_evidence_task.delay(str(evidence_id))
+    except Exception:
+        logger.exception(
+            "Finance expense evidence scan could not be queued; evidence remains quarantined",
+            extra={"evidence_id": str(evidence_id)},
+        )
+
+
+@transaction.atomic
+def upload_expense_evidence(
+    *, hospital_id, expense_id, actor, request, uploaded_file, document_reference,
+    evidence_type,
+):
+    expense = (
+        FinanceExpenseDraft.objects.select_for_update()
+        .filter(id=expense_id, hospital_id=hospital_id)
+        .first()
+    )
+    if expense is None:
+        raise ValidationError({"expense_id": "Expense draft was not found."})
+    if expense.status != "draft":
+        raise ValidationError(
+            {"expense_id": "Evidence can only be attached to a draft expense."}
+        )
+    allowed_evidence_types = {
+        FinanceExpenseType.VENDOR: {FinanceExpenseEvidenceType.SUPPLIER_INVOICE_BILL},
+        FinanceExpenseType.EMPLOYEE_REIMBURSEMENT: {
+            FinanceExpenseEvidenceType.EMPLOYEE_RECEIPT,
+            FinanceExpenseEvidenceType.EMPLOYEE_CLAIM_DETAILS,
+        },
+        FinanceExpenseType.PETTY_CASH: {
+            FinanceExpenseEvidenceType.PETTY_CASH_RECEIPT,
+            FinanceExpenseEvidenceType.PETTY_CASH_EXCEPTION,
+        },
+        FinanceExpenseType.RECURRING: {FinanceExpenseEvidenceType.RECURRING_PERIOD_INVOICE},
+        FinanceExpenseType.ADVANCE: {
+            FinanceExpenseEvidenceType.APPROVED_ADVANCE_REQUEST,
+            FinanceExpenseEvidenceType.ADVANCE_SETTLEMENT,
+        },
+        FinanceExpenseType.EMERGENCY: {FinanceExpenseEvidenceType.EMERGENCY_EXPENSE},
+    }
+    if not expense.expense_type:
+        raise ValidationError(
+            {"expense_id": "Set an expense type before uploading typed evidence."}
+        )
+    if evidence_type not in allowed_evidence_types.get(expense.expense_type, set()):
+        raise ValidationError(
+            {"evidence_type": "Evidence kind is not valid for this expense type."}
+        )
+    document_reference = str(document_reference or "").strip()
+    if not document_reference:
+        raise ValidationError({"document_reference": "Document reference is required."})
+    original_filename, mime_type, checksum = _validate_attachment(
+        uploaded_file, evidence_label="expense evidence"
+    )
+    evidence = FinanceExpenseEvidence(
+        expense=expense,
+        original_filename=original_filename,
+        document_reference=document_reference[:120],
+        evidence_type=evidence_type,
+        mime_type=mime_type,
+        file_size_bytes=uploaded_file.size,
+        sha256_checksum=checksum,
+        status=FinanceAttachmentStatus.QUARANTINED,
+        uploaded_by_id=actor.id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    try:
+        with transaction.atomic():
+            evidence.file.save(original_filename, uploaded_file, save=False)
+            evidence.save()
+            record_audit_event(
+                request=request,
+                actor_user=actor,
+                action="finance.expense.evidence_uploaded",
+                module_code="FR-FIN",
+                resource_type="FinanceExpenseEvidence",
+                resource_id=evidence.id,
+                after_snapshot={
+                    "expense_id": str(expense.id),
+                    "document_reference": evidence.document_reference,
+                    "original_filename": evidence.original_filename,
+                    "file_size_bytes": evidence.file_size_bytes,
+                    "sha256_checksum": evidence.sha256_checksum,
+                    "status": evidence.status,
+                },
+            )
+            transaction.on_commit(
+                lambda evidence_id=evidence.id: _enqueue_expense_evidence_scan(
+                    evidence_id
+                )
+            )
+    except Exception:
+        if evidence.file.name:
+            default_storage.delete(evidence.file.name)
+        raise
+    return evidence
+
+
+@transaction.atomic
+def scan_expense_evidence(*, evidence_id):
+    evidence = (
+        FinanceExpenseEvidence.objects.select_for_update()
+        .filter(id=evidence_id)
+        .first()
+    )
+    if evidence is None:
+        return "not_found"
+    if evidence.status != FinanceAttachmentStatus.QUARANTINED:
+        return evidence.status
+    scanner_path = getattr(settings, "FINANCE_ATTACHMENT_SCANNER", "").strip()
+    if not scanner_path:
+        return "scanner_unconfigured"
+    try:
+        scanner = import_string(scanner_path)
+        with evidence.file.open("rb") as binary_file:
+            verdict = scanner(binary_file, evidence)
+    except Exception as exc:
+        logger.warning(
+            "Finance expense evidence scanner unavailable; evidence remains quarantined",
+            extra={"evidence_id": str(evidence.id)},
+            exc_info=True,
+        )
+        raise FinanceAttachmentScannerUnavailable(
+            "Configured attachment scanner failed."
+        ) from exc
+    if verdict not in {"clean", "infected"}:
+        raise FinanceAttachmentScannerUnavailable(
+            "Scanner must return 'clean' or 'infected'."
+        )
+    status = (
+        FinanceAttachmentStatus.SAFE
+        if verdict == "clean"
+        else FinanceAttachmentStatus.REJECTED
+    )
+    scanned_at = timezone.now()
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_evidence_scan', %s, true)",
+            [str(evidence.id)],
+        )
+    updated = FinanceExpenseEvidence.objects.filter(
+        id=evidence.id, status=FinanceAttachmentStatus.QUARANTINED
+    ).update(status=status, scanned_at=scanned_at, updated_at=scanned_at)
+    if updated:
+        record_audit_event(
+            request=None,
+            actor_role_code="FINANCE_ATTACHMENT_SCANNER",
+            action="finance.expense.evidence_scanned",
+            module_code="FR-FIN",
+            resource_type="FinanceExpenseEvidence",
+            resource_id=evidence.id,
             after_snapshot={"status": status, "scanned_at": scanned_at.isoformat()},
         )
     return status
