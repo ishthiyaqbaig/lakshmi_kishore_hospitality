@@ -284,7 +284,10 @@ def test_portal_listing_does_not_renew_old_study_access(released_study):
     )
     password = "PortalFixture!2026"
     account = _ensure_patient_account(
-        username="study.owner", password=password, link_patient=patient
+        username="study.owner",
+        password=password,
+        link_patient=patient,
+        verify_identity=True,
     )
     client = _login_client(account.username, password, "patient")
     for _ in range(2):

@@ -44,7 +44,13 @@ from apps.prescriptions.models import (
 )
 
 
-def _ensure_patient_account(*, username: str, password: str, link_patient: Patient | None = None):
+def _ensure_patient_account(
+    *,
+    username: str,
+    password: str,
+    link_patient: Patient | None = None,
+    verify_identity: bool = False,
+):
     now = timezone.now()
     user = User.objects.create_user(
         username=username,
@@ -83,7 +89,11 @@ def _ensure_patient_account(*, username: str, password: str, link_patient: Patie
     )
     if link_patient is not None:
         link_patient.portal_user = user
-        link_patient.save(update_fields=["portal_user"])
+        update_fields = ["portal_user"]
+        if verify_identity:
+            link_patient.identity_status = IdentityStatus.VERIFIED
+            update_fields.append("identity_status")
+        link_patient.save(update_fields=update_fields)
     return user
 
 
@@ -572,6 +582,7 @@ def test_unverified_linked_patient_cannot_access_portal_records():
         username="portal.patient.unverified.only",
         password="Str0ngPatient#Test99",
         link_patient=patient,
+        verify_identity=False,
     )
 
     client = _login_client(
