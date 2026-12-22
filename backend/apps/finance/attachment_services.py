@@ -242,9 +242,9 @@ def upload_expense_evidence(
     )
     if expense is None:
         raise ValidationError({"expense_id": "Expense draft was not found."})
-    if expense.status != "draft":
+    if expense.status not in {"draft", "rejected"}:
         raise ValidationError(
-            {"expense_id": "Evidence can only be attached to a draft expense."}
+            {"expense_id": "Evidence can only be attached to a draft or rejected expense."}
         )
     allowed_evidence_types = {
         FinanceExpenseType.VENDOR: {FinanceExpenseEvidenceType.SUPPLIER_INVOICE_BILL},

@@ -13,10 +13,19 @@ from .models import (
     FinanceBankStatementLine,
     FinanceContraVoucher,
     FinanceCostCentre,
+    FinanceExpenseApprovalAttempt,
+    FinanceExpenseApprovalAuthority,
+    FinanceExpenseApprovalDecision,
+    FinanceExpenseApprovalStage,
+    FinanceExpenseAuthorityAction,
+    FinanceExpenseAuthorityRequest,
     FinanceExpenseCategory,
     FinanceExpenseDraft,
     FinanceExpenseEvidence,
+    FinanceExpenseEvidencePolicy,
     FinanceExpenseEvidenceType,
+    FinanceExpensePayout,
+    FinanceExpensePayoutStatus,
     FinanceExpenseType,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
@@ -391,6 +400,7 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
             "emergency_justification",
             "amount",
             "currency_code",
+            "settlement_method",
             "reference_number",
             "cost_centre_id",
             "category_id",
@@ -428,6 +438,9 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Amount must be greater than zero.")
         return value
 
+    def validate_reference_number(self, value):
+        return value.strip()
+
     def validate(self, attrs):
         writable_fields = {
             "expense_date",
@@ -437,6 +450,7 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
             "employee_claim_details",
             "emergency_justification",
             "amount",
+            "settlement_method",
             "reference_number",
             "cost_centre_id",
             "category_id",
@@ -525,6 +539,198 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
                     }
                 )
         return attrs
+
+
+class FinanceExpenseEvidencePolicySerializer(serializers.ModelSerializer):
+    category_id = serializers.UUIDField()
+
+    class Meta:
+        model = FinanceExpenseEvidencePolicy
+        fields = ["id", "category_id", "evidence_type", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class FinanceExpenseApprovalAuthoritySerializer(serializers.ModelSerializer):
+    approver_id = serializers.UUIDField()
+    department_id = serializers.UUIDField(required=False, allow_null=True)
+
+    class Meta:
+        model = FinanceExpenseApprovalAuthority
+        fields = [
+            "id", "approver_id", "stage", "department_id", "maximum_amount",
+            "is_active", "created_at", "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        stage = attrs.get("stage")
+        department_id = attrs.get("department_id")
+        if stage == "department" and department_id is None:
+            raise serializers.ValidationError({"department_id": "Department-stage authority requires a department."})
+        if stage == "finance" and department_id is not None:
+            raise serializers.ValidationError({"department_id": "Finance-stage authority is hospital-wide and cannot be department scoped."})
+        return attrs
+
+
+class FinanceExpenseDecisionRequestSerializer(serializers.Serializer):
+    stage = serializers.ChoiceField(
+        choices=FinanceExpenseApprovalStage.choices, required=False
+    )
+    reason = serializers.CharField(max_length=1000, trim_whitespace=True, required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if self.context.get("decision") == "rejected" and not attrs.get("reason", "").strip():
+            raise serializers.ValidationError({"reason": "A rejection reason is required."})
+        return attrs
+
+
+class FinanceEvidenceExceptionRequestSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=1000, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if not value:
+            raise serializers.ValidationError("An evidence exception reason is required.")
+        return value
+
+
+class FinanceActiveStateSerializer(serializers.Serializer):
+    is_active = serializers.BooleanField()
+
+
+class FinanceExpenseApprovalAuthorityPatchSerializer(serializers.Serializer):
+    maximum_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    is_active = serializers.BooleanField(required=False)
+
+    def validate(self, attrs):
+        if len(attrs) != 1:
+            raise serializers.ValidationError("Provide either a new maximum amount or an activation state.")
+        return attrs
+
+
+class FinanceExpenseAuthorityRequestInputSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=FinanceExpenseAuthorityAction.choices)
+    authority_id = serializers.UUIDField(required=False)
+    stage = serializers.ChoiceField(choices=FinanceExpenseApprovalStage.choices)
+    department_id = serializers.UUIDField(required=False, allow_null=True)
+    approver_id = serializers.UUIDField(required=False)
+    maximum_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, required=False, min_value=Decimal("0.01")
+    )
+
+    def validate(self, attrs):
+        action = attrs["action"]
+        if action == FinanceExpenseAuthorityAction.NOMINATE:
+            required = {"stage", "approver_id", "maximum_amount"}
+            if not required.issubset(attrs) or "authority_id" in attrs:
+                raise serializers.ValidationError(
+                    "Nomination requires stage, approver_id and maximum_amount for a new authority."
+                )
+            if attrs["stage"] == FinanceExpenseApprovalStage.DEPARTMENT and not attrs.get("department_id"):
+                raise serializers.ValidationError({"department_id": "Department-stage nomination requires a department."})
+        elif "authority_id" not in attrs:
+            raise serializers.ValidationError({"authority_id": "An existing authority is required for a limit change or revocation."})
+        elif action == FinanceExpenseAuthorityAction.CHANGE_LIMIT and "maximum_amount" not in attrs:
+            raise serializers.ValidationError({"maximum_amount": "A new amount limit is required."})
+        elif action != FinanceExpenseAuthorityAction.CHANGE_LIMIT and "maximum_amount" in attrs:
+            raise serializers.ValidationError({"maximum_amount": "A limit is only valid for a change_limit request."})
+        if action != FinanceExpenseAuthorityAction.NOMINATE and any(
+            field in attrs for field in ("stage", "department_id", "approver_id")
+        ):
+            raise serializers.ValidationError("Authority change requests inherit the existing assignment terms.")
+        return attrs
+
+
+class FinanceExpenseAuthorityRequestSerializer(serializers.ModelSerializer):
+    authority_id = serializers.UUIDField(read_only=True)
+    department_id = serializers.UUIDField(read_only=True)
+    approver_id = serializers.UUIDField(read_only=True)
+
+    class Meta:
+        model = FinanceExpenseAuthorityRequest
+        fields = [
+            "id",
+            "authority_id",
+            "action",
+            "stage",
+            "department_id",
+            "approver_id",
+            "maximum_amount",
+            "requested_by_id",
+            "status",
+            "reviewed_by_id",
+            "reviewed_at",
+            "review_reason",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class FinanceExpenseAuthorityReviewSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=1000)
+
+
+class FinanceExpensePayoutSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FinanceExpensePayout
+        fields = [
+            "id",
+            "expense_id",
+            "attempt_number",
+            "payout_reference",
+            "amount",
+            "settlement_method",
+            "status",
+            "provider_reference",
+            "failure_reason",
+            "payment_journal_id",
+            "bank_statement_line_id",
+            "requested_by_id",
+            "submitted_at",
+            "paid_at",
+            "reconciled_at",
+            "reconciled_by_id",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+
+class FinanceExpensePayoutUpdateSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(
+        choices=[FinanceExpensePayoutStatus.SUBMITTED, FinanceExpensePayoutStatus.PAID, FinanceExpensePayoutStatus.FAILED]
+    )
+    provider_reference = serializers.CharField(required=False, allow_blank=False, max_length=160)
+    failure_reason = serializers.CharField(required=False, allow_blank=False, max_length=1000)
+
+    def validate(self, attrs):
+        if attrs["status"] in {FinanceExpensePayoutStatus.SUBMITTED, FinanceExpensePayoutStatus.PAID} and not attrs.get("provider_reference", "").strip():
+            raise serializers.ValidationError({"provider_reference": "A provider reference is required for submitted or paid payouts."})
+        if attrs["status"] == FinanceExpensePayoutStatus.FAILED and not attrs.get("failure_reason", "").strip():
+            raise serializers.ValidationError({"failure_reason": "A failure reason is required."})
+        return attrs
+
+
+class FinanceExpensePayoutReconcileSerializer(serializers.Serializer):
+    bank_statement_line_id = serializers.UUIDField()
+
+
+class FinanceExpenseApprovalDecisionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FinanceExpenseApprovalDecision
+        fields = ["id", "attempt_id", "stage", "decision", "decided_by_id", "decided_at", "reason"]
+        read_only_fields = fields
+
+
+class FinanceExpenseApprovalAttemptSerializer(serializers.ModelSerializer):
+    decisions = FinanceExpenseApprovalDecisionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = FinanceExpenseApprovalAttempt
+        fields = [
+            "id", "attempt_number", "submitted_by_id", "submitted_at",
+            "evidence_exception_reason", "decisions",
+        ]
+        read_only_fields = fields
 
 
 class FinanceExpenseCategorySerializer(serializers.ModelSerializer):

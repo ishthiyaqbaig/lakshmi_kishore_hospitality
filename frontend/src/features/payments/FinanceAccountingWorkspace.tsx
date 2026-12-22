@@ -315,8 +315,14 @@ export function FinanceAccountingWorkspace({
     ],
     [
       "Expense Drafts",
-      allowed(permissions, "journal_entry", "view") ||
-        allowed(permissions, "journal_entry", "create"),
+      allowed(permissions, "expense_draft", "view") ||
+        allowed(permissions, "expense_draft", "create") ||
+        allowed(permissions, "expense_approval", "view") ||
+        allowed(permissions, "expense_approval", "submit") ||
+        allowed(permissions, "expense_department_approval", "approve") ||
+        allowed(permissions, "expense_department_approval", "reject") ||
+        allowed(permissions, "expense_finance_approval", "approve") ||
+        allowed(permissions, "expense_finance_approval", "reject"),
     ],
     ["Other Finance Workflows", allowed(permissions, "report", "view")],
   ]
@@ -2080,12 +2086,27 @@ export function FinanceAccountingWorkspace({
 
       {activeSection === "Expense Drafts" && !loading && (
         <FinanceExpenseDraftWorkspace
-          canView={allowed(permissions, "journal_entry", "view")}
-          canCreate={allowed(permissions, "journal_entry", "create")}
-          canEdit={allowed(permissions, "journal_entry", "update")}
+          canView={allowed(permissions, "expense_draft", "view")}
+          canCreate={
+            allowed(permissions, "expense_draft", "create") &&
+            allowed(permissions, "expense_category", "view")
+          }
+          canEdit={
+            allowed(permissions, "expense_draft", "update") &&
+            allowed(permissions, "expense_category", "view")
+          }
           canViewCategories={allowed(permissions, "expense_category", "view")}
           canViewEvidence={allowed(permissions, "expense_evidence", "view")}
           canUploadEvidence={allowed(permissions, "expense_evidence", "create")}
+          canViewCostCentres={allowed(permissions, "cost_centre", "view")}
+          canViewEvidencePolicy={allowed(permissions, "expense_evidence_policy", "view")}
+          canSubmit={allowed(permissions, "expense_approval", "submit")}
+          canViewApprovals={allowed(permissions, "expense_approval", "view")}
+          canDepartmentApprove={allowed(permissions, "expense_department_approval", "approve")}
+          canDepartmentReject={allowed(permissions, "expense_department_approval", "reject")}
+          canFinanceApprove={allowed(permissions, "expense_finance_approval", "approve")}
+          canFinanceReject={allowed(permissions, "expense_finance_approval", "reject")}
+          currentUserId={userId}
         />
       )}
 

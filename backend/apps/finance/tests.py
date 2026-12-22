@@ -1,11 +1,14 @@
+import hashlib
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import (
     DatabaseError,
@@ -47,7 +50,11 @@ from apps.payroll.models import (
 )
 from apps.procurement.models import Supplier
 
-from .attachment_services import scan_journal_attachment, upload_journal_attachment
+from .attachment_services import (
+    scan_expense_evidence,
+    scan_journal_attachment,
+    upload_journal_attachment,
+)
 from .models import (
     AccountType,
     DebtorAccount,
@@ -58,9 +65,16 @@ from .models import (
     FinanceBankStatementLine,
     FinanceContraVoucher,
     FinanceCostCentre,
+    FinanceExpenseApprovalAttempt,
+    FinanceExpenseApprovalAuthority,
+    FinanceExpenseApprovalDecision,
+    FinanceExpenseApprovalStage,
     FinanceExpenseCategory,
+    FinanceExpenseDecision,
     FinanceExpenseDraft,
+    FinanceExpenseDraftStatus,
     FinanceExpenseEvidence,
+    FinanceExpenseEvidencePolicy,
     FinancePaymentVoucher,
     FinancePostingMapping,
     FinanceReceiptVoucher,
@@ -82,9 +96,11 @@ from .services import (
     approve_journal_entry,
     close_fiscal_year,
     consume_settlement_outbox,
+    create_expense_accounting_entry,
     create_finance_voucher,
     create_fiscal_year,
     create_journal_entry,
+    decide_expense,
     import_bank_statement,
     match_bank_statement_line,
     post_finance_voucher,
@@ -92,9 +108,11 @@ from .services import (
     post_payroll_accounting_batch,
     reconcile_bank_statement_line,
     reject_journal_entry,
+    request_expense_payout,
     reverse_journal_entry,
     submit_journal_entry,
     update_draft_journal_entry,
+    update_expense_payout,
 )
 from .views import FinanceSubledgerView, GeneralLedgerView
 
@@ -3421,7 +3439,6 @@ def _payment_voucher_client(ledger, *, user=None, permissions=None):
             ("journal_entry", PermissionAction.VIEW),
             ("journal_entry", PermissionAction.CREATE),
             ("journal_entry", PermissionAction.UPDATE),
-            ("expense_category", PermissionAction.VIEW),
         ]
     return _finance_dashboard_api_client(
         user=user or ledger.actor,
@@ -3493,6 +3510,33 @@ def test_payment_voucher_draft_create_replay_audit_list_and_edit(ledger):
         ).count()
         == 1
     )
+
+
+@pytest.mark.django_db
+def test_payment_voucher_detail_preserves_existing_response_without_expense_attempts(ledger):
+    voucher = FinancePaymentVoucher.objects.create(
+        hospital=ledger.hospital,
+        payee_name="Synthetic laboratory vendor",
+        payment_date=date(2026, 4, 15),
+        amount=Decimal("875.25"),
+        payment_mode="bank_transfer",
+        reference_number="SYN-PAY-DETAIL-REGRESSION",
+        narration="Proposed unposted payment draft",
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    client = _payment_voucher_client(ledger)
+
+    response = client.get(f"/api/v1/finance/payment-vouchers/{voucher.id}/")
+
+    assert response.status_code == 200
+    data = response.data["data"]
+    assert data["id"] == str(voucher.id)
+    assert data["payee_name"] == voucher.payee_name
+    assert data["amount"] == "875.25"
+    assert data["status"] == "draft"
+    assert "audit_history" in data
+    assert "approval_attempts" not in data
 
 
 @pytest.mark.django_db
@@ -4253,9 +4297,10 @@ def _expense_draft_payload(**overrides):
 def _expense_draft_client(ledger, *, user=None, permissions=None):
     if permissions is None:
         permissions = [
-            ("journal_entry", PermissionAction.VIEW),
-            ("journal_entry", PermissionAction.CREATE),
-            ("journal_entry", PermissionAction.UPDATE),
+            ("expense_draft", PermissionAction.VIEW),
+            ("expense_draft", PermissionAction.CREATE),
+            ("expense_draft", PermissionAction.UPDATE),
+            ("expense_category", PermissionAction.VIEW),
         ]
     return _finance_dashboard_api_client(
         user=user or ledger.actor,
@@ -4263,6 +4308,37 @@ def _expense_draft_client(ledger, *, user=None, permissions=None):
         grant_report_permission=False,
         extra_permissions=permissions,
     )
+
+
+@pytest.mark.django_db
+def test_expense_category_view_does_not_grant_draft_create_or_update(ledger):
+    draft = FinanceExpenseDraft.objects.create(
+        hospital=ledger.hospital,
+        expense_date=date(2026, 6, 18),
+        payee_name="Synthetic permission vendor",
+        description="Permission boundary test draft",
+        amount=Decimal("25.00"),
+        created_by_id=ledger.actor.id,
+    )
+    category_reader = _expense_draft_client(
+        ledger, permissions=[("expense_category", PermissionAction.VIEW)]
+    )
+
+    create = category_reader.post(
+        "/api/v1/finance/expenses/",
+        _expense_draft_payload(reference_number="SYN-EXP-PERMISSION"),
+        format="json",
+    )
+    update = category_reader.patch(
+        f"/api/v1/finance/expenses/{draft.id}/",
+        {"description": "Unauthorized category-only update"},
+        format="json",
+    )
+
+    assert create.status_code == 403
+    assert update.status_code == 403
+    draft.refresh_from_db()
+    assert draft.description == "Permission boundary test draft"
 
 
 @pytest.mark.django_db
@@ -4279,7 +4355,29 @@ def test_expense_category_master_uses_dedicated_permissions_and_audits(ledger):
         format="json",
     )
     assert denied.status_code == 403
+    denied_events = AuditEvent.objects.filter(
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseCategory",
+        action="auth.permission_denied",
+    )
+    assert denied_events.count() == 1
+    denied_event = denied_events.get()
+    assert denied_event.outcome == "denied"
+    assert (
+        denied_event.reason
+        == "missing_permission:FR-FIN:expense_category:configure"
+    )
+
+    category_audit_count_before_get = AuditEvent.objects.filter(
+        module_code="FR-FIN", resource_type="FinanceExpenseCategory"
+    ).count()
     assert view_client.get("/api/v1/finance/expense-categories/").status_code == 200
+    assert (
+        AuditEvent.objects.filter(
+            module_code="FR-FIN", resource_type="FinanceExpenseCategory"
+        ).count()
+        == category_audit_count_before_get
+    )
 
     configure_client = _finance_dashboard_api_client(
         user=ledger.actor,
@@ -4306,12 +4404,31 @@ def test_expense_category_master_uses_dedicated_permissions_and_audits(ledger):
         format="json",
     )
     assert deactivated.status_code == 200
-    assert (
-        AuditEvent.objects.filter(
-            module_code="FR-FIN", resource_type="FinanceExpenseCategory"
-        ).count()
-        == 4
+    mutation_events = AuditEvent.objects.filter(
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseCategory",
+        action__in=[
+            "finance.expense_category.created",
+            "finance.expense_category.updated",
+        ],
     )
+    assert mutation_events.count() == 3
+    assert {
+        (action, str(resource_id))
+        for action, resource_id in mutation_events.values_list(
+            "action", "resource_id"
+        )
+    } == {
+        ("finance.expense_category.created", category_id),
+        (
+            "finance.expense_category.created",
+            subcategory.data["data"]["id"],
+        ),
+        (
+            "finance.expense_category.updated",
+            subcategory.data["data"]["id"],
+        ),
+    }
 
 
 @pytest.mark.django_db
@@ -4352,8 +4469,15 @@ def test_petty_cash_fund_register_is_scoped_permissioned_and_audited(ledger):
     assert deactivated.status_code == 200
     assert deactivated.data["data"]["is_active"] is False
     assert AuditEvent.objects.filter(
-        module_code="FR-FIN", resource_type="FinancePettyCashFund"
-    ).count() == 3
+        module_code="FR-FIN",
+        resource_type="FinancePettyCashFund",
+        action="finance.petty_cash_fund.created",
+    ).count() == 1
+    assert AuditEvent.objects.filter(
+        module_code="FR-FIN",
+        resource_type="FinancePettyCashFund",
+        action="finance.petty_cash_fund.updated",
+    ).count() == 1
 
 
 @pytest.mark.django_db
@@ -4429,6 +4553,7 @@ def test_expense_evidence_upload_is_quarantined_append_only_and_permissioned(led
 def test_expense_draft_create_replay_audit_filter_and_edit(ledger):
     cost_centre = FinanceCostCentre.objects.create(
         hospital=ledger.hospital,
+        department=ledger.department,
         code="EXP-CC-1",
         name="Synthetic expense centre",
     )
@@ -4512,6 +4637,1330 @@ def test_expense_draft_create_replay_audit_filter_and_edit(ledger):
 
 
 @pytest.mark.django_db
+def test_expense_detail_returns_ordered_approval_attempts_and_decisions(ledger):
+    expense = FinanceExpenseDraft.objects.create(
+        hospital=ledger.hospital,
+        expense_date=date(2026, 6, 18),
+        payee_name="Synthetic office supplier",
+        description="Synthetic office supplies",
+        amount=Decimal("125.50"),
+        reference_number="SYN-EXP-DETAIL-APPROVAL",
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    first_attempt = FinanceExpenseApprovalAttempt.objects.create(
+        expense=expense,
+        attempt_number=1,
+        submitted_by_id=ledger.actor.id,
+        submitted_at=timezone.now(),
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    decision = FinanceExpenseApprovalDecision.objects.create(
+        attempt=first_attempt,
+        stage="department",
+        decision="approved",
+        decided_by_id=ledger.reviewer.id,
+        decided_at=timezone.now(),
+        created_by_id=ledger.reviewer.id,
+        updated_by_id=ledger.reviewer.id,
+    )
+    second_attempt = FinanceExpenseApprovalAttempt.objects.create(
+        expense=expense,
+        attempt_number=2,
+        submitted_by_id=ledger.actor.id,
+        submitted_at=timezone.now(),
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    client = _expense_draft_client(ledger)
+
+    response = client.get(f"/api/v1/finance/expenses/{expense.id}/")
+
+    assert response.status_code == 200
+    data = response.data["data"]
+    assert data["id"] == str(expense.id)
+    assert len(data["audit_history"]) == 0
+    assert [attempt["attempt_number"] for attempt in data["approval_attempts"]] == [1, 2]
+    assert data["approval_attempts"][0]["id"] == str(first_attempt.id)
+    decisions = data["approval_attempts"][0]["decisions"]
+    assert len(decisions) == 1
+    assert decisions[0]["id"] == str(decision.id)
+    assert str(decisions[0]["attempt_id"]) == str(first_attempt.id)
+    assert decisions[0]["stage"] == "department"
+    assert decisions[0]["decision"] == "approved"
+    assert decisions[0]["decided_by_id"] == str(ledger.reviewer.id)
+    assert decisions[0]["reason"] == ""
+    assert data["approval_attempts"][1]["id"] == str(second_attempt.id)
+    assert data["approval_attempts"][1]["decisions"] == []
+
+
+def _expense_workflow_case(ledger, *, reference_number="SYN-WF-001", amount="125.50"):
+    department = Department.objects.create(
+        hospital=ledger.hospital,
+        code=f"WF-{uuid.uuid4().hex[:10]}",
+        name="Expense workflow department",
+    )
+    cost_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        department=department,
+        code=f"WF-CC-{uuid.uuid4().hex[:8]}",
+        name="Expense workflow cost centre",
+    )
+    category = FinanceExpenseCategory.objects.create(
+        hospital=ledger.hospital, name=f"Workflow category {uuid.uuid4().hex[:8]}"
+    )
+    subcategory = FinanceExpenseCategory.objects.create(
+        hospital=ledger.hospital,
+        parent=category,
+        name=f"Workflow subcategory {uuid.uuid4().hex[:8]}",
+    )
+    expense = FinanceExpenseDraft.objects.create(
+        hospital=ledger.hospital,
+        expense_date=date(2026, 6, 18),
+        payee_name="Synthetic workflow supplier",
+        description="Synthetic workflow expense",
+        expense_type="vendor_expense",
+        amount=Decimal(amount),
+        settlement_method="bank_transfer",
+        reference_number=reference_number,
+        cost_centre=cost_centre,
+        category=category,
+        subcategory=subcategory,
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    return SimpleNamespace(
+        department=department,
+        cost_centre=cost_centre,
+        category=category,
+        subcategory=subcategory,
+        expense=expense,
+    )
+
+
+def _expense_workflow_policy(case, evidence_type="supplier_invoice_bill"):
+    return FinanceExpenseEvidencePolicy.objects.create(
+        hospital=case.expense.hospital,
+        category=case.category,
+        evidence_type=evidence_type,
+    )
+
+
+def _expense_workflow_evidence(
+    case, tmp_path, *, evidence_type="supplier_invoice_bill", scan_clean=False
+):
+    content = b"%PDF-synthetic workflow evidence"
+    with override_settings(
+        MEDIA_ROOT=tmp_path,
+        FINANCE_ATTACHMENT_SCANNER=(
+            "apps.finance.tests.clean_finance_attachment_scanner" if scan_clean else ""
+        ),
+    ):
+        evidence = FinanceExpenseEvidence.objects.create(
+            expense=case.expense,
+            file=ContentFile(content, name="workflow-evidence.pdf"),
+            original_filename="workflow-evidence.pdf",
+            document_reference=f"WF-EVID-{uuid.uuid4().hex[:10]}",
+            evidence_type=evidence_type,
+            mime_type="application/pdf",
+            file_size_bytes=len(content),
+            sha256_checksum=hashlib.sha256(content).hexdigest(),
+            status=FinanceAttachmentStatus.QUARANTINED,
+            uploaded_by_id=case.expense.created_by_id,
+            created_by_id=case.expense.created_by_id,
+            updated_by_id=case.expense.created_by_id,
+        )
+        if scan_clean:
+            assert scan_expense_evidence(evidence_id=evidence.id) == "safe"
+        evidence.refresh_from_db()
+        return evidence
+
+
+def _expense_workflow_authorities(
+    case,
+    *,
+    department_approver,
+    finance_approver,
+    department_limit=Decimal("1000.00"),
+    finance_limit=Decimal("1000.00"),
+):
+    authorities = []
+    if department_approver is not None:
+        authorities.append(
+            FinanceExpenseApprovalAuthority.objects.create(
+                hospital=case.expense.hospital,
+                approver=department_approver,
+                stage=FinanceExpenseApprovalStage.DEPARTMENT,
+                department=case.department,
+                maximum_amount=department_limit,
+            )
+        )
+    if finance_approver is not None:
+        if department_approver is not None and finance_approver.id == department_approver.id:
+            finance_approver = User.objects.create_user(
+                f"expense-finance-approver-{uuid.uuid4().hex[:10]}",
+                "StrongFinance789!",
+                first_name="Independent Finance Approver",
+                identity_type=IdentityType.STAFF,
+                account_state=AccountState.ACTIVE,
+                is_active=True,
+            )
+        authorities.append(
+            FinanceExpenseApprovalAuthority.objects.create(
+                hospital=case.expense.hospital,
+                approver=finance_approver,
+                stage=FinanceExpenseApprovalStage.FINANCE,
+                maximum_amount=finance_limit,
+            )
+        )
+    return authorities
+
+
+def _expense_workflow_client(ledger, user, *permissions):
+    return _finance_dashboard_api_client(
+        user=user,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=list(permissions),
+    )
+
+
+def _submit_workflow_expense(ledger, case, *, user=None, exception_reason=None):
+    permissions = [("expense_approval", PermissionAction.SUBMIT)]
+    path = f"/api/v1/finance/expenses/{case.expense.id}/submit/"
+    if exception_reason is not None:
+        path = f"/api/v1/finance/expenses/{case.expense.id}/submit-with-evidence-exception/"
+        permissions.append(
+            ("expense_evidence_exception", PermissionAction.APPROVE)
+        )
+    client = _expense_workflow_client(ledger, user or ledger.actor, *permissions)
+    if exception_reason is not None:
+        return client.post(path, {"reason": exception_reason}, format="json")
+    return client.post(path, {}, format="json")
+
+
+def _decide_workflow_expense(
+    ledger, case, *, user, stage="department", decision="approve", reason=""
+):
+    request = APIRequestFactory().post(
+        f"/api/v1/finance/expenses/{case.expense.id}/decision/",
+        {"stage": stage, "reason": reason},
+        format="json",
+    )
+    request.user = user
+    return decide_expense(
+        hospital_id=ledger.hospital.id,
+        expense_id=case.expense.id,
+        actor=user,
+        stage=stage,
+        decision=(
+            FinanceExpenseDecision.REJECTED
+            if decision == "reject"
+            else FinanceExpenseDecision.APPROVED
+        ),
+        reason=reason,
+        request=request,
+    )
+
+
+def _decide_workflow_expense_api(
+    ledger, case, *, user, stage="department", decision="approve", reason=""
+):
+    action = PermissionAction.REJECT if decision == "reject" else PermissionAction.APPROVE
+    endpoint = "reject" if decision == "reject" else "approve"
+    resource = (
+        "expense_department_approval"
+        if stage == FinanceExpenseApprovalStage.DEPARTMENT
+        else "expense_finance_approval"
+    )
+    if stage == FinanceExpenseApprovalStage.FINANCE:
+        department_decision = FinanceExpenseApprovalDecision.objects.filter(
+            attempt__expense=case.expense,
+            stage=FinanceExpenseApprovalStage.DEPARTMENT,
+            decision=FinanceExpenseDecision.APPROVED,
+        ).first()
+        if department_decision is not None and department_decision.decided_by_id == user.id:
+            authority = FinanceExpenseApprovalAuthority.objects.filter(
+                hospital=case.expense.hospital,
+                stage=FinanceExpenseApprovalStage.FINANCE,
+                is_active=True,
+                maximum_amount__gte=case.expense.amount,
+            ).exclude(approver_id=user.id).first()
+            if authority is not None:
+                user = authority.approver
+    client = _expense_workflow_client(ledger, user, (resource, action))
+    return client.post(
+        f"/api/v1/finance/expenses/{case.expense.id}/{endpoint}/",
+        {"stage": stage, "reason": reason},
+        format="json",
+    )
+
+
+def _set_approval_client_scope(client, *, scope_type, department):
+    grant = WorkspaceGrant.objects.select_related("user_role__role").get(
+        id=client.session["active_grant_id"]
+    )
+    permission = Permission.objects.get(
+        module_code="FR-FIN",
+        resource_code="expense_department_approval",
+        action=PermissionAction.APPROVE,
+    )
+    binding = RolePermission.objects.get(
+        role=grant.user_role.role, permission=permission
+    )
+    binding.scope_type = scope_type
+    binding.save(update_fields=["scope_type"])
+    grant.user_role.department = department
+    grant.user_role.save(update_fields=["department"])
+
+
+@pytest.mark.django_db
+def test_expense_approval_api_rejects_missing_or_invalid_hospital_grant(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    client = _expense_workflow_client(
+        ledger,
+        ledger.reviewer,
+        ("expense_department_approval", PermissionAction.APPROVE),
+    )
+    session_token = client.session["nc_session_token"]
+    UserSession.objects.filter(
+        user=ledger.reviewer,
+        session_hash=hash_session_token(session_token),
+    ).update(active_grant=None)
+
+    response = client.post(
+        f"/api/v1/finance/expenses/{case.expense.id}/approve/",
+        {"stage": "department"}, format="json",
+    )
+
+    assert response.status_code == 403
+    case.expense.refresh_from_db()
+    assert case.expense.status == "submitted"
+    assert not FinanceExpenseApprovalDecision.objects.filter(
+        attempt__expense=case.expense
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_expense_approval_api_rejects_wrong_department_scope(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    other_department = Department.objects.create(
+        hospital=ledger.hospital,
+        code=f"WF-OTHER-{uuid.uuid4().hex[:8]}",
+        name="Other approval department",
+    )
+    client = _expense_workflow_client(
+        ledger,
+        ledger.reviewer,
+        ("expense_department_approval", PermissionAction.APPROVE),
+    )
+    _set_approval_client_scope(
+        client, scope_type=ScopeType.DEPARTMENT, department=other_department
+    )
+
+    response = client.post(
+        f"/api/v1/finance/expenses/{case.expense.id}/approve/",
+        {"stage": "department"}, format="json",
+    )
+
+    assert response.status_code == 403
+    case.expense.refresh_from_db()
+    assert case.expense.status == "submitted"
+    assert not FinanceExpenseApprovalDecision.objects.filter(
+        attempt__expense=case.expense
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_department_scoped_expense_creator_cannot_select_other_department_cost_centre(
+    ledger,
+):
+    own_department = Department.objects.create(
+        hospital=ledger.hospital,
+        code=f"EXP-OWN-{uuid.uuid4().hex[:8]}",
+        name="Own expense department",
+    )
+    own_cost_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        department=own_department,
+        code=f"EXP-OWN-CC-{uuid.uuid4().hex[:6]}",
+        name="Own expense centre",
+    )
+    other_department = Department.objects.create(
+        hospital=ledger.hospital,
+        code=f"EXP-OTHER-{uuid.uuid4().hex[:8]}",
+        name="Other expense department",
+    )
+    other_cost_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        department=other_department,
+        code=f"EXP-OTHER-CC-{uuid.uuid4().hex[:6]}",
+        name="Other expense centre",
+    )
+    category = FinanceExpenseCategory.objects.create(
+        hospital=ledger.hospital, name=f"Scoped expense {uuid.uuid4().hex[:6]}"
+    )
+    subcategory = FinanceExpenseCategory.objects.create(
+        hospital=ledger.hospital,
+        parent=category,
+        name=f"Scoped subcategory {uuid.uuid4().hex[:6]}",
+    )
+    client = _expense_draft_client(ledger)
+    grant = WorkspaceGrant.objects.select_related("user_role").get(
+        id=client.session["active_grant_id"]
+    )
+    grant.user_role.department = own_department
+    grant.user_role.save(update_fields=["department"])
+    create_binding = RolePermission.objects.get(
+        role=grant.user_role.role,
+        permission__module_code="FR-FIN",
+        permission__resource_code="expense_draft",
+        permission__action=PermissionAction.CREATE,
+    )
+    create_binding.scope_type = ScopeType.DEPARTMENT
+    create_binding.save(update_fields=["scope_type"])
+    payload = _expense_draft_payload(
+        cost_centre_id=str(other_cost_centre.id),
+        category_id=str(category.id),
+        subcategory_id=str(subcategory.id),
+    )
+
+    denied = client.post(
+        "/api/v1/finance/expenses/",
+        payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"expense-denied-{uuid.uuid4()}",
+    )
+
+    assert denied.status_code == 400
+    assert not FinanceExpenseDraft.objects.filter(
+        hospital=ledger.hospital, reference_number="SYN-EXP-001"
+    ).exists()
+    payload["cost_centre_id"] = str(own_cost_centre.id)
+    allowed = client.post(
+        "/api/v1/finance/expenses/",
+        payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"expense-allowed-{uuid.uuid4()}",
+    )
+    assert allowed.status_code == 201
+
+
+@pytest.mark.django_db
+def test_expense_authority_request_independent_review_and_full_lifecycle(ledger):
+    approver = User.objects.create_user(
+        f"expense-nominated-{uuid.uuid4().hex[:8]}",
+        "StrongApprover789!",
+        first_name="Nominated Finance Approver",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    reviewer = User.objects.create_user(
+        f"expense-authority-reviewer-{uuid.uuid4().hex[:8]}",
+        "StrongReviewer789!",
+        first_name="Independent Finance Reviewer",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    requester_client = _expense_workflow_client(
+        ledger, ledger.actor, ("expense_approval_authority", PermissionAction.CONFIGURE)
+    )
+    reviewer_client = _expense_workflow_client(
+        ledger, reviewer, ("expense_authority_review", PermissionAction.APPROVE)
+    )
+    nominated = requester_client.post(
+        "/api/v1/finance/expense-approval-authorities/",
+        {
+            "action": "nominate",
+            "stage": "finance",
+            "approver_id": str(approver.id),
+            "maximum_amount": "500.00",
+        },
+        format="json",
+    )
+    assert nominated.status_code == 202
+    request_id = nominated.data["data"]["id"]
+    self_review = _expense_workflow_client(
+        ledger, ledger.actor, ("expense_authority_review", PermissionAction.APPROVE)
+    ).post(
+        f"/api/v1/finance/expense-authority-requests/{request_id}/approve/",
+        {},
+        format="json",
+    )
+    assert self_review.status_code == 400
+    assert reviewer_client.post(
+        f"/api/v1/finance/expense-authority-requests/{request_id}/approve/",
+        {},
+        format="json",
+    ).status_code == 200
+    authority = FinanceExpenseApprovalAuthority.objects.get(
+        hospital=ledger.hospital,
+        approver=approver,
+        stage=FinanceExpenseApprovalStage.FINANCE,
+    )
+    assert authority.is_active
+    assert authority.maximum_amount == Decimal("500.00")
+
+    lifecycle_requests = [
+        ("maximum_amount", "900.00", Decimal("900.00"), True),
+        ("is_active", False, Decimal("900.00"), False),
+        ("is_active", True, Decimal("900.00"), True),
+    ]
+    for field, value, expected_limit, expected_active in lifecycle_requests:
+        change = requester_client.patch(
+            f"/api/v1/finance/expense-approval-authorities/{authority.id}/",
+            {field: value},
+            format="json",
+        )
+        assert change.status_code == 202
+        request_id = change.data["data"]["id"]
+        decision = reviewer_client.post(
+            f"/api/v1/finance/expense-authority-requests/{request_id}/approve/",
+            {},
+            format="json",
+        )
+        assert decision.status_code == 200
+        authority.refresh_from_db()
+        assert authority.maximum_amount == expected_limit
+        assert authority.is_active is expected_active
+
+    assert AuditEvent.objects.filter(
+        action="finance.expense_authority.approved",
+        resource_type="FinanceExpenseAuthorityRequest",
+    ).count() == 4
+
+
+@pytest.mark.django_db
+def test_approved_expense_accounting_and_payout_use_balanced_mapped_journals(
+    ledger, tmp_path
+):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    assert (
+        _decide_workflow_expense_api(ledger, case, user=ledger.reviewer).status_code
+        == 200
+    )
+    assert (
+        _decide_workflow_expense_api(
+            ledger, case, user=ledger.reviewer, stage="finance"
+        ).status_code
+        == 200
+    )
+
+    expense_account = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-ACCRUAL-TEST",
+        name="Synthetic expense accrual",
+        account_type=AccountType.EXPENSE,
+    )
+    liability = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-PAYABLE-TEST",
+        name="Synthetic expense payable",
+        account_type=AccountType.LIABILITY,
+    )
+    FinancePostingMapping.objects.create(
+        hospital=ledger.hospital,
+        source_system="FR-FIN-EXPENSE",
+        component="expense_accrual",
+        debit_account=expense_account,
+        credit_account=liability,
+    )
+    accrual = create_expense_accounting_entry(
+        hospital_id=ledger.hospital.id,
+        expense_id=case.expense.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert accrual.total_debit == accrual.total_credit == case.expense.amount
+    assert list(accrual.lines.values_list("cost_centre_id", flat=True)) == [
+        case.cost_centre.id,
+        case.cost_centre.id,
+    ]
+    accrual = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    accrual = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    accrual = post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert accrual.status == JournalEntryStatus.POSTED
+
+    payout_asset = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-PAYOUT-ASSET",
+        name="Synthetic payout bank",
+        account_type=AccountType.ASSET,
+    )
+    FinancePostingMapping.objects.create(
+        hospital=ledger.hospital,
+        source_system="FR-FIN-EXPENSE",
+        component="expense_payout",
+        debit_account=liability,
+        credit_account=payout_asset,
+    )
+    payout = request_expense_payout(
+        hospital_id=ledger.hospital.id,
+        expense_id=case.expense.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert payout.status == "queued"
+    assert IntegrationOutbox.objects.filter(
+        event_type="finance.expense.payout.requested.v1",
+        aggregate_id=payout.id,
+    ).exists()
+    payout = update_expense_payout(
+        hospital_id=ledger.hospital.id,
+        payout_id=payout.id,
+        actor=ledger.actor,
+        status="submitted",
+        provider_reference="SYN-PAYOUT-001",
+        request=None,
+    )
+    payout = update_expense_payout(
+        hospital_id=ledger.hospital.id,
+        payout_id=payout.id,
+        actor=ledger.actor,
+        status="paid",
+        provider_reference="SYN-PAYOUT-001",
+        request=None,
+    )
+    payout.payment_journal.refresh_from_db()
+    assert payout.status == "paid"
+    assert payout.payment_journal.total_debit == payout.payment_journal.total_credit
+    assert payout.payment_journal.total_debit == payout.amount
+
+
+@pytest.mark.django_db
+def test_expense_approval_api_rejects_missing_approval_permission(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    client = _expense_workflow_client(ledger, ledger.reviewer)
+
+    response = client.post(
+        f"/api/v1/finance/expenses/{case.expense.id}/approve/",
+        {"stage": "department"}, format="json",
+    )
+
+    assert response.status_code == 403
+    case.expense.refresh_from_db()
+    assert case.expense.status == "submitted"
+    assert not FinanceExpenseApprovalDecision.objects.filter(
+        attempt__expense=case.expense
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_expense_submission_creates_attempt_and_stops_before_accounting(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    evidence = _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+
+    response = _submit_workflow_expense(ledger, case)
+
+    assert response.status_code == 200
+    case.expense.refresh_from_db()
+    attempt = FinanceExpenseApprovalAttempt.objects.get(expense=case.expense)
+    assert case.expense.status == "submitted"
+    assert attempt.attempt_number == 1
+    assert attempt.submitted_by_id == ledger.actor.id
+    assert attempt.evidence_exception_reason == ""
+    assert evidence.status == FinanceAttachmentStatus.SAFE
+    event = AuditEvent.objects.get(
+        action="finance.expense.submitted", resource_id=case.expense.id
+    )
+    assert event.actor_user_id == ledger.actor.id
+    assert not FinancePaymentVoucher.objects.filter(hospital=ledger.hospital).exists()
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("invalid_case", "expected_error"),
+    [
+        ("missing_details", "description"),
+        ("inactive_category", "category_id"),
+        ("inactive_subcategory", "category_id"),
+        ("unlinked_cost_centre", "cost_centre_id"),
+        ("inactive_creator", "created_by_id"),
+        ("missing_settlement", "settlement_method"),
+        ("no_evidence_policy", "evidence"),
+        ("missing_evidence", "evidence"),
+        ("quarantined_evidence", "evidence"),
+        ("incompatible_evidence_policy", "evidence_policy"),
+    ],
+)
+def test_expense_submission_validation_keeps_invalid_expense_as_draft(
+    ledger, tmp_path, invalid_case, expected_error
+):
+    case = _expense_workflow_case(ledger)
+    policy_type = (
+        "recurring_period_invoice"
+        if invalid_case == "incompatible_evidence_policy"
+        else "supplier_invoice_bill"
+    )
+    if invalid_case != "no_evidence_policy":
+        _expense_workflow_policy(case, evidence_type=policy_type)
+    if invalid_case == "quarantined_evidence":
+        _expense_workflow_evidence(case, tmp_path, scan_clean=False)
+    elif invalid_case == "incompatible_evidence_policy":
+        _expense_workflow_evidence(
+            case, tmp_path, evidence_type=policy_type, scan_clean=True
+        )
+    elif invalid_case == "missing_details":
+        FinanceExpenseDraft.objects.filter(id=case.expense.id).update(
+            description="", payee_name="", reference_number=""
+        )
+    elif invalid_case in {"inactive_category", "inactive_subcategory"}:
+        if invalid_case == "inactive_category":
+            case.subcategory.is_active = False
+            case.subcategory.save(update_fields=["is_active"])
+            case.category.is_active = False
+            case.category.save(update_fields=["is_active"])
+        else:
+            case.subcategory.is_active = False
+            case.subcategory.save(update_fields=["is_active"])
+    elif invalid_case == "unlinked_cost_centre":
+        unlinked = FinanceCostCentre.objects.create(
+            hospital=ledger.hospital,
+            code=f"WF-UNLINKED-{uuid.uuid4().hex[:8]}",
+            name="Unlinked workflow cost centre",
+        )
+        FinanceExpenseDraft.objects.filter(id=case.expense.id).update(
+            cost_centre=unlinked
+        )
+    elif invalid_case == "inactive_creator":
+        User.objects.filter(id=ledger.actor.id).update(is_active=False)
+    elif invalid_case == "missing_settlement":
+        FinanceExpenseDraft.objects.filter(id=case.expense.id).update(
+            settlement_method=""
+        )
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    submitter = ledger.reviewer if invalid_case == "inactive_creator" else ledger.actor
+
+    response = _submit_workflow_expense(ledger, case, user=submitter)
+
+    assert response.status_code == 400
+    assert expected_error in response.data["error"]["field_errors"]
+    case.expense.refresh_from_db()
+    assert case.expense.status == "draft"
+    assert not FinanceExpenseApprovalAttempt.objects.filter(expense=case.expense).exists()
+    assert not AuditEvent.objects.filter(
+        action="finance.expense.submitted", resource_id=case.expense.id
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_expense_draft_rejects_invalid_settlement_method(ledger):
+    client = _expense_draft_client(ledger)
+    response = client.post(
+        "/api/v1/finance/expenses/",
+        _expense_draft_payload(settlement_method="wire_magic"),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="expense-invalid-settlement-method",
+    )
+    assert response.status_code == 400
+    assert not FinanceExpenseDraft.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+def test_expense_submission_requires_submit_permission(ledger):
+    case = _expense_workflow_case(ledger)
+    client = _expense_workflow_client(ledger, ledger.actor)
+
+    response = client.post(
+        f"/api/v1/finance/expenses/{case.expense.id}/submit/", {}, format="json"
+    )
+
+    assert response.status_code == 403
+    case.expense.refresh_from_db()
+    assert case.expense.status == "draft"
+    assert not FinanceExpenseApprovalAttempt.objects.filter(expense=case.expense).exists()
+    assert AuditEvent.objects.filter(
+        action="auth.permission_denied", actor_user=ledger.actor
+    ).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("missing_stage", ["department", "finance"])
+def test_expense_submission_requires_authority_at_both_stages(
+    ledger, tmp_path, missing_stage
+):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case,
+        department_approver=(
+            ledger.reviewer if missing_stage != "department" else None
+        ),
+        finance_approver=(
+            ledger.reviewer if missing_stage != "finance" else None
+        ),
+    )
+
+    response = _submit_workflow_expense(ledger, case)
+
+    assert response.status_code == 400
+    case.expense.refresh_from_db()
+    assert case.expense.status == "draft"
+    assert not FinanceExpenseApprovalAttempt.objects.filter(expense=case.expense).exists()
+
+
+@pytest.mark.django_db
+def test_expense_submission_rejects_amount_above_authority_limit(ledger, tmp_path):
+    case = _expense_workflow_case(ledger, amount="125.50")
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case,
+        department_approver=ledger.reviewer,
+        finance_approver=ledger.reviewer,
+        department_limit=Decimal("100.00"),
+    )
+
+    response = _submit_workflow_expense(ledger, case)
+
+    assert response.status_code == 400
+    case.expense.refresh_from_db()
+    assert case.expense.status == "draft"
+    assert not FinanceExpenseApprovalAttempt.objects.filter(expense=case.expense).exists()
+
+
+@pytest.mark.django_db
+def test_expense_approval_routes_department_then_finance_without_posting(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+
+    premature_finance = _decide_workflow_expense_api(
+        ledger, case, user=ledger.reviewer, stage="finance"
+    )
+    assert premature_finance.status_code == 400
+    case.expense.refresh_from_db()
+    assert case.expense.status == "submitted"
+    assert not FinanceExpenseApprovalDecision.objects.filter(
+        attempt__expense=case.expense
+    ).exists()
+
+    department_approved = _decide_workflow_expense_api(
+        ledger, case, user=ledger.reviewer, stage="department"
+    )
+    assert department_approved.status_code == 200
+    case.expense.refresh_from_db()
+    assert case.expense.status == "department_approved"
+    department_decision = FinanceExpenseApprovalDecision.objects.get(
+        attempt__expense=case.expense, stage="department"
+    )
+    assert department_decision.decided_by_id == ledger.reviewer.id
+    assert department_decision.decision == FinanceExpenseDecision.APPROVED
+
+    finance_approved = _decide_workflow_expense_api(
+        ledger, case, user=ledger.reviewer, stage="finance"
+    )
+    assert finance_approved.status_code == 200
+    case.expense.refresh_from_db()
+    assert case.expense.status == "approved"
+    finance_decision = FinanceExpenseApprovalDecision.objects.get(
+        attempt__expense=case.expense, stage="finance"
+    )
+    assert finance_decision.decided_by_id != department_decision.decided_by_id
+    assert finance_decision.decision == FinanceExpenseDecision.APPROVED
+    assert AuditEvent.objects.filter(
+        action="finance.expense.department.approved",
+        resource_id=case.expense.id,
+        actor_user=ledger.reviewer,
+    ).exists()
+    assert AuditEvent.objects.filter(
+        action="finance.expense.finance.approved",
+        resource_id=case.expense.id,
+        actor_user_id=finance_decision.decided_by_id,
+    ).exists()
+    assert not FinancePaymentVoucher.objects.filter(hospital=ledger.hospital).exists()
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+def test_expense_department_approver_cannot_approve_at_finance_stage(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    FinanceExpenseApprovalAuthority.objects.create(
+        hospital=ledger.hospital,
+        approver=ledger.reviewer,
+        stage=FinanceExpenseApprovalStage.DEPARTMENT,
+        department=case.department,
+        maximum_amount=Decimal("1000.00"),
+    )
+    FinanceExpenseApprovalAuthority.objects.create(
+        hospital=ledger.hospital,
+        approver=ledger.reviewer,
+        stage=FinanceExpenseApprovalStage.FINANCE,
+        maximum_amount=Decimal("1000.00"),
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    assert (
+        _decide_workflow_expense(
+            ledger, case, user=ledger.reviewer, stage=FinanceExpenseApprovalStage.DEPARTMENT
+        ).status
+        == FinanceExpenseDraftStatus.DEPARTMENT_APPROVED
+    )
+
+    with pytest.raises(ValidationError, match="other than the Department approver"):
+        _decide_workflow_expense(
+            ledger, case, user=ledger.reviewer, stage=FinanceExpenseApprovalStage.FINANCE
+        )
+
+    case.expense.refresh_from_db()
+    assert case.expense.status == FinanceExpenseDraftStatus.DEPARTMENT_APPROVED
+    assert FinanceExpenseApprovalDecision.objects.filter(
+        attempt__expense=case.expense, stage=FinanceExpenseApprovalStage.FINANCE
+    ).count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_expense_department_approval_allows_only_one_decision(
+    ledger, tmp_path
+):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    start_together = Barrier(2)
+
+    def approve_once():
+        close_old_connections()
+        try:
+            actor = User.objects.get(id=ledger.reviewer.id)
+            start_together.wait(timeout=10)
+            try:
+                result = _decide_workflow_expense(
+                    ledger, case, user=actor, stage="department"
+                )
+                return ("approved", result.id)
+            except ValidationError as exc:
+                return ("rejected", str(exc))
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(executor.map(lambda _: approve_once(), range(2)))
+
+    case.expense.refresh_from_db()
+    decisions = list(
+        FinanceExpenseApprovalDecision.objects.filter(
+            attempt__expense=case.expense, stage="department"
+        )
+    )
+    assert sum(outcome[0] == "approved" for outcome in outcomes) == 1
+    assert sum(outcome[0] == "rejected" for outcome in outcomes) == 1
+    assert case.expense.status == "department_approved"
+    assert len(decisions) == 1
+    assert decisions[0].decided_by_id == ledger.reviewer.id
+    assert AuditEvent.objects.filter(
+        action="finance.expense.department.approved", resource_id=case.expense.id
+    ).count() == 1
+    assert not FinancePaymentVoucher.objects.filter(hospital=ledger.hospital).exists()
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+def test_expense_decision_requires_assigned_authority_and_current_limit(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    authorities = _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    unauthorized_user = User.objects.create_user(
+        "expense-unassigned-approver",
+        "StrongPass789!",
+        first_name="Unassigned Approver",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+
+    unauthorized = _decide_workflow_expense_api(
+        ledger, case, user=unauthorized_user, stage="department"
+    )
+    assert unauthorized.status_code == 400
+    configuration = _expense_workflow_client(
+        ledger, ledger.actor, ("expense_approval_authority", PermissionAction.CONFIGURE)
+    )
+    change = configuration.patch(
+        f"/api/v1/finance/expense-approval-authorities/{authorities[0].id}/",
+        {"maximum_amount": "100.00"},
+        format="json",
+    )
+    assert change.status_code == 202
+    reviewer = User.objects.create_user(
+        "expense-authority-independent-reviewer",
+        "StrongReviewer789!",
+        first_name="Independent Authority Reviewer",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    review_client = _expense_workflow_client(
+        ledger, reviewer, ("expense_authority_review", PermissionAction.APPROVE)
+    )
+    reviewed = review_client.post(
+        f"/api/v1/finance/expense-authority-requests/{change.data['data']['id']}/approve/",
+        {},
+        format="json",
+    )
+    assert reviewed.status_code == 200
+
+    over_limit = _decide_workflow_expense_api(
+        ledger, case, user=ledger.reviewer, stage="department"
+    )
+    assert over_limit.status_code == 400
+    case.expense.refresh_from_db()
+    assert case.expense.status == "submitted"
+    assert not FinanceExpenseApprovalDecision.objects.filter(
+        attempt__expense=case.expense
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_expense_rejection_requires_reason_and_records_decision_and_audit(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+
+    missing_reason = _decide_workflow_expense_api(
+        ledger, case, user=ledger.reviewer, decision="reject", reason="   "
+    )
+    assert missing_reason.status_code == 400
+    assert not FinanceExpenseApprovalDecision.objects.filter(
+        attempt__expense=case.expense
+    ).exists()
+
+    rejected = _decide_workflow_expense_api(
+        ledger,
+        case,
+        user=ledger.reviewer,
+        decision="reject",
+        reason="Invoice details need correction",
+    )
+    assert rejected.status_code == 200
+    case.expense.refresh_from_db()
+    decision = FinanceExpenseApprovalDecision.objects.get(
+        attempt__expense=case.expense, stage="department"
+    )
+    assert case.expense.status == "rejected"
+    assert decision.decision == FinanceExpenseDecision.REJECTED
+    assert decision.decided_by_id == ledger.reviewer.id
+    assert decision.reason == "Invoice details need correction"
+    event = AuditEvent.objects.get(
+        action="finance.expense.department.rejected", resource_id=case.expense.id
+    )
+    assert event.actor_user_id == ledger.reviewer.id
+    assert not FinancePaymentVoucher.objects.filter(hospital=ledger.hospital).exists()
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stage", ["department", "finance"])
+def test_expense_creator_cannot_approve_own_expense_at_any_stage(
+    ledger, tmp_path, stage
+):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.actor, finance_approver=ledger.actor
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+
+    response = _decide_workflow_expense_api(
+        ledger, case, user=ledger.actor, stage=stage
+    )
+    assert response.status_code == 400
+    assert not FinanceExpenseApprovalDecision.objects.filter(
+        attempt__expense=case.expense
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_rejected_expense_can_be_edited_and_resubmitted_with_history_preserved(
+    ledger, tmp_path
+):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    rejected = _decide_workflow_expense_api(
+        ledger,
+        case,
+        user=ledger.reviewer,
+        decision="reject",
+        reason="Correct the description",
+    )
+    assert rejected.status_code == 200
+    first_attempt = FinanceExpenseApprovalAttempt.objects.get(
+        expense=case.expense, attempt_number=1
+    )
+    first_decision = FinanceExpenseApprovalDecision.objects.get(attempt=first_attempt)
+
+    editor = _expense_workflow_client(
+        ledger,
+        ledger.actor,
+        ("expense_draft", PermissionAction.UPDATE),
+        ("expense_category", PermissionAction.VIEW),
+    )
+    edited = editor.patch(
+        f"/api/v1/finance/expenses/{case.expense.id}/",
+        {"description": "Corrected workflow expense"},
+        format="json",
+    )
+    assert edited.status_code == 200
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+
+    case.expense.refresh_from_db()
+    attempts = list(
+        FinanceExpenseApprovalAttempt.objects.filter(expense=case.expense).order_by(
+            "attempt_number"
+        )
+    )
+    first_decision.refresh_from_db()
+    assert case.expense.status == "submitted"
+    assert case.expense.id == first_attempt.expense_id
+    assert case.expense.description == "Corrected workflow expense"
+    assert [attempt.attempt_number for attempt in attempts] == [1, 2]
+    assert first_decision.reason == "Correct the description"
+    assert first_decision.decided_by_id == ledger.reviewer.id
+    assert FinanceExpenseApprovalDecision.objects.filter(attempt=first_attempt).count() == 1
+    history = _expense_workflow_client(
+        ledger, ledger.actor, ("expense_draft", PermissionAction.VIEW)
+    ).get(f"/api/v1/finance/expenses/{case.expense.id}/")
+    assert history.status_code == 200
+    assert [row["attempt_number"] for row in history.data["data"]["approval_attempts"]] == [1, 2]
+    assert history.data["data"]["approval_attempts"][0]["decisions"][0]["reason"] == "Correct the description"
+
+
+@pytest.mark.django_db
+def test_expense_exception_is_rejected_when_all_required_evidence_is_clean(
+    ledger, tmp_path
+):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+
+    response = _submit_workflow_expense(
+        ledger, case, exception_reason="Finance-approved exception note"
+    )
+
+    assert response.status_code == 400
+    case.expense.refresh_from_db()
+    assert case.expense.status == "draft"
+    assert not FinanceExpenseApprovalAttempt.objects.filter(expense=case.expense).exists()
+
+
+@pytest.mark.django_db
+def test_expense_missing_evidence_exception_requires_privilege_and_reason(ledger, tmp_path):
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+
+    denied = _expense_workflow_client(
+        ledger, ledger.actor, ("expense_approval", PermissionAction.SUBMIT)
+    ).post(
+        f"/api/v1/finance/expenses/{case.expense.id}/submit-with-evidence-exception/",
+        {"reason": "supplier evidence unavailable"},
+        format="json",
+    )
+    assert denied.status_code == 403
+
+    submitted = _submit_workflow_expense(
+        ledger, case, exception_reason="Supplier invoice is pending from vendor"
+    )
+    assert submitted.status_code == 200
+    attempt = FinanceExpenseApprovalAttempt.objects.get(expense=case.expense)
+    assert attempt.evidence_exception_reason == "Supplier invoice is pending from vendor"
+
+
+@pytest.mark.django_db
+def test_expense_register_returns_all_statuses_with_department_and_status_filters(ledger):
+    other_department = Department.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-EXP-OTHER-DEPT",
+        name="Other expense register department",
+    )
+    visible_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        department=ledger.department,
+        code="FIN-EXP-REGISTER-OWN",
+        name="Own expense register centre",
+    )
+    hidden_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        department=other_department,
+        code="FIN-EXP-REGISTER-OTHER",
+        name="Other expense register centre",
+    )
+    statuses = [
+        FinanceExpenseDraftStatus.DRAFT,
+        FinanceExpenseDraftStatus.SUBMITTED,
+        FinanceExpenseDraftStatus.DEPARTMENT_APPROVED,
+        FinanceExpenseDraftStatus.APPROVED,
+        FinanceExpenseDraftStatus.REJECTED,
+    ]
+    visible = [
+        FinanceExpenseDraft.objects.create(
+            hospital=ledger.hospital,
+            expense_date=date(2026, 6, 18),
+            payee_name=f"Visible {index}",
+            description=f"Visible status {status}",
+            amount=Decimal("20.00"),
+            cost_centre=visible_centre,
+            created_by_id=ledger.actor.id,
+        )
+        for index, status in enumerate(statuses)
+    ]
+    transitions = {
+        FinanceExpenseDraftStatus.DRAFT: (),
+        FinanceExpenseDraftStatus.SUBMITTED: (FinanceExpenseDraftStatus.SUBMITTED,),
+        FinanceExpenseDraftStatus.DEPARTMENT_APPROVED: (
+            FinanceExpenseDraftStatus.SUBMITTED,
+            FinanceExpenseDraftStatus.DEPARTMENT_APPROVED,
+        ),
+        FinanceExpenseDraftStatus.APPROVED: (
+            FinanceExpenseDraftStatus.SUBMITTED,
+            FinanceExpenseDraftStatus.DEPARTMENT_APPROVED,
+            FinanceExpenseDraftStatus.APPROVED,
+        ),
+        FinanceExpenseDraftStatus.REJECTED: (
+            FinanceExpenseDraftStatus.SUBMITTED,
+            FinanceExpenseDraftStatus.REJECTED,
+        ),
+    }
+    for expense, final_status in zip(visible, statuses, strict=True):
+        for next_status in transitions[final_status]:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT set_config('nextcare.finance.expense_transition', %s, true)",
+                    [f"{expense.id}:{next_status}"],
+                )
+                cursor.execute(
+                    "UPDATE fin_expense_drafts SET status = %s WHERE id = %s",
+                    [next_status, expense.id],
+                )
+    hidden = FinanceExpenseDraft.objects.create(
+        hospital=ledger.hospital,
+        expense_date=date(2026, 6, 18),
+        payee_name="Other department",
+        description="Not visible to the active department grant",
+        amount=Decimal("20.00"),
+        cost_centre=hidden_centre,
+        created_by_id=ledger.actor.id,
+    )
+    for next_status in (
+        FinanceExpenseDraftStatus.SUBMITTED,
+        FinanceExpenseDraftStatus.DEPARTMENT_APPROVED,
+        FinanceExpenseDraftStatus.APPROVED,
+    ):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('nextcare.finance.expense_transition', %s, true)",
+                [f"{hidden.id}:{next_status}"],
+            )
+            cursor.execute(
+                "UPDATE fin_expense_drafts SET status = %s WHERE id = %s",
+                [next_status, hidden.id],
+            )
+    client = _expense_draft_client(
+        ledger, permissions=[("expense_draft", PermissionAction.VIEW)]
+    )
+    grant = WorkspaceGrant.objects.select_related("user_role").get(
+        id=client.session["active_grant_id"]
+    )
+    grant.user_role.department = ledger.department
+    grant.user_role.save(update_fields=["department"])
+    role_permission = RolePermission.objects.get(
+        role=grant.user_role.role,
+        permission__module_code="FR-FIN",
+        permission__resource_code="expense_draft",
+        permission__action=PermissionAction.VIEW,
+    )
+    role_permission.scope_type = ScopeType.DEPARTMENT
+    role_permission.save(update_fields=["scope_type"])
+
+    listed = client.get("/api/v1/finance/expenses/")
+    assert listed.status_code == 200
+    assert {row["id"] for row in listed.data["data"]} == {
+        str(expense.id) for expense in visible
+    }
+    approved = client.get("/api/v1/finance/expenses/?status=approved")
+    assert approved.status_code == 200
+    assert [row["id"] for row in approved.data["data"]] == [str(visible[3].id)]
+    assert str(hidden.id) not in {row["id"] for row in listed.data["data"]}
+
+
+@pytest.mark.django_db
 def test_expense_draft_rejects_unapproved_fields_and_cross_hospital_cost_centre(ledger):
     other_hospital = HospitalProfile.objects.create(
         hospital_code="FIN-EXP-OTHER",
@@ -4525,7 +5974,7 @@ def test_expense_draft_rejects_unapproved_fields_and_cross_hospital_cost_centre(
     client = _expense_draft_client(
         ledger,
         permissions=[
-            ("journal_entry", PermissionAction.CREATE),
+            ("expense_draft", PermissionAction.CREATE),
             ("expense_category", PermissionAction.VIEW),
         ],
     )
@@ -4566,7 +6015,7 @@ def test_expense_draft_permissions_hospital_isolation_and_database_guards(ledger
     )
     viewer = _expense_draft_client(
         ledger,
-        permissions=[("journal_entry", PermissionAction.VIEW)],
+        permissions=[("expense_draft", PermissionAction.VIEW)],
     )
     assert viewer.get("/api/v1/finance/expenses/").data["data"] == []
     assert viewer.get(f"/api/v1/finance/expenses/{hidden.id}/").status_code == 404

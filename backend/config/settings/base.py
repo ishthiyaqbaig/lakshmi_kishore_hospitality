@@ -309,6 +309,7 @@ SPECTACULAR_SETTINGS = {
         "InpatientOrderStatusEnum": "apps.ipd.models.InpatientOrderStatus",
         "FinanceDraftStatusEnum": "apps.finance.models.FinanceReceiptVoucherStatus",
         "FinanceVoucherStatusEnum": "apps.finance.models.FinanceVoucherStatus",
+        "FinanceExpenseAuthorityActionEnum": "apps.finance.models.FinanceExpenseAuthorityAction",
         "BreakGlassEndedStatusEnum": (("ended", "ended"),),
         "BreakGlassReviewOutcomeEnum": (
             ("valid", "valid"),
