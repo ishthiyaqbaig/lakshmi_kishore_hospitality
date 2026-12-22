@@ -1,0 +1,51 @@
+from django.db import migrations, models
+import django.db.models.deletion
+
+
+class Migration(migrations.Migration):
+    dependencies = [("inventory", "0004_two_stage_transfer")]
+
+    operations = [
+        migrations.AddField(
+            model_name="stocktransferdiscrepancy",
+            name="receipt",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="discrepancies",
+                to="inventory.stocktransferreceipt",
+            ),
+        ),
+        migrations.AddField(
+            model_name="stocktransferdiscrepancy",
+            name="status",
+            field=models.CharField(
+                choices=[("open", "Open"), ("resolved", "Resolved")],
+                default="open",
+                max_length=16,
+            ),
+        ),
+        migrations.AlterField(
+            model_name="stocktransferdiscrepancy",
+            name="kind",
+            field=models.CharField(
+                choices=[("damaged", "Damaged"), ("missing", "Missing")],
+                max_length=16,
+            ),
+        ),
+        migrations.AlterField(
+            model_name="stocktransferdiscrepancy",
+            name="resolution",
+            field=models.CharField(
+                blank=True,
+                choices=[
+                    ("return_to_source", "Return to source"),
+                    ("quarantine", "Quarantine"),
+                    ("disposal", "Dispose"),
+                ],
+                default="",
+                max_length=24,
+            ),
+        ),
+    ]

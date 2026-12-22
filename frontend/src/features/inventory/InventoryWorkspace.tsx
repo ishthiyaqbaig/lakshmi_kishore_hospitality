@@ -5,6 +5,9 @@ import { Card } from "@/components/ui/card";
 import { apiRequestLive, type ApiErrorEnvelope } from "@/lib/api/client";
 
 type Overview = { as_of: string; currency: string; kpis: { stock_valuation_inr: string; active_items: number; low_stock_items: number; expiring_batches: number }; stock_movement_trend: { date: string; movement_count: number }[]; category_valuation: { category: string; value_inr: string }[]; stock_health: Record<string, number>; expiry_distribution: Record<string, number>; action_queue: Record<string, number> };
+type ValuationResponse = { total_stock_value_inr?: string; by_category?: Overview["category_valuation"] };
+type AlertsResponse = { low_stock_items?: unknown[]; near_expiry_batches?: unknown[]; expired_batches?: unknown[]; quarantined_batches?: unknown[] };
+type InventoryItemsResponse = { id: string }[];
 type Tab = "Overview" | "Stock Requests" | "Transfers & Returns" | "Stock Verification" | "Stock Alerts" | "Reports";
 
 function endpointFor(tab: Tab) {
@@ -30,7 +33,7 @@ export function InventoryWorkspace({ activeTab = "Overview" }: { activeTab?: str
       if (tab === "Overview") {
         try { setOverview((await apiRequestLive<Overview>(`/inventory/overview/?${query}`, { signal: controller.signal })).data); }
         catch {
-          const [valuation, alerts, items] = await Promise.all([apiRequestLive<any>("/inventory/valuation/", { signal: controller.signal }), apiRequestLive<any>("/inventory/alerts/", { signal: controller.signal }), apiRequestLive<any>("/inventory/items/?page_size=100", { signal: controller.signal })]);
+          const [valuation, alerts, items] = await Promise.all([apiRequestLive<ValuationResponse>("/inventory/valuation/", { signal: controller.signal }), apiRequestLive<AlertsResponse>("/inventory/alerts/", { signal: controller.signal }), apiRequestLive<InventoryItemsResponse>("/inventory/items/?page_size=100", { signal: controller.signal })]);
           const alertData = alerts.data || {};
           setOverview({ as_of: new Date().toISOString(), currency: "INR", kpis: { stock_valuation_inr: valuation.data?.total_stock_value_inr || "0.00", active_items: Array.isArray(items.data) ? items.data.length : 0, low_stock_items: alertData.low_stock_items?.length || 0, expiring_batches: alertData.near_expiry_batches?.length || 0 }, stock_movement_trend: [], category_valuation: valuation.data?.by_category || [], stock_health: {}, expiry_distribution: { expired: alertData.expired_batches?.length || 0, expiring: alertData.near_expiry_batches?.length || 0 }, action_queue: { pending_stock_requests: 0, transfers_awaiting_receipt: 0, adjustments_awaiting_approval: 0, quarantined_batches: alertData.quarantined_batches?.length || 0 } });
         }

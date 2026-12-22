@@ -88,6 +88,22 @@ class TransferStatus(models.TextChoices):
     DISCREPANCY = "discrepancy", "Discrepancy pending"
 
 
+class TransferDiscrepancyKind(models.TextChoices):
+    DAMAGED = "damaged", "Damaged"
+    MISSING = "missing", "Missing"
+
+
+class TransferDiscrepancyStatus(models.TextChoices):
+    OPEN = "open", "Open"
+    RESOLVED = "resolved", "Resolved"
+
+
+class TransferDiscrepancyResolution(models.TextChoices):
+    RETURN_TO_SOURCE = "return_to_source", "Return to source"
+    QUARANTINE = "quarantine", "Quarantine"
+    DISPOSAL = "disposal", "Dispose"
+
+
 class ReservationStatus(models.TextChoices):
     ACTIVE = "active", "Active"
     PARTIALLY_FULFILLED = "partially_fulfilled", "Partially Fulfilled"
@@ -717,9 +733,26 @@ class StockTransferDiscrepancy(NonDeletableInventoryModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     transfer = models.ForeignKey(StockTransfer, on_delete=models.PROTECT, related_name="discrepancies")
     quantity = models.DecimalField(max_digits=12, decimal_places=3)
-    kind = models.CharField(max_length=16)  # damaged or missing
+    receipt = models.ForeignKey(
+        StockTransferReceipt,
+        on_delete=models.PROTECT,
+        related_name="discrepancies",
+        null=True,
+        blank=True,
+    )
+    kind = models.CharField(max_length=16, choices=TransferDiscrepancyKind.choices)
+    status = models.CharField(
+        max_length=16,
+        choices=TransferDiscrepancyStatus.choices,
+        default=TransferDiscrepancyStatus.OPEN,
+    )
     investigation_reference = models.CharField(max_length=100, blank=True, default="")
-    resolution = models.CharField(max_length=24, blank=True, default="")
+    resolution = models.CharField(
+        max_length=24,
+        choices=TransferDiscrepancyResolution.choices,
+        blank=True,
+        default="",
+    )
     resolved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="resolved_stock_transfer_discrepancies")
     resolved_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
