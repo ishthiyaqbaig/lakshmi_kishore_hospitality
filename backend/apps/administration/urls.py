@@ -12,8 +12,8 @@ from .views import (
     TariffDetailPatchView,
     TariffHistoryView,
     TariffListCreateView,
-    TariffRevisionCreateView,
     TariffResolveView,
+    TariffRevisionCreateView,
 )
 
 urlpatterns = [

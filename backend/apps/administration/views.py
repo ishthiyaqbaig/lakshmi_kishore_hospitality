@@ -43,8 +43,8 @@ from .serializers import (
     SpecializationSerializer,
     TariffCreateSerializer,
     TariffPatchSerializer,
-    TariffRevisionCreateSerializer,
     TariffResolveSerializer,
+    TariffRevisionCreateSerializer,
     TariffSerializer,
 )
 from .services import (
@@ -54,13 +54,13 @@ from .services import (
     create_service,
     create_specialization,
     create_tariff,
+    create_tariff_revision,
     resolve_active_tariff,
     update_department,
     update_document_sequence,
     update_hospital_profile,
     update_service,
     update_tariff,
-    create_tariff_revision,
 )
 
 
