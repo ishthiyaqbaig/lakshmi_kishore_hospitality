@@ -372,6 +372,26 @@ class FinanceDashboardView(FinanceScopedView):
     def get(self, request):
         hospital_id = self.hospital_id(request)
         lines = _posted_lines_for_request(request, hospital_id)
+        receivable_gross, receipt_allocations = _posted_invoice_totals(
+            model=ReceivableInvoice,
+            invoice_field="receivable_invoice_id",
+            hospital_id=hospital_id,
+        )
+        payable_gross, payment_allocations = _posted_invoice_totals(
+            model=PayableInvoice,
+            invoice_field="payable_invoice_id",
+            hospital_id=hospital_id,
+        )
+        receivables_outstanding = _posted_invoice_outstanding(
+            model=ReceivableInvoice,
+            invoice_field="receivable_invoice_id",
+            hospital_id=hospital_id,
+        )
+        payables_outstanding = _posted_invoice_outstanding(
+            model=PayableInvoice,
+            invoice_field="payable_invoice_id",
+            hospital_id=hospital_id,
+        )
         selected_period = None
         selected_year = None
         period_id = request.query_params.get("period_id")
@@ -626,18 +646,14 @@ class FinanceDashboardView(FinanceScopedView):
         unavailable_metrics = [
             "cash_balance",
             "bank_balance",
-            "accounts_receivable",
-            "accounts_payable",
+            "cash_and_bank_balances",
             "supplier_invoice_summary",
-            "outstanding_invoices",
         ]
         unavailable_reasons = {
             "cash_balance": "Cash account classification and configured opening balances are not available.",
             "bank_balance": "Configured bank-ledger opening balances are not available.",
-            "accounts_receivable": "No approved authoritative receivables subledger/source contract is configured.",
-            "accounts_payable": "No approved authoritative payables subledger/source contract is configured.",
+            "cash_and_bank_balances": "Cash and bank account classifications and configured opening balances are not available.",
             "supplier_invoice_summary": "No approved supplier-invoice accounting source is configured.",
-            "outstanding_invoices": "No approved invoice/payment allocation source is configured.",
         }
         recent_audit_activity = [
             {
@@ -655,12 +671,24 @@ class FinanceDashboardView(FinanceScopedView):
                 "income": f"{income:.2f}",
                 "expenses": f"{expenses:.2f}",
                 "net_operating_balance": f"{income - expenses:.2f}",
+                "metrics": {
+                    "posted_revenue": f"{income:.2f}",
+                    "posted_expenses": f"{expenses:.2f}",
+                    "net_income": f"{income - expenses:.2f}",
+                    "outstanding_receivables": f"{receivables_outstanding:.2f}",
+                    "outstanding_payables": f"{payables_outstanding:.2f}",
+                    "posted_receivable_invoice_gross": f"{receivable_gross:.2f}",
+                    "active_receipt_allocations": f"{receipt_allocations:.2f}",
+                    "posted_payable_invoice_gross": f"{payable_gross:.2f}",
+                    "active_payment_allocations": f"{payment_allocations:.2f}",
+                    "cash_and_bank_balances": None,
+                },
                 "revenue_expense_trends": revenue_expense_trends,
                 "cash_balance": None,
                 "bank_balance": None,
                 "cash_and_bank_balances": None,
-                "accounts_receivable": None,
-                "accounts_payable": None,
+                "accounts_receivable": f"{receivables_outstanding:.2f}",
+                "accounts_payable": f"{payables_outstanding:.2f}",
                 "supplier_invoice_summary": None,
                 "outstanding_invoices": None,
                 "unavailable_metrics": unavailable_metrics,
@@ -4775,7 +4803,11 @@ class FinanceSubledgerView(FinanceScopedView):
                 },
             )
             obj.journal_entry = post_journal_entry(
-                hospital_id=hid, entry_id=entry.id, actor=request.user, request=request
+                hospital_id=hid,
+                entry_id=entry.id,
+                actor=request.user,
+                request=request,
+                system_generated=True,
             )
             obj.status = SubledgerStatus.POSTED
             obj.save(update_fields=["journal_entry", "status", "updated_at"])

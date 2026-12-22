@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import connection, models, transaction
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 
 from apps.administration.models import HospitalProfile
 from apps.common.audit import record_audit_event
@@ -47,6 +47,9 @@ from .models import (
     JournalEntry,
     JournalEntryStatus,
     JournalLine,
+    PayableInvoice,
+    ReceivableInvoice,
+    SubledgerAllocation,
 )
 
 
@@ -452,7 +455,11 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
         },
     )
     posted_entry = post_journal_entry(
-        hospital_id=hospital_id, entry_id=entry.id, actor=actor, request=request
+        hospital_id=hospital_id,
+        entry_id=entry.id,
+        actor=actor,
+        request=request,
+        system_generated=True,
     )
     voucher.journal_entry = posted_entry
     voucher.status = FinanceVoucherStatus.POSTED
@@ -817,7 +824,7 @@ def update_draft_journal_entry(*, hospital_id, entry_id, actor, request, data):
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status != JournalEntryStatus.DRAFT:
         raise ValidationError({"status": "Only draft journal entries can be edited."})
     period_id = data.get("period_id", entry.period_id)
@@ -885,7 +892,7 @@ def submit_journal_entry(*, hospital_id, entry_id, actor, request):
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status == JournalEntryStatus.SUBMITTED:
         return entry
     if entry.status != JournalEntryStatus.DRAFT:
@@ -967,7 +974,7 @@ def approve_journal_entry(*, hospital_id, entry_id, actor, request):
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status == JournalEntryStatus.APPROVED:
         return entry
     if entry.status != JournalEntryStatus.SUBMITTED:
@@ -1016,7 +1023,7 @@ def reject_journal_entry(*, hospital_id, entry_id, actor, reason, request):
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status == JournalEntryStatus.REJECTED:
         if entry.rejection_reason == reason:
             return entry
@@ -1066,8 +1073,16 @@ def reverse_journal_entry(
         .first()
     )
     if original is None:
+        raise NotFound("Journal entry was not found.")
+    if ReceivableInvoice.objects.filter(journal_entry_id=original.id).exists() or PayableInvoice.objects.filter(journal_entry_id=original.id).exists():
         raise ValidationError(
-            {"entry_id": "Only a posted journal in this hospital can be reversed."}
+            {"journal": "Invoice journals must use the credit or cancellation workflow."}
+        )
+    if FinanceVoucher.objects.filter(journal_entry_id=original.id).exists() and SubledgerAllocation.objects.filter(
+        voucher__journal_entry_id=original.id, reversed_at__isnull=True
+    ).exists():
+        raise ValidationError(
+            {"journal": "Reverse active voucher allocations before reversing the journal."}
         )
     existing = JournalEntry.objects.filter(reversal_of_id=original.id).first()
     if existing:
@@ -1149,12 +1164,19 @@ def post_journal_entry(
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status == JournalEntryStatus.POSTED:
         return entry
     if system_generated:
         if (
-            entry.source_system not in {"FR-PRL", "FR-INS", "FR-GOV"}
+            entry.source_system
+            not in {
+                "FR-PRL",
+                "FR-INS",
+                "FR-GOV",
+                "FR-FIN-VOUCHER",
+                "FR-FIN-SUBLEDGER",
+            }
             or entry.status != JournalEntryStatus.DRAFT
         ):
             raise ValidationError(

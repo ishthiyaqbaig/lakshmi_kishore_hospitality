@@ -84,7 +84,10 @@ BEGIN
         IF OLD.status <> 'approved'
            AND NOT (
                OLD.status = 'draft'
-               AND NEW.source_system IN ('FR-PRL', 'FR-INS', 'FR-GOV')
+               AND NEW.source_system IN (
+                   'FR-PRL', 'FR-INS', 'FR-GOV',
+                   'FR-FIN-VOUCHER', 'FR-FIN-SUBLEDGER'
+               )
                AND current_setting('nextcare.finance.system_posting', true) IS NOT DISTINCT FROM NEW.id::text
            ) THEN
             RAISE EXCEPTION 'Manual finance journals must be approved before posting';

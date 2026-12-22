@@ -115,6 +115,12 @@ def ledger():
     hospital = HospitalProfile.objects.create(
         hospital_code="FIN-T", hospital_name="Finance test hospital"
     )
+    department = Department.objects.create(
+        hospital=hospital,
+        code="FIN-TEST",
+        name="Finance test department",
+        is_clinical=False,
+    )
     actor = User.objects.create_user(
         "finance-test",
         "StrongPass123!",
@@ -151,6 +157,7 @@ def ledger():
     )
     return SimpleNamespace(
         hospital=hospital,
+        department=department,
         actor=actor,
         reviewer=reviewer,
         period=period,
@@ -282,6 +289,47 @@ def _post_dashboard_journal(
     return post_journal_entry(
         hospital_id=hospital.id, entry_id=entry.id, actor=actor, request=None
     )
+
+
+def _approve_and_post_entry(ledger, entry, *, hospital_id=None):
+    hospital_id = hospital_id or ledger.hospital.id
+    entry = submit_journal_entry(
+        hospital_id=hospital_id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    entry = approve_journal_entry(
+        hospital_id=hospital_id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    return post_journal_entry(
+        hospital_id=hospital_id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+
+
+def _posted_invoice_test_journal(ledger, *, entry_number, amount):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": entry_number,
+            "entry_date": date(2026, 12, 1),
+            "description": entry_number,
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": str(amount)},
+                {"account_id": ledger.revenue.id, "credit": str(amount)},
+            ],
+        },
+    )
+    return _approve_and_post_entry(ledger, entry)
 
 
 @pytest.mark.django_db
@@ -869,7 +917,7 @@ def test_journal_cannot_post_unbalanced_or_outside_hospital(ledger):
     other_hospital = HospitalProfile.objects.create(
         hospital_code="FIN-OTHER", hospital_name="Other hospital"
     )
-    with pytest.raises(ValidationError, match="not found"):
+    with pytest.raises(NotFound, match="Journal entry was not found"):
         post_journal_entry(
             hospital_id=other_hospital.id,
             entry_id=entry.id,
@@ -4262,7 +4310,7 @@ def test_expense_category_master_uses_dedicated_permissions_and_audits(ledger):
         AuditEvent.objects.filter(
             module_code="FR-FIN", resource_type="FinanceExpenseCategory"
         ).count()
-        == 3
+        == 4
     )
 
 
@@ -4305,7 +4353,7 @@ def test_petty_cash_fund_register_is_scoped_permissioned_and_audited(ledger):
     assert deactivated.data["data"]["is_active"] is False
     assert AuditEvent.objects.filter(
         module_code="FR-FIN", resource_type="FinancePettyCashFund"
-    ).count() == 2
+    ).count() == 3
 
 
 @pytest.mark.django_db
@@ -4713,6 +4761,18 @@ def test_closed_period_rejects_journal_posting_and_preserves_draft(ledger):
             ],
         },
     )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
     ledger.period.status = FinancialPeriodStatus.CLOSED
     ledger.period.save(update_fields=["status"])
     with pytest.raises(ValidationError, match="closed period"):
@@ -4723,7 +4783,7 @@ def test_closed_period_rejects_journal_posting_and_preserves_draft(ledger):
             request=None,
         )
     entry.refresh_from_db()
-    assert entry.status == JournalEntryStatus.DRAFT
+    assert entry.status == JournalEntryStatus.APPROVED
 
 
 @pytest.mark.django_db
@@ -4768,12 +4828,7 @@ def test_finance_dashboard_aggregates_posted_journals_and_reports_subledger_zero
             ],
         },
     )
-    post_journal_entry(
-        hospital_id=ledger.hospital.id,
-        entry_id=entry.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    _approve_and_post_entry(ledger, entry)
 
     response = finance_api_client.get("/api/v1/finance/dashboard/")
 
@@ -4840,12 +4895,7 @@ def test_finance_dashboard_reports_posted_ar_ap_outstanding_after_active_allocat
                 ],
             },
         )
-        return post_journal_entry(
-            hospital_id=ledger.hospital.id,
-            entry_id=entry.id,
-            actor=ledger.actor,
-            request=None,
-        )
+        return _approve_and_post_entry(ledger, entry)
 
     ar_entry = posted_entry(
         "DASH-AR-INVOICE-JE", ar_control, ledger.revenue, Decimal("100.00")
@@ -5017,12 +5067,7 @@ def test_finance_dashboard_reports_posted_ar_ap_outstanding_after_active_allocat
             ],
         },
     )
-    post_journal_entry(
-        hospital_id=other_hospital.id,
-        entry_id=other_entry.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    _approve_and_post_entry(ledger, other_entry, hospital_id=other_hospital.id)
     other_debtor = DebtorAccount.objects.create(
         hospital=other_hospital, code="OTHER-DASH-D", name="Other debtor"
     )
@@ -5070,12 +5115,7 @@ def test_finance_reports_use_posted_lines_and_validate_date_filters(
             ],
         },
     )
-    post_journal_entry(
-        hospital_id=ledger.hospital.id,
-        entry_id=entry.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    _approve_and_post_entry(ledger, entry)
 
     ledger_response = finance_api_client.get(
         f"/api/v1/finance/ledger/{ledger.cash.id}/?from_date=2026-04-01&to_date=2026-04-30&page_size=1"
@@ -5090,18 +5130,18 @@ def test_finance_reports_use_posted_lines_and_validate_date_filters(
         f"/api/v1/finance/reports/profit-loss/?period_id={ledger.period.id}"
     )
     assert pnl.status_code == 200
-    assert pnl.json()["data"]["income"] == "125.00"
-    assert pnl.json()["data"]["net_income"] == "125.00"
+    assert pnl.json()["data"]["revenue"] == "125.00"
+    assert pnl.json()["data"]["net_result"] == "125.00"
 
     balance_sheet = finance_api_client.get(
         "/api/v1/finance/reports/balance-sheet/?as_of_date=2026-04-30"
     )
     assert balance_sheet.status_code == 200
-    assert balance_sheet.json()["data"]["totals"]["assets"] == "125.00"
-    assert balance_sheet.json()["data"]["totals"]["balanced"] is False
+    assert balance_sheet.json()["data"]["assets"] == "125.00"
+    assert balance_sheet.json()["data"]["complete"] is False
 
     invalid = finance_api_client.get(
-        "/api/v1/finance/reports/profit-loss/?from_date=2026-05-01&to_date=2026-04-01"
+        "/api/v1/finance/reports/profit-loss/?from=2026-05-01&to=2026-04-01"
     )
     assert invalid.status_code == 400
 
@@ -5123,34 +5163,31 @@ def test_posted_journal_reversal_is_linked_balanced_and_single_use(ledger):
             ],
         },
     )
-    post_journal_entry(
-        hospital_id=ledger.hospital.id,
-        entry_id=original.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    original = _approve_and_post_entry(ledger, original)
     reversal = reverse_journal_entry(
         hospital_id=ledger.hospital.id,
         entry_id=original.id,
         period_id=ledger.period.id,
-        entry_date=date(2026, 6, 2),
+        reversal_date=date(2026, 6, 2),
         reason="Synthetic correction",
         actor=ledger.actor,
         request=None,
     )
     original.refresh_from_db()
+    assert reversal.status == JournalEntryStatus.DRAFT
+    reversal = _approve_and_post_entry(ledger, reversal)
     assert reversal.status == JournalEntryStatus.POSTED
     assert reversal.reversal_of_id == original.id
     assert reversal.reversal_reason == "Synthetic correction"
     assert list(
         reversal.lines.order_by("account__code").values_list("debit", "credit")
     ) == [(Decimal("0.00"), Decimal("75.00")), (Decimal("75.00"), Decimal("0.00"))]
-    with pytest.raises(ValidationError, match="already has a reversal"):
+    with pytest.raises(ValidationError, match="already exists"):
         reverse_journal_entry(
             hospital_id=ledger.hospital.id,
             entry_id=original.id,
             period_id=ledger.period.id,
-            entry_date=date(2026, 6, 3),
+            reversal_date=date(2026, 6, 3),
             reason="Duplicate",
             actor=ledger.actor,
             request=None,
@@ -5174,9 +5211,7 @@ def test_invoice_posting_journal_cannot_be_reversed_without_credit_workflow(ledg
             ],
         },
     )
-    post_journal_entry(
-        hospital_id=ledger.hospital.id, entry_id=entry.id, actor=ledger.actor, request=None
-    )
+    entry = _approve_and_post_entry(ledger, entry)
     debtor = DebtorAccount.objects.create(
         hospital=ledger.hospital, code="REV-AR-D", name="Synthetic debtor"
     )
@@ -5197,7 +5232,7 @@ def test_invoice_posting_journal_cannot_be_reversed_without_credit_workflow(ledg
             hospital_id=ledger.hospital.id,
             entry_id=entry.id,
             period_id=ledger.period.id,
-            entry_date=date(2026, 6, 2),
+            reversal_date=date(2026, 6, 2),
             reason="Synthetic attempted direct reversal",
             actor=ledger.actor,
             request=None,
@@ -5232,12 +5267,7 @@ def test_voucher_journal_reversal_requires_audited_reversal_of_every_allocation_
             ],
         },
     )
-    post_journal_entry(
-        hospital_id=ledger.hospital.id,
-        entry_id=invoice_entry.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    invoice_entry = _approve_and_post_entry(ledger, invoice_entry)
     invoice = ReceivableInvoice.objects.create(
         hospital=ledger.hospital,
         debtor=debtor,
@@ -5261,6 +5291,7 @@ def test_voucher_journal_reversal_requires_audited_reversal_of_every_allocation_
             "counterparty": "Synthetic debtor",
             "purpose": "Synthetic receipt",
             "amount": Decimal("25.00"),
+            "payment_mode": "cash",
             "debit_account_id": ledger.cash.id,
             "credit_account_id": ar_control.id,
         },
@@ -5291,7 +5322,7 @@ def test_voucher_journal_reversal_requires_audited_reversal_of_every_allocation_
             hospital_id=ledger.hospital.id,
             entry_id=voucher.journal_entry_id,
             period_id=ledger.period.id,
-            entry_date=date(2026, 6, 3),
+            reversal_date=date(2026, 6, 3),
             reason="Synthetic attempted voucher reversal",
             actor=ledger.actor,
             request=None,
@@ -5319,7 +5350,7 @@ def test_voucher_journal_reversal_requires_audited_reversal_of_every_allocation_
             hospital_id=ledger.hospital.id,
             entry_id=voucher.journal_entry_id,
             period_id=ledger.period.id,
-            entry_date=date(2026, 6, 3),
+            reversal_date=date(2026, 6, 3),
             reason="Still partially allocated",
             actor=ledger.actor,
             request=None,
@@ -5340,18 +5371,20 @@ def test_voucher_journal_reversal_requires_audited_reversal_of_every_allocation_
         hospital_id=ledger.hospital.id,
         entry_id=voucher.journal_entry_id,
         period_id=ledger.period.id,
-        entry_date=date(2026, 6, 3),
+        reversal_date=date(2026, 6, 3),
         reason="All allocations reversed",
         actor=ledger.actor,
         request=None,
     )
+    assert posted_reversal.status == JournalEntryStatus.DRAFT
+    posted_reversal = _approve_and_post_entry(ledger, posted_reversal)
     assert posted_reversal.status == JournalEntryStatus.POSTED
-    with pytest.raises(ValidationError, match="already has a reversal"):
+    with pytest.raises(ValidationError, match="already exists"):
         reverse_journal_entry(
             hospital_id=ledger.hospital.id,
             entry_id=voucher.journal_entry_id,
             period_id=ledger.period.id,
-            entry_date=date(2026, 6, 4),
+            reversal_date=date(2026, 6, 4),
             reason="Duplicate journal reversal",
             actor=ledger.actor,
             request=None,
@@ -5444,12 +5477,7 @@ def test_posted_receivable_financial_fields_are_immutable(ledger):
             ],
         },
     )
-    entry = post_journal_entry(
-        hospital_id=ledger.hospital.id,
-        entry_id=entry.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    entry = _approve_and_post_entry(ledger, entry)
     invoice.journal_entry = entry
     invoice.status = "posted"
     invoice.save(update_fields=["journal_entry", "status"])
@@ -5504,6 +5532,12 @@ def test_subledger_ageing_filters_customer_and_paginates(ledger):
     second = DebtorAccount.objects.create(
         hospital=ledger.hospital, code="AGE-02", name="Ageing Customer Two"
     )
+    first_entry = _posted_invoice_test_journal(
+        ledger, entry_number="AGE-INV-JE-01", amount=Decimal("125.00")
+    )
+    second_entry = _posted_invoice_test_journal(
+        ledger, entry_number="AGE-INV-JE-02", amount=Decimal("75.00")
+    )
     ReceivableInvoice.objects.create(
         hospital=ledger.hospital,
         debtor=first,
@@ -5513,6 +5547,7 @@ def test_subledger_ageing_filters_customer_and_paginates(ledger):
         description="Over ninety days overdue",
         amount=Decimal("125.00"),
         status="posted",
+        journal_entry=first_entry,
     )
     ReceivableInvoice.objects.create(
         hospital=ledger.hospital,
@@ -5523,6 +5558,7 @@ def test_subledger_ageing_filters_customer_and_paginates(ledger):
         description="Not due",
         amount=Decimal("75.00"),
         status="posted",
+        journal_entry=second_entry,
     )
     request = Request(
         APIRequestFactory().get(
@@ -5546,6 +5582,9 @@ def test_customer_statement_includes_opening_and_closing_balances(ledger):
     debtor = DebtorAccount.objects.create(
         hospital=ledger.hospital, code="STMT-01", name="Statement Customer"
     )
+    invoice_entry = _posted_invoice_test_journal(
+        ledger, entry_number="STMT-INV-JE-01", amount=Decimal("210.00")
+    )
     ReceivableInvoice.objects.create(
         hospital=ledger.hospital,
         debtor=debtor,
@@ -5555,6 +5594,7 @@ def test_customer_statement_includes_opening_and_closing_balances(ledger):
         description="Opening balance invoice",
         amount=Decimal("210.00"),
         status="posted",
+        journal_entry=invoice_entry,
     )
     request = Request(
         APIRequestFactory().get(
@@ -6169,12 +6209,7 @@ def test_ar_ap_reconciliation_accounts_for_unallocated_advances_and_reversals(
                 ],
             },
         )
-        return post_journal_entry(
-            hospital_id=ledger.hospital.id,
-            entry_id=entry.id,
-            actor=ledger.actor,
-            request=None,
-        )
+        return _approve_and_post_entry(ledger, entry)
 
     def balance(side, as_of_date="2026-10-31"):
         response = finance_api_client.get(
@@ -6500,12 +6535,7 @@ def test_posted_payable_invoice_financial_fields_are_immutable(ledger):
             ],
         },
     )
-    entry = post_journal_entry(
-        hospital_id=ledger.hospital.id,
-        entry_id=entry.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    entry = _approve_and_post_entry(ledger, entry)
     invoice = PayableInvoice.objects.create(
         hospital=ledger.hospital,
         supplier=supplier,
@@ -6536,6 +6566,14 @@ def test_ar_and_ap_ageing_pagination_first_last_and_out_of_range(ledger):
         supplier_code="PAGE-AP",
         name="Synthetic paged supplier",
     )
+    invoice_journals = [
+        _posted_invoice_test_journal(
+            ledger,
+            entry_number=f"PAGE-INVOICE-JE-{index + 1}",
+            amount=Decimal("10.00"),
+        )
+        for index in range(6)
+    ]
     for index in range(3):
         common = {
             "hospital": ledger.hospital,
@@ -6546,8 +6584,12 @@ def test_ar_and_ap_ageing_pagination_first_last_and_out_of_range(ledger):
             "amount": Decimal("10.00"),
             "status": SubledgerStatus.POSTED,
         }
-        ReceivableInvoice.objects.create(debtor=debtor, **common)
-        PayableInvoice.objects.create(supplier=supplier, **common)
+        ReceivableInvoice.objects.create(
+            debtor=debtor, journal_entry=invoice_journals[index], **common
+        )
+        PayableInvoice.objects.create(
+            supplier=supplier, journal_entry=invoice_journals[index + 3], **common
+        )
 
     view = FinanceSubledgerView()
     for side in ("receivable", "payable"):

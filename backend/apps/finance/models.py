@@ -576,7 +576,14 @@ class JournalEntry(DecoupledAuditableModel):
                 if (
                     previous["status"] == JournalEntryStatus.DRAFT
                     and self.status == JournalEntryStatus.POSTED
-                    and self.source_system not in {"FR-PRL", "FR-INS", "FR-GOV"}
+                    and self.source_system
+                    not in {
+                        "FR-PRL",
+                        "FR-INS",
+                        "FR-GOV",
+                        "FR-FIN-VOUCHER",
+                        "FR-FIN-SUBLEDGER",
+                    }
                 ):
                     raise PermissionError(
                         "Manual journals must be approved before posting."
