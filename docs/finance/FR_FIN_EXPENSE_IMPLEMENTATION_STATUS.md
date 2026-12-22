@@ -1,6 +1,7 @@
 # FR-FIN Expense Implementation Status
 
-**Review date:** 2026-12-22  
+**Review date:** 2026-12-22
+
 **Implementation commit:** `61c02b9` plus the provider-placeholder UI clarification in this review.
 
 This status supersedes expense-specific findings in the older 2026-12-18 acceptance checklist and 2026-12-19 gap analysis. It does not supersede their findings for other Finance capabilities.
