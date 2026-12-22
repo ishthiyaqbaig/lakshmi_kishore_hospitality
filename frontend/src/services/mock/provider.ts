@@ -261,6 +261,7 @@ export async function mockDispensePrescription(
 }
 
 const mockSessionKey = "nextcare.mock.session.v1";
+const provisionedAccountsKey = "nextcare.preview.provisioned-accounts.v1";
 const adminDemo = {
   departments: [
     { id: "dept-card", code: "CARD", name: "Cardiology", is_clinical: true, allows_appointments: true, specializations: [], is_active: true },
@@ -296,6 +297,27 @@ const adminDemo = {
     { id: "audit-2", event_time: "2026-12-12T07:15:00Z", event_time_ist: "12 Dec 2026, 12:45 IST", actor_username: "admin@gmail", actor_role_code: "Hospital Administrator", module_code: "User access", action: "Reviewed role access", resource_type: "Role", resource_id: "role-reception", outcome: "success" },
   ],
 };
+const iamWorkspaceDemo = [
+  { id: "workspace-administration", portal_index: 1, slug: "administration", name: "Administration", audience: "staff", requires_grant: true },
+  { id: "workspace-reception", portal_index: 2, slug: "reception", name: "Reception", audience: "staff", requires_grant: true },
+  { id: "workspace-doctor", portal_index: 3, slug: "doctor", name: "Doctor", audience: "staff", requires_grant: true },
+];
+const iamUserDemo: Array<{ id: string; username: string; email: string | null; phone: string | null; first_name: string; last_name: string; identity_type: "staff"; account_state: string; is_active: boolean; last_login_at: string | null; created_at: string }> = [
+  { id: "user-admin", username: "demo.admin", email: "admin@nextcare.local", phone: null, first_name: "Hospital", last_name: "Administrator", identity_type: "staff", account_state: "active", is_active: true, last_login_at: "2026-12-17T09:00:00Z", created_at: "2026-12-01T09:00:00Z" },
+];
+type ProvisionedPreviewAccount = {
+  user: (typeof iamUserDemo)[number];
+  password: string;
+  profile: { slug: string; code: string; name: string; identity: "staff" };
+};
+const provisionedPreviewAccounts: ProvisionedPreviewAccount[] = (() => {
+  try {
+    const stored = localStorage.getItem(provisionedAccountsKey);
+    return stored ? JSON.parse(stored) as ProvisionedPreviewAccount[] : [];
+  } catch {
+    return [];
+  }
+})();
 const receptionDemo = {
   patients: [
     { id: "pat-ananya", uhid: "LKSH-10021", patient_type: "OPD", first_name: "Ananya", last_name: "Rao", full_name: "Ananya Rao", date_of_birth: "1987-05-14", approximate_age: null, sex: "female", phone: "9876543210", email: null, village: "Miyapur", district: "Hyderabad", identity_status: "verified", registered_at: "2026-12-12T08:10:00Z" },
@@ -569,6 +591,17 @@ const roleByIdentifier: Record<string, { slug: string; code: string; name: strin
   "auditor@gmail": { slug: "administration", code: "R-15", name: "Auditor", identity: "staff" },
   "itadmin@gmail": { slug: "administration", code: "R-16", name: "IT Administrator", identity: "staff" },
 };
+const passwordByIdentifier: Record<string, string> = {};
+
+for (const account of provisionedPreviewAccounts) {
+  iamUserDemo.unshift(account.user);
+  roleByIdentifier[account.user.username.toLowerCase()] = account.profile;
+  passwordByIdentifier[account.user.username.toLowerCase()] = account.password;
+}
+
+function saveProvisionedPreviewAccounts() {
+  localStorage.setItem(provisionedAccountsKey, JSON.stringify(provisionedPreviewAccounts));
+}
 
 const patientPortalDemoProfile = {
   id: "demo-patient-self", uhid: "DEMO-PATIENT-001", first_name: "Demo", middle_name: null, last_name: "Patient", full_name: "Demo Patient", date_of_birth: null, approximate_age: 32, sex: "unspecified", blood_group: null, phone: null, email: null, preferred_language: "en", address_line: null, village: null, mandal: null, district: "Demo District", state: "Andhra Pradesh", pin_code: null, identity_status: "verified", registered_at: "2026-12-01T09:00:00+05:30", registered_at_ist: "01 Dec 2026, 09:00 AM IST",
@@ -892,6 +925,27 @@ export async function mockApiRequest<T>(path: string, options: RequestInit = {})
   else if (method === "GET" && route === "/admin/tariffs/") data = adminDemo.tariffs;
   else if (method === "GET" && route === "/admin/document-sequences/") data = adminDemo.sequences;
   else if (method === "GET" && route === "/iam/roles/") data = adminDemo.roles;
+  else if (method === "GET" && route === "/iam/workspaces/") data = iamWorkspaceDemo;
+  else if (method === "GET" && route === "/iam/users/") data = iamUserDemo;
+  else if (method === "POST" && route === "/iam/users/") {
+    const payload = JSON.parse(String(options.body || "{}")) as { username?: string; first_name?: string; last_name?: string; email?: string | null; phone?: string | null; initial_password?: string; role_id?: string; workspace_id?: string };
+    if (!payload.username || !payload.first_name || !payload.initial_password || !payload.role_id || !payload.workspace_id) throw { error: { code: "VALIDATION_ERROR", message: "Account, password, role, and workspace are required." } };
+    if (iamUserDemo.some((user) => user.username.toLowerCase() === payload.username!.toLowerCase())) throw { error: { code: "CONFLICT", message: "A user with this username already exists." } };
+    const role = adminDemo.roles.find((item) => item.id === payload.role_id);
+    const workspace = iamWorkspaceDemo.find((item) => item.id === payload.workspace_id);
+    if (!role || !workspace) throw { error: { code: "VALIDATION_ERROR", message: "Selected role or workspace is not available." } };
+    const created = { id: `user-${Date.now()}`, username: payload.username, email: payload.email || null, phone: payload.phone || null, first_name: payload.first_name, last_name: payload.last_name || "", identity_type: "staff" as const, account_state: "active", is_active: true, last_login_at: null, created_at: now };
+    iamUserDemo.unshift(created);
+    const identifier = payload.username.toLowerCase();
+    const profile = { slug: workspace.slug, code: role.code, name: role.name, identity: "staff" as const };
+    roleByIdentifier[identifier] = profile;
+    passwordByIdentifier[identifier] = payload.initial_password;
+    provisionedPreviewAccounts.unshift({ user: created, password: payload.initial_password, profile });
+    saveProvisionedPreviewAccounts();
+    data = created;
+  }
+  else if (method === "POST" && /^\/iam\/users\/[^/]+\/roles\/$/.test(route)) data = { id: `role-assignment-${Date.now()}` };
+  else if (method === "POST" && /^\/iam\/users\/[^/]+\/roles\/[^/]+\/workspaces\/$/.test(route)) data = { id: `workspace-grant-${Date.now()}` };
   else if (method === "GET" && route === "/iam/permissions/") data = adminDemo.permissions;
   else if (method === "GET" && route === "/audit/events/") data = adminDemo.audit;
   else if (method === "GET" && route === "/admin/tariffs/resolve/") data = adminDemo.tariffs[0];
@@ -901,7 +955,7 @@ export async function mockApiRequest<T>(path: string, options: RequestInit = {})
     const username = body.identifier || body.username || "";
     const normalizedIdentifier = username.toLowerCase();
     const profile = roleByIdentifier[normalizedIdentifier] ?? roleByIdentifier[normalizedIdentifier.replace(/@gmail\.com$/, "@gmail")];
-    if (!profile || body.password !== "Demo@123") throw { error: { message: "Invalid demonstration credentials.", code: "INVALID_CREDENTIALS" } };
+    if (!profile || body.password !== (passwordByIdentifier[normalizedIdentifier] ?? "Demo@123")) throw { error: { message: "Invalid demonstration credentials.", code: "INVALID_CREDENTIALS" } };
     localStorage.setItem(mockSessionKey, JSON.stringify({ username, profile, active_slug: profile.slug }));
     data = { user: { id: `mock-${profile.code}`, username, full_name: profile.name, identity_type: profile.identity }, active_workspace: { grant_id: `mock-${profile.code}`, slug: profile.slug, name: profile.name, portal_index: 0, audience: profile.identity === "patient" ? "patient" : "staff", role_code: profile.code } };
   } else if (path === "/auth/me/") {

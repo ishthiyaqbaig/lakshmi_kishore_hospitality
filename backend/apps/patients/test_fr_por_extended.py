@@ -446,6 +446,21 @@ def test_por_guardian_dependent_delegation_verification_scopes_and_revocation():
     assert create_data["status"] == PortalDelegationStatus.PENDING_CONSENT
     assert create_data["verification_status"] == PortalDelegationVerificationStatus.PENDING
 
+    pending_list = rec_client.get(
+        "/api/v1/patients/delegations/", {"patient_id": str(dep_patient.id)}
+    )
+    assert pending_list.status_code == 200, _err_ctx(pending_list)
+    assert [str(item["id"]) for item in _data(pending_list)] == [del_id]
+    assert AuditEvent.objects.filter(
+        action="fr_por.delegation.pending_list_viewed",
+        resource_id=dep_patient.id,
+        outcome=AuditOutcome.SUCCESS,
+    ).exists()
+    assert rec_client.get("/api/v1/patients/delegations/").status_code == 400
+    assert guardian_client.get(
+        "/api/v1/patients/delegations/", {"patient_id": str(dep_patient.id)}
+    ).status_code == 403
+
     # 2. Guardian cannot self-verify
     self_verify = guardian_client.post(
         f"/api/v1/patient/delegations/{del_id}/verify/",

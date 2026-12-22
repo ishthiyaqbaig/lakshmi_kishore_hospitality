@@ -364,19 +364,98 @@ class MfaDevice(models.Model):
         db_table = "iam_mfa_devices"
 
 
+class PasswordRecoveryChannel(models.TextChoices):
+    EMAIL = "email", "Email"
+    MOBILE = "mobile", "Mobile"
+
+
+class PasswordRecoveryChallenge(models.Model):
+    """Single-use, delivery-backed password recovery challenge.
+
+    Only a password hash of the OTP/token and reset proof are stored.  The raw
+    values exist only in the delivery message or the caller's one-time response.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="password_recovery_challenges")
+    channel = models.CharField(max_length=12, choices=PasswordRecoveryChannel.choices)
+    secret_hash = models.CharField(max_length=255)
+    reset_proof_hash = models.CharField(max_length=255, blank=True, default="")
+    expires_at = models.DateTimeField(db_index=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    invalidated_at = models.DateTimeField(null=True, blank=True)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    requested_ip = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "iam_password_recovery_challenges"
+        indexes = [
+            models.Index(fields=["user", "created_at"], name="idx_iam_recovery_user_created"),
+            models.Index(fields=["expires_at", "consumed_at"], name="idx_iam_recovery_expiry_used"),
+        ]
+
+
+class BreakGlassEligibility(models.Model):
+    """An explicit, individually approved emergency-access eligibility grant."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user_role = models.OneToOneField(UserRole, on_delete=models.PROTECT, related_name="break_glass_eligibility")
+    granted_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name="granted_break_glass_eligibilities")
+    granted_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="revoked_break_glass_eligibilities")
+
+    class Meta:
+        db_table = "iam_break_glass_eligibilities"
+
+
 class BreakGlassEvent(models.Model):
-    """Schema reservation for audited break-glass access (not active in Task 02; patient_id decoupled)."""
+    """Patient-specific, temporary and independently reviewable emergency access."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(
         User, on_delete=models.PROTECT, related_name="break_glass_events"
     )
+    user_role = models.ForeignKey(UserRole, on_delete=models.PROTECT, related_name="break_glass_events", null=True, blank=True)
+    user_session = models.ForeignKey(UserSession, on_delete=models.SET_NULL, related_name="break_glass_events", null=True, blank=True)
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT, related_name="break_glass_events", null=True, blank=True)
+    workspace_grant = models.ForeignKey(
+        WorkspaceGrant, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="break_glass_events",
+    )
+    policy = models.ForeignKey(
+        "iam.BreakGlassPolicy", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="grant_events",
+    )
+    policy_version = models.PositiveIntegerField(null=True, blank=True)
+    allowed_record_categories = models.JSONField(default=list, blank=True)
+    allowed_actions = models.JSONField(default=list, blank=True)
+    policy_duration_minutes = models.PositiveIntegerField(null=True, blank=True)
+    reauthentication_mode = models.CharField(max_length=40, blank=True, default="")
+    review_deadline_at = models.DateTimeField(null=True, blank=True)
+    justification = models.TextField(blank=True, default="")
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="revoked_break_glass_events",
+    )
+    revocation_reason = models.TextField(blank=True, default="")
+    activation_audit_id = models.UUIDField(null=True, blank=True)
+    end_audit_id = models.UUIDField(null=True, blank=True)
+    revocation_audit_id = models.UUIDField(null=True, blank=True)
+    expiry_audit_id = models.UUIDField(null=True, blank=True)
+    request_audit_id = models.UUIDField(null=True, blank=True)
     patient_id = models.UUIDField(db_index=True)
     reason_code = models.CharField(max_length=40)
     reason_text = models.TextField()
+    encounter_id = models.UUIDField(null=True, blank=True)
+    step_up_verified_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField()
     expires_at = models.DateTimeField(db_index=True)
     ended_at = models.DateTimeField(null=True, blank=True)
+    ended_reason = models.CharField(max_length=40, blank=True, default="")
     reviewed_by = models.ForeignKey(
         User,
         on_delete=models.SET_NULL,
@@ -393,3 +472,49 @@ class BreakGlassEvent(models.Model):
             models.Index(fields=["user", "started_at"], name="idx_iam_bg_user_start"),
             models.Index(fields=["patient_id", "started_at"], name="idx_iam_bg_pat_start"),
         ]
+
+    def save(self, *args, **kwargs):
+        """Keep authorization snapshots immutable after grant creation."""
+        if not self._state.adding:
+            previous = type(self).objects.filter(pk=self.pk).values(
+                "user_id", "user_role_id", "user_session_id", "workspace_grant_id",
+                "hospital_id", "patient_id", "reason_code", "justification",
+                "policy_id", "policy_version", "allowed_record_categories",
+                "allowed_actions", "policy_duration_minutes", "reauthentication_mode",
+                "review_deadline_at", "started_at", "expires_at",
+            ).first()
+            if previous:
+                for field, old_value in previous.items():
+                    if getattr(self, field) != old_value:
+                        raise ValueError("Break-Glass grant authorization snapshots are immutable.")
+        return super().save(*args, **kwargs)
+
+
+class BreakGlassPolicy(models.Model):
+    """Hospital policy; grants snapshot its effective scope at activation."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT, related_name="break_glass_policies")
+    version = models.PositiveIntegerField(default=1)
+    status = models.CharField(max_length=16, default="draft")
+    enabled = models.BooleanField(default=True)
+    eligible_role_codes = models.JSONField(default=list)
+    duration_minutes = models.PositiveIntegerField()
+    review_deadline_hours = models.PositiveIntegerField()
+    allowed_record_categories = models.JSONField(default=list)
+    allowed_actions = models.JSONField(default=list)
+    reauthentication_mode = models.CharField(max_length=40, default="password")
+    notification_recipient_groups = models.JSONField(default=list)
+    escalation_after_hours = models.PositiveIntegerField(null=True, blank=True)
+    cross_hospital_enabled = models.BooleanField(default=False)
+    submitted_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name="submitted_break_glass_policies")
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name="approved_break_glass_policies")
+    approved_at = models.DateTimeField(null=True, blank=True)
+    published_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, blank=True, related_name="published_break_glass_policies")
+    published_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "iam_break_glass_policies"
+        constraints = [models.UniqueConstraint(fields=["hospital"], condition=models.Q(status="published"), name="uq_iam_one_published_bg_policy")]

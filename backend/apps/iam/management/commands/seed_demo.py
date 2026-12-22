@@ -250,7 +250,7 @@ class Command(BaseCommand):
             code="GEN-MED", defaults={"name": "General Medicine", "is_active": True}
         )
 
-        # 4. All 16 Baseline Roles (exact source IDs and names)
+        # 4. All 17 Baseline Roles (exact source IDs and names)
         roles: dict[str, Role] = {}
         for code, name, desc in BASELINE_ROLES:
             role, _ = Role.objects.get_or_create(
@@ -805,11 +805,26 @@ class Command(BaseCommand):
             ("FR-FIN", "account", PermissionAction.CONFIGURE),
             ("FR-FIN", "period", PermissionAction.VIEW),
             ("FR-FIN", "period", PermissionAction.CONFIGURE),
+            ("FR-FIN", "cost_centre", PermissionAction.VIEW),
+            ("FR-FIN", "cost_centre", PermissionAction.CONFIGURE),
+            ("FR-FIN", "bank_account", PermissionAction.VIEW),
+            ("FR-FIN", "bank_account", PermissionAction.CONFIGURE),
+            ("FR-FIN", "bank_statement", PermissionAction.VIEW),
+            ("FR-FIN", "bank_statement", PermissionAction.CREATE),
+            ("FR-FIN", "bank_statement", PermissionAction.APPROVE),
+            ("FR-FIN", "bank_statement", PermissionAction.RELEASE),
             ("FR-FIN", "journal_entry", PermissionAction.VIEW),
             ("FR-FIN", "journal_entry", PermissionAction.CREATE),
             ("FR-FIN", "journal_entry", PermissionAction.UPDATE),
+            ("FR-FIN", "journal_entry", PermissionAction.SUBMIT),
             ("FR-FIN", "journal_entry", PermissionAction.APPROVE),
+            ("FR-FIN", "journal_entry", PermissionAction.REJECT),
+            ("FR-FIN", "journal_entry", PermissionAction.RELEASE),
+            ("FR-FIN", "journal_entry", PermissionAction.REVERSE),
+            ("FR-FIN", "journal_attachment", PermissionAction.VIEW),
+            ("FR-FIN", "journal_attachment", PermissionAction.CREATE),
             ("FR-FIN", "report", PermissionAction.VIEW),
+            ("FR-FIN", "report", PermissionAction.EXPORT),
             ("FR-AST", "master_data", PermissionAction.VIEW),
             ("FR-AST", "master_data", PermissionAction.CONFIGURE),
             ("FR-AST", "asset", PermissionAction.VIEW),
@@ -2520,6 +2535,15 @@ class Command(BaseCommand):
             is_active=True,
             is_staff=True,
         )
+        admin_test_user = _ensure_user(
+            username="admin.test",
+            first_name="Test",
+            last_name="Administrator",
+            identity_type=IdentityType.STAFF,
+            account_state=AccountState.ACTIVE,
+            is_active=True,
+            is_staff=True,
+        )
 
         demo_director_user = _ensure_user(
             username="demo.director",
@@ -2579,6 +2603,16 @@ class Command(BaseCommand):
             is_active=True,
         )
         staff_accounts = [
+            (
+                admin_test_user,
+                "R-01",
+                None,
+                [
+                    portal["slug"]
+                    for portal in V4_PORTALS
+                    if portal["audience"] == "staff" and portal["requires_grant"]
+                ],
+            ),
             (admin_user, "R-01", None, ["administration", "management", "facilities", "ipd", "emergency", "operation-theatre", "icu", "maternity", "medical-records", "supply-chain", "blood-bank"]),
             (demo_blood_bank_user, "R-17", None, ["blood-bank"]),
             (demo_director_user, "R-02", None, ["management"]),

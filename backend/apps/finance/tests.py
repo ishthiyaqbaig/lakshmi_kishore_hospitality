@@ -1,13 +1,21 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from django.db import DatabaseError, close_old_connections, connections, transaction
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import (
+    DatabaseError,
+    close_old_connections,
+    connection,
+    connections,
+    transaction,
+)
 from django.db.models import Sum
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.test import APIClient, APIRequestFactory
@@ -18,6 +26,7 @@ from apps.iam.models import (
     AccountState,
     IdentityType,
     Permission,
+    PermissionAction,
     Role,
     RolePermission,
     ScopeType,
@@ -27,6 +36,7 @@ from apps.iam.models import (
     Workspace,
     WorkspaceGrant,
 )
+from apps.iam.services import hash_session_token
 from apps.integration.models import IntegrationInbox, IntegrationOutbox, OutboxStatus
 from apps.payroll.models import (
     AccountingBatchStatus,
@@ -37,14 +47,27 @@ from apps.payroll.models import (
 )
 from apps.procurement.models import Supplier
 
+from .attachment_services import scan_journal_attachment, upload_journal_attachment
 from .models import (
     AccountType,
     DebtorAccount,
     FinanceAccount,
+    FinanceAttachmentStatus,
+    FinanceBankAccount,
+    FinanceBankStatementImport,
+    FinanceBankStatementLine,
+    FinanceContraVoucher,
+    FinanceCostCentre,
+    FinanceExpenseCategory,
+    FinanceExpenseDraft,
+    FinanceExpenseEvidence,
+    FinancePaymentVoucher,
     FinancePostingMapping,
+    FinanceReceiptVoucher,
     FinanceVoucher,
     FinanceVoucherStatus,
     FinancialPeriod,
+    FiscalYear,
     JournalEntry,
     JournalEntryStatus,
     JournalLine,
@@ -53,17 +76,38 @@ from .models import (
     SubledgerAllocation,
     SubledgerStatus,
 )
+from .serializers import FinanceBankAccountSerializer
 from .services import (
+    _parse_bank_statement_csv,
+    approve_journal_entry,
+    close_fiscal_year,
     consume_settlement_outbox,
     create_finance_voucher,
+    create_fiscal_year,
     create_journal_entry,
+    import_bank_statement,
+    match_bank_statement_line,
     post_finance_voucher,
     post_journal_entry,
     post_payroll_accounting_batch,
+    reconcile_bank_statement_line,
+    reject_journal_entry,
     reverse_journal_entry,
+    submit_journal_entry,
     update_draft_journal_entry,
 )
 from .views import FinanceSubledgerView, GeneralLedgerView
+
+
+def clean_finance_attachment_scanner(binary_file, attachment):
+    assert binary_file.read(5) == b"%PDF-"
+    assert attachment.file_size_bytes > 0
+    return "clean"
+
+
+def infected_finance_attachment_scanner(binary_file, attachment):
+    binary_file.read(1)
+    return "infected"
 
 
 @pytest.fixture
@@ -79,17 +123,19 @@ def ledger():
         account_state=AccountState.ACTIVE,
         is_active=True,
     )
+    reviewer = User.objects.create_user(
+        "finance-reviewer",
+        "StrongPass456!",
+        first_name="Finance Reviewer",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
     period = FinancialPeriod.objects.create(
         hospital=hospital,
         name="Explicit test period",
         starts_on=date(2026, 1, 1),
         ends_on=date(2026, 12, 31),
-    )
-    department = Department.objects.create(
-        hospital=hospital,
-        code="FIN-TEST-DEPT",
-        name="Finance test scope",
-        is_clinical=False,
     )
     cash = FinanceAccount.objects.create(
         hospital=hospital,
@@ -105,121 +151,137 @@ def ledger():
     )
     return SimpleNamespace(
         hospital=hospital,
-        department=department,
         actor=actor,
+        reviewer=reviewer,
         period=period,
         cash=cash,
         revenue=revenue,
     )
 
 
-@pytest.fixture
-def finance_api_client(ledger):
+def _finance_dashboard_api_client(
+    *, user, hospital, grant_report_permission=True, extra_permissions=()
+):
+    """Build a real session-authenticated Finance API client with a hospital grant."""
     now = timezone.now()
-    role = Role.objects.create(code="FIN-API-TEST", name="Finance API test role")
+    suffix = uuid.uuid4().hex[:12]
+    department = Department.objects.create(
+        hospital=hospital,
+        code=f"FIN-DASH-{suffix}",
+        name=f"Finance dashboard test {suffix}",
+    )
+    role = Role.objects.create(
+        code=f"FIN-DASH-{suffix}", name=f"Finance dashboard test {suffix}"
+    )
     workspace, _ = Workspace.objects.get_or_create(
         slug="finance",
         defaults={
             "portal_index": 16,
             "name": "Finance",
-            "is_enabled": True,
+            "audience": "staff",
         },
     )
-    for resource, action in (
-        ("account", "view"),
-        ("account", "configure"),
-        ("period", "view"),
-        ("period", "configure"),
-        ("journal_entry", "view"),
-        ("journal_entry", "create"),
-        ("journal_entry", "update"),
-        ("journal_entry", "approve"),
-        ("voucher", "view"),
-        ("voucher", "create"),
-        ("report", "view"),
-        ("debtor_account", "view"),
-        ("debtor_account", "create"),
-        ("ar_invoice", "view"),
-        ("ar_invoice", "create"),
-        ("ar_invoice", "approve"),
-        ("ar_invoice", "release"),
-        ("ar_invoice", "cancel"),
-        ("ap_invoice", "view"),
-        ("ap_invoice", "create"),
-        ("ap_invoice", "submit"),
-        ("ap_invoice", "approve"),
-        ("ap_invoice", "reject"),
-        ("ap_invoice", "release"),
-        ("ap_invoice", "cancel"),
-        ("supplier_invoice", "view"),
-        ("receipt_allocation", "allocate"),
-        ("payment_allocation", "allocate"),
-        ("subledger_allocation", "reverse"),
-    ):
+    permission_specs = list(extra_permissions)
+    if grant_report_permission:
+        permission_specs.append(("report", PermissionAction.VIEW))
+    for resource_code, action in permission_specs:
         permission, _ = Permission.objects.get_or_create(
-            module_code="FR-FIN", resource_code=resource, action=action
+            module_code="FR-FIN",
+            resource_code=resource_code,
+            action=action,
         )
         RolePermission.objects.get_or_create(
-            role=role, permission=permission, scope_type=ScopeType.HOSPITAL
+            role=role,
+            permission=permission,
+            scope_type=ScopeType.HOSPITAL,
         )
-    assignment = UserRole.objects.create(
-        user=ledger.actor,
+    user_role = UserRole.objects.create(
+        user=user,
         role=role,
-        department=ledger.department,
+        department=department,
         valid_from=now,
-        assigned_by=ledger.actor,
-    )
-    grant = WorkspaceGrant.objects.create(
-        user_role=assignment,
-        workspace=workspace,
-        valid_from=now,
-        approved_by=ledger.actor,
-    )
-    session = UserSession.objects.create(
-        user=ledger.actor,
-        session_hash=uuid.uuid4().hex,
-        active_grant=grant,
-        expires_at=now + timezone.timedelta(hours=1),
-    )
-    client = APIClient()
-    client.force_authenticate(user=ledger.actor, token=session)
-    return client
-
-
-@pytest.fixture
-def finance_approver_client(ledger, finance_api_client):
-    role = ledger.actor.user_roles.get().role
-    user = User.objects.create_user(
-        "finance-approver",
-        "StrongPass123!",
-        first_name="Approver",
-        identity_type=IdentityType.STAFF,
-        account_state=AccountState.ACTIVE,
+        assigned_by=user,
         is_active=True,
     )
-    now = timezone.now()
-    assignment = UserRole.objects.create(
-        user=user,
-        role=role,
-        department=ledger.department,
-        valid_from=now,
-        assigned_by=ledger.actor,
-    )
     grant = WorkspaceGrant.objects.create(
-        user_role=assignment,
-        workspace=Workspace.objects.get(slug="finance"),
+        user_role=user_role,
+        workspace=workspace,
         valid_from=now,
-        approved_by=ledger.actor,
+        approved_by=user,
     )
-    session = UserSession.objects.create(
+    raw_token = f"finance-dashboard-{uuid.uuid4()}"
+    UserSession.objects.create(
         user=user,
-        session_hash=uuid.uuid4().hex,
+        session_hash=hash_session_token(raw_token),
         active_grant=grant,
-        expires_at=now + timezone.timedelta(hours=1),
+        expires_at=now + timedelta(hours=2),
     )
     client = APIClient()
-    client.force_authenticate(user=user, token=session)
+    client.force_login(user)
+    session = client.session
+    session["nc_session_token"] = raw_token
+    session["active_grant_id"] = str(grant.id)
+    session["active_workspace_slug"] = workspace.slug
+    session.save()
     return client
+
+
+def _dashboard_journal_lines(
+    *, cash, revenue, expense=None, income, expenses=Decimal("0.00")
+):
+    lines = []
+    if income:
+        lines.extend(
+            [
+                {"account_id": cash.id, "debit": str(income)},
+                {"account_id": revenue.id, "credit": str(income)},
+            ]
+        )
+    if expenses:
+        assert expense is not None
+        lines.extend(
+            [
+                {"account_id": expense.id, "debit": str(expenses)},
+                {"account_id": cash.id, "credit": str(expenses)},
+            ]
+        )
+    return lines
+
+
+def _post_dashboard_journal(
+    *,
+    hospital,
+    period,
+    actor,
+    reviewer,
+    entry_number,
+    entry_date,
+    lines,
+    description="Synthetic dashboard movement",
+    source_system="manual",
+):
+    entry = create_journal_entry(
+        hospital_id=hospital.id,
+        actor=actor,
+        request=None,
+        data={
+            "period_id": period.id,
+            "entry_number": entry_number,
+            "entry_date": entry_date,
+            "description": description,
+            "source_system": source_system,
+            "lines": lines,
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=hospital.id, entry_id=entry.id, actor=actor, request=None
+    )
+    entry = approve_journal_entry(
+        hospital_id=hospital.id, entry_id=entry.id, actor=reviewer, request=None
+    )
+    return post_journal_entry(
+        hospital_id=hospital.id, entry_id=entry.id, actor=actor, request=None
+    )
 
 
 @pytest.mark.django_db
@@ -253,6 +315,25 @@ def test_journal_posting_balances_audits_and_preserves_posted_entry(ledger):
         },
     )
     assert entry.description == "Corrected synthetic entry"
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    with pytest.raises(ValidationError, match="cannot approve"):
+        approve_journal_entry(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.actor,
+            request=None,
+        )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
     posted = post_journal_entry(
         hospital_id=ledger.hospital.id,
         entry_id=entry.id,
@@ -283,9 +364,481 @@ def test_journal_posting_balances_audits_and_preserves_posted_entry(ledger):
         JournalEntry.objects.filter(id=posted.id).update(
             description="bypass model guard"
         )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute("DELETE FROM fin_journal_entries WHERE id = %s", [posted.id])
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.bulk_create(
+            [
+                JournalEntry(
+                    hospital=ledger.hospital,
+                    period=ledger.period,
+                    entry_number="FIN-POSTED-INSERT",
+                    entry_date=date(2026, 4, 1),
+                    description="Must not insert as posted",
+                    status=JournalEntryStatus.POSTED,
+                )
+            ]
+        )
     line = JournalLine.objects.filter(entry=posted).first()
     with pytest.raises(DatabaseError), transaction.atomic():
         JournalLine.objects.filter(id=line.id).update(description="bypass model guard")
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalLine.objects.filter(id=line.id).delete()
+    draft = JournalEntry.objects.create(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        entry_number="FIN-TEST-MOVE",
+        entry_date=date(2026, 4, 2),
+        description="Draft destination",
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalLine.objects.filter(id=line.id).update(entry=draft)
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalLine.objects.bulk_create(
+            [
+                JournalLine(
+                    entry=posted,
+                    account=ledger.cash,
+                    debit=Decimal("1.00"),
+                    credit=Decimal("0.00"),
+                )
+            ]
+        )
+
+
+@pytest.mark.django_db
+def test_journal_line_trigger_rejects_direct_insert_and_move_into_posted_entry(ledger):
+    draft = JournalEntry.objects.create(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        entry_number="FIN-TRIGGER-MOVE-SOURCE",
+        entry_date=date(2026, 4, 3),
+        description="Draft source for reassignment regression",
+        created_by_id=ledger.actor.id,
+    )
+    movable_line = JournalLine.objects.create(
+        entry=draft,
+        account=ledger.cash,
+        debit=Decimal("5.00"),
+        credit=Decimal("0.00"),
+    )
+    assert (
+        JournalLine.objects.filter(id=movable_line.id).update(
+            description="Draft line update remains allowed"
+        )
+        == 1
+    )
+    movable_line.refresh_from_db()
+    assert movable_line.description == "Draft line update remains allowed"
+    deletable_line = JournalLine.objects.create(
+        entry=draft,
+        account=ledger.revenue,
+        debit=Decimal("0.00"),
+        credit=Decimal("5.00"),
+    )
+    deletable_line_id = deletable_line.id
+    deletable_line.delete()
+    assert not JournalLine.objects.filter(id=deletable_line_id).exists()
+
+    posted = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-TRIGGER-POSTED-TARGET",
+            "entry_date": date(2026, 4, 3),
+            "description": "Balanced target for trigger regression",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "5.00"},
+                {"account_id": ledger.revenue.id, "credit": "5.00"},
+            ],
+        },
+    )
+    posted = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=posted.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    posted = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=posted.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    posted = post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=posted.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert posted.status == JournalEntryStatus.POSTED
+
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalLine.objects.filter(id=movable_line.id).update(entry_id=posted.id)
+
+    now = timezone.now()
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            """
+            INSERT INTO fin_journal_lines
+                (id, created_at, updated_at, is_active, description,
+                 entry_id, account_id, debit, credit)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            [
+                uuid.uuid4(),
+                now,
+                now,
+                True,
+                "Direct SQL insert must be blocked",
+                posted.id,
+                ledger.cash.id,
+                Decimal("1.00"),
+                Decimal("0.00"),
+            ],
+        )
+
+
+@pytest.mark.django_db
+def test_finance_account_hierarchy_rejects_cross_hospital_parent_and_cycles(ledger):
+    parent = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="TREE-1",
+        name="Root",
+        account_type=AccountType.ASSET,
+    )
+    child = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="TREE-2",
+        name="Child",
+        account_type=AccountType.ASSET,
+        parent=parent,
+    )
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-TREE-OTHER", hospital_name="Other hierarchy"
+    )
+    foreign_parent = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="TREE-FOREIGN",
+        name="Foreign root",
+        account_type=AccountType.ASSET,
+    )
+    with pytest.raises(PermissionError, match="same hospital"):
+        FinanceAccount.objects.create(
+            hospital=ledger.hospital,
+            code="TREE-3",
+            name="Invalid child",
+            account_type=AccountType.ASSET,
+            parent=foreign_parent,
+        )
+    parent.parent = child
+    with pytest.raises(PermissionError, match="cannot contain cycles"):
+        parent.save(update_fields=["parent"])
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceAccount.objects.filter(id=parent.id).update(parent_id=child.id)
+
+
+@pytest.mark.django_db
+def test_finance_account_database_hierarchy_guard_rejects_cross_hospital_parent(
+    ledger,
+):
+    child = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="TREE-DB-CHILD",
+        name="Local child",
+        account_type=AccountType.ASSET,
+    )
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-TREE-DB-OTHER", hospital_name="Other DB hierarchy"
+    )
+    foreign_parent = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="TREE-DB-FOREIGN",
+        name="Foreign parent",
+        account_type=AccountType.ASSET,
+    )
+
+    # QuerySet.update bypasses FinanceAccount.save(); the database trigger must
+    # still reject the cross-hospital relationship.
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceAccount.objects.filter(id=child.id).update(parent_id=foreign_parent.id)
+
+    child.refresh_from_db()
+    assert child.parent_id is None
+
+
+@pytest.mark.django_db
+def test_finance_account_identity_cannot_change_after_journal_use(ledger):
+    create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-ACCOUNT-LOCK",
+            "entry_date": date(2026, 4, 1),
+            "description": "Account identity fixture",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "7.00"},
+                {"account_id": ledger.revenue.id, "credit": "7.00"},
+            ],
+        },
+    )
+    ledger.cash.name = "Cash renamed"
+    with pytest.raises(
+        PermissionError, match="cannot change its code, name, type, or normal balance"
+    ):
+        ledger.cash.save(update_fields=["name"])
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_accounts SET account_type = %s WHERE id = %s",
+            ["liability", ledger.cash.id],
+        )
+
+
+@pytest.mark.django_db
+def test_submitted_and_approved_journals_cannot_be_hard_deleted(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-NO-DELETE",
+            "entry_date": date(2026, 4, 1),
+            "description": "Workflow history is retained",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "5.00"},
+                {"account_id": ledger.revenue.id, "credit": "5.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    with pytest.raises(PermissionError, match="cannot be hard-deleted"):
+        entry.delete()
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute("DELETE FROM fin_journal_entries WHERE id = %s", [entry.id])
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    with pytest.raises(PermissionError, match="cannot be hard-deleted"):
+        entry.delete()
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute("DELETE FROM fin_journal_entries WHERE id = %s", [entry.id])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "status",
+    [
+        JournalEntryStatus.SUBMITTED,
+        JournalEntryStatus.APPROVED,
+        JournalEntryStatus.REJECTED,
+        JournalEntryStatus.POSTED,
+    ],
+)
+def test_database_rejects_journal_creation_outside_draft(status, ledger):
+    with pytest.raises(PermissionError, match="created as drafts"):
+        JournalEntry.objects.create(
+            hospital=ledger.hospital,
+            period=ledger.period,
+            entry_number=f"FIN-NON-DRAFT-{status}",
+            entry_date=date(2026, 4, 1),
+            description="Must use the lifecycle",
+            status=status,
+        )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.bulk_create(
+            [
+                JournalEntry(
+                    hospital=ledger.hospital,
+                    period=ledger.period,
+                    entry_number=f"FIN-BULK-NON-DRAFT-{status}",
+                    entry_date=date(2026, 4, 1),
+                    description="Must use the database lifecycle",
+                    status=status,
+                )
+            ]
+        )
+
+
+@pytest.mark.django_db
+def test_database_posting_trigger_enforces_approval_balance_and_open_period(ledger):
+    unbalanced = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-DB-UNBALANCED",
+            "entry_date": date(2026, 4, 1),
+            "description": "Unbalanced system journal",
+            "source_system": "FR-PRL",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "9.00"},
+                {"account_id": ledger.revenue.id, "credit": "8.00"},
+            ],
+        },
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.filter(id=unbalanced.id).update(
+            status=JournalEntryStatus.POSTED,
+            posted_at=timezone.now(),
+            total_debit=Decimal("9.00"),
+            total_credit=Decimal("8.00"),
+        )
+
+    forged_system_source = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-DB-FORGED-SOURCE",
+            "entry_date": date(2026, 4, 1),
+            "description": "A source label is not integration authority",
+            "source_system": "FR-PRL",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "6.00"},
+                {"account_id": ledger.revenue.id, "credit": "6.00"},
+            ],
+        },
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.filter(id=forged_system_source.id).update(
+            status=JournalEntryStatus.POSTED,
+            posted_at=timezone.now(),
+            total_debit=Decimal("6.00"),
+            total_credit=Decimal("6.00"),
+        )
+
+    manual = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-DB-MANUAL",
+            "entry_date": date(2026, 4, 1),
+            "description": "Manual journal requires approval",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "4.00"},
+                {"account_id": ledger.revenue.id, "credit": "4.00"},
+            ],
+        },
+    )
+    with pytest.raises(ValidationError, match="trusted system-generated"):
+        post_journal_entry(
+            hospital_id=ledger.hospital.id,
+            entry_id=manual.id,
+            actor=ledger.actor,
+            request=None,
+            system_generated=True,
+        )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.filter(id=manual.id).update(
+            status=JournalEntryStatus.POSTED,
+            posted_at=timezone.now(),
+            total_debit=Decimal("4.00"),
+            total_credit=Decimal("4.00"),
+        )
+
+    closed_period_entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-DB-CLOSED-PERIOD",
+            "entry_date": date(2026, 4, 1),
+            "description": "Closed period posting blocked",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "3.00"},
+                {"account_id": ledger.revenue.id, "credit": "3.00"},
+            ],
+        },
+    )
+    closed_period_entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=closed_period_entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    closed_period_entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=closed_period_entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    FinancialPeriod.objects.filter(id=ledger.period.id).update(status="closed")
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.filter(id=closed_period_entry.id).update(
+            status=JournalEntryStatus.POSTED,
+            posted_at=timezone.now(),
+            total_debit=Decimal("3.00"),
+            total_credit=Decimal("3.00"),
+        )
+
+
+@pytest.mark.django_db
+def test_database_approval_trigger_rejects_creator_as_checker(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-DB-SELF-CHECK",
+            "entry_date": date(2026, 4, 1),
+            "description": "Creator cannot approve",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "2.00"},
+                {"account_id": ledger.revenue.id, "credit": "2.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.filter(id=entry.id).update(
+            status=JournalEntryStatus.APPROVED,
+            approved_by_id=ledger.actor.id,
+            approved_at=timezone.now(),
+        )
 
 
 @pytest.mark.django_db
@@ -306,7 +859,7 @@ def test_journal_cannot_post_unbalanced_or_outside_hospital(ledger):
         },
     )
     with pytest.raises(ValidationError, match="equal positive"):
-        post_journal_entry(
+        submit_journal_entry(
             hospital_id=ledger.hospital.id,
             entry_id=entry.id,
             actor=ledger.actor,
@@ -323,38 +876,6 @@ def test_journal_cannot_post_unbalanced_or_outside_hospital(ledger):
             actor=ledger.actor,
             request=None,
         )
-
-
-@pytest.mark.django_db
-def test_closed_period_rejects_journal_posting_and_preserves_draft(ledger):
-    from .models import FinancialPeriodStatus
-
-    entry = create_journal_entry(
-        hospital_id=ledger.hospital.id,
-        actor=ledger.actor,
-        request=None,
-        data={
-            "period_id": ledger.period.id,
-            "entry_number": "FIN-CLOSED-PERIOD-1",
-            "entry_date": date(2026, 5, 1),
-            "description": "Synthetic closed-period rejection",
-            "lines": [
-                {"account_id": ledger.cash.id, "debit": "25.00"},
-                {"account_id": ledger.revenue.id, "credit": "25.00"},
-            ],
-        },
-    )
-    ledger.period.status = FinancialPeriodStatus.CLOSED
-    ledger.period.save(update_fields=["status"])
-    with pytest.raises(ValidationError, match="closed period"):
-        post_journal_entry(
-            hospital_id=ledger.hospital.id,
-            entry_id=entry.id,
-            actor=ledger.actor,
-            request=None,
-        )
-    entry.refresh_from_db()
-    assert entry.status == JournalEntryStatus.DRAFT
 
 
 @pytest.mark.django_db
@@ -400,6 +921,18 @@ def test_journal_post_rolls_back_when_audit_fails(ledger, monkeypatch):
             ],
         },
     )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
 
     def fail_audit(**kwargs):
         raise RuntimeError("audit unavailable")
@@ -412,14 +945,312 @@ def test_journal_post_rolls_back_when_audit_fails(ledger, monkeypatch):
             actor=ledger.actor,
             request=None,
         )
-    assert JournalEntry.objects.get(id=entry.id).status == JournalEntryStatus.DRAFT
+    assert JournalEntry.objects.get(id=entry.id).status == JournalEntryStatus.APPROVED
+
+
+@pytest.mark.django_db
+def test_rejected_journal_cannot_be_posted_and_reviewer_is_separate(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-TEST-REJECT",
+            "entry_date": date(2026, 4, 1),
+            "description": "Reject workflow",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "3.00"},
+                {"account_id": ledger.revenue.id, "credit": "3.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    with pytest.raises(ValidationError, match="cannot reject"):
+        reject_journal_entry(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.actor,
+            reason="same maker",
+            request=None,
+        )
+    entry = reject_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        reason="Supporting reference is missing",
+        request=None,
+    )
+    assert entry.status == JournalEntryStatus.REJECTED
+    with pytest.raises(ValidationError, match="approved"):
+        post_journal_entry(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.reviewer,
+            request=None,
+        )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.filter(id=entry.id).update(
+            status=JournalEntryStatus.POSTED
+        )
+
+
+@pytest.mark.django_db
+def test_database_freezes_journal_lines_and_content_after_submission(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-TEST-FROZEN",
+            "entry_date": date(2026, 4, 1),
+            "description": "Submitted content",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "2.00"},
+                {"account_id": ledger.revenue.id, "credit": "2.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalEntry.objects.filter(id=entry.id).update(
+            description="bypass submitted-state service"
+        )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalLine.objects.bulk_create(
+            [
+                JournalLine(
+                    entry=entry,
+                    account=ledger.cash,
+                    debit=Decimal("2.00"),
+                    credit=Decimal("0.00"),
+                )
+            ]
+        )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalLine.objects.filter(entry_id=entry.id).update(
+            description="bypass approved-state service"
+        )
+    assert entry.status == JournalEntryStatus.APPROVED
+
+
+@pytest.mark.django_db
+def test_reversal_creates_linked_opposite_draft_and_is_idempotent(ledger):
+    original = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-TEST-REV",
+            "entry_date": date(2026, 4, 1),
+            "description": "Original",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "17.25"},
+                {"account_id": ledger.revenue.id, "credit": "17.25"},
+            ],
+        },
+    )
+    original = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=original.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    original = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=original.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    original = post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=original.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    reversal = reverse_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=original.id,
+        actor=ledger.actor,
+        request=None,
+        period_id=ledger.period.id,
+        reversal_date=date(2026, 5, 1),
+        reason="Correct the source amount",
+    )
+    replay = reverse_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=original.id,
+        actor=ledger.actor,
+        request=None,
+        period_id=ledger.period.id,
+        reversal_date=date(2026, 5, 1),
+        reason="Correct the source amount",
+    )
+    assert replay.id == reversal.id
+    assert reversal.reversal_of_id == original.id
+    assert reversal.status == JournalEntryStatus.DRAFT
+    assert reversal.reversal_reason == "Correct the source amount"
+    assert list(
+        reversal.lines.order_by("account_id").values_list(
+            "account_id", "debit", "credit"
+        )
+    ) == list(
+        original.lines.order_by("account_id").values_list(
+            "account_id", "credit", "debit"
+        )
+    )
+
+
+@pytest.mark.django_db
+def test_fiscal_year_rejects_overlap_and_closes_only_after_periods(ledger):
+    year = create_fiscal_year(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "name": "FY 2026",
+            "starts_on": date(2026, 1, 1),
+            "ends_on": date(2026, 12, 31),
+        },
+    )
+    with pytest.raises(ValidationError, match="after its start date"):
+        create_fiscal_year(
+            hospital_id=ledger.hospital.id,
+            actor=ledger.actor,
+            request=None,
+            data={
+                "name": "Zero length",
+                "starts_on": date(2027, 1, 1),
+                "ends_on": date(2027, 1, 1),
+            },
+        )
+    with pytest.raises(ValidationError, match="may not overlap"):
+        create_fiscal_year(
+            hospital_id=ledger.hospital.id,
+            actor=ledger.actor,
+            request=None,
+            data={
+                "name": "Overlapping",
+                "starts_on": date(2026, 7, 1),
+                "ends_on": date(2027, 6, 30),
+            },
+        )
+    ledger.period.fiscal_year = year
+    ledger.period.save(update_fields=["fiscal_year"])
+    with pytest.raises(ValidationError, match="periods.*must be closed"):
+        close_fiscal_year(
+            hospital_id=ledger.hospital.id,
+            fiscal_year_id=year.id,
+            actor=ledger.actor,
+            request=None,
+        )
+
+
+@pytest.mark.django_db
+def test_general_ledger_opening_running_and_trial_balance_reconcile(
+    ledger, monkeypatch
+):
+    from .views import GeneralLedgerView, TrialBalanceView
+
+    for number, entry_date, debit_account, credit_account, amount in (
+        ("FIN-LEDGER-1", date(2026, 4, 1), ledger.cash, ledger.revenue, "10.00"),
+        ("FIN-LEDGER-2", date(2026, 4, 2), ledger.revenue, ledger.cash, "2.00"),
+    ):
+        entry = create_journal_entry(
+            hospital_id=ledger.hospital.id,
+            actor=ledger.actor,
+            request=None,
+            data={
+                "period_id": ledger.period.id,
+                "entry_number": number,
+                "entry_date": entry_date,
+                "description": number,
+                "lines": [
+                    {"account_id": debit_account.id, "debit": amount},
+                    {"account_id": credit_account.id, "credit": amount},
+                ],
+            },
+        )
+        submit_journal_entry(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.actor,
+            request=None,
+        )
+        approve_journal_entry(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.reviewer,
+            request=None,
+        )
+        post_journal_entry(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.actor,
+            request=None,
+        )
+
+    monkeypatch.setattr(GeneralLedgerView, "permission_classes", [])
+    monkeypatch.setattr(
+        GeneralLedgerView, "hospital_id", lambda _self, _request: ledger.hospital.id
+    )
+    request = APIRequestFactory().get(
+        "/api/v1/finance/ledger/", {"from": "2026-04-02", "to": "2026-04-02"}
+    )
+    ledger_response = GeneralLedgerView.as_view()(request, account_id=ledger.cash.id)
+    assert ledger_response.status_code == 200
+    ledger_data = ledger_response.data["data"]
+    assert ledger_data["opening_balance"] == "10.00"
+    assert ledger_data["entries"][0]["running_balance"] == "8.00"
+    assert ledger_data["closing_balance"] == "8.00"
+    search_request = APIRequestFactory().get(
+        "/api/v1/finance/ledger/",
+        {"from": "2026-04-01", "to": "2026-04-02", "journal_reference": "FIN-LEDGER-2"},
+    )
+    searched = GeneralLedgerView.as_view()(
+        search_request, account_id=ledger.cash.id
+    ).data["data"]
+    assert len(searched["entries"]) == 1
+    assert searched["entries"][0]["running_balance"] == "8.00"
+    assert searched["closing_balance"] == "8.00"
+
+    monkeypatch.setattr(TrialBalanceView, "permission_classes", [])
+    monkeypatch.setattr(
+        TrialBalanceView, "hospital_id", lambda _self, _request: ledger.hospital.id
+    )
+    tb_request = APIRequestFactory().get("/api/v1/finance/trial-balance/")
+    tb_response = TrialBalanceView.as_view()(tb_request)
+    assert tb_response.status_code == 200
+    tb_data = tb_response.data["data"]
+    assert tb_data["is_balanced"] is True
+    assert tb_data["total_debit"] == tb_data["total_credit"] == "8.00"
 
 
 @pytest.mark.django_db
 def test_payroll_batch_requires_explicit_account_mapping_and_is_idempotent(ledger):
-    # Reused test databases may contain demo hospitals; isolate this transaction so
-    # the positive path exercises the documented single-hospital payroll boundary.
-    HospitalProfile.objects.exclude(id=ledger.hospital.id).update(is_active=False)
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-PRL-OTHER",
+        hospital_name="Other active payroll hospital",
+    )
+    assert other_hospital.is_active
     payroll_period = PayrollPeriod.objects.create(
         code="FIN-PRL-2026-04",
         name="April 2026",
@@ -435,6 +1266,7 @@ def test_payroll_batch_requires_explicit_account_mapping_and_is_idempotent(ledge
     )
     batch = PayrollAccountingBatch.objects.create(
         batch_reference="FIN-PRL-BATCH-1",
+        hospital=ledger.hospital,
         payroll_run=run,
         journal_lines=[
             {"account_code": "FIN-WAGES", "debit": "100.00", "credit": "0.00"},
@@ -443,6 +1275,13 @@ def test_payroll_batch_requires_explicit_account_mapping_and_is_idempotent(ledge
         total_debit=Decimal("100.00"),
         total_credit=Decimal("100.00"),
     )
+    with pytest.raises(ValidationError, match="not found"):
+        post_payroll_accounting_batch(
+            hospital_id=other_hospital.id,
+            batch_id=batch.id,
+            actor=ledger.actor,
+            request=None,
+        )
     with pytest.raises(ValidationError, match="Configure active postable account"):
         post_payroll_accounting_batch(
             hospital_id=ledger.hospital.id,
@@ -499,7 +1338,11 @@ def test_payroll_batch_requires_explicit_account_mapping_and_is_idempotent(ledge
 def test_payroll_batch_uses_hospital_configured_mapping_and_replay_is_single_post(
     ledger,
 ):
-    HospitalProfile.objects.exclude(id=ledger.hospital.id).update(is_active=False)
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-MAP-OTHER",
+        hospital_name="Other active mapping hospital",
+    )
+    assert other_hospital.is_active
     payroll_period = PayrollPeriod.objects.create(
         code="FIN-MAP-2026-04",
         name="Mapped April 2026",
@@ -535,6 +1378,7 @@ def test_payroll_batch_uses_hospital_configured_mapping_and_replay_is_single_pos
         )
     batch = PayrollAccountingBatch.objects.create(
         batch_reference="FIN-MAP-BATCH",
+        hospital=ledger.hospital,
         payroll_run=run,
         journal_lines=[
             {"mapping_key": "gross_expense", "debit": "125.00", "credit": "0.00"},
@@ -657,6 +1501,3229 @@ def test_settlement_outbox_uses_explicit_mapping_and_replay_posts_once(ledger):
 def test_finance_api_rejects_unauthenticated_access():
     response = APIClient().get("/api/v1/finance/accounts/")
     assert response.status_code == 401
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_and_statements_are_derived_from_posted_lines(
+    ledger, monkeypatch
+):
+    from .views import BalanceSheetView, FinanceDashboardView, ProfitAndLossView
+
+    expense = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-REPORT-EXP",
+        name="Synthetic report expense",
+        account_type=AccountType.EXPENSE,
+    )
+
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-REPORT-1",
+            "entry_date": date(2026, 4, 1),
+            "description": "Synthetic report fixture",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "60.00"},
+                {"account_id": expense.id, "debit": "10.00"},
+                {"account_id": ledger.revenue.id, "credit": "70.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+
+    for view in (FinanceDashboardView, ProfitAndLossView, BalanceSheetView):
+        monkeypatch.setattr(view, "permission_classes", [])
+        monkeypatch.setattr(
+            view, "hospital_id", lambda _self, _request: ledger.hospital.id
+        )
+    dashboard = FinanceDashboardView.as_view()(
+        APIRequestFactory().get("/api/v1/finance/dashboard/")
+    )
+    assert dashboard.data["data"]["income"] == "70.00"
+    assert dashboard.data["data"]["expenses"] == "10.00"
+    assert dashboard.data["data"]["revenue_expense_trends"] == [
+        {"month": "2026-04", "income": "70.00", "expenses": "10.00"}
+    ]
+    assert dashboard.data["data"]["cash_and_bank_balances"] is None
+    out_of_range = FinanceDashboardView.as_view()(
+        APIRequestFactory().get(
+            "/api/v1/finance/dashboard/",
+            {"from": "2026-05-01", "to": "2026-05-31"},
+        )
+    )
+    assert out_of_range.data["data"]["revenue_expense_trends"] == []
+    profit = ProfitAndLossView.as_view()(
+        APIRequestFactory().get("/api/v1/finance/reports/profit-and-loss/")
+    )
+    assert profit.data["data"]["net_result"] == "60.00"
+    assert profit.data["data"]["complete"] is False
+    balance = BalanceSheetView.as_view()(
+        APIRequestFactory().get(
+            "/api/v1/finance/reports/balance-sheet/", {"to": "2026-12-31"}
+        )
+    )
+    assert balance.data["data"]["assets"] == "60.00"
+    assert balance.data["data"]["opening_balances_complete"] is False
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_api_accepts_authenticated_report_reader(ledger):
+    client = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+
+    response = client.get("/api/v1/finance/dashboard/")
+
+    assert response.status_code == 200
+    assert response.data["data"]["revenue_expense_trends"] == []
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_api_rejects_unauthenticated_request():
+    response = APIClient().get("/api/v1/finance/dashboard/")
+
+    assert response.status_code == 401
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_api_rejects_authenticated_user_without_report_permission(
+    ledger,
+):
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+    )
+
+    response = client.get("/api/v1/finance/dashboard/")
+
+    assert response.status_code == 403
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_api_filters_dates_and_aggregates_calendar_months(ledger):
+    expense = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-DASH-DATE-EXP",
+        name="Dashboard date test expense",
+        account_type=AccountType.EXPENSE,
+    )
+    movements = [
+        ("FIN-DASH-DATE-OUT", date(2026, 1, 10), Decimal("100.00"), Decimal("10.00")),
+        ("FIN-DASH-DATE-JAN1", date(2026, 1, 20), Decimal("20.10"), Decimal("2.35")),
+        ("FIN-DASH-DATE-JAN2", date(2026, 1, 28), Decimal("0.15"), Decimal("0.10")),
+        ("FIN-DASH-DATE-FEB", date(2026, 2, 2), Decimal("30.00"), Decimal("3.20")),
+    ]
+    for entry_number, entry_date, income, expenses in movements:
+        _post_dashboard_journal(
+            hospital=ledger.hospital,
+            period=ledger.period,
+            actor=ledger.actor,
+            reviewer=ledger.reviewer,
+            entry_number=entry_number,
+            entry_date=entry_date,
+            lines=_dashboard_journal_lines(
+                cash=ledger.cash,
+                revenue=ledger.revenue,
+                expense=expense,
+                income=income,
+                expenses=expenses,
+            ),
+        )
+    client = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+
+    response = client.get(
+        "/api/v1/finance/dashboard/",
+        {"from": "2026-01-15", "to": "2026-02-28"},
+    )
+
+    assert response.status_code == 200
+    assert response.data["data"]["income"] == "50.25"
+    assert response.data["data"]["expenses"] == "5.65"
+    assert response.data["data"]["revenue_expense_trends"] == [
+        {"month": "2026-01", "income": "20.25", "expenses": "2.45"},
+        {"month": "2026-02", "income": "30.00", "expenses": "3.20"},
+    ]
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_api_filters_by_period_and_fiscal_year(ledger):
+    fiscal_year_2026 = FiscalYear.objects.create(
+        hospital=ledger.hospital,
+        name="Dashboard FY 2026",
+        starts_on=date(2026, 1, 1),
+        ends_on=date(2026, 12, 31),
+    )
+    ledger.period.fiscal_year = fiscal_year_2026
+    ledger.period.save(update_fields=["fiscal_year"])
+    fiscal_year_2027 = FiscalYear.objects.create(
+        hospital=ledger.hospital,
+        name="Dashboard FY 2027",
+        starts_on=date(2027, 1, 1),
+        ends_on=date(2027, 12, 31),
+    )
+    period_2027 = FinancialPeriod.objects.create(
+        hospital=ledger.hospital,
+        fiscal_year=fiscal_year_2027,
+        name="Dashboard period 2027",
+        starts_on=date(2027, 1, 1),
+        ends_on=date(2027, 12, 31),
+    )
+    expense = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-DASH-FY-EXP",
+        name="Dashboard fiscal year test expense",
+        account_type=AccountType.EXPENSE,
+    )
+    _post_dashboard_journal(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DASH-FY-2026",
+        entry_date=date(2026, 4, 15),
+        lines=_dashboard_journal_lines(
+            cash=ledger.cash,
+            revenue=ledger.revenue,
+            expense=expense,
+            income=Decimal("25.05"),
+            expenses=Decimal("3.15"),
+        ),
+    )
+    _post_dashboard_journal(
+        hospital=ledger.hospital,
+        period=period_2027,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DASH-FY-2027",
+        entry_date=date(2027, 4, 15),
+        lines=_dashboard_journal_lines(
+            cash=ledger.cash,
+            revenue=ledger.revenue,
+            expense=expense,
+            income=Decimal("90.70"),
+            expenses=Decimal("8.40"),
+        ),
+    )
+    client = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+
+    period_response = client.get(
+        "/api/v1/finance/dashboard/", {"period_id": ledger.period.id}
+    )
+    fiscal_year_response = client.get(
+        "/api/v1/finance/dashboard/",
+        {"fiscal_year_id": fiscal_year_2027.id},
+    )
+
+    assert period_response.status_code == 200
+    assert period_response.data["data"]["income"] == "25.05"
+    assert period_response.data["data"]["expenses"] == "3.15"
+    assert period_response.data["data"]["revenue_expense_trends"] == [
+        {"month": "2026-04", "income": "25.05", "expenses": "3.15"}
+    ]
+    assert fiscal_year_response.status_code == 200
+    assert fiscal_year_response.data["data"]["income"] == "90.70"
+    assert fiscal_year_response.data["data"]["expenses"] == "8.40"
+    assert fiscal_year_response.data["data"]["revenue_expense_trends"] == [
+        {"month": "2027-04", "income": "90.70", "expenses": "8.40"}
+    ]
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_api_isolates_journal_data_by_hospital(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-DASH-OTHER",
+        hospital_name="Other synthetic dashboard hospital",
+    )
+    other_period = FinancialPeriod.objects.create(
+        hospital=other_hospital,
+        name="Other hospital dashboard period",
+        starts_on=date(2026, 1, 1),
+        ends_on=date(2026, 12, 31),
+    )
+    other_cash = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="FIN-DASH-OTHER-CASH",
+        name="Other hospital cash",
+        account_type=AccountType.ASSET,
+    )
+    other_revenue = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="FIN-DASH-OTHER-REV",
+        name="Other hospital revenue",
+        account_type=AccountType.REVENUE,
+    )
+    _post_dashboard_journal(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DASH-HOSPITAL-OWN",
+        entry_date=date(2026, 4, 1),
+        lines=_dashboard_journal_lines(
+            cash=ledger.cash,
+            revenue=ledger.revenue,
+            income=Decimal("12.34"),
+        ),
+    )
+    _post_dashboard_journal(
+        hospital=other_hospital,
+        period=other_period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DASH-HOSPITAL-OTHER",
+        entry_date=date(2026, 4, 1),
+        lines=_dashboard_journal_lines(
+            cash=other_cash,
+            revenue=other_revenue,
+            income=Decimal("999.99"),
+        ),
+    )
+    client = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+
+    response = client.get("/api/v1/finance/dashboard/")
+
+    assert response.status_code == 200
+    assert response.data["data"]["income"] == "12.34"
+    assert response.data["data"]["revenue_expense_trends"] == [
+        {"month": "2026-04", "income": "12.34", "expenses": "0.00"}
+    ]
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_api_excludes_opening_and_unposted_entries_and_tracks_reversal(
+    ledger,
+):
+    expense = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-DASH-REV-EXP",
+        name="Dashboard reversal test expense",
+        account_type=AccountType.EXPENSE,
+    )
+    liability = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-DASH-OPEN-LIAB",
+        name="Dashboard synthetic opening liability",
+        account_type=AccountType.LIABILITY,
+    )
+    posted = _post_dashboard_journal(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DASH-REV-ORIGINAL",
+        entry_date=date(2026, 6, 15),
+        lines=_dashboard_journal_lines(
+            cash=ledger.cash,
+            revenue=ledger.revenue,
+            expense=expense,
+            income=Decimal("50.00"),
+            expenses=Decimal("8.00"),
+        ),
+    )
+    _post_dashboard_journal(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DASH-OPENING",
+        entry_date=date(2026, 1, 1),
+        description="Synthetic opening balance fixture",
+        source_system="FR-FIN-OPENING",
+        lines=[
+            {"account_id": ledger.cash.id, "debit": "500.00"},
+            {"account_id": liability.id, "credit": "500.00"},
+        ],
+    )
+    draft = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-DASH-UNPOSTED-DRAFT",
+            "entry_date": date(2026, 6, 16),
+            "description": "Synthetic unposted draft",
+            "lines": _dashboard_journal_lines(
+                cash=ledger.cash,
+                revenue=ledger.revenue,
+                expense=expense,
+                income=Decimal("200.00"),
+                expenses=Decimal("30.00"),
+            ),
+        },
+    )
+    unposted = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-DASH-UNPOSTED-APPROVED",
+            "entry_date": date(2026, 6, 17),
+            "description": "Synthetic approved but unposted entry",
+            "lines": _dashboard_journal_lines(
+                cash=ledger.cash,
+                revenue=ledger.revenue,
+                expense=expense,
+                income=Decimal("300.00"),
+                expenses=Decimal("40.00"),
+            ),
+        },
+    )
+    submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=unposted.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=unposted.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    unposted.refresh_from_db()
+    reversal = reverse_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=posted.id,
+        actor=ledger.actor,
+        request=None,
+        period_id=ledger.period.id,
+        reversal_date=date(2026, 7, 2),
+        reason="Synthetic dashboard reversal",
+    )
+    client = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+
+    before_reversal_post = client.get("/api/v1/finance/dashboard/")
+
+    assert draft.status == JournalEntryStatus.DRAFT
+    assert unposted.status == JournalEntryStatus.APPROVED
+    assert reversal.status == JournalEntryStatus.DRAFT
+    assert before_reversal_post.data["data"]["income"] == "50.00"
+    assert before_reversal_post.data["data"]["expenses"] == "8.00"
+    assert before_reversal_post.data["data"]["revenue_expense_trends"] == [
+        {"month": "2026-06", "income": "50.00", "expenses": "8.00"}
+    ]
+
+    reversal = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=reversal.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=reversal.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=reversal.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    after_reversal_post = client.get("/api/v1/finance/dashboard/")
+
+    assert after_reversal_post.status_code == 200
+    assert after_reversal_post.data["data"]["income"] == "0.00"
+    assert after_reversal_post.data["data"]["expenses"] == "0.00"
+    assert after_reversal_post.data["data"]["revenue_expense_trends"] == [
+        {"month": "2026-06", "income": "50.00", "expenses": "8.00"},
+        {"month": "2026-07", "income": "-50.00", "expenses": "-8.00"},
+    ]
+
+
+@pytest.mark.django_db
+def test_finance_dashboard_api_returns_empty_movement_for_empty_period(ledger):
+    empty_period = FinancialPeriod.objects.create(
+        hospital=ledger.hospital,
+        name="Empty dashboard test period",
+        starts_on=date(2027, 1, 1),
+        ends_on=date(2027, 12, 31),
+    )
+    client = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+
+    response = client.get("/api/v1/finance/dashboard/", {"period_id": empty_period.id})
+
+    assert response.status_code == 200
+    assert response.data["data"]["income"] == "0.00"
+    assert response.data["data"]["expenses"] == "0.00"
+    assert response.data["data"]["revenue_expense_trends"] == []
+
+
+@pytest.mark.django_db
+def test_department_revenue_expense_report_reconciles_attributed_and_unattributed(
+    ledger,
+):
+    fiscal_year = FiscalYear.objects.create(
+        hospital=ledger.hospital,
+        name="Department report test FY",
+        starts_on=date(2026, 1, 1),
+        ends_on=date(2026, 12, 31),
+    )
+    ledger.period.fiscal_year = fiscal_year
+    ledger.period.starts_on = date(2026, 4, 1)
+    ledger.period.ends_on = date(2026, 4, 30)
+    ledger.period.save(update_fields=["fiscal_year", "starts_on", "ends_on"])
+    later_period = FinancialPeriod.objects.create(
+        hospital=ledger.hospital,
+        fiscal_year=fiscal_year,
+        name="Department report later period",
+        starts_on=date(2026, 5, 1),
+        ends_on=date(2026, 12, 31),
+    )
+    next_fiscal_year = FiscalYear.objects.create(
+        hospital=ledger.hospital,
+        name="Department report next FY",
+        starts_on=date(2027, 1, 1),
+        ends_on=date(2027, 12, 31),
+    )
+    next_period = FinancialPeriod.objects.create(
+        hospital=ledger.hospital,
+        fiscal_year=next_fiscal_year,
+        name="Department report next period",
+        starts_on=date(2027, 1, 1),
+        ends_on=date(2027, 12, 31),
+    )
+    department = Department.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-DEPT-REPORT-1",
+        name="Synthetic department one",
+    )
+    cost_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        department=department,
+        code="FIN-CC-REPORT-1",
+        name="Synthetic department one centre",
+    )
+    expense = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-DEPT-REPORT-EXP",
+        name="Synthetic department expense",
+        account_type=AccountType.EXPENSE,
+    )
+    _post_dashboard_journal(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DEPT-REPORT-POSTED",
+        entry_date=date(2026, 4, 10),
+        lines=[
+            {"account_id": ledger.cash.id, "debit": "120.00"},
+            {
+                "account_id": ledger.revenue.id,
+                "credit": "100.00",
+                "cost_centre_id": cost_centre.id,
+            },
+            {"account_id": ledger.revenue.id, "credit": "20.00"},
+            {
+                "account_id": expense.id,
+                "debit": "20.00",
+                "cost_centre_id": cost_centre.id,
+            },
+            {"account_id": expense.id, "debit": "5.00"},
+            {"account_id": ledger.cash.id, "credit": "25.00"},
+        ],
+    )
+    _post_dashboard_journal(
+        hospital=ledger.hospital,
+        period=later_period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DEPT-REPORT-OUT-OF-RANGE",
+        entry_date=date(2026, 5, 1),
+        lines=_dashboard_journal_lines(
+            cash=ledger.cash,
+            revenue=ledger.revenue,
+            income=Decimal("10.00"),
+        ),
+    )
+    _post_dashboard_journal(
+        hospital=ledger.hospital,
+        period=next_period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DEPT-REPORT-NEXT-FY",
+        entry_date=date(2027, 1, 1),
+        lines=_dashboard_journal_lines(
+            cash=ledger.cash,
+            revenue=ledger.revenue,
+            income=Decimal("30.00"),
+        ),
+    )
+    client = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+
+    response = client.get(
+        "/api/v1/finance/reports/department-revenue-expense/",
+        {
+            "period_id": ledger.period.id,
+            "fiscal_year_id": fiscal_year.id,
+            "from": "2026-04-01",
+            "to": "2026-04-30",
+        },
+    )
+
+    assert response.status_code == 200
+    report = response.data["data"]
+    assert report["source"] == "posted_journal_lines"
+    assert report["complete"] is False
+    assert report["reconciles_to_posted_movement"] is True
+    assert report["totals"] == {
+        "revenue": "120.00",
+        "expenses": "25.00",
+        "net_result": "95.00",
+    }
+    assert report["attributed"] == {"revenue": "100.00", "expenses": "20.00"}
+    assert report["unattributed"] == {"revenue": "20.00", "expenses": "5.00"}
+    assert report["departments"] == [
+        {
+            "department_id": str(department.id),
+            "department_code": department.code,
+            "department_name": department.name,
+            "revenue": "100.00",
+            "expenses": "20.00",
+            "net_result": "80.00",
+        }
+    ]
+
+    period_filtered = client.get(
+        "/api/v1/finance/reports/department-revenue-expense/",
+        {"period_id": ledger.period.id},
+    )
+    assert period_filtered.status_code == 200
+    assert period_filtered.data["data"]["totals"] == {
+        "revenue": "120.00",
+        "expenses": "25.00",
+        "net_result": "95.00",
+    }
+
+    fiscal_year_filtered = client.get(
+        "/api/v1/finance/reports/department-revenue-expense/",
+        {"fiscal_year_id": fiscal_year.id},
+    )
+    assert fiscal_year_filtered.status_code == 200
+    assert fiscal_year_filtered.data["data"]["totals"] == {
+        "revenue": "130.00",
+        "expenses": "25.00",
+        "net_result": "105.00",
+    }
+
+    filtered = client.get(
+        "/api/v1/finance/reports/department-revenue-expense/",
+        {
+            "department_id": department.id,
+            "from": "2026-04-01",
+            "to": "2026-04-30",
+            "fiscal_year_id": fiscal_year.id,
+        },
+    )
+    assert filtered.status_code == 200
+    assert filtered.data["data"]["totals"] == {
+        "revenue": "100.00",
+        "expenses": "20.00",
+        "net_result": "80.00",
+    }
+    assert filtered.data["data"]["unattributed"] == {
+        "revenue": "0.00",
+        "expenses": "0.00",
+    }
+
+
+@pytest.mark.django_db
+def test_department_revenue_expense_report_is_hospital_scoped_and_permissioned(
+    ledger,
+):
+    Department.objects.create(
+        hospital=ledger.hospital,
+        code="FIN-DEPT-REPORT-SCOPE",
+        name="Scoped department",
+    )
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-DEPT-OTHER",
+        hospital_name="Other synthetic department hospital",
+    )
+    other_period = FinancialPeriod.objects.create(
+        hospital=other_hospital,
+        name="Other department report period",
+        starts_on=date(2026, 1, 1),
+        ends_on=date(2026, 12, 31),
+    )
+    other_department = Department.objects.create(
+        hospital=other_hospital,
+        code="FIN-DEPT-REPORT-OTHER",
+        name="Other hospital department",
+    )
+    other_centre = FinanceCostCentre.objects.create(
+        hospital=other_hospital,
+        department=other_department,
+        code="FIN-CC-REPORT-OTHER",
+        name="Other hospital centre",
+    )
+    other_cash = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="FIN-DEPT-OTHER-CASH",
+        name="Other hospital cash",
+        account_type=AccountType.ASSET,
+    )
+    other_revenue = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="FIN-DEPT-OTHER-REV",
+        name="Other hospital revenue",
+        account_type=AccountType.REVENUE,
+    )
+    _post_dashboard_journal(
+        hospital=other_hospital,
+        period=other_period,
+        actor=ledger.actor,
+        reviewer=ledger.reviewer,
+        entry_number="FIN-DEPT-OTHER-POSTED",
+        entry_date=date(2026, 4, 10),
+        lines=[
+            {"account_id": other_cash.id, "debit": "999.99"},
+            {
+                "account_id": other_revenue.id,
+                "credit": "999.99",
+                "cost_centre_id": other_centre.id,
+            },
+        ],
+    )
+    client = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+
+    response = client.get("/api/v1/finance/reports/department-revenue-expense/")
+    cross_hospital_department = client.get(
+        "/api/v1/finance/reports/department-revenue-expense/",
+        {"department_id": other_department.id},
+    )
+    denied_client = _finance_dashboard_api_client(
+        user=ledger.reviewer,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+    )
+    denied = denied_client.get("/api/v1/finance/reports/department-revenue-expense/")
+
+    assert response.status_code == 200
+    assert response.data["data"]["totals"] == {
+        "revenue": "0.00",
+        "expenses": "0.00",
+        "net_result": "0.00",
+    }
+    assert response.data["data"]["departments"] == []
+    assert cross_hospital_department.status_code == 404
+    assert denied.status_code == 403
+
+
+@pytest.mark.django_db
+def test_journal_post_api_requires_release_permission(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-API-NO-RELEASE",
+            "entry_date": date(2026, 5, 1),
+            "description": "Synthetic API permission journal",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "25.00"},
+                {"account_id": ledger.revenue.id, "credit": "25.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+    )
+    response = client.post(f"/api/v1/finance/journal-entries/{entry.id}/post/")
+
+    assert response.status_code == 403
+    entry.refresh_from_db()
+    assert entry.status == JournalEntryStatus.APPROVED
+
+
+@pytest.mark.django_db
+def test_journal_approve_api_rejects_creator_even_with_approval_permission(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-API-SELF-APPROVE",
+            "entry_date": date(2026, 5, 2),
+            "description": "Synthetic API maker-checker journal",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "40.00"},
+                {"account_id": ledger.revenue.id, "credit": "40.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=(("journal_entry", PermissionAction.APPROVE),),
+    )
+
+    response = client.post(f"/api/v1/finance/journal-entries/{entry.id}/approve/")
+
+    assert response.status_code == 400
+    entry.refresh_from_db()
+    assert entry.status == JournalEntryStatus.SUBMITTED
+    assert entry.approved_by_id is None
+
+
+@pytest.mark.django_db
+def test_period_creation_overlap_includes_legacy_unlinked_periods(ledger, monkeypatch):
+    from .views import FinancialPeriodListCreateView
+
+    hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-PERIOD-T", hospital_name="Period test hospital"
+    )
+    year = create_fiscal_year(
+        hospital_id=hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "name": "Period Test FY",
+            "starts_on": date(2026, 1, 1),
+            "ends_on": date(2026, 12, 31),
+        },
+    )
+    FinancialPeriod.objects.create(
+        hospital=hospital,
+        name="Legacy without fiscal year",
+        starts_on=date(2026, 2, 1),
+        ends_on=date(2026, 2, 28),
+    )
+    monkeypatch.setattr(FinancialPeriodListCreateView, "permission_classes", [])
+    monkeypatch.setattr(
+        FinancialPeriodListCreateView,
+        "hospital_id",
+        lambda _self, _request: hospital.id,
+    )
+    view = FinancialPeriodListCreateView.as_view()
+    overlap = APIRequestFactory().post(
+        "/api/v1/finance/periods/",
+        {
+            "fiscal_year": str(year.id),
+            "name": "Overlapping",
+            "starts_on": "2026-02-15",
+            "ends_on": "2026-03-15",
+        },
+        format="json",
+    )
+    from rest_framework.test import force_authenticate
+
+    force_authenticate(overlap, user=ledger.actor)
+    assert view(overlap).status_code == 400
+    adjacent = APIRequestFactory().post(
+        "/api/v1/finance/periods/",
+        {
+            "fiscal_year": str(year.id),
+            "name": "Adjacent",
+            "starts_on": "2026-03-01",
+            "ends_on": "2026-03-31",
+        },
+        format="json",
+    )
+    force_authenticate(adjacent, user=ledger.actor)
+    assert view(adjacent).status_code == 201
+
+
+@pytest.mark.django_db
+def test_period_update_overlap_includes_legacy_unlinked_periods(ledger, monkeypatch):
+    from .views import FinancialPeriodDetailView
+
+    hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-PERIOD-PATCH-T", hospital_name="Period patch test hospital"
+    )
+    year = create_fiscal_year(
+        hospital_id=hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "name": "Period Patch Test FY",
+            "starts_on": date(2026, 1, 1),
+            "ends_on": date(2026, 12, 31),
+        },
+    )
+    FinancialPeriod.objects.create(
+        hospital=hospital,
+        name="Legacy unlinked period",
+        starts_on=date(2026, 2, 1),
+        ends_on=date(2026, 2, 28),
+    )
+    target = FinancialPeriod.objects.create(
+        hospital=hospital,
+        fiscal_year=year,
+        name="March period",
+        starts_on=date(2026, 3, 1),
+        ends_on=date(2026, 3, 31),
+    )
+    monkeypatch.setattr(FinancialPeriodDetailView, "permission_classes", [])
+    monkeypatch.setattr(
+        FinancialPeriodDetailView,
+        "hospital_id",
+        lambda _self, _request: hospital.id,
+    )
+    request = APIRequestFactory().patch(
+        f"/api/v1/finance/periods/{target.id}/",
+        {"starts_on": "2026-02-15", "ends_on": "2026-03-15"},
+        format="json",
+    )
+    from rest_framework.test import force_authenticate
+
+    force_authenticate(request, user=ledger.actor)
+    response = FinancialPeriodDetailView.as_view()(request, period_id=target.id)
+
+    assert response.status_code == 400
+    target.refresh_from_db()
+    assert target.starts_on == date(2026, 3, 1)
+    assert target.ends_on == date(2026, 3, 31)
+
+
+@pytest.mark.django_db
+def test_database_rejects_cross_hospital_journal_line_account_or_cost_centre(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-OTHER", hospital_name="Other Finance hospital"
+    )
+    other_account = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="OTHER-CASH",
+        name="Other cash",
+        account_type=AccountType.ASSET,
+    )
+    other_cost_centre = FinanceCostCentre.objects.create(
+        hospital=other_hospital,
+        code="OTHER-CC",
+        name="Other cost centre",
+    )
+    entry = JournalEntry.objects.create(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        entry_number="FIN-SCOPE-1",
+        entry_date=date(2026, 4, 1),
+        description="Scope test",
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalLine.objects.create(
+            entry=entry,
+            account=other_account,
+            debit=Decimal("1.00"),
+            credit=Decimal("0.00"),
+        )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        JournalLine.objects.create(
+            entry=entry,
+            account=ledger.cash,
+            cost_centre=other_cost_centre,
+            debit=Decimal("1.00"),
+            credit=Decimal("0.00"),
+        )
+
+
+@pytest.mark.django_db
+def test_cost_centre_identity_cannot_change_after_journal_attribution(ledger):
+    from .serializers import FinanceCostCentreSerializer
+
+    cost_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital, code="WARD-A", name="Ward A"
+    )
+    create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-COST-CENTRE-LOCK",
+            "entry_date": date(2026, 4, 1),
+            "description": "Attributed line",
+            "lines": [
+                {
+                    "account_id": ledger.cash.id,
+                    "debit": "6.00",
+                    "cost_centre_id": str(cost_centre.id),
+                },
+                {"account_id": ledger.revenue.id, "credit": "6.00"},
+            ],
+        },
+    )
+    serializer = FinanceCostCentreSerializer(
+        cost_centre,
+        data={"name": "Ward A renamed"},
+        partial=True,
+        context={"hospital_id": ledger.hospital.id},
+    )
+    with pytest.raises(ValidationError, match="cannot be renamed"):
+        serializer.is_valid(raise_exception=True)
+    cost_centre.name = "Ward A renamed"
+    with pytest.raises(PermissionError, match="cannot change its code or name"):
+        cost_centre.save(update_fields=["name"])
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_cost_centres SET name = %s WHERE id = %s",
+            ["Ward A renamed", cost_centre.id],
+        )
+
+
+@pytest.mark.django_db
+def test_database_preserves_bank_statement_hospital_and_batch_scope(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-BANK-OTHER", hospital_name="Other bank hospital"
+    )
+    other_ledger_account = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="OTHER-BANK-CASH",
+        name="Other bank cash",
+        account_type=AccountType.ASSET,
+    )
+    foreign_bank_account = FinanceBankAccount.objects.create(
+        hospital=other_hospital,
+        finance_account=other_ledger_account,
+        code="FOREIGN-BANK",
+        name="Foreign bank",
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceBankStatementImport.objects.create(
+            hospital=ledger.hospital,
+            bank_account=foreign_bank_account,
+            original_filename="foreign.csv",
+            file_sha256="f" * 64,
+            row_count=0,
+        )
+    bank_account = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital,
+        finance_account=ledger.cash,
+        code="BANK-1",
+        name="Test bank",
+    )
+    batch = FinanceBankStatementImport.objects.create(
+        hospital=ledger.hospital,
+        bank_account=bank_account,
+        original_filename="test.csv",
+        file_sha256="a" * 64,
+        row_count=1,
+    )
+    other_bank_account = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital,
+        finance_account=ledger.cash,
+        code="BANK-2",
+        name="Second test bank",
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceBankStatementLine.objects.create(
+            hospital_id=ledger.hospital.id,
+            bank_account=other_bank_account,
+            import_batch=batch,
+            transaction_date=date(2026, 4, 1),
+            description="Wrong batch bank",
+            debit=Decimal("1.00"),
+            row_sha256="b" * 64,
+        )
+    statement = FinanceBankStatementLine.objects.create(
+        hospital=ledger.hospital,
+        bank_account=bank_account,
+        import_batch=batch,
+        transaction_date=date(2026, 4, 1),
+        description="Valid statement row",
+        debit=Decimal("1.00"),
+        row_sha256="c" * 64,
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceBankAccount.objects.filter(id=bank_account.id).update(
+            hospital_id=other_hospital.id
+        )
+    statement.refresh_from_db()
+    assert statement.hospital_id == ledger.hospital.id
+
+
+@pytest.mark.django_db
+def test_database_makes_reconciled_bank_statement_lines_immutable(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-BANK-MATCH-1",
+            "entry_date": date(2026, 4, 1),
+            "description": "Bank reconciliation fixture",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "25.00"},
+                {"account_id": ledger.revenue.id, "credit": "25.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    journal_line = entry.lines.get(account=ledger.cash)
+    bank_account = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital,
+        finance_account=ledger.cash,
+        code="BANK-RECON",
+        name="Reconciled bank",
+        statement_debit_journal_side="debit",
+    )
+    batch = FinanceBankStatementImport.objects.create(
+        hospital=ledger.hospital,
+        bank_account=bank_account,
+        original_filename="reconciled.csv",
+        file_sha256="d" * 64,
+        row_count=1,
+    )
+    statement = FinanceBankStatementLine.objects.create(
+        hospital=ledger.hospital,
+        bank_account=bank_account,
+        import_batch=batch,
+        transaction_date=date(2026, 4, 1),
+        description="Matched statement row",
+        debit=Decimal("25.00"),
+        row_sha256="e" * 64,
+        status="reconciled",
+        matched_journal_line=journal_line,
+        matched_at=timezone.now(),
+        matched_by_id=ledger.reviewer.id,
+        reconciled_at=timezone.now(),
+        reconciled_by_id=ledger.actor.id,
+        reconciliation_reason="Reviewed",
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceBankStatementLine.objects.filter(id=statement.id).update(
+            reconciliation_reason="Changed after reconciliation"
+        )
+
+
+@pytest.mark.django_db
+def test_bank_statement_import_matching_and_reconciliation_are_idempotent_and_audited(
+    ledger,
+):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-BANK-SVC-1",
+            "entry_date": date(2026, 4, 1),
+            "description": "Bank service fixture",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "25.00"},
+                {"account_id": ledger.revenue.id, "credit": "25.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    journal_line = entry.lines.get(account=ledger.cash)
+    bank_account = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital,
+        finance_account=ledger.cash,
+        code="BANK-SVC",
+        name="Bank service fixture",
+        statement_debit_journal_side="debit",
+    )
+    csv_data = (
+        b"date,reference,description,debit,credit\n2026-04-01,R-SVC,Deposit,25.00,0\n"
+    )
+    first_batch, created = import_bank_statement(
+        hospital_id=ledger.hospital.id,
+        bank_account_id=bank_account.id,
+        actor=ledger.actor,
+        request=None,
+        upload=SimpleUploadedFile("first.csv", csv_data),
+    )
+    replay_batch, replay_created = import_bank_statement(
+        hospital_id=ledger.hospital.id,
+        bank_account_id=bank_account.id,
+        actor=ledger.actor,
+        request=None,
+        upload=SimpleUploadedFile("replay.csv", csv_data),
+    )
+    assert created and not replay_created and first_batch.id == replay_batch.id
+    assert (
+        FinanceBankStatementLine.objects.filter(bank_account=bank_account).count() == 1
+    )
+    statement = FinanceBankStatementLine.objects.get(bank_account=bank_account)
+    matched = match_bank_statement_line(
+        hospital_id=ledger.hospital.id,
+        statement_line_id=statement.id,
+        journal_line_id=journal_line.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    reconciled = reconcile_bank_statement_line(
+        hospital_id=ledger.hospital.id,
+        statement_line_id=matched.id,
+        actor=ledger.actor,
+        reason="Statement reviewed",
+        request=None,
+    )
+    assert reconciled.status == "reconciled"
+    assert reconciled.matched_journal_line_id == journal_line.id
+    assert AuditEvent.objects.filter(
+        module_code="FR-FIN",
+        resource_id=first_batch.id,
+        action="finance.bank_statement.imported",
+    ).exists()
+    assert AuditEvent.objects.filter(
+        module_code="FR-FIN",
+        resource_id=statement.id,
+        action="finance.bank_statement.matched",
+    ).exists()
+    assert AuditEvent.objects.filter(
+        module_code="FR-FIN",
+        resource_id=statement.id,
+        action="finance.bank_statement.reconciled",
+    ).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("statement_side", "mapped_debit_side", "journal_side", "should_match"),
+    [
+        ("debit", "debit", "debit", True),
+        ("credit", "debit", "credit", True),
+        ("debit", "debit", "credit", False),
+        ("credit", "credit", "debit", True),
+        ("debit", "", "debit", False),
+    ],
+)
+def test_bank_statement_matching_requires_configured_direction(
+    ledger, statement_side, mapped_debit_side, journal_side, should_match
+):
+    if journal_side == "debit":
+        lines = [
+            {"account_id": ledger.cash.id, "debit": "30.00"},
+            {"account_id": ledger.revenue.id, "credit": "30.00"},
+        ]
+    else:
+        lines = [
+            {"account_id": ledger.revenue.id, "debit": "30.00"},
+            {"account_id": ledger.cash.id, "credit": "30.00"},
+        ]
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": f"FIN-BANK-DIR-{statement_side}-{journal_side}",
+            "entry_date": date(2026, 4, 1),
+            "description": "Direction match fixture",
+            "lines": lines,
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    entry = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=entry.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    journal_line = entry.lines.get(account=ledger.cash)
+    bank_account = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital,
+        finance_account=ledger.cash,
+        code="BANK-DIRECTION",
+        name="Direction fixture",
+        statement_debit_journal_side=mapped_debit_side,
+    )
+    batch = FinanceBankStatementImport.objects.create(
+        hospital=ledger.hospital,
+        bank_account=bank_account,
+        original_filename="direction.csv",
+        file_sha256="1" * 64,
+        row_count=1,
+    )
+    statement = FinanceBankStatementLine.objects.create(
+        hospital=ledger.hospital,
+        bank_account=bank_account,
+        import_batch=batch,
+        transaction_date=date(2026, 4, 1),
+        description="Direction statement line",
+        debit=Decimal("30.00") if statement_side == "debit" else Decimal("0.00"),
+        credit=Decimal("30.00") if statement_side == "credit" else Decimal("0.00"),
+        row_sha256="2" * 64,
+    )
+    if should_match:
+        matched = match_bank_statement_line(
+            hospital_id=ledger.hospital.id,
+            statement_line_id=statement.id,
+            journal_line_id=journal_line.id,
+            actor=ledger.reviewer,
+            request=None,
+        )
+        assert matched.status == "matched"
+        direction_update = FinanceBankAccountSerializer(
+            bank_account,
+            data={
+                "statement_debit_journal_side": (
+                    "credit" if mapped_debit_side == "debit" else "debit"
+                )
+            },
+            partial=True,
+            context={"hospital_id": ledger.hospital.id},
+        )
+        with pytest.raises(ValidationError, match="after a statement line is matched"):
+            direction_update.is_valid(raise_exception=True)
+        with pytest.raises(ValidationError, match="Only unmatched"):
+            match_bank_statement_line(
+                hospital_id=ledger.hospital.id,
+                statement_line_id=statement.id,
+                journal_line_id=journal_line.id,
+                actor=ledger.reviewer,
+                request=None,
+            )
+    else:
+        with pytest.raises(ValidationError):
+            match_bank_statement_line(
+                hospital_id=ledger.hospital.id,
+                statement_line_id=statement.id,
+                journal_line_id=journal_line.id,
+                actor=ledger.reviewer,
+                request=None,
+            )
+
+
+def test_bank_statement_csv_parser_preserves_identical_transaction_rows():
+    upload = SimpleUploadedFile(
+        "statement.csv",
+        b"date,reference,description,debit,credit\n2026-04-01,R1,Deposit,0,25.00\n2026-04-01,R1,Deposit,0,25.00\n",
+    )
+    file_hash, rows = _parse_bank_statement_csv(upload)
+    assert len(file_hash) == 64
+    assert len(rows) == 2
+    assert rows[0]["row_sha256"] != rows[1]["row_sha256"]
+    assert rows[0]["credit"] == Decimal("25.00")
+
+
+@pytest.mark.django_db
+def test_bank_statement_import_preserves_identical_rows_but_exact_file_replay_is_idempotent(
+    ledger,
+):
+    bank_account = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital,
+        finance_account=ledger.cash,
+        code="BANK-DUP-ROWS",
+        name="Duplicate row fixture",
+        statement_debit_journal_side="debit",
+    )
+    csv_data = (
+        b"date,reference,description,debit,credit\n"
+        b"2026-04-01,R1,Repeated transaction,0,25.00\n"
+        b"2026-04-01,R1,Repeated transaction,0,25.00\n"
+    )
+    batch, created = import_bank_statement(
+        hospital_id=ledger.hospital.id,
+        bank_account_id=bank_account.id,
+        actor=ledger.actor,
+        request=None,
+        upload=SimpleUploadedFile("duplicate-rows.csv", csv_data),
+    )
+    assert created
+    assert batch.row_count == 2
+    assert batch.imported_count == 2
+    assert FinanceBankStatementLine.objects.filter(import_batch=batch).count() == 2
+    direction_update = FinanceBankAccountSerializer(
+        bank_account,
+        data={"statement_debit_journal_side": "credit"},
+        partial=True,
+        context={"hospital_id": ledger.hospital.id},
+    )
+    direction_update.is_valid(raise_exception=True)
+
+    replay, replay_created = import_bank_statement(
+        hospital_id=ledger.hospital.id,
+        bank_account_id=bank_account.id,
+        actor=ledger.actor,
+        request=None,
+        upload=SimpleUploadedFile("replay.csv", csv_data),
+    )
+    assert not replay_created
+    assert replay.id == batch.id
+    assert (
+        FinanceBankStatementLine.objects.filter(bank_account=bank_account).count() == 2
+    )
+
+
+@pytest.mark.parametrize(
+    "csv_content",
+    [
+        b"date,reference,description,debit,credit\n2026-04-01,R1,Invalid,-1,0\n",
+        b"date,reference,description,debit,credit\n2026-04-01,R1,Invalid,1,1\n",
+        b"date,reference,description,debit,credit\n2026-04-01,R1,Invalid,0.001,0\n",
+    ],
+)
+def test_bank_statement_csv_parser_rejects_invalid_amounts(csv_content):
+    upload = SimpleUploadedFile("invalid.csv", csv_content)
+    with pytest.raises(ValidationError):
+        _parse_bank_statement_csv(upload)
+
+
+@pytest.mark.django_db
+def test_journal_attachment_is_private_quarantined_then_scanner_cleared(
+    ledger, tmp_path
+):
+    entry = JournalEntry.objects.create(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        entry_number="FIN-ATTACHMENT-001",
+        entry_date=date(2026, 4, 1),
+        description="Attachment test journal",
+        created_by_id=ledger.actor.id,
+    )
+    with override_settings(MEDIA_ROOT=tmp_path, FINANCE_ATTACHMENT_SCANNER=""):
+        attachment = upload_journal_attachment(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.actor,
+            request=None,
+            uploaded_file=SimpleUploadedFile(
+                "..\\evidence.pdf",
+                b"%PDF-1.4\nprivate evidence\n",
+                content_type="application/pdf",
+            ),
+        )
+        assert attachment.status == FinanceAttachmentStatus.QUARANTINED
+        assert attachment.file.name.startswith(f"private/finance/journals/{entry.id}/")
+        assert attachment.original_filename == "evidence.pdf"
+        assert attachment.file.storage.exists(attachment.file.name)
+        assert (
+            scan_journal_attachment(attachment_id=attachment.id)
+            == "scanner_unconfigured"
+        )
+        attachment.refresh_from_db()
+        assert attachment.status == FinanceAttachmentStatus.QUARANTINED
+
+        with override_settings(
+            FINANCE_ATTACHMENT_SCANNER="apps.finance.tests.clean_finance_attachment_scanner"
+        ):
+            assert (
+                scan_journal_attachment(attachment_id=attachment.id)
+                == FinanceAttachmentStatus.SAFE
+            )
+        attachment.refresh_from_db()
+        assert attachment.status == FinanceAttachmentStatus.SAFE
+        assert attachment.scanned_at is not None
+
+
+@pytest.mark.django_db
+def test_journal_attachment_rejects_bad_file_and_infected_scan(ledger, tmp_path):
+    entry = JournalEntry.objects.create(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        entry_number="FIN-ATTACHMENT-002",
+        entry_date=date(2026, 4, 1),
+        description="Attachment scan test journal",
+        created_by_id=ledger.actor.id,
+    )
+    with override_settings(
+        MEDIA_ROOT=tmp_path,
+        FINANCE_ATTACHMENT_SCANNER="apps.finance.tests.infected_finance_attachment_scanner",
+    ):
+        with pytest.raises(ValidationError, match="signature"):
+            upload_journal_attachment(
+                hospital_id=ledger.hospital.id,
+                entry_id=entry.id,
+                actor=ledger.actor,
+                request=None,
+                uploaded_file=SimpleUploadedFile(
+                    "fake.pdf", b"not a PDF", content_type="application/pdf"
+                ),
+            )
+        attachment = upload_journal_attachment(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.actor,
+            request=None,
+            uploaded_file=SimpleUploadedFile(
+                "infected.pdf",
+                b"%PDF-1.4\nmalware sample\n",
+                content_type="application/pdf",
+            ),
+        )
+        assert (
+            scan_journal_attachment(attachment_id=attachment.id)
+            == FinanceAttachmentStatus.REJECTED
+        )
+        attachment.refresh_from_db()
+        assert attachment.status == FinanceAttachmentStatus.REJECTED
+        assert attachment.scanned_at is not None
+
+
+@pytest.mark.django_db
+def test_journal_attachment_database_protection_is_append_only(ledger, tmp_path):
+    entry = JournalEntry.objects.create(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        entry_number="FIN-ATTACHMENT-003",
+        entry_date=date(2026, 4, 1),
+        description="Append-only attachment test journal",
+        created_by_id=ledger.actor.id,
+    )
+    with override_settings(MEDIA_ROOT=tmp_path):
+        attachment = upload_journal_attachment(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.actor,
+            request=None,
+            uploaded_file=SimpleUploadedFile(
+                "append-only.pdf",
+                b"%PDF-1.4\ncontents\n",
+                content_type="application/pdf",
+            ),
+        )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_journal_attachments SET original_filename = %s WHERE id = %s",
+            ["changed.pdf", attachment.id],
+        )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_journal_attachments SET status = 'safe', scanned_at = %s WHERE id = %s",
+            [timezone.now(), attachment.id],
+        )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "DELETE FROM fin_journal_attachments WHERE id = %s", [attachment.id]
+        )
+
+
+def _receipt_voucher_payload(**overrides):
+    return {
+        "received_from": "Synthetic outpatient payer",
+        "received_on": "2026-04-12",
+        "amount": "125.50",
+        "payment_mode": "bank transfer",
+        "reference_number": "SYN-RECEIPT-001",
+        "narration": "Synthetic unposted receipt draft",
+        **overrides,
+    }
+
+
+@pytest.mark.django_db
+def test_receipt_voucher_draft_is_idempotent_audited_and_listable(ledger):
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[
+            ("journal_entry", PermissionAction.VIEW),
+            ("journal_entry", PermissionAction.CREATE),
+            ("journal_entry", PermissionAction.UPDATE),
+        ],
+    )
+    payload = _receipt_voucher_payload()
+    headers = {"HTTP_IDEMPOTENCY_KEY": "receipt-draft-test-001"}
+
+    created = client.post(
+        "/api/v1/finance/receipt-vouchers/",
+        payload,
+        format="json",
+        **headers,
+    )
+    replayed = client.post(
+        "/api/v1/finance/receipt-vouchers/",
+        payload,
+        format="json",
+        **headers,
+    )
+    conflict = client.post(
+        "/api/v1/finance/receipt-vouchers/",
+        _receipt_voucher_payload(amount="126.50"),
+        format="json",
+        **headers,
+    )
+    missing_key = client.post(
+        "/api/v1/finance/receipt-vouchers/",
+        _receipt_voucher_payload(reference_number="SYN-RECEIPT-NO-KEY"),
+        format="json",
+    )
+
+    assert created.status_code == 201
+    assert replayed.status_code == 200
+    assert conflict.status_code == 409
+    assert missing_key.status_code == 400
+    voucher_id = created.data["data"]["id"]
+    assert replayed.data["data"]["id"] == voucher_id
+    assert FinanceReceiptVoucher.objects.filter(hospital=ledger.hospital).count() == 1
+    voucher = FinanceReceiptVoucher.objects.get(id=voucher_id)
+    assert voucher.status == "draft"
+    assert voucher.journal_entry_id is None
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+    assert (
+        AuditEvent.objects.filter(
+            module_code="FR-FIN",
+            action="finance.receipt_voucher.draft_created",
+            resource_id=voucher.id,
+        ).count()
+        == 1
+    )
+
+    listed = client.get(
+        "/api/v1/finance/receipt-vouchers/",
+        {
+            "search": "SYN-RECEIPT-001",
+            "from": "2026-04-01",
+            "to": "2026-04-30",
+            "payment_mode": "BANK TRANSFER",
+            "status": "draft",
+        },
+    )
+    assert listed.status_code == 200
+    assert listed.data["data"][0]["id"] == voucher_id
+
+    detail = client.get(f"/api/v1/finance/receipt-vouchers/{voucher_id}/")
+    assert detail.status_code == 200
+    assert detail.data["data"]["journal_entry"] is None
+    assert len(detail.data["data"]["audit_history"]) == 1
+    assert (
+        client.post(
+            f"/api/v1/finance/receipt-vouchers/{voucher_id}/post/",
+            {},
+            format="json",
+        ).status_code
+        == 404
+    )
+
+    updated = client.patch(
+        f"/api/v1/finance/receipt-vouchers/{voucher_id}/",
+        {"narration": "Corrected draft narration"},
+        format="json",
+    )
+    assert updated.status_code == 200
+    assert updated.data["data"]["narration"] == "Corrected draft narration"
+    assert (
+        AuditEvent.objects.filter(
+            module_code="FR-FIN",
+            action="finance.receipt_voucher.draft_updated",
+            resource_id=voucher.id,
+        ).count()
+        == 1
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("amount", ["0", "-1.00", "1.001"])
+def test_receipt_voucher_rejects_invalid_amount_without_persisting(ledger, amount):
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("journal_entry", PermissionAction.CREATE)],
+    )
+    response = client.post(
+        "/api/v1/finance/receipt-vouchers/",
+        _receipt_voucher_payload(amount=amount),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"receipt-invalid-{amount}",
+    )
+    assert response.status_code == 400
+    assert not FinanceReceiptVoucher.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "blocked_fields",
+    [
+        {"status": "posted"},
+        {"journal_entry": str(uuid.uuid4())},
+        {"account_id": str(uuid.uuid4())},
+        {"period_id": str(uuid.uuid4())},
+        {"hospital_id": str(uuid.uuid4())},
+    ],
+)
+def test_receipt_voucher_rejects_posting_and_scope_fields(ledger, blocked_fields):
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("journal_entry", PermissionAction.CREATE)],
+    )
+    response = client.post(
+        "/api/v1/finance/receipt-vouchers/",
+        _receipt_voucher_payload(**blocked_fields),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"receipt-blocked-{uuid.uuid4()}",
+    )
+    assert response.status_code == 400
+    assert not FinanceReceiptVoucher.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+def test_receipt_voucher_enforces_permission_and_hospital_isolation(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-RECEIPT-OTHER",
+        hospital_name="Other synthetic receipt hospital",
+    )
+    other_voucher = FinanceReceiptVoucher.objects.create(
+        hospital=other_hospital,
+        received_from="Other synthetic payer",
+        received_on=date(2026, 4, 12),
+        amount=Decimal("10.00"),
+        payment_mode="other",
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("journal_entry", PermissionAction.VIEW)],
+    )
+    assert client.get("/api/v1/finance/receipt-vouchers/").data["data"] == []
+    hidden = client.get(f"/api/v1/finance/receipt-vouchers/{other_voucher.id}/")
+    assert hidden.status_code == 404
+
+    no_permission = _finance_dashboard_api_client(
+        user=ledger.reviewer,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+    )
+    unauthenticated = APIClient().post(
+        "/api/v1/finance/receipt-vouchers/",
+        _receipt_voucher_payload(),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="receipt-unauthenticated-001",
+    )
+    assert unauthenticated.status_code == 401
+    denied = no_permission.post(
+        "/api/v1/finance/receipt-vouchers/",
+        _receipt_voucher_payload(),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="receipt-permission-denied-001",
+    )
+    assert denied.status_code == 403
+
+
+@pytest.mark.django_db
+def test_receipt_voucher_status_and_delete_are_database_protected(ledger):
+    voucher = FinanceReceiptVoucher.objects.create(
+        hospital=ledger.hospital,
+        received_from="Synthetic retention test",
+        received_on=date(2026, 4, 12),
+        amount=Decimal("12.00"),
+        payment_mode="other",
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_receipt_vouchers SET status = 'posted' WHERE id = %s",
+            [voucher.id],
+        )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute("DELETE FROM fin_receipt_vouchers WHERE id = %s", [voucher.id])
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-RECEIPT-MOVE",
+        hospital_name="Receipt scope guard target",
+    )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_receipt_vouchers SET hospital_id = %s WHERE id = %s",
+            [other_hospital.id, voucher.id],
+        )
+    journal = JournalEntry.objects.create(
+        hospital=ledger.hospital,
+        period=ledger.period,
+        entry_number="FIN-RECEIPT-DRAFT-NO-JOURNAL",
+        entry_date=date(2026, 4, 12),
+        description="Draft journal must not link to receipt capture",
+        created_by_id=ledger.actor.id,
+    )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_receipt_vouchers SET journal_entry_id = %s WHERE id = %s",
+            [journal.id, voucher.id],
+        )
+
+
+def _payment_voucher_payload(**overrides):
+    return {
+        "payee_name": "Synthetic laboratory vendor",
+        "payee_type": "supplier",
+        "payment_date": "2026-04-15",
+        "amount": "875.25",
+        "payment_mode": "bank_transfer",
+        "reference_number": "SYN-PAY-001",
+        "narration": "Proposed unposted payment draft",
+        **overrides,
+    }
+
+
+def _payment_voucher_client(ledger, *, user=None, permissions=None):
+    if permissions is None:
+        permissions = [
+            ("journal_entry", PermissionAction.VIEW),
+            ("journal_entry", PermissionAction.CREATE),
+            ("journal_entry", PermissionAction.UPDATE),
+            ("expense_category", PermissionAction.VIEW),
+        ]
+    return _finance_dashboard_api_client(
+        user=user or ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=permissions,
+    )
+
+
+@pytest.mark.django_db
+def test_payment_voucher_draft_create_replay_audit_list_and_edit(ledger):
+    client = _payment_voucher_client(ledger)
+    payload = _payment_voucher_payload()
+    key = {"HTTP_IDEMPOTENCY_KEY": "payment-voucher-create-001"}
+    created = client.post(
+        "/api/v1/finance/payment-vouchers/", payload, format="json", **key
+    )
+    replay = client.post(
+        "/api/v1/finance/payment-vouchers/", payload, format="json", **key
+    )
+    conflict = client.post(
+        "/api/v1/finance/payment-vouchers/",
+        _payment_voucher_payload(amount="876.00"),
+        format="json",
+        **key,
+    )
+    assert created.status_code == 201
+    assert replay.status_code == 200
+    assert conflict.status_code == 409
+    voucher_id = created.data["data"]["id"]
+    assert replay.data["data"]["id"] == voucher_id
+    voucher = FinancePaymentVoucher.objects.get(id=voucher_id)
+    assert voucher.status == "draft"
+    assert voucher.currency_code == "INR"
+    assert voucher.amount == Decimal("875.25")
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+    assert (
+        AuditEvent.objects.filter(
+            module_code="FR-FIN",
+            action="finance.payment_voucher.draft_created",
+            resource_id=voucher.id,
+        ).count()
+        == 1
+    )
+    listed = client.get(
+        "/api/v1/finance/payment-vouchers/",
+        {
+            "search": "SYN-PAY-001",
+            "from": "2026-04-01",
+            "to": "2026-04-30",
+            "status": "draft",
+        },
+    )
+    assert listed.status_code == 200
+    assert listed.data["data"][0]["id"] == voucher_id
+    detail = client.get(f"/api/v1/finance/payment-vouchers/{voucher_id}/")
+    assert detail.status_code == 200
+    assert len(detail.data["data"]["audit_history"]) == 1
+    edited = client.patch(
+        f"/api/v1/finance/payment-vouchers/{voucher_id}/",
+        {"narration": "Updated proposed payment"},
+        format="json",
+    )
+    assert edited.status_code == 200
+    assert edited.data["data"]["narration"] == "Updated proposed payment"
+    assert (
+        AuditEvent.objects.filter(
+            action="finance.payment_voucher.draft_updated", resource_id=voucher.id
+        ).count()
+        == 1
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"amount": "0"},
+        {"amount": "-1.00"},
+        {"amount": "1.001"},
+        {"payee_name": "   "},
+        {"payment_date": "not-a-date"},
+        {"payment_mode": "wire_magic"},
+        {"currency_code": "USD"},
+        {"status": "posted"},
+    ],
+)
+def test_payment_voucher_rejects_invalid_or_server_owned_fields(ledger, payload):
+    client = _payment_voucher_client(
+        ledger, permissions=[("journal_entry", PermissionAction.CREATE)]
+    )
+    response = client.post(
+        "/api/v1/finance/payment-vouchers/",
+        _payment_voucher_payload(**payload),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"payment-voucher-invalid-{uuid.uuid4()}",
+    )
+    assert response.status_code == 400
+    assert not FinancePaymentVoucher.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+def test_payment_voucher_supplier_and_cost_centre_must_be_active_and_hospital_scoped(
+    ledger,
+):
+    supplier = Supplier.objects.create(
+        hospital=ledger.hospital, supplier_code="FIN-PAY-SUP-1", name="Synthetic vendor"
+    )
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-PAY-OTHER", hospital_name="Other payment hospital"
+    )
+    other_supplier = Supplier.objects.create(
+        hospital=other_hospital, supplier_code="FIN-PAY-SUP-2", name="Other vendor"
+    )
+    own_cost_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital, code="PAY-CC-1", name="Payment test centre"
+    )
+    other_cost_centre = FinanceCostCentre.objects.create(
+        hospital=other_hospital, code="PAY-CC-2", name="Other centre"
+    )
+    client = _payment_voucher_client(
+        ledger, permissions=[("journal_entry", PermissionAction.CREATE)]
+    )
+    own = client.post(
+        "/api/v1/finance/payment-vouchers/",
+        _payment_voucher_payload(
+            supplier_id=str(supplier.id), cost_centre_id=str(own_cost_centre.id)
+        ),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="payment-voucher-own-supplier",
+    )
+    assert own.status_code == 201
+    assert own.data["data"]["supplier_id"] == str(supplier.id)
+    for field, value in (
+        ("supplier_id", other_supplier.id),
+        ("cost_centre_id", other_cost_centre.id),
+    ):
+        rejected = client.post(
+            "/api/v1/finance/payment-vouchers/",
+            _payment_voucher_payload(**{field: str(value)}),
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"payment-voucher-cross-{field}",
+        )
+        assert rejected.status_code == 400
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "INSERT INTO fin_payment_vouchers (id, created_at, updated_at, created_by_id, updated_by_id, is_active, payee_name, payee_type, payment_date, amount, currency_code, payment_mode, reference_number, narration, status, hospital_id, supplier_id, cost_centre_id) VALUES (%s, NOW(), NOW(), %s, %s, TRUE, 'Cross tenant', '', '2026-04-15', 1.00, 'INR', '', '', '', 'draft', %s, %s, NULL)",
+            [
+                uuid.uuid4(),
+                ledger.actor.id,
+                ledger.actor.id,
+                ledger.hospital.id,
+                other_supplier.id,
+            ],
+        )
+
+
+@pytest.mark.django_db
+def test_payment_voucher_permissions_hospital_isolation_and_missing_records(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-PAY-HIDDEN", hospital_name="Hidden payment hospital"
+    )
+    hidden = FinancePaymentVoucher.objects.create(
+        hospital=other_hospital,
+        payee_name="Hidden vendor",
+        payment_date=date(2026, 4, 15),
+        amount=Decimal("10.00"),
+        created_by_id=ledger.actor.id,
+    )
+    viewer = _payment_voucher_client(
+        ledger, permissions=[("journal_entry", PermissionAction.VIEW)]
+    )
+    assert viewer.get("/api/v1/finance/payment-vouchers/").data["data"] == []
+    assert (
+        viewer.get(f"/api/v1/finance/payment-vouchers/{hidden.id}/").status_code == 404
+    )
+    assert (
+        viewer.patch(
+            f"/api/v1/finance/payment-vouchers/{hidden.id}/",
+            {"payee_name": "Leak"},
+            format="json",
+        ).status_code
+        == 403
+    )
+    editor = _payment_voucher_client(ledger)
+    assert (
+        editor.patch(
+            f"/api/v1/finance/payment-vouchers/{hidden.id}/",
+            {"payee_name": "Leak"},
+            format="json",
+        ).status_code
+        == 404
+    )
+    assert (
+        viewer.get(f"/api/v1/finance/payment-vouchers/{uuid.uuid4()}/").status_code
+        == 404
+    )
+    denied = _payment_voucher_client(ledger, user=ledger.reviewer, permissions=[])
+    assert (
+        denied.post(
+            "/api/v1/finance/payment-vouchers/",
+            _payment_voucher_payload(),
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="payment-voucher-no-grant",
+        ).status_code
+        == 403
+    )
+    assert (
+        APIClient()
+        .post(
+            "/api/v1/finance/payment-vouchers/",
+            _payment_voucher_payload(),
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="payment-voucher-unauthenticated",
+        )
+        .status_code
+        == 401
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("sql", "mutation"),
+    [
+        ("UPDATE fin_payment_vouchers SET status = 'posted' WHERE id = %s", "status"),
+        ("UPDATE fin_payment_vouchers SET hospital_id = %s WHERE id = %s", "hospital"),
+        ("DELETE FROM fin_payment_vouchers WHERE id = %s", "delete"),
+    ],
+)
+def test_payment_voucher_database_guards_status_identity_and_deletion(
+    ledger, sql, mutation
+):
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT tgname FROM pg_trigger WHERE tgrelid = 'fin_payment_vouchers'::regclass AND NOT tgisinternal"
+        )
+        trigger_names = {row[0] for row in cursor.fetchall()}
+    assert "fin_payment_voucher_draft_guard" in trigger_names
+    voucher = FinancePaymentVoucher.objects.create(
+        hospital=ledger.hospital,
+        payee_name="Protected vendor",
+        payment_date=date(2026, 4, 15),
+        amount=Decimal("20.00"),
+        created_by_id=ledger.actor.id,
+    )
+    params = [uuid.uuid4(), voucher.id] if mutation == "hospital" else [voucher.id]
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(sql, params)
+
+
+def _contra_voucher_payload(**overrides):
+    return {
+        "transfer_date": "2026-04-18",
+        "amount": "450.00",
+        "reference_number": "SYN-CONTRA-001",
+        "narration": "Proposed internal transfer; not executed",
+        **overrides,
+    }
+
+
+def _contra_voucher_client(ledger, *, user=None, permissions=None):
+    if permissions is None:
+        permissions = [
+            ("journal_entry", PermissionAction.VIEW),
+            ("journal_entry", PermissionAction.CREATE),
+            ("journal_entry", PermissionAction.UPDATE),
+        ]
+    return _finance_dashboard_api_client(
+        user=user or ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=permissions,
+    )
+
+
+def _contra_bank_accounts(hospital, *, suffix="A"):
+    first_account = FinanceAccount.objects.create(
+        hospital=hospital,
+        code=f"CONTRA-{suffix}-GL-1",
+        name="Synthetic bank one",
+        account_type=AccountType.ASSET,
+    )
+    second_account = FinanceAccount.objects.create(
+        hospital=hospital,
+        code=f"CONTRA-{suffix}-GL-2",
+        name="Synthetic bank two",
+        account_type=AccountType.ASSET,
+    )
+    first = FinanceBankAccount.objects.create(
+        hospital=hospital,
+        finance_account=first_account,
+        code=f"CONTRA-{suffix}-BANK-1",
+        name="Synthetic bank one",
+    )
+    second = FinanceBankAccount.objects.create(
+        hospital=hospital,
+        finance_account=second_account,
+        code=f"CONTRA-{suffix}-BANK-2",
+        name="Synthetic bank two",
+    )
+    return first, second
+
+
+@pytest.mark.django_db
+def test_contra_voucher_draft_is_idempotent_audited_filterable_and_editable(ledger):
+    source, destination = _contra_bank_accounts(ledger.hospital, suffix="OWN")
+    client = _contra_voucher_client(ledger)
+    payload = _contra_voucher_payload(
+        source_bank_account_id=str(source.id),
+        destination_bank_account_id=str(destination.id),
+    )
+    key = {"HTTP_IDEMPOTENCY_KEY": "contra-voucher-create-001"}
+    created = client.post(
+        "/api/v1/finance/contra-vouchers/", payload, format="json", **key
+    )
+    replay = client.post(
+        "/api/v1/finance/contra-vouchers/", payload, format="json", **key
+    )
+    conflict = client.post(
+        "/api/v1/finance/contra-vouchers/",
+        _contra_voucher_payload(
+            amount="451.00",
+            source_bank_account_id=str(source.id),
+            destination_bank_account_id=str(destination.id),
+        ),
+        format="json",
+        **key,
+    )
+    assert created.status_code == 201
+    assert replay.status_code == 200
+    assert conflict.status_code == 409
+    voucher_id = created.data["data"]["id"]
+    assert replay.data["data"]["id"] == voucher_id
+    voucher = FinanceContraVoucher.objects.get(id=voucher_id)
+    assert voucher.status == "draft"
+    assert voucher.currency_code == "INR"
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+    assert (
+        AuditEvent.objects.filter(
+            module_code="FR-FIN",
+            action="finance.contra_voucher.draft_created",
+            resource_id=voucher.id,
+        ).count()
+        == 1
+    )
+    listed = client.get(
+        "/api/v1/finance/contra-vouchers/",
+        {
+            "search": "SYN-CONTRA-001",
+            "from": "2026-04-01",
+            "to": "2026-04-30",
+            "source_bank_account_id": str(source.id),
+            "destination_bank_account_id": str(destination.id),
+            "status": "draft",
+        },
+    )
+    assert listed.status_code == 200
+    assert listed.data["data"][0]["id"] == voucher_id
+    detail = client.get(f"/api/v1/finance/contra-vouchers/{voucher_id}/")
+    assert detail.status_code == 200
+    assert len(detail.data["data"]["audit_history"]) == 1
+    edited = client.patch(
+        f"/api/v1/finance/contra-vouchers/{voucher_id}/",
+        {"narration": "Updated internal transfer proposal"},
+        format="json",
+    )
+    assert edited.status_code == 200
+    assert edited.data["data"]["narration"] == "Updated internal transfer proposal"
+    assert (
+        AuditEvent.objects.filter(
+            action="finance.contra_voucher.draft_updated", resource_id=voucher.id
+        ).count()
+        == 1
+    )
+
+
+@pytest.mark.django_db
+def test_contra_voucher_allows_unassigned_accounts_as_incomplete_draft(ledger):
+    client = _contra_voucher_client(
+        ledger, permissions=[("journal_entry", PermissionAction.CREATE)]
+    )
+    response = client.post(
+        "/api/v1/finance/contra-vouchers/",
+        _contra_voucher_payload(),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="contra-voucher-unassigned-001",
+    )
+    assert response.status_code == 201
+    assert response.data["data"]["source_bank_account_id"] is None
+    assert response.data["data"]["destination_bank_account_id"] is None
+    assert response.data["data"]["status"] == "draft"
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"amount": "0"},
+        {"amount": "-1"},
+        {"amount": "1.001"},
+        {"transfer_date": "not-a-date"},
+        {"status": "posted"},
+        {"currency_code": "USD"},
+    ],
+)
+def test_contra_voucher_rejects_invalid_or_server_owned_fields(ledger, payload):
+    client = _contra_voucher_client(
+        ledger, permissions=[("journal_entry", PermissionAction.CREATE)]
+    )
+    response = client.post(
+        "/api/v1/finance/contra-vouchers/",
+        _contra_voucher_payload(**payload),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"contra-invalid-{uuid.uuid4()}",
+    )
+    assert response.status_code == 400
+    assert not FinanceContraVoucher.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+def test_contra_voucher_rejects_invalid_same_and_cross_hospital_accounts(ledger):
+    source, destination = _contra_bank_accounts(ledger.hospital, suffix="VALID")
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-CONTRA-OTHER", hospital_name="Other contra hospital"
+    )
+    other_source, other_destination = _contra_bank_accounts(
+        other_hospital, suffix="OTHER"
+    )
+    inactive_gl = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="CONTRA-INACTIVE-GL",
+        name="Inactive GL",
+        account_type=AccountType.ASSET,
+    )
+    inactive_gl.is_active = False
+    inactive_gl.save(update_fields=["is_active"])
+    inactive_bank = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital,
+        finance_account=inactive_gl,
+        code="CONTRA-INACTIVE-BANK",
+        name="Inactive bank",
+    )
+    inactive_bank.is_active = False
+    inactive_bank.save(update_fields=["is_active"])
+    client = _contra_voucher_client(
+        ledger, permissions=[("journal_entry", PermissionAction.CREATE)]
+    )
+    invalid_pairs = [
+        (str(source.id), str(source.id)),
+        (str(source.id), str(other_destination.id)),
+        (str(other_source.id), str(other_destination.id)),
+        (str(source.id), str(inactive_bank.id)),
+        (str(uuid.uuid4()), str(destination.id)),
+    ]
+    for index, (source_id, destination_id) in enumerate(invalid_pairs):
+        response = client.post(
+            "/api/v1/finance/contra-vouchers/",
+            _contra_voucher_payload(
+                source_bank_account_id=source_id,
+                destination_bank_account_id=destination_id,
+            ),
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"contra-invalid-pair-{index}",
+        )
+        assert response.status_code == 400
+    one_account = client.post(
+        "/api/v1/finance/contra-vouchers/",
+        _contra_voucher_payload(source_bank_account_id=str(source.id)),
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="contra-one-account-invalid",
+    )
+    assert one_account.status_code == 400
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "INSERT INTO fin_contra_vouchers (id, created_at, updated_at, created_by_id, updated_by_id, is_active, transfer_date, amount, currency_code, reference_number, narration, status, hospital_id, source_bank_account_id, destination_bank_account_id) VALUES (%s, NOW(), NOW(), %s, %s, TRUE, '2026-04-18', 1.00, 'INR', '', '', 'draft', %s, %s, %s)",
+            [
+                uuid.uuid4(),
+                ledger.actor.id,
+                ledger.actor.id,
+                ledger.hospital.id,
+                source.id,
+                other_destination.id,
+            ],
+        )
+
+
+@pytest.mark.django_db
+def test_contra_voucher_permissions_hospital_isolation_and_missing_records(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-CONTRA-HIDDEN", hospital_name="Hidden contra hospital"
+    )
+    hidden = FinanceContraVoucher.objects.create(
+        hospital=other_hospital,
+        transfer_date=date(2026, 4, 18),
+        amount=Decimal("5.00"),
+        created_by_id=ledger.actor.id,
+    )
+    viewer = _contra_voucher_client(
+        ledger, permissions=[("journal_entry", PermissionAction.VIEW)]
+    )
+    assert viewer.get("/api/v1/finance/contra-vouchers/").data["data"] == []
+    assert (
+        viewer.get(f"/api/v1/finance/contra-vouchers/{hidden.id}/").status_code == 404
+    )
+    assert (
+        viewer.patch(
+            f"/api/v1/finance/contra-vouchers/{hidden.id}/",
+            {"narration": "Leak"},
+            format="json",
+        ).status_code
+        == 403
+    )
+    editor = _contra_voucher_client(ledger)
+    assert (
+        editor.patch(
+            f"/api/v1/finance/contra-vouchers/{hidden.id}/",
+            {"narration": "Leak"},
+            format="json",
+        ).status_code
+        == 404
+    )
+    denied = _contra_voucher_client(ledger, user=ledger.reviewer, permissions=[])
+    assert (
+        denied.post(
+            "/api/v1/finance/contra-vouchers/",
+            _contra_voucher_payload(),
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="contra-no-permission",
+        ).status_code
+        == 403
+    )
+    assert (
+        APIClient()
+        .post(
+            "/api/v1/finance/contra-vouchers/",
+            _contra_voucher_payload(),
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="contra-unauthenticated",
+        )
+        .status_code
+        == 401
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("sql", "mutation"),
+    [
+        ("UPDATE fin_contra_vouchers SET status = 'posted' WHERE id = %s", "status"),
+        ("UPDATE fin_contra_vouchers SET hospital_id = %s WHERE id = %s", "hospital"),
+        ("DELETE FROM fin_contra_vouchers WHERE id = %s", "delete"),
+    ],
+)
+def test_contra_voucher_database_guards_lifecycle_and_history(ledger, sql, mutation):
+    voucher = FinanceContraVoucher.objects.create(
+        hospital=ledger.hospital,
+        transfer_date=date(2026, 4, 18),
+        amount=Decimal("20.00"),
+        created_by_id=ledger.actor.id,
+    )
+    params = [uuid.uuid4(), voucher.id] if mutation == "hospital" else [voucher.id]
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(sql, params)
+
+
+@pytest.mark.django_db
+def test_journal_lifecycle_actions_require_each_backend_permission(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": f"FIN-DENIED-{uuid.uuid4().hex[:10]}",
+            "entry_date": date(2026, 6, 1),
+            "description": "Synthetic authorization regression",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "20.00"},
+                {"account_id": ledger.revenue.id, "credit": "20.00"},
+            ],
+        },
+    )
+    client = _finance_dashboard_api_client(
+        user=ledger.reviewer,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("journal_entry", PermissionAction.VIEW)],
+    )
+    base = f"/api/v1/finance/journal-entries/{entry.id}"
+
+    requests = [
+        ("post", f"{base}/submit/", {}),
+        ("post", f"{base}/approve/", {}),
+        ("post", f"{base}/reject/", {"reason": "Synthetic test rejection"}),
+        (
+            "post",
+            f"{base}/reverse/",
+            {
+                "period_id": str(ledger.period.id),
+                "reversal_date": "2026-06-02",
+                "reason": "Synthetic test reversal",
+            },
+        ),
+        ("post", f"{base}/post/", {}),
+    ]
+    for method, path, payload in requests:
+        response = getattr(client, method)(path, payload, format="json")
+        assert response.status_code == 403, path
+
+    entry.refresh_from_db()
+    assert entry.status == JournalEntryStatus.DRAFT
+    assert entry.approved_by_id is None
+    assert entry.posted_at is None
+
+
+@pytest.mark.django_db
+def test_journal_read_and_lifecycle_endpoints_hide_other_hospital_entry(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-JOURNAL-OTHER",
+        hospital_name="Other synthetic journal hospital",
+    )
+    other_period = FinancialPeriod.objects.create(
+        hospital=other_hospital,
+        name="Other hospital period",
+        starts_on=date(2026, 1, 1),
+        ends_on=date(2026, 12, 31),
+    )
+    other_cash = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="FIN-JOURNAL-OTHER-CASH",
+        name="Other synthetic cash",
+        account_type=AccountType.ASSET,
+    )
+    other_revenue = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="FIN-JOURNAL-OTHER-REV",
+        name="Other synthetic revenue",
+        account_type=AccountType.REVENUE,
+    )
+    hidden = create_journal_entry(
+        hospital_id=other_hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": other_period.id,
+            "entry_number": f"FIN-OTHER-{uuid.uuid4().hex[:10]}",
+            "entry_date": date(2026, 6, 1),
+            "description": "Other hospital synthetic journal",
+            "lines": [
+                {"account_id": other_cash.id, "debit": "20.00"},
+                {"account_id": other_revenue.id, "credit": "20.00"},
+            ],
+        },
+    )
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[
+            ("journal_entry", PermissionAction.VIEW),
+            ("journal_entry", PermissionAction.SUBMIT),
+            ("journal_entry", PermissionAction.APPROVE),
+            ("journal_entry", PermissionAction.REJECT),
+            ("journal_entry", PermissionAction.RELEASE),
+            ("journal_entry", PermissionAction.REVERSE),
+        ],
+    )
+    base = f"/api/v1/finance/journal-entries/{hidden.id}"
+
+    listed = client.get("/api/v1/finance/journal-entries/")
+    assert listed.status_code == 200
+    assert all(row["id"] != str(hidden.id) for row in listed.data["data"])
+    assert client.get(f"{base}/").status_code == 404
+
+    requests = [
+        ("post", f"{base}/submit/", {}),
+        ("post", f"{base}/approve/", {}),
+        ("post", f"{base}/reject/", {"reason": "Synthetic test rejection"}),
+        (
+            "post",
+            f"{base}/reverse/",
+            {
+                "period_id": str(ledger.period.id),
+                "reversal_date": "2026-06-02",
+                "reason": "Synthetic test reversal",
+            },
+        ),
+        ("post", f"{base}/post/", {}),
+    ]
+    for method, path, payload in requests:
+        response = getattr(client, method)(path, payload, format="json")
+        assert response.status_code == 404, path
+
+    hidden.refresh_from_db()
+    assert hidden.status == JournalEntryStatus.DRAFT
+
+
+@pytest.mark.django_db
+def test_account_and_period_apis_enforce_hospital_scope_and_permissions(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-RESOURCE-OTHER",
+        hospital_name="Other synthetic resource hospital",
+    )
+    hidden_account = FinanceAccount.objects.create(
+        hospital=other_hospital,
+        code="FIN-RESOURCE-HIDDEN",
+        name="Hidden synthetic account",
+        account_type=AccountType.ASSET,
+    )
+    hidden_period = FinancialPeriod.objects.create(
+        hospital=other_hospital,
+        name="Hidden synthetic period",
+        starts_on=date(2026, 1, 1),
+        ends_on=date(2026, 12, 31),
+    )
+    viewer = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[
+            ("account", PermissionAction.VIEW),
+            ("period", PermissionAction.VIEW),
+        ],
+    )
+
+    accounts = viewer.get("/api/v1/finance/accounts/")
+    periods = viewer.get("/api/v1/finance/periods/")
+    assert accounts.status_code == 200
+    assert periods.status_code == 200
+    assert all(row["id"] != str(hidden_account.id) for row in accounts.data["data"])
+    assert all(row["id"] != str(hidden_period.id) for row in periods.data["data"])
+    assert (
+        viewer.get(f"/api/v1/finance/accounts/{hidden_account.id}/").status_code == 404
+    )
+    assert viewer.get(f"/api/v1/finance/periods/{hidden_period.id}/").status_code == 404
+
+    denied = _finance_dashboard_api_client(
+        user=ledger.reviewer,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+    )
+    assert denied.get("/api/v1/finance/accounts/").status_code == 403
+    assert denied.get("/api/v1/finance/periods/").status_code == 403
+
+
+@pytest.mark.django_db
+def test_finance_audit_history_excludes_other_hospital_resources(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-AUDIT-OTHER",
+        hospital_name="Other synthetic audit hospital",
+    )
+    own_voucher = FinanceReceiptVoucher.objects.create(
+        hospital=ledger.hospital,
+        received_from="Own synthetic payer",
+        received_on=date(2026, 6, 1),
+        amount=Decimal("10.00"),
+        payment_mode="cash",
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    other_voucher = FinanceReceiptVoucher.objects.create(
+        hospital=other_hospital,
+        received_from="Other synthetic payer",
+        received_on=date(2026, 6, 1),
+        amount=Decimal("15.00"),
+        payment_mode="cash",
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    AuditEvent.objects.create(
+        actor_user=ledger.actor,
+        action="finance.receipt_voucher.draft_created",
+        module_code="FR-FIN",
+        resource_type="FinanceReceiptVoucher",
+        resource_id=own_voucher.id,
+    )
+    AuditEvent.objects.create(
+        actor_user=ledger.actor,
+        action="finance.receipt_voucher.draft_created",
+        module_code="FR-FIN",
+        resource_type="FinanceReceiptVoucher",
+        resource_id=other_voucher.id,
+    )
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        extra_permissions=[("report", PermissionAction.VIEW)],
+    )
+
+    response = client.get(
+        "/api/v1/finance/audit-history/?resource_type=FinanceReceiptVoucher"
+    )
+
+    assert response.status_code == 200
+    resource_ids = {str(row["resource_id"]) for row in response.data["data"]}
+    assert str(own_voucher.id) in resource_ids
+    assert str(other_voucher.id) not in resource_ids
+
+
+def _expense_draft_payload(**overrides):
+    return {
+        "expense_date": "2026-06-18",
+        "payee_name": "Synthetic office supplier",
+        "description": "Synthetic office supplies",
+        "expense_type": "vendor_expense",
+        "amount": "125.50",
+        "reference_number": "SYN-EXP-001",
+        **overrides,
+    }
+
+
+def _expense_draft_client(ledger, *, user=None, permissions=None):
+    if permissions is None:
+        permissions = [
+            ("journal_entry", PermissionAction.VIEW),
+            ("journal_entry", PermissionAction.CREATE),
+            ("journal_entry", PermissionAction.UPDATE),
+        ]
+    return _finance_dashboard_api_client(
+        user=user or ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=permissions,
+    )
+
+
+@pytest.mark.django_db
+def test_expense_category_master_uses_dedicated_permissions_and_audits(ledger):
+    view_client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("expense_category", PermissionAction.VIEW)],
+    )
+    denied = view_client.post(
+        "/api/v1/finance/expense-categories/",
+        {"name": "Administration"},
+        format="json",
+    )
+    assert denied.status_code == 403
+    assert view_client.get("/api/v1/finance/expense-categories/").status_code == 200
+
+    configure_client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("expense_category", PermissionAction.CONFIGURE)],
+    )
+    created = configure_client.post(
+        "/api/v1/finance/expense-categories/",
+        {"name": "Administration"},
+        format="json",
+    )
+    assert created.status_code == 201
+    category_id = created.data["data"]["id"]
+    subcategory = configure_client.post(
+        "/api/v1/finance/expense-categories/",
+        {"name": "Office supplies", "parent_id": category_id},
+        format="json",
+    )
+    assert subcategory.status_code == 201
+    deactivated = configure_client.patch(
+        f"/api/v1/finance/expense-categories/{subcategory.data['data']['id']}/",
+        {"is_active": False},
+        format="json",
+    )
+    assert deactivated.status_code == 200
+    assert (
+        AuditEvent.objects.filter(
+            module_code="FR-FIN", resource_type="FinanceExpenseCategory"
+        ).count()
+        == 3
+    )
+
+
+@pytest.mark.django_db
+def test_petty_cash_fund_register_is_scoped_permissioned_and_audited(ledger):
+    denied = _finance_dashboard_api_client(
+        user=ledger.actor, hospital=ledger.hospital, grant_report_permission=False
+    )
+    assert denied.get("/api/v1/finance/petty-cash-funds/").status_code == 403
+
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[
+            ("petty_cash_fund", PermissionAction.VIEW),
+            ("petty_cash_fund", PermissionAction.CONFIGURE),
+        ],
+    )
+    created = client.post(
+        "/api/v1/finance/petty-cash-funds/",
+        {"code": "WARD-A", "name": "Ward A fund"},
+        format="json",
+    )
+    assert created.status_code == 201
+    fund_id = created.data["data"]["id"]
+    assert created.data["data"]["is_active"] is True
+    duplicate = client.post(
+        "/api/v1/finance/petty-cash-funds/",
+        {"code": "ward-a", "name": "Duplicate"},
+        format="json",
+    )
+    assert duplicate.status_code == 400
+    deactivated = client.patch(
+        f"/api/v1/finance/petty-cash-funds/{fund_id}/",
+        {"is_active": False},
+        format="json",
+    )
+    assert deactivated.status_code == 200
+    assert deactivated.data["data"]["is_active"] is False
+    assert AuditEvent.objects.filter(
+        module_code="FR-FIN", resource_type="FinancePettyCashFund"
+    ).count() == 2
+
+
+@pytest.mark.django_db
+def test_expense_evidence_upload_is_quarantined_append_only_and_permissioned(ledger):
+    expense = FinanceExpenseDraft.objects.create(
+        hospital=ledger.hospital,
+        expense_date=date(2026, 6, 18),
+        payee_name="Synthetic supplier",
+        description="Synthetic invoice evidence test",
+        expense_type="vendor_expense",
+        amount=Decimal("25.00"),
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    denied_client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+    )
+    denied = denied_client.post(
+        f"/api/v1/finance/expenses/{expense.id}/evidence/",
+        {
+            "document_reference": "INV-SYN-001",
+            "evidence_type": "supplier_invoice_bill",
+            "file": SimpleUploadedFile(
+                "invoice.pdf", b"%PDF-synthetic", content_type="application/pdf"
+            ),
+        },
+        format="multipart",
+    )
+    assert denied.status_code == 403
+
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[
+            ("expense_evidence", PermissionAction.VIEW),
+            ("expense_evidence", PermissionAction.CREATE),
+        ],
+    )
+    uploaded = client.post(
+        f"/api/v1/finance/expenses/{expense.id}/evidence/",
+        {
+            "document_reference": "INV-SYN-001",
+            "evidence_type": "supplier_invoice_bill",
+            "file": SimpleUploadedFile(
+                "invoice.pdf", b"%PDF-synthetic", content_type="application/pdf"
+            ),
+        },
+        format="multipart",
+    )
+    assert uploaded.status_code == 201
+    evidence_id = uploaded.data["data"]["id"]
+    evidence = FinanceExpenseEvidence.objects.get(id=evidence_id)
+    assert evidence.status == "quarantined"
+    assert evidence.file.name.startswith(f"private/finance/expenses/{expense.id}/")
+    listed = client.get(f"/api/v1/finance/expenses/{expense.id}/evidence/")
+    assert listed.status_code == 200
+    assert listed.data["data"][0]["document_reference"] == "INV-SYN-001"
+    assert (
+        client.get(
+            f"/api/v1/finance/expense-evidence/{evidence.id}/download/"
+        ).status_code
+        == 403
+    )
+    assert AuditEvent.objects.filter(
+        action="finance.expense.evidence_uploaded", resource_id=evidence.id
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_expense_draft_create_replay_audit_filter_and_edit(ledger):
+    cost_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        code="EXP-CC-1",
+        name="Synthetic expense centre",
+    )
+    category = FinanceExpenseCategory.objects.create(
+        hospital=ledger.hospital, name="Administration"
+    )
+    subcategory = FinanceExpenseCategory.objects.create(
+        hospital=ledger.hospital, parent=category, name="Office supplies"
+    )
+    client = _expense_draft_client(ledger)
+    payload = _expense_draft_payload(
+        cost_centre_id=str(cost_centre.id),
+        category_id=str(category.id),
+        subcategory_id=str(subcategory.id),
+    )
+    key = {"HTTP_IDEMPOTENCY_KEY": "finance-expense-draft-create-001"}
+
+    created = client.post("/api/v1/finance/expenses/", payload, format="json", **key)
+    replay = client.post("/api/v1/finance/expenses/", payload, format="json", **key)
+    conflict = client.post(
+        "/api/v1/finance/expenses/",
+        _expense_draft_payload(
+            amount="126.00",
+            cost_centre_id=str(cost_centre.id),
+            category_id=str(category.id),
+            subcategory_id=str(subcategory.id),
+        ),
+        format="json",
+        **key,
+    )
+
+    assert created.status_code == 201
+    assert replay.status_code == 200
+    assert conflict.status_code == 409
+    expense_id = created.data["data"]["id"]
+    assert replay.data["data"]["id"] == expense_id
+    expense = FinanceExpenseDraft.objects.get(id=expense_id)
+    assert expense.status == "draft"
+    assert expense.amount == Decimal("125.50")
+    assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
+    assert (
+        AuditEvent.objects.filter(
+            module_code="FR-FIN",
+            action="finance.expense.draft_created",
+            resource_id=expense.id,
+        ).count()
+        == 1
+    )
+
+    listed = client.get(
+        "/api/v1/finance/expenses/",
+        {
+            "search": "SYN-EXP-001",
+            "from": "2026-06-01",
+            "to": "2026-06-30",
+            "cost_centre_id": str(cost_centre.id),
+            "status": "draft",
+        },
+    )
+    assert listed.status_code == 200
+    assert listed.data["data"][0]["id"] == expense_id
+    detail = client.get(f"/api/v1/finance/expenses/{expense_id}/")
+    assert detail.status_code == 200
+    assert len(detail.data["data"]["audit_history"]) == 1
+    edited = client.patch(
+        f"/api/v1/finance/expenses/{expense_id}/",
+        {"description": "Updated synthetic expense"},
+        format="json",
+    )
+    assert edited.status_code == 200
+    assert edited.data["data"]["description"] == "Updated synthetic expense"
+    assert edited.data["data"]["category_id"] == str(category.id)
+    assert edited.data["data"]["subcategory_id"] == str(subcategory.id)
+    assert (
+        AuditEvent.objects.filter(
+            action="finance.expense.draft_updated",
+            resource_id=expense.id,
+        ).count()
+        == 1
+    )
+
+
+@pytest.mark.django_db
+def test_expense_draft_rejects_unapproved_fields_and_cross_hospital_cost_centre(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-EXP-OTHER",
+        hospital_name="Other synthetic expense hospital",
+    )
+    foreign_cost_centre = FinanceCostCentre.objects.create(
+        hospital=other_hospital,
+        code="EXP-FOREIGN-CC",
+        name="Other hospital expense centre",
+    )
+    client = _expense_draft_client(
+        ledger,
+        permissions=[
+            ("journal_entry", PermissionAction.CREATE),
+            ("expense_category", PermissionAction.VIEW),
+        ],
+    )
+    for field, value in (
+        ("status", "posted"),
+        ("currency_code", "USD"),
+        ("account_id", str(uuid.uuid4())),
+        ("tax_rate", "18.00"),
+        ("is_active", False),
+        ("created_by_id", str(uuid.uuid4())),
+        ("cost_centre", str(uuid.uuid4())),
+        ("unexpected_field", "ignored fields must not be accepted"),
+        ("cost_centre_id", str(foreign_cost_centre.id)),
+    ):
+        response = client.post(
+            "/api/v1/finance/expenses/",
+            _expense_draft_payload(**{field: value}),
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"finance-expense-invalid-{field}",
+        )
+        assert response.status_code == 400
+    assert not FinanceExpenseDraft.objects.filter(hospital=ledger.hospital).exists()
+
+
+@pytest.mark.django_db
+def test_expense_draft_permissions_hospital_isolation_and_database_guards(ledger):
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="FIN-EXP-HIDDEN",
+        hospital_name="Hidden synthetic expense hospital",
+    )
+    hidden = FinanceExpenseDraft.objects.create(
+        hospital=other_hospital,
+        expense_date=date(2026, 6, 18),
+        payee_name="Hidden synthetic payee",
+        description="Hidden synthetic expense",
+        amount=Decimal("30.00"),
+        created_by_id=ledger.actor.id,
+    )
+    viewer = _expense_draft_client(
+        ledger,
+        permissions=[("journal_entry", PermissionAction.VIEW)],
+    )
+    assert viewer.get("/api/v1/finance/expenses/").data["data"] == []
+    assert viewer.get(f"/api/v1/finance/expenses/{hidden.id}/").status_code == 404
+    own_expense = FinanceExpenseDraft.objects.create(
+        hospital=ledger.hospital,
+        expense_date=date(2026, 6, 18),
+        payee_name="Synthetic own payee",
+        description="Synthetic own expense",
+        amount=Decimal("15.00"),
+        created_by_id=ledger.actor.id,
+    )
+    assert (
+        viewer.patch(
+            f"/api/v1/finance/expenses/{own_expense.id}/",
+            {"description": "Unauthorized change"},
+            format="json",
+        ).status_code
+        == 403
+    )
+    assert (
+        viewer.post(
+            "/api/v1/finance/expenses/",
+            _expense_draft_payload(),
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="finance-expense-create-denied-001",
+        ).status_code
+        == 403
+    )
+    assert APIClient().get("/api/v1/finance/expenses/").status_code == 401
+    denied = _expense_draft_client(ledger, user=ledger.reviewer, permissions=[])
+    assert denied.get("/api/v1/finance/expenses/").status_code == 403
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT tgname FROM pg_trigger WHERE tgrelid = 'fin_expense_drafts'::regclass AND NOT tgisinternal"
+        )
+        trigger_names = {row[0] for row in cursor.fetchall()}
+    assert "fin_expense_draft_guard" in trigger_names
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_expense_drafts SET hospital_id = %s WHERE id = %s",
+            [ledger.hospital.id, hidden.id],
+        )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "DELETE FROM fin_expense_drafts WHERE id = %s",
+            [hidden.id],
+        )
+    with (
+        pytest.raises(DatabaseError),
+        transaction.atomic(),
+        connection.cursor() as cursor,
+    ):
+        cursor.execute(
+            "UPDATE fin_expense_drafts SET status = 'posted' WHERE id = %s",
+            [hidden.id],
+        )
+
+@pytest.fixture
+def finance_api_client(ledger):
+    now = timezone.now()
+    role = Role.objects.create(code="FIN-API-TEST", name="Finance API test role")
+    workspace, _ = Workspace.objects.get_or_create(
+        slug="finance",
+        defaults={
+            "portal_index": 16,
+            "name": "Finance",
+            "is_enabled": True,
+        },
+    )
+    for resource, action in (
+        ("account", "view"),
+        ("account", "configure"),
+        ("period", "view"),
+        ("period", "configure"),
+        ("journal_entry", "view"),
+        ("journal_entry", "create"),
+        ("journal_entry", "update"),
+        ("journal_entry", "approve"),
+        ("voucher", "view"),
+        ("voucher", "create"),
+        ("report", "view"),
+        ("debtor_account", "view"),
+        ("debtor_account", "create"),
+        ("ar_invoice", "view"),
+        ("ar_invoice", "create"),
+        ("ar_invoice", "approve"),
+        ("ar_invoice", "release"),
+        ("ar_invoice", "cancel"),
+        ("ap_invoice", "view"),
+        ("ap_invoice", "create"),
+        ("ap_invoice", "submit"),
+        ("ap_invoice", "approve"),
+        ("ap_invoice", "reject"),
+        ("ap_invoice", "release"),
+        ("ap_invoice", "cancel"),
+        ("supplier_invoice", "view"),
+        ("receipt_allocation", "allocate"),
+        ("payment_allocation", "allocate"),
+        ("subledger_allocation", "reverse"),
+    ):
+        permission, _ = Permission.objects.get_or_create(
+            module_code="FR-FIN", resource_code=resource, action=action
+        )
+        RolePermission.objects.get_or_create(
+            role=role, permission=permission, scope_type=ScopeType.HOSPITAL
+        )
+    assignment = UserRole.objects.create(
+        user=ledger.actor,
+        role=role,
+        department=ledger.department,
+        valid_from=now,
+        assigned_by=ledger.actor,
+    )
+    grant = WorkspaceGrant.objects.create(
+        user_role=assignment,
+        workspace=workspace,
+        valid_from=now,
+        approved_by=ledger.actor,
+    )
+    session = UserSession.objects.create(
+        user=ledger.actor,
+        session_hash=uuid.uuid4().hex,
+        active_grant=grant,
+        expires_at=now + timezone.timedelta(hours=1),
+    )
+    client = APIClient()
+    client.force_authenticate(user=ledger.actor, token=session)
+    return client
+
+
+@pytest.fixture
+def finance_approver_client(ledger, finance_api_client):
+    role = ledger.actor.user_roles.get().role
+    user = User.objects.create_user(
+        "finance-approver",
+        "StrongPass123!",
+        first_name="Approver",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    now = timezone.now()
+    assignment = UserRole.objects.create(
+        user=user,
+        role=role,
+        department=ledger.department,
+        valid_from=now,
+        assigned_by=ledger.actor,
+    )
+    grant = WorkspaceGrant.objects.create(
+        user_role=assignment,
+        workspace=Workspace.objects.get(slug="finance"),
+        valid_from=now,
+        approved_by=ledger.actor,
+    )
+    session = UserSession.objects.create(
+        user=user,
+        session_hash=uuid.uuid4().hex,
+        active_grant=grant,
+        expires_at=now + timezone.timedelta(hours=1),
+    )
+    client = APIClient()
+    client.force_authenticate(user=user, token=session)
+    return client
+
+
+@pytest.mark.django_db
+def test_closed_period_rejects_journal_posting_and_preserves_draft(ledger):
+    from .models import FinancialPeriodStatus
+
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-CLOSED-PERIOD-1",
+            "entry_date": date(2026, 5, 1),
+            "description": "Synthetic closed-period rejection",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "25.00"},
+                {"account_id": ledger.revenue.id, "credit": "25.00"},
+            ],
+        },
+    )
+    ledger.period.status = FinancialPeriodStatus.CLOSED
+    ledger.period.save(update_fields=["status"])
+    with pytest.raises(ValidationError, match="closed period"):
+        post_journal_entry(
+            hospital_id=ledger.hospital.id,
+            entry_id=entry.id,
+            actor=ledger.actor,
+            request=None,
+        )
+    entry.refresh_from_db()
+    assert entry.status == JournalEntryStatus.DRAFT
 
 
 @pytest.mark.django_db

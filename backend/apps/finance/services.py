@@ -1,6 +1,11 @@
+import csv
+import hashlib
+import io
+import os
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
-from django.db import models, transaction
+from django.db import connection, models, transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -16,18 +21,32 @@ from apps.integration.models import (
 from apps.payroll.models import AccountingBatchStatus, PayrollAccountingBatch
 
 from .models import (
+    BankStatementDebitJournalSide,
+    BankStatementStatus,
     FinanceAccount,
+    FinanceBankAccount,
+    FinanceBankStatementImport,
+    FinanceBankStatementLine,
+    FinanceContraVoucher,
+    FinanceContraVoucherStatus,
+    FinanceCostCentre,
+    FinanceExpenseDraft,
+    FinanceExpenseDraftStatus,
+    FinancePaymentVoucher,
+    FinancePaymentVoucherStatus,
     FinancePostingMapping,
+    FinanceReceiptVoucher,
+    FinanceReceiptVoucherStatus,
     FinanceVoucher,
     FinanceVoucherStatus,
     FinanceVoucherType,
     FinancialPeriod,
     FinancialPeriodStatus,
+    FiscalYear,
+    FiscalYearStatus,
     JournalEntry,
     JournalEntryStatus,
     JournalLine,
-    PayableInvoice,
-    ReceivableInvoice,
 )
 
 
@@ -40,15 +59,24 @@ def consume_settlement_outbox(outbox_id):
 
     try:
         with transaction.atomic():
-            event = IntegrationOutbox.objects.select_for_update(skip_locked=True).filter(
-                id=outbox_id, event_type__in=("ins.claim.settled.v1", "gov.claim.settled.v1")
-            ).first()
+            event = (
+                IntegrationOutbox.objects.select_for_update(skip_locked=True)
+                .filter(
+                    id=outbox_id,
+                    event_type__in=("ins.claim.settled.v1", "gov.claim.settled.v1"),
+                )
+                .first()
+            )
             if event is None or event.status == OutboxStatus.PUBLISHED:
                 return "idempotent"
             payload = event.payload
             source = payload.get("source_module")
-            if source not in {"FR-INS", "FR-GOV"} or str(payload.get("event_id")) != str(event.event_id):
-                raise ValidationError({"event": "Settlement source identity is invalid."})
+            if source not in {"FR-INS", "FR-GOV"} or str(
+                payload.get("event_id")
+            ) != str(event.event_id):
+                raise ValidationError(
+                    {"event": "Settlement source identity is invalid."}
+                )
             settlement_id = payload.get("settlement_id")
             if source == "FR-INS":
                 from apps.insurance.models import (
@@ -56,7 +84,11 @@ def consume_settlement_outbox(outbox_id):
                     SettlementFinancePostingStatus,
                 )
 
-                settlement = InsuranceSettlement.objects.select_for_update().select_related("claim").get(id=settlement_id)
+                settlement = (
+                    InsuranceSettlement.objects.select_for_update()
+                    .select_related("claim")
+                    .get(id=settlement_id)
+                )
                 amounts = {
                     "settled_amount": settlement.settled_amount,
                     "tds_deducted_amount": settlement.tds_deducted_amount,
@@ -71,7 +103,11 @@ def consume_settlement_outbox(outbox_id):
                     GovSettlementFinancePostingStatus,
                 )
 
-                settlement = GovSchemeSettlement.objects.select_for_update().select_related("claim").get(id=settlement_id)
+                settlement = (
+                    GovSchemeSettlement.objects.select_for_update()
+                    .select_related("claim")
+                    .get(id=settlement_id)
+                )
                 amounts = {
                     "settled_amount": settlement.settled_amount,
                     "tds_or_deduction_amount": settlement.tds_or_deduction_amount,
@@ -80,11 +116,20 @@ def consume_settlement_outbox(outbox_id):
                 status_field = "finance_posting_status"
                 posted_value = GovSettlementFinancePostingStatus.POSTED
                 expected_event_type = "gov.claim.settled.v1"
-            if event.event_type != expected_event_type or settlement.outbox_event_id != event.event_id:
-                raise ValidationError({"event": "Settlement event does not match its persisted source record."})
+            if (
+                event.event_type != expected_event_type
+                or settlement.outbox_event_id != event.event_id
+            ):
+                raise ValidationError(
+                    {
+                        "event": "Settlement event does not match its persisted source record."
+                    }
+                )
             entry_ref = str(settlement.id)
             existing = JournalEntry.objects.filter(
-                hospital_id=settlement.hospital_id, source_system=source, source_reference=entry_ref
+                hospital_id=settlement.hospital_id,
+                source_system=source,
+                source_reference=entry_ref,
             ).first()
             if existing:
                 event.status = OutboxStatus.PUBLISHED
@@ -97,54 +142,113 @@ def consume_settlement_outbox(outbox_id):
 
             settlement_date = settlement.settlement_date
             periods = FinancialPeriod.objects.select_for_update().filter(
-                hospital_id=settlement.hospital_id, starts_on__lte=settlement_date,
-                ends_on__gte=settlement_date, status=FinancialPeriodStatus.OPEN,
+                hospital_id=settlement.hospital_id,
+                starts_on__lte=settlement_date,
+                ends_on__gte=settlement_date,
+                status=FinancialPeriodStatus.OPEN,
             )
             if periods.count() != 1:
-                raise ValidationError({"period": "Exactly one open Finance period must cover the settlement date."})
+                raise ValidationError(
+                    {
+                        "period": "Exactly one open Finance period must cover the settlement date."
+                    }
+                )
             period = periods.first()
             posting_lines = []
             for component, raw_amount in amounts.items():
                 amount = _amount(raw_amount, component)
                 if amount == 0:
                     continue
-                mapping = FinancePostingMapping.objects.select_for_update().select_related(
-                    "debit_account", "credit_account"
-                ).filter(
-                    hospital_id=settlement.hospital_id, source_system=source,
-                    component=component, is_active=True,
-                ).first()
+                mapping = (
+                    FinancePostingMapping.objects.select_for_update()
+                    .select_related("debit_account", "credit_account")
+                    .filter(
+                        hospital_id=settlement.hospital_id,
+                        source_system=source,
+                        component=component,
+                        is_active=True,
+                    )
+                    .first()
+                )
                 if mapping is None:
-                    raise ValidationError({"account_mapping": f"Configure {source} mapping for {component} before posting."})
+                    raise ValidationError(
+                        {
+                            "account_mapping": f"Configure {source} mapping for {component} before posting."
+                        }
+                    )
                 for account in (mapping.debit_account, mapping.credit_account):
-                    if account.hospital_id != settlement.hospital_id or not account.is_active or not account.is_postable:
-                        raise ValidationError({"account_mapping": "Settlement mapping contains an unavailable account."})
-                posting_lines.extend((
-                    {"account": mapping.debit_account, "debit": amount, "credit": Decimal("0.00"), "description": component},
-                    {"account": mapping.credit_account, "debit": Decimal("0.00"), "credit": amount, "description": component},
-                ))
+                    if (
+                        account.hospital_id != settlement.hospital_id
+                        or not account.is_active
+                        or not account.is_postable
+                    ):
+                        raise ValidationError(
+                            {
+                                "account_mapping": "Settlement mapping contains an unavailable account."
+                            }
+                        )
+                posting_lines.extend(
+                    (
+                        {
+                            "account": mapping.debit_account,
+                            "debit": amount,
+                            "credit": Decimal("0.00"),
+                            "description": component,
+                        },
+                        {
+                            "account": mapping.credit_account,
+                            "debit": Decimal("0.00"),
+                            "credit": amount,
+                            "description": component,
+                        },
+                    )
+                )
             if not posting_lines:
-                raise ValidationError({"settlement": "Settlement has no positive accounting components."})
+                raise ValidationError(
+                    {"settlement": "Settlement has no positive accounting components."}
+                )
             entry = JournalEntry.objects.create(
-                hospital_id=settlement.hospital_id, period=period,
+                hospital_id=settlement.hospital_id,
+                period=period,
                 entry_number=f"{source[3:]}-{settlement.settlement_number}",
-                entry_date=settlement_date, description=f"{source} settlement {settlement.settlement_number}",
-                source_system=source, source_reference=entry_ref,
-                created_by_id=settlement.settled_by_id, updated_by_id=settlement.settled_by_id,
+                entry_date=settlement_date,
+                description=f"{source} settlement {settlement.settlement_number}",
+                source_system=source,
+                source_reference=entry_ref,
+                created_by_id=settlement.settled_by_id,
+                updated_by_id=settlement.settled_by_id,
             )
             for line in posting_lines:
                 JournalLine.objects.create(
-                    entry=entry, account=line["account"], debit=line["debit"], credit=line["credit"],
-                    description=line["description"], created_by_id=settlement.settled_by_id,
+                    entry=entry,
+                    account=line["account"],
+                    debit=line["debit"],
+                    credit=line["credit"],
+                    description=line["description"],
+                    created_by_id=settlement.settled_by_id,
                     updated_by_id=settlement.settled_by_id,
                 )
-            post_journal_entry(hospital_id=settlement.hospital_id, entry_id=entry.id, actor=settlement.settled_by, request=None)
+            post_journal_entry(
+                hospital_id=settlement.hospital_id,
+                entry_id=entry.id,
+                actor=settlement.settled_by,
+                request=None,
+                system_generated=True,
+            )
             inbox, created = IntegrationInbox.objects.get_or_create(
-                consumer_name="FR-FIN", event_id=event.event_id,
-                defaults={"event_type": event.event_type, "idempotency_key": f"{source}:{entry_ref}",
-                    "payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(),
-                    "payload": payload, "correlation_id": event.correlation_id,
-                    "status": InboxStatus.PROCESSED, "processed_at": timezone.now()},
+                consumer_name="FR-FIN",
+                event_id=event.event_id,
+                defaults={
+                    "event_type": event.event_type,
+                    "idempotency_key": f"{source}:{entry_ref}",
+                    "payload_sha256": hashlib.sha256(
+                        json.dumps(payload, sort_keys=True).encode()
+                    ).hexdigest(),
+                    "payload": payload,
+                    "correlation_id": event.correlation_id,
+                    "status": InboxStatus.PROCESSED,
+                    "processed_at": timezone.now(),
+                },
             )
             if not created and inbox.status != InboxStatus.PROCESSED:
                 inbox.status = InboxStatus.PROCESSED
@@ -175,11 +279,22 @@ def assert_settlement_posting_configured(*, hospital_id, source_system, componen
     for component, amount in components.items():
         if _amount(amount, component) <= 0:
             continue
-        mapping = FinancePostingMapping.objects.select_related("debit_account", "credit_account").filter(
-            hospital_id=hospital_id, source_system=source_system, component=component, is_active=True
-        ).first()
+        mapping = (
+            FinancePostingMapping.objects.select_related(
+                "debit_account", "credit_account"
+            )
+            .filter(
+                hospital_id=hospital_id,
+                source_system=source_system,
+                component=component,
+                is_active=True,
+            )
+            .first()
+        )
         if mapping is None or any(
-            account.hospital_id != hospital_id or not account.is_active or not account.is_postable
+            account.hospital_id != hospital_id
+            or not account.is_active
+            or not account.is_postable
             for account in (mapping.debit_account, mapping.credit_account)
         ):
             raise NextCareApiError(
@@ -195,24 +310,65 @@ def _amount(value, field):
     except (InvalidOperation, TypeError, ValueError) as exc:
         raise ValidationError({field: "A valid decimal amount is required."}) from exc
     if not amount.is_finite() or amount < 0 or amount.as_tuple().exponent < -2:
-        raise ValidationError({field: "Amount must be non-negative with at most two decimal places."})
+        raise ValidationError(
+            {field: "Amount must be non-negative with at most two decimal places."}
+        )
     return amount.quantize(Decimal("0.01"))
+
+
+def _lock_and_validate_period_fiscal_year(period):
+    if period.fiscal_year_id:
+        fiscal_year = (
+            FiscalYear.objects.select_for_update()
+            .filter(id=period.fiscal_year_id, hospital_id=period.hospital_id)
+            .first()
+        )
+        if fiscal_year is None or fiscal_year.status != FiscalYearStatus.OPEN:
+            raise ValidationError(
+                {"period": "The accounting period must belong to an open fiscal year."}
+            )
 
 
 def _create_lines(*, entry, hospital_id, actor, lines):
     for line in lines:
         account = FinanceAccount.objects.filter(
-            id=line["account_id"], hospital_id=hospital_id, is_active=True, is_postable=True
+            id=line["account_id"],
+            hospital_id=hospital_id,
+            is_active=True,
+            is_postable=True,
         ).first()
         if account is None:
-            raise ValidationError({"lines": "Every line must use an active, postable account in this hospital."})
+            raise ValidationError(
+                {
+                    "lines": "Every line must use an active, postable account in this hospital."
+                }
+            )
+        cost_centre = None
+        if line.get("cost_centre_id"):
+            cost_centre = FinanceCostCentre.objects.filter(
+                id=line["cost_centre_id"], hospital_id=hospital_id, is_active=True
+            ).first()
+            if cost_centre is None:
+                raise ValidationError(
+                    {"lines": "Cost centre must be active and belong to this hospital."}
+                )
         debit = _amount(line.get("debit", "0"), "debit")
         credit = _amount(line.get("credit", "0"), "credit")
         if (debit > 0) == (credit > 0):
-            raise ValidationError({"lines": "Each line must contain exactly one positive debit or credit."})
+            raise ValidationError(
+                {
+                    "lines": "Each line must contain exactly one positive debit or credit."
+                }
+            )
         JournalLine.objects.create(
-            entry=entry, account=account, description=line.get("description", ""),
-            debit=debit, credit=credit, created_by_id=actor.id, updated_by_id=actor.id,
+            entry=entry,
+            account=account,
+            description=line.get("description", ""),
+            cost_centre=cost_centre,
+            debit=debit,
+            credit=credit,
+            created_by_id=actor.id,
+            updated_by_id=actor.id,
         )
 
 
@@ -314,17 +470,42 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
 
 @transaction.atomic
 def create_journal_entry(*, hospital_id, actor, request, data):
-    period = FinancialPeriod.objects.select_for_update().filter(
-        id=data["period_id"], hospital_id=hospital_id
-    ).first()
+    period = (
+        FinancialPeriod.objects.select_for_update()
+        .filter(id=data["period_id"], hospital_id=hospital_id)
+        .first()
+    )
     if period is None or period.status != FinancialPeriodStatus.OPEN:
         raise ValidationError({"period_id": "An open financial period is required."})
+    _lock_and_validate_period_fiscal_year(period)
     entry_date = data["entry_date"]
     if not period.starts_on <= entry_date <= period.ends_on:
-        raise ValidationError({"entry_date": "Entry date must fall within the selected period."})
+        raise ValidationError(
+            {"entry_date": "Entry date must fall within the selected period."}
+        )
     lines = data.get("lines", [])
     if len(lines) < 2:
         raise ValidationError({"lines": "At least two journal lines are required."})
+    if JournalEntry.objects.filter(
+        hospital_id=hospital_id, entry_number=data["entry_number"]
+    ).exists():
+        raise ValidationError(
+            {"entry_number": "Journal number already exists in this hospital."}
+        )
+    source_reference = data.get("source_reference", "")
+    if (
+        source_reference
+        and JournalEntry.objects.filter(
+            hospital_id=hospital_id,
+            source_system=data.get("source_system", "manual"),
+            source_reference=source_reference,
+        ).exists()
+    ):
+        raise ValidationError(
+            {
+                "source_reference": "This source transaction already has a Finance journal."
+            }
+        )
     entry = JournalEntry.objects.create(
         hospital_id=hospital_id,
         period=period,
@@ -337,32 +518,324 @@ def create_journal_entry(*, hospital_id, actor, request, data):
         updated_by_id=actor.id,
     )
     _create_lines(entry=entry, hospital_id=hospital_id, actor=actor, lines=lines)
+    entry.total_debit = sum((line.debit for line in entry.lines.all()), Decimal("0.00"))
+    entry.total_credit = sum(
+        (line.credit for line in entry.lines.all()), Decimal("0.00")
+    )
+    entry.save(update_fields=["total_debit", "total_credit", "updated_at"])
     record_audit_event(
-        request=request, actor_user=actor, action="finance.journal_entry.created",
-        module_code="FR-FIN", resource_type="JournalEntry", resource_id=entry.id,
-        after_snapshot={"entry_number": entry.entry_number, "status": entry.status, "line_count": len(lines)},
+        request=request,
+        actor_user=actor,
+        action="finance.journal_entry.created",
+        module_code="FR-FIN",
+        resource_type="JournalEntry",
+        resource_id=entry.id,
+        after_snapshot={
+            "entry_number": entry.entry_number,
+            "status": entry.status,
+            "line_count": len(lines),
+        },
     )
     return entry
 
 
+def _receipt_voucher_snapshot(voucher):
+    return {
+        "status": voucher.status,
+        "received_from": voucher.received_from,
+        "received_on": voucher.received_on.isoformat(),
+        "amount": f"{voucher.amount:.2f}",
+        "payment_mode": voucher.payment_mode,
+        "reference_number": voucher.reference_number,
+        "narration": voucher.narration,
+    }
+
+
+@transaction.atomic
+def create_receipt_voucher_draft(*, hospital_id, actor, request, data):
+    """Persist receipt details only; no account mapping or journal is implied."""
+    voucher = FinanceReceiptVoucher.objects.create(
+        hospital_id=hospital_id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+        **data,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.receipt_voucher.draft_created",
+        module_code="FR-FIN",
+        resource_type="FinanceReceiptVoucher",
+        resource_id=voucher.id,
+        after_snapshot=_receipt_voucher_snapshot(voucher),
+    )
+    return voucher
+
+
+@transaction.atomic
+def update_receipt_voucher_draft(*, voucher, actor, request, data):
+    voucher = FinanceReceiptVoucher.objects.select_for_update().get(
+        id=voucher.id, hospital_id=voucher.hospital_id
+    )
+    if voucher.status != FinanceReceiptVoucherStatus.DRAFT:
+        raise ValidationError({"status": "Only draft receipt vouchers can be edited."})
+    before_snapshot = _receipt_voucher_snapshot(voucher)
+    for field, value in data.items():
+        setattr(voucher, field, value)
+    voucher.updated_by_id = actor.id
+    voucher.save(update_fields=[*data.keys(), "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.receipt_voucher.draft_updated",
+        module_code="FR-FIN",
+        resource_type="FinanceReceiptVoucher",
+        resource_id=voucher.id,
+        before_snapshot=before_snapshot,
+        after_snapshot=_receipt_voucher_snapshot(voucher),
+    )
+    return voucher
+
+
+def _payment_voucher_snapshot(voucher):
+    return {
+        "status": voucher.status,
+        "payment_date": voucher.payment_date.isoformat(),
+        "amount": f"{voucher.amount:.2f}",
+        "currency_code": voucher.currency_code,
+        "payee_type": voucher.payee_type,
+        "supplier_id": str(voucher.supplier_id) if voucher.supplier_id else None,
+        "cost_centre_id": str(voucher.cost_centre_id)
+        if voucher.cost_centre_id
+        else None,
+        "payment_mode": voucher.payment_mode,
+    }
+
+
+def _contra_voucher_snapshot(voucher):
+    return {
+        "status": voucher.status,
+        "transfer_date": voucher.transfer_date.isoformat(),
+        "amount": f"{voucher.amount:.2f}",
+        "currency_code": voucher.currency_code,
+        "source_bank_account_id": str(voucher.source_bank_account_id)
+        if voucher.source_bank_account_id
+        else None,
+        "destination_bank_account_id": str(voucher.destination_bank_account_id)
+        if voucher.destination_bank_account_id
+        else None,
+    }
+
+
+def _create_finance_draft_voucher(*, model, hospital_id, actor, request, data, kind):
+    voucher = model.objects.create(
+        hospital_id=hospital_id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+        **data,
+    )
+    snapshot = (
+        _payment_voucher_snapshot(voucher)
+        if kind == "payment"
+        else _contra_voucher_snapshot(voucher)
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action=f"finance.{kind}_voucher.draft_created",
+        module_code="FR-FIN",
+        resource_type=f"Finance{kind.title()}Voucher",
+        resource_id=voucher.id,
+        after_snapshot=snapshot,
+    )
+    return voucher
+
+
+@transaction.atomic
+def create_payment_voucher_draft(*, hospital_id, actor, request, data):
+    return _create_finance_draft_voucher(
+        model=FinancePaymentVoucher,
+        hospital_id=hospital_id,
+        actor=actor,
+        request=request,
+        data=data,
+        kind="payment",
+    )
+
+
+@transaction.atomic
+def create_contra_voucher_draft(*, hospital_id, actor, request, data):
+    return _create_finance_draft_voucher(
+        model=FinanceContraVoucher,
+        hospital_id=hospital_id,
+        actor=actor,
+        request=request,
+        data=data,
+        kind="contra",
+    )
+
+
+def _update_finance_draft_voucher(
+    *, model, status_value, voucher, actor, request, data, kind
+):
+    locked = model.objects.select_for_update().get(
+        id=voucher.id, hospital_id=voucher.hospital_id
+    )
+    if locked.status != status_value:
+        raise ValidationError({"status": "Only draft vouchers can be edited."})
+    snapshot_fn = (
+        _payment_voucher_snapshot if kind == "payment" else _contra_voucher_snapshot
+    )
+    before = snapshot_fn(locked)
+    update_fields = []
+    for field, value in data.items():
+        target = field[:-3] if field.endswith("_id") else field
+        setattr(locked, field, value)
+        update_fields.append(target)
+    locked.updated_by_id = actor.id
+    locked.save(update_fields=[*update_fields, "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action=f"finance.{kind}_voucher.draft_updated",
+        module_code="FR-FIN",
+        resource_type=f"Finance{kind.title()}Voucher",
+        resource_id=locked.id,
+        before_snapshot=before,
+        after_snapshot=snapshot_fn(locked),
+    )
+    return locked
+
+
+@transaction.atomic
+def update_payment_voucher_draft(*, voucher, actor, request, data):
+    return _update_finance_draft_voucher(
+        model=FinancePaymentVoucher,
+        status_value=FinancePaymentVoucherStatus.DRAFT,
+        voucher=voucher,
+        actor=actor,
+        request=request,
+        data=data,
+        kind="payment",
+    )
+
+
+@transaction.atomic
+def update_contra_voucher_draft(*, voucher, actor, request, data):
+    return _update_finance_draft_voucher(
+        model=FinanceContraVoucher,
+        status_value=FinanceContraVoucherStatus.DRAFT,
+        voucher=voucher,
+        actor=actor,
+        request=request,
+        data=data,
+        kind="contra",
+    )
+
+
+def _expense_draft_snapshot(expense):
+    return {
+        "status": expense.status,
+        "expense_date": expense.expense_date.isoformat(),
+        "amount": f"{expense.amount:.2f}",
+        "currency_code": expense.currency_code,
+        "reference_number": expense.reference_number,
+        "expense_type": expense.expense_type,
+        "employee_claim_details": expense.employee_claim_details,
+        "emergency_justification": expense.emergency_justification,
+        "category_id": str(expense.category_id) if expense.category_id else None,
+        "subcategory_id": str(expense.subcategory_id)
+        if expense.subcategory_id
+        else None,
+        "cost_centre_id": str(expense.cost_centre_id)
+        if expense.cost_centre_id
+        else None,
+    }
+
+
+@transaction.atomic
+def create_expense_draft(*, hospital_id, actor, request, data):
+    """Capture an unclassified expense proposal; do not approve or post it."""
+    expense = FinanceExpenseDraft.objects.create(
+        hospital_id=hospital_id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+        **data,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense.draft_created",
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseDraft",
+        resource_id=expense.id,
+        after_snapshot=_expense_draft_snapshot(expense),
+    )
+    return expense
+
+
+@transaction.atomic
+def update_expense_draft(*, expense, actor, request, data):
+    locked = (
+        FinanceExpenseDraft.objects.select_for_update()
+        .filter(
+            id=expense.id,
+            hospital_id=expense.hospital_id,
+        )
+        .first()
+    )
+    if locked is None:
+        raise ValidationError({"expense_id": "Expense draft was not found."})
+    if locked.status != FinanceExpenseDraftStatus.DRAFT:
+        raise ValidationError({"status": "Only draft expenses can be edited."})
+
+    before = _expense_draft_snapshot(locked)
+    update_fields = []
+    for field, value in data.items():
+        setattr(locked, field, value)
+        update_fields.append(field)
+    locked.updated_by_id = actor.id
+    locked.save(update_fields=[*update_fields, "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense.draft_updated",
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseDraft",
+        resource_id=locked.id,
+        before_snapshot=before,
+        after_snapshot=_expense_draft_snapshot(locked),
+    )
+    return locked
+
+
 @transaction.atomic
 def update_draft_journal_entry(*, hospital_id, entry_id, actor, request, data):
-    entry = JournalEntry.objects.select_for_update().filter(
-        id=entry_id, hospital_id=hospital_id
-    ).first()
+    entry = (
+        JournalEntry.objects.select_for_update()
+        .filter(id=entry_id, hospital_id=hospital_id)
+        .first()
+    )
     if entry is None:
         raise ValidationError({"entry_id": "Journal entry was not found."})
     if entry.status != JournalEntryStatus.DRAFT:
         raise ValidationError({"status": "Only draft journal entries can be edited."})
     period_id = data.get("period_id", entry.period_id)
-    period = FinancialPeriod.objects.select_for_update().filter(
-        id=period_id, hospital_id=hospital_id, status=FinancialPeriodStatus.OPEN
-    ).first()
+    period = (
+        FinancialPeriod.objects.select_for_update()
+        .filter(
+            id=period_id, hospital_id=hospital_id, status=FinancialPeriodStatus.OPEN
+        )
+        .first()
+    )
     if period is None:
         raise ValidationError({"period_id": "An open financial period is required."})
+    _lock_and_validate_period_fiscal_year(period)
     entry_date = data.get("entry_date", entry.entry_date)
     if not period.starts_on <= entry_date <= period.ends_on:
-        raise ValidationError({"entry_date": "Entry date must fall within the selected period."})
+        raise ValidationError(
+            {"entry_date": "Entry date must fall within the selected period."}
+        )
     before = {
         "entry_number": entry.entry_number,
         "period_id": str(entry.period_id),
@@ -379,88 +852,338 @@ def update_draft_journal_entry(*, hospital_id, entry_id, actor, request, data):
     entry.save()
     if "lines" in data:
         entry.lines.all().delete()
-        _create_lines(entry=entry, hospital_id=hospital_id, actor=actor, lines=data["lines"])
+        _create_lines(
+            entry=entry, hospital_id=hospital_id, actor=actor, lines=data["lines"]
+        )
+    entry.total_debit = sum((line.debit for line in entry.lines.all()), Decimal("0.00"))
+    entry.total_credit = sum(
+        (line.credit for line in entry.lines.all()), Decimal("0.00")
+    )
+    entry.save(update_fields=["total_debit", "total_credit", "updated_at"])
     record_audit_event(
-        request=request, actor_user=actor, action="finance.journal_entry.updated",
-        module_code="FR-FIN", resource_type="JournalEntry", resource_id=entry.id,
+        request=request,
+        actor_user=actor,
+        action="finance.journal_entry.updated",
+        module_code="FR-FIN",
+        resource_type="JournalEntry",
+        resource_id=entry.id,
         before_snapshot=before,
-        after_snapshot={"entry_number": entry.entry_number, "status": entry.status, "line_count": entry.lines.count()},
+        after_snapshot={
+            "entry_number": entry.entry_number,
+            "status": entry.status,
+            "line_count": entry.lines.count(),
+        },
     )
     return entry
 
 
 @transaction.atomic
-def reverse_journal_entry(*, hospital_id, entry_id, period_id, entry_date, reason, actor, request):
-    """Create and post one balanced, linked reversal in an explicitly selected open period."""
-    original = JournalEntry.objects.select_for_update().filter(
-        id=entry_id, hospital_id=hospital_id
-    ).first()
-    if original is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
-    if original.status != JournalEntryStatus.POSTED:
-        raise ValidationError({"status": "Only posted journal entries can be reversed."})
-    if original.reversal_of_id:
-        raise ValidationError({"entry_id": "A reversal entry cannot itself be reversed."})
-    if JournalEntry.objects.filter(reversal_of=original).exists():
-        raise ValidationError({"entry_id": "This journal entry already has a reversal."})
-    if ReceivableInvoice.objects.filter(journal_entry=original).exists() or PayableInvoice.objects.filter(
-        journal_entry=original
-    ).exists():
-        raise ValidationError(
-            {"entry_id": "Invoice posting journals require an approved credit or cancellation workflow."}
-        )
-    voucher = FinanceVoucher.objects.select_for_update().filter(
-        journal_entry=original
-    ).first()
-    if voucher and voucher.subledger_allocations.filter(reversed_at__isnull=True).exists():
-        raise ValidationError(
-            {"entry_id": "Reverse active voucher allocations before reversing its journal."}
-        )
-    period = FinancialPeriod.objects.select_for_update().filter(
-        id=period_id, hospital_id=hospital_id, status=FinancialPeriodStatus.OPEN
-    ).first()
-    if period is None or not period.starts_on <= entry_date <= period.ends_on:
-        raise ValidationError({"period_id": "Choose an open hospital period that contains the reversal date."})
-    clean_reason = (reason or "").strip()
-    if not clean_reason:
-        raise ValidationError({"reason": "A reversal reason is required."})
-    reversal = JournalEntry.objects.create(
-        hospital_id=hospital_id, period=period, entry_number=f"REV-{original.entry_number[:60]}-{original.id.hex[:8]}",
-        entry_date=entry_date, description=f"Reversal of {original.entry_number}: {clean_reason}"[:500],
-        source_system="FR-FIN", source_reference=f"REVERSAL:{original.id}",
-        reversal_of=original, reversal_reason=clean_reason,
-        created_by_id=actor.id, updated_by_id=actor.id,
+def submit_journal_entry(*, hospital_id, entry_id, actor, request):
+    entry = (
+        JournalEntry.objects.select_for_update()
+        .filter(id=entry_id, hospital_id=hospital_id)
+        .first()
     )
-    for line in original.lines.select_related("account").order_by("created_at", "id"):
-        JournalLine.objects.create(
-            entry=reversal, account=line.account, description=f"Reversal: {line.description}"[:300],
-            debit=line.credit, credit=line.debit, created_by_id=actor.id, updated_by_id=actor.id,
+    if entry is None:
+        raise ValidationError({"entry_id": "Journal entry was not found."})
+    if entry.status == JournalEntryStatus.SUBMITTED:
+        return entry
+    if entry.status != JournalEntryStatus.DRAFT:
+        raise ValidationError(
+            {"status": "Only draft journal entries can be submitted."}
         )
-    posted = post_journal_entry(
-        hospital_id=hospital_id, entry_id=reversal.id, actor=actor, request=request
+    lines = list(entry.lines.select_for_update().all())
+    if len(lines) < 2:
+        raise ValidationError({"lines": "At least two journal lines are required."})
+    debit = sum((line.debit for line in lines), Decimal("0.00"))
+    credit = sum((line.credit for line in lines), Decimal("0.00"))
+    if debit <= 0 or debit != credit:
+        raise ValidationError(
+            {
+                "balance": "Journal entry must have equal positive debit and credit totals before submission."
+            }
+        )
+    period = (
+        FinancialPeriod.objects.select_for_update()
+        .filter(
+            id=entry.period_id,
+            hospital_id=hospital_id,
+            status=FinancialPeriodStatus.OPEN,
+        )
+        .first()
+    )
+    if period is None or not period.starts_on <= entry.entry_date <= period.ends_on:
+        raise ValidationError(
+            {
+                "period": "Journal entry must use an open period that includes its entry date."
+            }
+        )
+    for line in lines:
+        if not FinanceAccount.objects.filter(
+            id=line.account_id,
+            hospital_id=hospital_id,
+            is_active=True,
+            is_postable=True,
+        ).exists():
+            raise ValidationError(
+                {
+                    "accounts": "Every journal line must use an active postable account in this hospital."
+                }
+            )
+    entry.status = JournalEntryStatus.SUBMITTED
+    entry.submitted_by_id = actor.id
+    entry.submitted_at = timezone.now()
+    entry.updated_by_id = actor.id
+    entry.save(
+        update_fields=[
+            "status",
+            "submitted_by_id",
+            "submitted_at",
+            "updated_by_id",
+            "updated_at",
+        ]
     )
     record_audit_event(
-        request=request, actor_user=actor, action="finance.journal_entry.reversed",
-        module_code="FR-FIN", resource_type="JournalEntry", resource_id=original.id,
-        after_snapshot={"reversal_entry_id": str(posted.id), "reason": clean_reason},
+        request=request,
+        actor_user=actor,
+        action="finance.journal_entry.submitted",
+        module_code="FR-FIN",
+        resource_type="JournalEntry",
+        resource_id=entry.id,
+        after_snapshot={
+            "status": entry.status,
+            "total_debit": str(debit),
+            "total_credit": str(credit),
+        },
     )
-    return posted
+    return entry
 
 
 @transaction.atomic
-def post_journal_entry(*, hospital_id, entry_id, actor, request):
-    entry = JournalEntry.objects.select_for_update().select_related("period").filter(
-        id=entry_id, hospital_id=hospital_id
-    ).first()
+def approve_journal_entry(*, hospital_id, entry_id, actor, request):
+    entry = (
+        JournalEntry.objects.select_for_update()
+        .filter(id=entry_id, hospital_id=hospital_id)
+        .first()
+    )
+    if entry is None:
+        raise ValidationError({"entry_id": "Journal entry was not found."})
+    if entry.status == JournalEntryStatus.APPROVED:
+        return entry
+    if entry.status != JournalEntryStatus.SUBMITTED:
+        raise ValidationError(
+            {"status": "Only submitted journal entries can be approved."}
+        )
+    if actor.id in {entry.created_by_id, entry.submitted_by_id}:
+        raise ValidationError(
+            {
+                "approver": "Journal creator or submitter cannot approve the same journal."
+            }
+        )
+    entry.status = JournalEntryStatus.APPROVED
+    entry.approved_by_id = actor.id
+    entry.approved_at = timezone.now()
+    entry.updated_by_id = actor.id
+    entry.save(
+        update_fields=[
+            "status",
+            "approved_by_id",
+            "approved_at",
+            "updated_by_id",
+            "updated_at",
+        ]
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.journal_entry.approved",
+        module_code="FR-FIN",
+        resource_type="JournalEntry",
+        resource_id=entry.id,
+        after_snapshot={
+            "status": entry.status,
+            "submitted_by_id": str(entry.submitted_by_id),
+        },
+    )
+    return entry
+
+
+@transaction.atomic
+def reject_journal_entry(*, hospital_id, entry_id, actor, reason, request):
+    entry = (
+        JournalEntry.objects.select_for_update()
+        .filter(id=entry_id, hospital_id=hospital_id)
+        .first()
+    )
+    if entry is None:
+        raise ValidationError({"entry_id": "Journal entry was not found."})
+    if entry.status == JournalEntryStatus.REJECTED:
+        if entry.rejection_reason == reason:
+            return entry
+        raise ValidationError({"status": "This journal was already rejected."})
+    if entry.status != JournalEntryStatus.SUBMITTED:
+        raise ValidationError(
+            {"status": "Only submitted journal entries can be rejected."}
+        )
+    if actor.id in {entry.created_by_id, entry.submitted_by_id}:
+        raise ValidationError(
+            {"reviewer": "Journal creator or submitter cannot reject the same journal."}
+        )
+    entry.status = JournalEntryStatus.REJECTED
+    entry.rejected_by_id = actor.id
+    entry.rejected_at = timezone.now()
+    entry.rejection_reason = reason.strip()
+    entry.updated_by_id = actor.id
+    entry.save(
+        update_fields=[
+            "status",
+            "rejected_by_id",
+            "rejected_at",
+            "rejection_reason",
+            "updated_by_id",
+            "updated_at",
+        ]
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.journal_entry.rejected",
+        module_code="FR-FIN",
+        resource_type="JournalEntry",
+        resource_id=entry.id,
+        after_snapshot={"status": entry.status, "reason": entry.rejection_reason},
+    )
+    return entry
+
+
+@transaction.atomic
+def reverse_journal_entry(
+    *, hospital_id, entry_id, actor, request, period_id, reversal_date, reason
+):
+    original = (
+        JournalEntry.objects.select_for_update()
+        .filter(id=entry_id, hospital_id=hospital_id, status=JournalEntryStatus.POSTED)
+        .first()
+    )
+    if original is None:
+        raise ValidationError(
+            {"entry_id": "Only a posted journal in this hospital can be reversed."}
+        )
+    existing = JournalEntry.objects.filter(reversal_of_id=original.id).first()
+    if existing:
+        if existing.reversal_reason != reason.strip():
+            raise ValidationError(
+                {"reversal": "A reversal already exists with a different reason."}
+            )
+        return existing
+    period = (
+        FinancialPeriod.objects.select_for_update()
+        .filter(
+            id=period_id, hospital_id=hospital_id, status=FinancialPeriodStatus.OPEN
+        )
+        .first()
+    )
+    if period is None or not period.starts_on <= reversal_date <= period.ends_on:
+        raise ValidationError(
+            {"period_id": "Select an open period containing the reversal date."}
+        )
+    _lock_and_validate_period_fiscal_year(period)
+    original_lines = list(
+        original.lines.select_for_update().select_related("account").all()
+    )
+    if len(original_lines) < 2:
+        raise ValidationError(
+            {"journal": "The posted journal has no reversible lines."}
+        )
+    reversal = JournalEntry.objects.create(
+        hospital_id=hospital_id,
+        period=period,
+        entry_number=f"REV-{original.entry_number[:54]}-{str(original.id)[:8]}",
+        entry_date=reversal_date,
+        description=f"Reversal of {original.entry_number}: {reason.strip()}",
+        source_system="FR-FIN-REVERSAL",
+        source_reference=str(original.id),
+        reversal_of=original,
+        reversal_reason=reason.strip(),
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    for line in original_lines:
+        JournalLine.objects.create(
+            entry=reversal,
+            account=line.account,
+            description=f"Reversal: {line.description}"[:300],
+            debit=line.credit,
+            credit=line.debit,
+            created_by_id=actor.id,
+            updated_by_id=actor.id,
+        )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.journal_entry.reversal_created",
+        module_code="FR-FIN",
+        resource_type="JournalEntry",
+        resource_id=reversal.id,
+        before_snapshot={
+            "original_entry_id": str(original.id),
+            "original_entry_number": original.entry_number,
+        },
+        after_snapshot={
+            "reversal_entry_id": str(reversal.id),
+            "reason": reversal.reversal_reason,
+            "status": reversal.status,
+        },
+    )
+    return reversal
+
+
+@transaction.atomic
+def post_journal_entry(
+    *, hospital_id, entry_id, actor, request, system_generated=False
+):
+    entry = (
+        JournalEntry.objects.select_for_update()
+        .select_related("period")
+        .filter(id=entry_id, hospital_id=hospital_id)
+        .first()
+    )
     if entry is None:
         raise ValidationError({"entry_id": "Journal entry was not found."})
     if entry.status == JournalEntryStatus.POSTED:
         return entry
-    period = FinancialPeriod.objects.select_for_update().get(id=entry.period_id)
+    if system_generated:
+        if (
+            entry.source_system not in {"FR-PRL", "FR-INS", "FR-GOV"}
+            or entry.status != JournalEntryStatus.DRAFT
+        ):
+            raise ValidationError(
+                {
+                    "status": "Only trusted system-generated draft journals can use integration posting."
+                }
+            )
+    elif entry.status != JournalEntryStatus.APPROVED:
+        raise ValidationError(
+            {"status": "Only approved journal entries can be posted."}
+        )
+    period = (
+        FinancialPeriod.objects.select_for_update()
+        .filter(id=entry.period_id, hospital_id=hospital_id)
+        .first()
+    )
+    if period is None:
+        raise ValidationError(
+            {"period": "Journal entry period does not belong to this hospital."}
+        )
     if period.status != FinancialPeriodStatus.OPEN:
-        raise ValidationError({"period": "Posting to a closed period is not permitted."})
+        raise ValidationError(
+            {"period": "Posting to a closed period is not permitted."}
+        )
+    _lock_and_validate_period_fiscal_year(period)
     if not period.starts_on <= entry.entry_date <= period.ends_on:
-        raise ValidationError({"entry_date": "Entry date is outside the financial period."})
+        raise ValidationError(
+            {"entry_date": "Entry date is outside the financial period."}
+        )
     lines = list(entry.lines.select_for_update().all())
     if len(lines) < 2:
         raise ValidationError({"lines": "At least two journal lines are required."})
@@ -472,13 +1195,27 @@ def post_journal_entry(*, hospital_id, entry_id, actor, request):
         )
     }
     if set(accounts) != account_ids:
-        raise ValidationError({"accounts": "All journal accounts must belong to this hospital."})
+        raise ValidationError(
+            {"accounts": "All journal accounts must belong to this hospital."}
+        )
     debit = sum((line.debit for line in lines), Decimal("0.00"))
     credit = sum((line.credit for line in lines), Decimal("0.00"))
     if debit <= 0 or debit != credit:
-        raise ValidationError({"balance": "Journal entry must have equal positive debit and credit totals."})
-    if any(not accounts[line.account_id].is_active or not accounts[line.account_id].is_postable for line in lines):
-        raise ValidationError({"accounts": "All journal accounts must be active, postable, and in this hospital."})
+        raise ValidationError(
+            {
+                "balance": "Journal entry must have equal positive debit and credit totals."
+            }
+        )
+    if any(
+        not accounts[line.account_id].is_active
+        or not accounts[line.account_id].is_postable
+        for line in lines
+    ):
+        raise ValidationError(
+            {
+                "accounts": "All journal accounts must be active, postable, and in this hospital."
+            }
+        )
     before = {"status": entry.status}
     entry.total_debit = debit
     entry.total_credit = credit
@@ -486,35 +1223,72 @@ def post_journal_entry(*, hospital_id, entry_id, actor, request):
     entry.posted_at = timezone.now()
     entry.posted_by_id = actor.id
     entry.updated_by_id = actor.id
-    entry.save(update_fields=["total_debit", "total_credit", "status", "posted_at", "posted_by_id", "updated_by_id", "updated_at"])
+    if system_generated:
+        # The migration trigger does not accept a source_system label as proof
+        # of an internal posting. This transaction-local marker is set only by
+        # the trusted integration service path and must identify this journal.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('nextcare.finance.system_posting', %s, true)",
+                [str(entry.id)],
+            )
+    entry.save(
+        update_fields=[
+            "total_debit",
+            "total_credit",
+            "status",
+            "posted_at",
+            "posted_by_id",
+            "updated_by_id",
+            "updated_at",
+        ]
+    )
     record_audit_event(
-        request=request, actor_user=actor, action="finance.journal_entry.posted",
-        module_code="FR-FIN", resource_type="JournalEntry", resource_id=entry.id,
+        request=request,
+        actor_user=actor,
+        action="finance.journal_entry.posted",
+        module_code="FR-FIN",
+        resource_type="JournalEntry",
+        resource_id=entry.id,
         before_snapshot=before,
-        after_snapshot={"status": entry.status, "total_debit": str(debit), "total_credit": str(credit)},
+        after_snapshot={
+            "status": entry.status,
+            "total_debit": str(debit),
+            "total_credit": str(credit),
+        },
     )
     return entry
 
 
 @transaction.atomic
 def post_payroll_accounting_batch(*, hospital_id, batch_id, actor, request):
-    """Consume the documented immutable payroll batch without embedding account defaults."""
-    active_hospitals = list(HospitalProfile.objects.filter(is_active=True).values_list("id", flat=True)[:2])
-    if len(active_hospitals) != 1 or str(active_hospitals[0]) != str(hospital_id):
-        raise ValidationError({"hospital_scope": "Payroll batch hospital ownership is unresolved for this deployment."})
-    batch = PayrollAccountingBatch.objects.select_for_update().select_related("payroll_run__period").filter(id=batch_id).first()
+    """Consume one explicitly hospital-scoped Payroll batch without account defaults."""
+    batch = (
+        PayrollAccountingBatch.objects.select_for_update()
+        .select_related("payroll_run__period")
+        .filter(id=batch_id, hospital_id=hospital_id)
+        .first()
+    )
     if batch is None:
         raise ValidationError({"batch_id": "Payroll accounting batch was not found."})
     if batch.status == AccountingBatchStatus.POSTED:
         existing = JournalEntry.objects.filter(
-            hospital_id=hospital_id, source_system="FR-PRL", source_reference=batch.batch_reference
+            hospital_id=hospital_id,
+            source_system="FR-PRL",
+            source_reference=batch.batch_reference,
         ).first()
         if existing:
             return existing
-        raise ValidationError({"batch": "Batch is marked posted without a matching finance entry."})
+        raise ValidationError(
+            {"batch": "Batch is marked posted without a matching finance entry."}
+        )
     if batch.status != AccountingBatchStatus.READY_FOR_POSTING:
-        raise ValidationError({"batch": "Only ready-for-posting batches can be consumed."})
-    if _amount(batch.total_debit, "total_debit") != _amount(batch.total_credit, "total_credit"):
+        raise ValidationError(
+            {"batch": "Only ready-for-posting batches can be consumed."}
+        )
+    if _amount(batch.total_debit, "total_debit") != _amount(
+        batch.total_credit, "total_credit"
+    ):
         raise ValidationError({"batch": "Payroll batch is not balanced."})
     try:
         period = FinancialPeriod.objects.get(
@@ -524,90 +1298,628 @@ def post_payroll_accounting_batch(*, hospital_id, batch_id, actor, request):
             status=FinancialPeriodStatus.OPEN,
         )
     except FinancialPeriod.DoesNotExist as exc:
-        raise ValidationError({"period": "Configure one open finance period covering the payroll batch date."}) from exc
+        raise ValidationError(
+            {
+                "period": "Configure one open finance period covering the payroll batch date."
+            }
+        ) from exc
     except FinancialPeriod.MultipleObjectsReturned as exc:
-        raise ValidationError({"period": "Finance period configuration is ambiguous."}) from exc
+        raise ValidationError(
+            {"period": "Finance period configuration is ambiguous."}
+        ) from exc
     translated = []
     for line in batch.journal_lines:
-        if not isinstance(line, dict) or not (line.get("account_code") or line.get("mapping_key")):
-            raise ValidationError({"batch": "Payroll batch contains an invalid journal line."})
+        if not isinstance(line, dict) or not (
+            line.get("account_code") or line.get("mapping_key")
+        ):
+            raise ValidationError(
+                {"batch": "Payroll batch contains an invalid journal line."}
+            )
         if line.get("mapping_key"):
-            mapping = FinancePostingMapping.objects.select_for_update().select_related(
-                "debit_account", "credit_account"
-            ).filter(
-                hospital_id=hospital_id,
-                source_system="FR-PRL",
-                component=line["mapping_key"],
-                is_active=True,
-            ).first()
+            mapping = (
+                FinancePostingMapping.objects.select_for_update()
+                .select_related("debit_account", "credit_account")
+                .filter(
+                    hospital_id=hospital_id,
+                    source_system="FR-PRL",
+                    component=line["mapping_key"],
+                    is_active=True,
+                )
+                .first()
+            )
             if mapping is None:
-                raise ValidationError({"account_mapping": f"Configure an active FR-PRL mapping for {line['mapping_key']} before posting."})
+                raise ValidationError(
+                    {
+                        "account_mapping": f"Configure an active FR-PRL mapping for {line['mapping_key']} before posting."
+                    }
+                )
             debit = _amount(line.get("debit", "0"), "debit")
             credit = _amount(line.get("credit", "0"), "credit")
             if (debit > 0) == (credit > 0):
-                raise ValidationError({"batch": "Each payroll journal line must have exactly one positive side."})
+                raise ValidationError(
+                    {
+                        "batch": "Each payroll journal line must have exactly one positive side."
+                    }
+                )
             account = mapping.debit_account if debit > 0 else mapping.credit_account
-            if account.hospital_id != hospital_id or not account.is_active or not account.is_postable:
-                raise ValidationError({"account_mapping": "Configured payroll account is not active and postable in this hospital."})
+            if (
+                account.hospital_id != hospital_id
+                or not account.is_active
+                or not account.is_postable
+            ):
+                raise ValidationError(
+                    {
+                        "account_mapping": "Configured payroll account is not active and postable in this hospital."
+                    }
+                )
             translated.append({"account": account, "debit": debit, "credit": credit})
             continue
-        account = FinanceAccount.objects.filter(hospital_id=hospital_id, code=line["account_code"], is_active=True, is_postable=True).first()
+        account = FinanceAccount.objects.filter(
+            hospital_id=hospital_id,
+            code=line["account_code"],
+            is_active=True,
+            is_postable=True,
+        ).first()
         if account is None:
-            raise ValidationError({"account_mapping": f"Configure active postable account {line['account_code']} before posting."})
+            raise ValidationError(
+                {
+                    "account_mapping": f"Configure active postable account {line['account_code']} before posting."
+                }
+            )
         line_debit = _amount(line.get("debit", "0"), "debit")
         line_credit = _amount(line.get("credit", "0"), "credit")
         if (line_debit > 0) == (line_credit > 0):
-            raise ValidationError({"batch": "Each payroll journal line must have exactly one positive side."})
-        translated.append({"account": account, "debit": line_debit, "credit": line_credit})
+            raise ValidationError(
+                {
+                    "batch": "Each payroll journal line must have exactly one positive side."
+                }
+            )
+        translated.append(
+            {"account": account, "debit": line_debit, "credit": line_credit}
+        )
     line_debit_total = sum((line["debit"] for line in translated), Decimal("0.00"))
     line_credit_total = sum((line["credit"] for line in translated), Decimal("0.00"))
     if len(translated) < 2 or line_debit_total != line_credit_total:
-        raise ValidationError({"batch": "Payroll batch journal lines are not balanced."})
-    if line_debit_total != _amount(batch.total_debit, "total_debit") or line_credit_total != _amount(batch.total_credit, "total_credit"):
-        raise ValidationError({"batch": "Payroll batch totals do not match its journal lines."})
+        raise ValidationError(
+            {"batch": "Payroll batch journal lines are not balanced."}
+        )
+    if line_debit_total != _amount(
+        batch.total_debit, "total_debit"
+    ) or line_credit_total != _amount(batch.total_credit, "total_credit"):
+        raise ValidationError(
+            {"batch": "Payroll batch totals do not match its journal lines."}
+        )
     entry = JournalEntry.objects.create(
-        hospital_id=hospital_id, period=period, entry_number=f"PRL-{batch.batch_reference}",
+        hospital_id=hospital_id,
+        period=period,
+        entry_number=f"PRL-{batch.batch_reference}",
         entry_date=batch.payroll_run.period.end_date,
         description=f"Payroll posting {batch.payroll_run.run_number}",
-        source_system="FR-PRL", source_reference=batch.batch_reference,
-        created_by_id=actor.id, updated_by_id=actor.id,
+        source_system="FR-PRL",
+        source_reference=batch.batch_reference,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
     )
     for row in translated:
-        JournalLine.objects.create(entry=entry, account=row["account"], debit=row["debit"], credit=row["credit"], created_by_id=actor.id, updated_by_id=actor.id)
-    posted = post_journal_entry(hospital_id=hospital_id, entry_id=entry.id, actor=actor, request=request)
+        JournalLine.objects.create(
+            entry=entry,
+            account=row["account"],
+            debit=row["debit"],
+            credit=row["credit"],
+            created_by_id=actor.id,
+            updated_by_id=actor.id,
+        )
+    posted = post_journal_entry(
+        hospital_id=hospital_id,
+        entry_id=entry.id,
+        actor=actor,
+        request=request,
+        system_generated=True,
+    )
     batch.status = AccountingBatchStatus.POSTED
     batch.external_finance_reference = posted.entry_number
     batch.posted_at = timezone.now()
     batch.updated_by_id = actor.id
-    batch.save(update_fields=["status", "external_finance_reference", "posted_at", "updated_by_id", "updated_at"])
+    batch.save(
+        update_fields=[
+            "status",
+            "external_finance_reference",
+            "posted_at",
+            "updated_by_id",
+            "updated_at",
+        ]
+    )
     record_audit_event(
-        request=request, actor_user=actor, action="finance.payroll_batch.posted",
-        module_code="FR-FIN", resource_type="PayrollAccountingBatch", resource_id=batch.id,
-        after_snapshot={"batch_reference": batch.batch_reference, "journal_entry": posted.entry_number},
+        request=request,
+        actor_user=actor,
+        action="finance.payroll_batch.posted",
+        module_code="FR-FIN",
+        resource_type="PayrollAccountingBatch",
+        resource_id=batch.id,
+        after_snapshot={
+            "batch_reference": batch.batch_reference,
+            "journal_entry": posted.entry_number,
+        },
     )
     return posted
 
 
 @transaction.atomic
+def create_fiscal_year(*, hospital_id, actor, request, data):
+    starts_on, ends_on = data["starts_on"], data["ends_on"]
+    if ends_on <= starts_on:
+        raise ValidationError(
+            {"ends_on": "Fiscal year end date must be after its start date."}
+        )
+    if not HospitalProfile.objects.select_for_update().filter(id=hospital_id).exists():
+        raise ValidationError({"hospital": "Hospital was not found."})
+    if FiscalYear.objects.filter(hospital_id=hospital_id, name=data["name"]).exists():
+        raise ValidationError(
+            {"name": "Fiscal year name already exists in this hospital."}
+        )
+    if FiscalYear.objects.filter(
+        hospital_id=hospital_id, starts_on__lte=ends_on, ends_on__gte=starts_on
+    ).exists():
+        raise ValidationError(
+            {"fiscal_year": "Fiscal years for this hospital may not overlap."}
+        )
+    fiscal_year = FiscalYear.objects.create(
+        hospital_id=hospital_id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+        **data,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.fiscal_year.created",
+        module_code="FR-FIN",
+        resource_type="FiscalYear",
+        resource_id=fiscal_year.id,
+        after_snapshot={
+            "name": fiscal_year.name,
+            "starts_on": str(starts_on),
+            "ends_on": str(ends_on),
+        },
+    )
+    return fiscal_year
+
+
+@transaction.atomic
+def close_fiscal_year(*, hospital_id, fiscal_year_id, actor, request):
+    if not HospitalProfile.objects.select_for_update().filter(id=hospital_id).exists():
+        raise ValidationError({"hospital": "Hospital was not found."})
+    fiscal_year = (
+        FiscalYear.objects.select_for_update()
+        .filter(id=fiscal_year_id, hospital_id=hospital_id)
+        .first()
+    )
+    if fiscal_year is None:
+        raise ValidationError({"fiscal_year_id": "Fiscal year was not found."})
+    if fiscal_year.status == FiscalYearStatus.CLOSED:
+        return fiscal_year
+    overlapping_periods = FinancialPeriod.objects.filter(
+        hospital_id=hospital_id,
+        starts_on__lte=fiscal_year.ends_on,
+        ends_on__gte=fiscal_year.starts_on,
+    )
+    if overlapping_periods.exclude(status=FinancialPeriodStatus.CLOSED).exists():
+        raise ValidationError(
+            {
+                "fiscal_year": "All accounting periods that overlap this fiscal year must be closed first."
+            }
+        )
+    unresolved = JournalEntry.objects.filter(
+        hospital_id=hospital_id,
+        entry_date__gte=fiscal_year.starts_on,
+        entry_date__lte=fiscal_year.ends_on,
+        status__in=[
+            JournalEntryStatus.DRAFT,
+            JournalEntryStatus.SUBMITTED,
+            JournalEntryStatus.APPROVED,
+        ],
+    )
+    if unresolved.exists():
+        raise ValidationError(
+            {
+                "fiscal_year": "Unresolved journal entries must be completed or rejected before closing."
+            }
+        )
+    before = {"status": fiscal_year.status}
+    fiscal_year.status = FiscalYearStatus.CLOSED
+    fiscal_year.closed_at = timezone.now()
+    fiscal_year.closed_by_id = actor.id
+    fiscal_year.updated_by_id = actor.id
+    fiscal_year.save(
+        update_fields=[
+            "status",
+            "closed_at",
+            "closed_by_id",
+            "updated_by_id",
+            "updated_at",
+        ]
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.fiscal_year.closed",
+        module_code="FR-FIN",
+        resource_type="FiscalYear",
+        resource_id=fiscal_year.id,
+        before_snapshot=before,
+        after_snapshot={"status": fiscal_year.status},
+    )
+    return fiscal_year
+
+
+@transaction.atomic
 def close_financial_period(*, hospital_id, period_id, actor, request):
-    period = FinancialPeriod.objects.select_for_update().filter(id=period_id, hospital_id=hospital_id).first()
+    period = (
+        FinancialPeriod.objects.select_for_update()
+        .filter(id=period_id, hospital_id=hospital_id)
+        .first()
+    )
     if period is None:
         raise ValidationError({"period_id": "Financial period was not found."})
     if period.status == FinancialPeriodStatus.CLOSED:
         return period
-    if period.entries.filter(status=JournalEntryStatus.DRAFT).exists():
-        raise ValidationError({"period": "Draft journal entries must be resolved before closing the period."})
-    if period.vouchers.filter(status=FinanceVoucherStatus.DRAFT).exists():
-        raise ValidationError({"period": "Draft Finance vouchers must be resolved before closing the period."})
+    if period.entries.filter(
+        status__in=[
+            JournalEntryStatus.DRAFT,
+            JournalEntryStatus.SUBMITTED,
+            JournalEntryStatus.APPROVED,
+        ]
+    ).exists():
+        raise ValidationError(
+            {
+                "period": "Unresolved journal entries must be completed or rejected before closing the period."
+            }
+        )
     before = {"status": period.status}
     period.status = FinancialPeriodStatus.CLOSED
     period.closed_at = timezone.now()
     period.closed_by_id = actor.id
     period.updated_by_id = actor.id
-    period.save(update_fields=["status", "closed_at", "closed_by_id", "updated_by_id", "updated_at"])
+    period.save(
+        update_fields=[
+            "status",
+            "closed_at",
+            "closed_by_id",
+            "updated_by_id",
+            "updated_at",
+        ]
+    )
     record_audit_event(
-        request=request, actor_user=actor, action="finance.period.closed", module_code="FR-FIN",
-        resource_type="FinancialPeriod", resource_id=period.id,
-        before_snapshot=before, after_snapshot={"status": period.status},
+        request=request,
+        actor_user=actor,
+        action="finance.period.closed",
+        module_code="FR-FIN",
+        resource_type="FinancialPeriod",
+        resource_id=period.id,
+        before_snapshot=before,
+        after_snapshot={"status": period.status},
     )
     return period
+
+
+def _parse_bank_statement_csv(upload):
+    if upload.size > 5 * 1024 * 1024:
+        raise ValidationError({"file": "CSV files may not exceed 5 MiB."})
+    content = upload.read()
+    file_hash = hashlib.sha256(content).hexdigest()
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValidationError({"file": "CSV must use UTF-8 encoding."}) from exc
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        raise ValidationError(
+            {
+                "file": "CSV must include date, reference, description, debit and credit headers."
+            }
+        )
+    headers = {name.strip().lower(): name for name in reader.fieldnames if name}
+    required = {"date", "reference", "description", "debit", "credit"}
+    if not required.issubset(headers):
+        raise ValidationError(
+            {
+                "file": "CSV requires date, reference, description, debit and credit columns."
+            }
+        )
+    rows = []
+    row_occurrences = {}
+    for line_number, raw in enumerate(reader, start=2):
+        if line_number > 5001:
+            raise ValidationError(
+                {"file": "A statement import may contain at most 5,000 data rows."}
+            )
+        try:
+            transaction_date = date.fromisoformat(
+                (raw.get(headers["date"]) or "").strip()
+            )
+        except ValueError as exc:
+            raise ValidationError(
+                {"file": f"Row {line_number}: date must use YYYY-MM-DD."}
+            ) from exc
+        reference = (raw.get(headers["reference"]) or "").strip()
+        description = (raw.get(headers["description"]) or "").strip()
+        if len(reference) > 160 or not description or len(description) > 500:
+            raise ValidationError(
+                {"file": f"Row {line_number}: reference or description is invalid."}
+            )
+        try:
+            debit = Decimal((raw.get(headers["debit"]) or "0").strip())
+            credit = Decimal((raw.get(headers["credit"]) or "0").strip())
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValidationError(
+                {
+                    "file": f"Row {line_number}: debit and credit must be decimal amounts."
+                }
+            ) from exc
+        if any(
+            not value.is_finite() or value < 0 or value.as_tuple().exponent < -2
+            for value in (debit, credit)
+        ):
+            raise ValidationError(
+                {
+                    "file": f"Row {line_number}: amounts must be non-negative with at most two decimals."
+                }
+            )
+        debit, credit = (
+            debit.quantize(Decimal("0.01")),
+            credit.quantize(Decimal("0.01")),
+        )
+        if (debit > 0) == (credit > 0):
+            raise ValidationError(
+                {
+                    "file": f"Row {line_number}: exactly one positive debit or credit is required."
+                }
+            )
+        canonical = "\x1f".join(
+            (
+                transaction_date.isoformat(),
+                reference,
+                description,
+                f"{debit:.2f}",
+                f"{credit:.2f}",
+            )
+        )
+        occurrence = row_occurrences.get(canonical, 0) + 1
+        row_occurrences[canonical] = occurrence
+        # Without a bank-issued unique transaction ID, identical rows may be
+        # distinct transactions. Scope row identity to the exact file and its
+        # occurrence number; exact file replays are handled by the batch hash.
+        row_hash = hashlib.sha256(
+            f"{file_hash}\x1f{canonical}\x1f{occurrence}".encode()
+        ).hexdigest()
+        rows.append(
+            {
+                "transaction_date": transaction_date,
+                "reference": reference,
+                "description": description,
+                "debit": debit,
+                "credit": credit,
+                "row_sha256": row_hash,
+            }
+        )
+    if not rows:
+        raise ValidationError({"file": "Statement CSV contains no data rows."})
+    return file_hash, rows
+
+
+@transaction.atomic
+def import_bank_statement(*, hospital_id, bank_account_id, actor, request, upload):
+    file_hash, rows = _parse_bank_statement_csv(upload)
+    bank_account = (
+        FinanceBankAccount.objects.select_for_update()
+        .filter(id=bank_account_id, hospital_id=hospital_id, is_active=True)
+        .first()
+    )
+    if bank_account is None:
+        raise ValidationError(
+            {"bank_account_id": "An active bank account in this hospital is required."}
+        )
+    existing = FinanceBankStatementImport.objects.filter(
+        bank_account=bank_account, file_sha256=file_hash
+    ).first()
+    if existing:
+        return existing, False
+    filename = os.path.basename((upload.name or "statement.csv").replace("\\", "/"))[
+        :255
+    ]
+    batch = FinanceBankStatementImport.objects.create(
+        hospital_id=hospital_id,
+        bank_account=bank_account,
+        original_filename=filename,
+        file_sha256=file_hash,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+        row_count=len(rows),
+    )
+    imported_count = 0
+    duplicate_rows = 0
+    for row in rows:
+        _line, created = FinanceBankStatementLine.objects.get_or_create(
+            bank_account=bank_account,
+            row_sha256=row["row_sha256"],
+            defaults={
+                "hospital_id": hospital_id,
+                "import_batch": batch,
+                "created_by_id": actor.id,
+                "updated_by_id": actor.id,
+                **row,
+            },
+        )
+        if created:
+            imported_count += 1
+        else:
+            duplicate_rows += 1
+    batch.imported_count = imported_count
+    batch.duplicate_count = duplicate_rows
+    batch.save(update_fields=["imported_count", "duplicate_count", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.bank_statement.imported",
+        module_code="FR-FIN",
+        resource_type="FinanceBankStatementImport",
+        resource_id=batch.id,
+        after_snapshot={
+            "row_count": len(rows),
+            "imported_count": imported_count,
+            "duplicate_count": duplicate_rows,
+        },
+    )
+    return batch, True
+
+
+@transaction.atomic
+def match_bank_statement_line(
+    *, hospital_id, statement_line_id, journal_line_id, actor, request
+):
+    statement = (
+        FinanceBankStatementLine.objects.select_for_update()
+        .filter(id=statement_line_id, hospital_id=hospital_id)
+        .first()
+    )
+    if statement is None:
+        raise ValidationError({"statement_line_id": "Statement line was not found."})
+    if statement.status != BankStatementStatus.UNMATCHED:
+        raise ValidationError(
+            {"status": "Only unmatched statement lines can be matched."}
+        )
+    bank_account = (
+        FinanceBankAccount.objects.select_for_update()
+        .filter(id=statement.bank_account_id, hospital_id=hospital_id, is_active=True)
+        .first()
+    )
+    if bank_account is None:
+        raise ValidationError(
+            {"bank_account_id": "An active bank account in this hospital is required."}
+        )
+    journal_line = (
+        JournalLine.objects.select_for_update()
+        .select_related("entry")
+        .filter(
+            id=journal_line_id,
+            entry__hospital_id=hospital_id,
+            entry__status=JournalEntryStatus.POSTED,
+            account_id=bank_account.finance_account_id,
+        )
+        .first()
+    )
+    if journal_line is None:
+        raise ValidationError(
+            {
+                "journal_line_id": "Select a posted journal line for this hospital's linked bank ledger account."
+            }
+        )
+    mapped_statement_debit = bank_account.statement_debit_journal_side
+    if mapped_statement_debit not in BankStatementDebitJournalSide.values:
+        raise ValidationError(
+            {
+                "bank_account": "Configure the hospital-approved statement debit direction before matching transactions."
+            }
+        )
+    if statement.debit > 0:
+        expected_side = mapped_statement_debit
+        amount = statement.debit
+    else:
+        expected_side = (
+            BankStatementDebitJournalSide.CREDIT
+            if mapped_statement_debit == BankStatementDebitJournalSide.DEBIT
+            else BankStatementDebitJournalSide.DEBIT
+        )
+        amount = statement.credit
+    expected_amount = (
+        journal_line.debit
+        if expected_side == BankStatementDebitJournalSide.DEBIT
+        else journal_line.credit
+    )
+    if (
+        journal_line.entry.entry_date != statement.transaction_date
+        or expected_amount != amount
+    ):
+        raise ValidationError(
+            {
+                "journal_line_id": "Manual match requires the configured transaction direction, exact amount and transaction date."
+            }
+        )
+    statement.status = BankStatementStatus.MATCHED
+    statement.matched_journal_line = journal_line
+    statement.matched_at = timezone.now()
+    statement.matched_by_id = actor.id
+    statement.updated_by_id = actor.id
+    statement.save(
+        update_fields=[
+            "status",
+            "matched_journal_line",
+            "matched_at",
+            "matched_by_id",
+            "updated_by_id",
+            "updated_at",
+        ]
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.bank_statement.matched",
+        module_code="FR-FIN",
+        resource_type="FinanceBankStatementLine",
+        resource_id=statement.id,
+        after_snapshot={"journal_line_id": str(journal_line.id)},
+    )
+    return statement
+
+
+@transaction.atomic
+def reconcile_bank_statement_line(
+    *, hospital_id, statement_line_id, actor, reason, request
+):
+    statement = (
+        FinanceBankStatementLine.objects.select_for_update()
+        .filter(id=statement_line_id, hospital_id=hospital_id)
+        .first()
+    )
+    if statement is None:
+        raise ValidationError({"statement_line_id": "Statement line was not found."})
+    if (
+        statement.status != BankStatementStatus.MATCHED
+        or not statement.matched_journal_line_id
+    ):
+        raise ValidationError(
+            {
+                "status": "A statement line must be manually matched before reconciliation."
+            }
+        )
+    reason = reason.strip()
+    if not reason:
+        raise ValidationError({"reason": "A reconciliation reason is required."})
+    statement.status = BankStatementStatus.RECONCILED
+    statement.reconciled_at = timezone.now()
+    statement.reconciled_by_id = actor.id
+    statement.reconciliation_reason = reason
+    statement.updated_by_id = actor.id
+    statement.save(
+        update_fields=[
+            "status",
+            "reconciled_at",
+            "reconciled_by_id",
+            "reconciliation_reason",
+            "updated_by_id",
+            "updated_at",
+        ]
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.bank_statement.reconciled",
+        module_code="FR-FIN",
+        resource_type="FinanceBankStatementLine",
+        resource_id=statement.id,
+        reason=reason,
+        after_snapshot={
+            "matched_journal_line_id": str(statement.matched_journal_line_id)
+        },
+    )
+    return statement

@@ -135,6 +135,37 @@ class LabourDeliveryUpsertSerializer(serializers.Serializer):
     )
     delivered_by_id = serializers.UUIDField(required=False, allow_null=True)
 
+    def validate(self, attrs):
+        labour_start = attrs.get("labour_started_at")
+        membranes_at = attrs.get("membranes_ruptured_at")
+        dilation_at = attrs.get("full_dilation_at")
+        delivery_at = attrs.get("delivery_completed_at")
+        delivery_mode = attrs.get("delivery_mode")
+
+        if delivery_at is not None and not delivery_mode:
+            raise serializers.ValidationError(
+                {
+                    "delivery_mode": [
+                        "delivery_mode is required when delivery_completed_at is recorded."
+                    ]
+                }
+            )
+        if labour_start is not None:
+            for field_name, ts in (
+                ("membranes_ruptured_at", membranes_at),
+                ("full_dilation_at", dilation_at),
+                ("delivery_completed_at", delivery_at),
+            ):
+                if ts is not None and ts < labour_start:
+                    raise serializers.ValidationError(
+                        {field_name: [f"{field_name} cannot precede labour_started_at."]}
+                    )
+        if dilation_at is not None and delivery_at is not None and delivery_at < dilation_at:
+            raise serializers.ValidationError(
+                {"delivery_completed_at": ["delivery_completed_at cannot precede full_dilation_at."]}
+            )
+        return attrs
+
 
 class NewbornRegisterSerializer(serializers.Serializer):
     birth_order = serializers.IntegerField(min_value=1, max_value=8, default=1)
@@ -397,6 +428,7 @@ class LabourDeliveryRecordSerializer(serializers.ModelSerializer):
 
 
 class NewbornRecordSerializer(serializers.ModelSerializer):
+    episode_number = serializers.CharField(source="episode.episode_number", read_only=True)
     newborn_uhid = serializers.CharField(source="newborn_patient.uhid", read_only=True)
     newborn_name = serializers.SerializerMethodField()
     mother_uhid = serializers.CharField(source="mother_patient.uhid", read_only=True)
@@ -415,6 +447,7 @@ class NewbornRecordSerializer(serializers.ModelSerializer):
             "newborn_record_number",
             "hospital",
             "episode",
+            "episode_number",
             "labour_record",
             "mother_patient",
             "mother_uhid",
@@ -467,6 +500,10 @@ class NewbornRecordSerializer(serializers.ModelSerializer):
 
 
 class MaternityPostnatalCheckSerializer(serializers.ModelSerializer):
+    episode_number = serializers.CharField(source="episode.episode_number", read_only=True)
+    newborn_record_number = serializers.CharField(
+        source="newborn.newborn_record_number", read_only=True, allow_null=True
+    )
     recorded_by_username = serializers.CharField(
         source="recorded_by.username", read_only=True
     )
@@ -477,7 +514,9 @@ class MaternityPostnatalCheckSerializer(serializers.ModelSerializer):
             "id",
             "check_number",
             "episode",
+            "episode_number",
             "newborn",
+            "newborn_record_number",
             "subject_type",
             "recorded_at",
             "temperature_c",
@@ -503,6 +542,10 @@ class MaternityPostnatalCheckSerializer(serializers.ModelSerializer):
 
 class MaternityBillingTraceSerializer(serializers.ModelSerializer):
     service_code = serializers.CharField(source="service.service_code", read_only=True)
+    newborn_record_number = serializers.CharField(
+        source="newborn.newborn_record_number", read_only=True, allow_null=True
+    )
+    ordered_by_username = serializers.CharField(source="ordered_by.username", read_only=True)
 
     class Meta:
         model = MaternityBillingTrace
@@ -510,6 +553,7 @@ class MaternityBillingTraceSerializer(serializers.ModelSerializer):
             "id",
             "episode",
             "newborn",
+            "newborn_record_number",
             "charge_key",
             "service",
             "service_code",
@@ -517,11 +561,14 @@ class MaternityBillingTraceSerializer(serializers.ModelSerializer):
             "description",
             "outbox_event_id",
             "ordered_by",
+            "ordered_by_username",
             "created_at",
         ]
 
 
 class MaternityBloodBankLinkSerializer(serializers.ModelSerializer):
+    episode_number = serializers.CharField(source="episode.episode_number", read_only=True)
+    mother_uhid = serializers.CharField(source="episode.mother_patient.uhid", read_only=True)
     component = serializers.CharField(source="blood_request.component", read_only=True)
     quantity = serializers.IntegerField(source="blood_request.quantity", read_only=True)
     indication = serializers.CharField(source="blood_request.indication", read_only=True)
@@ -536,6 +583,8 @@ class MaternityBloodBankLinkSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "episode",
+            "episode_number",
+            "mother_uhid",
             "blood_request",
             "indication_category",
             "component",

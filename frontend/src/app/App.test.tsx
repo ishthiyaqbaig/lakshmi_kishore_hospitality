@@ -68,12 +68,13 @@ describe("canonical application routing", () => {
       history.replaceState({}, "", path);
       authenticatedApi();
       render(<App />);
-      expect(await screen.findByRole("link", { name: /Next Care/i })).toBeInTheDocument();
+      expect(await screen.findByText("NextCare")).toBeInTheDocument();
       fireEvent.change(await screen.findByLabelText("Email or username"), { target: { value: "testuser" } });
       fireEvent.change(screen.getByLabelText("Password"), { target: { value: "testpass" } });
       fireEvent.click(screen.getByRole("button", { name: /^Login/i }));
       await waitFor(() => expect(location.pathname).toBe("/portal/doctor"));
-      expect(await screen.findByRole("combobox", { name: "Dashboard language" })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: "Test User" })).toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Language" })).toBeInTheDocument();
       expect(screen.queryByRole("link", { name: /Next Care/i })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Test User" }));
       expect(screen.getByRole("menuitem", { name: /Sign out/ })).toBeInTheDocument();

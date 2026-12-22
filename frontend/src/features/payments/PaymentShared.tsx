@@ -7,7 +7,12 @@ import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 
-import type { CollectionsSummary, PaymentRecord, RefundRecord } from "./api";
+import {
+  PAYMENT_METHODS,
+  type CollectionsSummary,
+  type PaymentRecord,
+  type RefundRecord,
+} from "./api";
 import {
   formatIstDateTime,
   paymentMethodLabel,
@@ -29,9 +34,6 @@ export function PaymentCollectionsSummaryGrid({
   const netCollected = summary?.net_collected ?? summary?.total_collected ?? "0.00";
   const paymentCount = summary?.payment_count ?? 0;
   const refundCount = summary?.refund_count ?? 0;
-  const cashNet = summary?.net_methods?.cash?.amount ?? summary?.methods?.cash?.amount ?? "0.00";
-  const cardNet = summary?.net_methods?.card?.amount ?? summary?.methods?.card?.amount ?? "0.00";
-  const upiNet = summary?.net_methods?.upi?.amount ?? summary?.methods?.upi?.amount ?? "0.00";
   const periodLabel = summary
     ? `${summary.from_date} to ${summary.to_date} (${summary.timezone})`
     : "Today (IST)";
@@ -42,10 +44,10 @@ export function PaymentCollectionsSummaryGrid({
         <span>Collections Window: {periodLabel}</span>
         <span>
           {summary?.note ||
-            "IST-dated cash/card/UPI collections: gross valid payments less completed refunds."}
+            "IST-dated collections: gross valid payments less completed refunds."}
         </span>
       </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="p-4">
           <div className="text-xs font-medium uppercase tracking-wide text-muted">
             {language === "te" ? "మొత్తం వసూళ్లు (Gross)" : "Gross Collections"}
@@ -75,30 +77,24 @@ export function PaymentCollectionsSummaryGrid({
             {summary?.refund_adjusted ? "Refund-adjusted" : "Gross"}
           </div>
         </Card>
-        <Card className="p-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted">
-            Cash (Net)
-          </div>
-          <div className="mt-1 text-lg font-semibold text-ink">
-            {loading ? "..." : <CurrencyDisplay amount={cashNet} />}
-          </div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted">
-            Card (Net)
-          </div>
-          <div className="mt-1 text-lg font-semibold text-ink">
-            {loading ? "..." : <CurrencyDisplay amount={cardNet} />}
-          </div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted">
-            UPI (Net)
-          </div>
-          <div className="mt-1 text-lg font-semibold text-ink">
-            {loading ? "..." : <CurrencyDisplay amount={upiNet} />}
-          </div>
-        </Card>
+        {PAYMENT_METHODS.map(({ value, label }) => (
+          <Card className="p-4" key={value}>
+            <div className="text-xs font-medium uppercase tracking-wide text-muted">
+              {label} (Net)
+            </div>
+            <div className="mt-1 text-lg font-semibold text-ink">
+              {loading ? "..." : (
+                <CurrencyDisplay
+                  amount={
+                    summary?.net_methods?.[value]?.amount ??
+                    summary?.methods?.[value]?.amount ??
+                    "0.00"
+                  }
+                />
+              )}
+            </div>
+          </Card>
+        ))}
       </div>
     </div>
   );

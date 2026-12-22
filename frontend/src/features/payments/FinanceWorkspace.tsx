@@ -41,9 +41,9 @@ import {
   getCollectionsSummary,
   listPaymentsPage,
   listRefundsPage,
+  PAYMENT_METHODS,
   rejectRefund,
   type CollectionsSummary,
-  type PaymentMethod,
   type PaymentRecord,
   type RefundRecord,
 } from "./api";
@@ -132,6 +132,12 @@ export function FinanceWorkspace({
   // Ledger tab filters (Payments + Refunds)
   const [ledgerPayments, setLedgerPayments] = useState<PaymentRecord[]>([]);
   const [ledgerCount, setLedgerCount] = useState(0);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerHasNext, setLedgerHasNext] = useState<boolean | null>(null);
+  const [ledgerHasPrevious, setLedgerHasPrevious] = useState<boolean | null>(
+    null,
+  );
+  const [ledgerRequestFailed, setLedgerRequestFailed] = useState(false);
   const [ledgerSearch, setLedgerSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [methodFilter, setMethodFilter] = useState("");
@@ -140,6 +146,13 @@ export function FinanceWorkspace({
   const [toDate, setToDate] = useState("");
 
   const [ledgerRefunds, setLedgerRefunds] = useState<RefundRecord[]>([]);
+  const [refundPage, setRefundPage] = useState(1);
+  const [refundHasNext, setRefundHasNext] = useState<boolean | null>(null);
+  const [refundHasPrevious, setRefundHasPrevious] = useState<boolean | null>(
+    null,
+  );
+  const [refreshingRefunds, setRefreshingRefunds] = useState(false);
+  const [refundRequestFailed, setRefundRequestFailed] = useState(false);
   const [refundStatusFilter, setRefundStatusFilter] = useState("");
   const [refundSearch, setRefundSearch] = useState("");
   const [debouncedRefundSearch, setDebouncedRefundSearch] = useState("");
@@ -207,6 +220,7 @@ export function FinanceWorkspace({
   const fetchLedgerData = useCallback(async () => {
     const seq = ++ledgerReqSeqRef.current;
     setRefreshing(true);
+    setLedgerRequestFailed(false);
     setError(null);
     try {
       const page = await listPaymentsPage({
@@ -215,36 +229,55 @@ export function FinanceWorkspace({
         status: statusFilter || undefined,
         from: fromDate || undefined,
         to: toDate || undefined,
+        page: String(ledgerPage),
         page_size: "50",
       });
       if (seq !== ledgerReqSeqRef.current) return;
       setLedgerPayments(page.items);
       setLedgerCount(page.totalCount);
+      setLedgerHasNext(page.hasNext);
+      setLedgerHasPrevious(page.hasPrevious);
     } catch (err) {
       if (seq !== ledgerReqSeqRef.current) return;
+      setLedgerRequestFailed(true);
       setError(extractApiErrorMessage(err));
     } finally {
       if (seq === ledgerReqSeqRef.current) {
         setRefreshing(false);
       }
     }
-  }, [debouncedSearch, fromDate, methodFilter, statusFilter, toDate]);
+  }, [
+    debouncedSearch,
+    fromDate,
+    ledgerPage,
+    methodFilter,
+    statusFilter,
+    toDate,
+  ]);
 
   const fetchLedgerRefunds = useCallback(async () => {
     const seq = ++refundsReqSeqRef.current;
+    setRefreshingRefunds(true);
+    setRefundRequestFailed(false);
     try {
       const page = await listRefundsPage({
         status: refundStatusFilter || undefined,
         search: debouncedRefundSearch || undefined,
+        page: String(refundPage),
         page_size: "50",
       });
       if (seq !== refundsReqSeqRef.current) return;
       setLedgerRefunds(page.items);
+      setRefundHasNext(page.hasNext);
+      setRefundHasPrevious(page.hasPrevious);
     } catch (err) {
       if (seq !== refundsReqSeqRef.current) return;
+      setRefundRequestFailed(true);
       setError(extractApiErrorMessage(err));
+    } finally {
+      if (seq === refundsReqSeqRef.current) setRefreshingRefunds(false);
     }
-  }, [debouncedRefundSearch, refundStatusFilter]);
+  }, [debouncedRefundSearch, refundPage, refundStatusFilter]);
 
   const fetchReportRange = useCallback(
     async (fromVal: string, toVal: string) => {
@@ -487,53 +520,19 @@ export function FinanceWorkspace({
   }
 
   const effectiveSummary = reportSummary ?? todaySummary;
-  const methodRows: {
-    method: PaymentMethod;
-    gross: string;
-    refunded: string;
-    net: string;
-    count: number;
-  }[] = [
-    {
-      method: "cash",
-      gross: effectiveSummary?.methods?.cash?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.cash?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.cash?.amount ??
-        effectiveSummary?.methods?.cash?.amount ??
-        "0.00",
-      count:
-        effectiveSummary?.net_methods?.cash?.count ??
-        effectiveSummary?.methods?.cash?.count ??
-        0,
-    },
-    {
-      method: "card",
-      gross: effectiveSummary?.methods?.card?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.card?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.card?.amount ??
-        effectiveSummary?.methods?.card?.amount ??
-        "0.00",
-      count:
-        effectiveSummary?.net_methods?.card?.count ??
-        effectiveSummary?.methods?.card?.count ??
-        0,
-    },
-    {
-      method: "upi",
-      gross: effectiveSummary?.methods?.upi?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.upi?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.upi?.amount ??
-        effectiveSummary?.methods?.upi?.amount ??
-        "0.00",
-      count:
-        effectiveSummary?.net_methods?.upi?.count ??
-        effectiveSummary?.methods?.upi?.count ??
-        0,
-    },
-  ];
+  const methodRows = PAYMENT_METHODS.map(({ value: method }) => ({
+    method,
+    gross: effectiveSummary?.methods?.[method]?.amount ?? "0.00",
+    refunded: effectiveSummary?.refund_methods?.[method]?.amount ?? "0.00",
+    net:
+      effectiveSummary?.net_methods?.[method]?.amount ??
+      effectiveSummary?.methods?.[method]?.amount ??
+      "0.00",
+    count:
+      effectiveSummary?.net_methods?.[method]?.count ??
+      effectiveSummary?.methods?.[method]?.count ??
+      0,
+  }));
 
   return (
     <div className="space-y-5">
@@ -668,7 +667,10 @@ export function FinanceWorkspace({
                   <SearchInput
                     id="finance-ledger-search"
                     value={ledgerSearch}
-                    onChange={setLedgerSearch}
+                    onChange={(value) => {
+                      setLedgerPage(1);
+                      setLedgerSearch(value);
+                    }}
                     placeholder="Search receipt #, payment #, invoice #, reference..."
                     ariaLabel="Search ledger"
                   />
@@ -678,20 +680,28 @@ export function FinanceWorkspace({
                 <select
                   id="finance-method-filter"
                   value={methodFilter}
-                  onChange={(e) => setMethodFilter(e.target.value)}
+                  onChange={(e) => {
+                    setLedgerPage(1);
+                    setMethodFilter(e.target.value);
+                  }}
                   className={PAYMENT_SELECT_CLASS}
                 >
                   <option value="">All methods</option>
-                  <option value="cash">Cash</option>
-                  <option value="card">Card</option>
-                  <option value="upi">UPI</option>
+                  {PAYMENT_METHODS.map(({ value, label }) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
               </FormField>
               <FormField label="Status" id="finance-status-filter">
                 <select
                   id="finance-status-filter"
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setLedgerPage(1);
+                    setStatusFilter(e.target.value);
+                  }}
                   className={PAYMENT_SELECT_CLASS}
                 >
                   <option value="">All statuses</option>
@@ -705,7 +715,10 @@ export function FinanceWorkspace({
                   id="finance-from-date"
                   type="date"
                   value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
+                  onChange={(e) => {
+                    setLedgerPage(1);
+                    setFromDate(e.target.value);
+                  }}
                   className={PAYMENT_INPUT_CLASS}
                 />
               </FormField>
@@ -714,7 +727,10 @@ export function FinanceWorkspace({
                   id="finance-to-date"
                   type="date"
                   value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
+                  onChange={(e) => {
+                    setLedgerPage(1);
+                    setToDate(e.target.value);
+                  }}
                   className={PAYMENT_INPUT_CLASS}
                 />
               </FormField>
@@ -735,6 +751,7 @@ export function FinanceWorkspace({
                     setStatusFilter("");
                     setFromDate("");
                     setToDate("");
+                    setLedgerPage(1);
                   }}
                 >
                   Clear Ledger Filters
@@ -749,6 +766,39 @@ export function FinanceWorkspace({
               emptyTitle="No matching receipts"
               emptyDescription="Adjust the search or IST date range filters to inspect posted payments."
             />
+            {ledgerRequestFailed && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={refreshing}
+                onClick={() => void fetchLedgerData()}
+              >
+                Retry payment page
+              </Button>
+            )}
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-muted">Page {ledgerPage}</span>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={
+                    refreshing || ledgerPage === 1 || ledgerHasPrevious !== true
+                  }
+                  onClick={() => setLedgerPage((page) => Math.max(1, page - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={refreshing || ledgerHasNext !== true}
+                  onClick={() => setLedgerPage((page) => page + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
           </Card>
 
           <Card className="space-y-4">
@@ -760,7 +810,10 @@ export function FinanceWorkspace({
                 <SearchInput
                   id="finance-refunds-search"
                   value={refundSearch}
-                  onChange={setRefundSearch}
+                  onChange={(value) => {
+                    setRefundPage(1);
+                    setRefundSearch(value);
+                  }}
                   placeholder="Search refund #, payment #, invoice #, reason..."
                   ariaLabel="Search refunds ledger"
                 />
@@ -769,7 +822,10 @@ export function FinanceWorkspace({
                   name="refundStatusFilter"
                   aria-label="Filter refunds by status"
                   value={refundStatusFilter}
-                  onChange={(e) => setRefundStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setRefundPage(1);
+                    setRefundStatusFilter(e.target.value);
+                  }}
                   className={PAYMENT_SELECT_CLASS}
                 >
                   <option value="">All statuses</option>
@@ -788,6 +844,48 @@ export function FinanceWorkspace({
               emptyTitle="No refund records"
               emptyDescription="Refund requests and audit decisions appear here."
             />
+            {refundRequestFailed && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={refreshingRefunds}
+                onClick={() => void fetchLedgerRefunds()}
+              >
+                Retry refund page
+              </Button>
+            )}
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-muted">
+                Refund page {refundPage}
+              </span>
+              {refreshingRefunds && (
+                <span role="status" className="text-xs text-muted">
+                  Loading refunds...
+                </span>
+              )}
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={
+                    refreshingRefunds ||
+                    refundPage === 1 ||
+                    refundHasPrevious !== true
+                  }
+                  onClick={() => setRefundPage((page) => Math.max(1, page - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={refreshingRefunds || refundHasNext !== true}
+                  onClick={() => setRefundPage((page) => page + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
           </Card>
         </div>
       )}

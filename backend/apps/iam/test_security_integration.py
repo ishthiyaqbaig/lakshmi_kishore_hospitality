@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import uuid
 from datetime import timedelta
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from asgiref.sync import async_to_sync
 from django.conf import settings
+from django.core import mail
 from django.core.management import call_command
 from django.db import transaction
 from django.test import override_settings
@@ -26,6 +28,7 @@ from apps.iam.models import (
     User,
     UserRole,
     UserSession,
+    PasswordRecoveryChallenge,
     Workspace,
     WorkspaceGrant,
 )
@@ -585,6 +588,128 @@ def test_workspace_switching_cross_department_and_nullable_department_scope(iam_
 
 
 @pytest.mark.db
+@override_settings(NEXTCARE_ENABLE_DEMO_AUTH_FLOWS=False)
+def test_fixed_otp_demo_registration_is_disabled_without_explicit_local_opt_in(iam_fixture):
+    before = User.objects.count()
+
+    response = APIClient().post(
+        "/api/v1/auth/demo-patient-registration/",
+        {"full_name": "Demo Patient", "phone": "9876543210", "otp": "123456"},
+        format="json",
+    )
+
+    assert response.status_code == 404
+    assert User.objects.count() == before
+
+
+@pytest.mark.db
+@override_settings(DEBUG=False, NEXTCARE_ENABLE_DEMO_AUTH_FLOWS=False)
+def test_fixed_otp_demo_registration_is_disabled_in_production_configuration(iam_fixture):
+    before = User.objects.count()
+
+    response = APIClient().post(
+        "/api/v1/auth/demo-patient-registration/",
+        {"full_name": "Demo Patient", "phone": "9876543210", "otp": "123456"},
+        format="json",
+    )
+
+    assert response.status_code == 404
+    assert User.objects.count() == before
+
+
+@pytest.mark.db
+@override_settings(NEXTCARE_ENABLE_DEMO_AUTH_FLOWS=True)
+def test_local_demo_opt_in_rejects_invalid_otp_without_creating_or_authenticating_user(iam_fixture):
+    before = User.objects.count()
+    client = APIClient()
+
+    response = client.post(
+        "/api/v1/auth/demo-patient-registration/",
+        {"full_name": "Demo Patient", "phone": "9876543210", "otp": "000000"},
+        format="json",
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_DEMO_OTP"
+    assert User.objects.count() == before
+    assert "nc_session_token" not in client.session
+
+
+@pytest.mark.db
+@override_settings(NEXTCARE_ENABLE_DEMO_AUTH_FLOWS=True)
+def test_local_demo_opt_in_creates_only_an_unusable_password_patient_identity(iam_fixture):
+    client = APIClient()
+
+    response = client.post(
+        "/api/v1/auth/demo-patient-registration/",
+        {"full_name": "Demo Patient", "phone": "9876543210", "otp": "123456"},
+        format="json",
+    )
+
+    assert response.status_code == 201
+    user = User.objects.get(username="9876543210", identity_type=IdentityType.PATIENT)
+    assert not user.has_usable_password()
+    assert "nc_session_token" not in client.session
+
+
+@pytest.mark.db
+@override_settings(
+    NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED=True,
+    NEXTCARE_FRONTEND_BASE_URL="https://nextcare.test",
+    DEFAULT_FROM_EMAIL="no-reply@nextcare.test",
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+)
+def test_email_password_reset_is_single_use_and_revokes_sessions(iam_fixture):
+    user = iam_fixture["rec_user"]
+    user.email = f"{user.username}@nextcare.test"
+    user.save(update_fields=["email", "updated_at"])
+    client = APIClient()
+    login_response = client.post(
+        "/api/v1/auth/login/",
+        {"username": user.username, "password": "TestStaff!Password1", "workspace_slug": "reception"},
+        format="json",
+    )
+    assert login_response.status_code == 200
+    assert UserSession.objects.filter(user=user, revoked_at__isnull=True).exists()
+
+    response = client.post(
+        "/api/v1/auth/password/reset/request/",
+        {"identifier": user.email, "channel": "email"},
+        format="json",
+    )
+    assert response.status_code == 202
+    assert len(mail.outbox) == 1
+    match = re.search(r"challenge=([^&]+)&code=([^\s]+)", mail.outbox[0].body)
+    assert match
+    challenge_id, code = match.groups()
+
+    verified = client.post(
+        "/api/v1/auth/password/reset/verify/",
+        {"challenge_id": challenge_id, "code": code},
+        format="json",
+    )
+    assert verified.status_code == 200
+    proof = verified.json()["data"]["reset_proof"]
+    confirmed = client.post(
+        "/api/v1/auth/password/reset/confirm/",
+        {"challenge_id": challenge_id, "reset_proof": proof, "new_password": "A safer test passphrase 2026"},
+        format="json",
+    )
+    assert confirmed.status_code == 200
+    user.refresh_from_db()
+    assert user.check_password("A safer test passphrase 2026")
+    assert not UserSession.objects.filter(user=user, revoked_at__isnull=True).exists()
+    assert PasswordRecoveryChallenge.objects.get(id=challenge_id).consumed_at is not None
+
+    replay = client.post(
+        "/api/v1/auth/password/reset/confirm/",
+        {"challenge_id": challenge_id, "reset_proof": proof, "new_password": "A different test passphrase 2026"},
+        format="json",
+    )
+    assert replay.status_code == 400
+
+
+@pytest.mark.db
 def test_csrf_enforcement_and_public_portals_and_audit_immutability(iam_fixture):
     csrf_client = APIClient(enforce_csrf_checks=True)
 
@@ -1095,7 +1220,8 @@ def test_iam_user_state_and_session_revocation_roll_back_if_audit_fails(
 
 
 @pytest.mark.db
-def test_iam_admin_creates_credential_free_invited_user(iam_fixture, iam_admin_client):
+def test_iam_admin_creates_active_user_with_initial_access(iam_fixture, iam_admin_client):
+    initial_password = "NewStaff!Pass1"
     response = iam_admin_client.post(
         "/api/v1/iam/users/",
         {
@@ -1103,17 +1229,20 @@ def test_iam_admin_creates_credential_free_invited_user(iam_fixture, iam_admin_c
             "first_name": "New",
             "last_name": "Staff",
             "email": f"new.staff.{iam_fixture['suffix']}@example.test",
+            "initial_password": initial_password,
+            "role_id": str(iam_fixture["role_iam_admin"].id),
+            "workspace_id": str(iam_fixture["ws_admin"].id),
         },
         format="json",
     )
     assert response.status_code == 201
     body = response.json()["data"]
-    assert body["account_state"] == AccountState.INVITED
-    assert body["is_active"] is False
+    assert body["account_state"] == AccountState.ACTIVE
+    assert body["is_active"] is True
     assert "password" not in body
     assert "password_hash" not in body
     user = User.objects.get(id=body["id"])
-    assert user.has_usable_password() is False
+    assert user.check_password(initial_password)
     assert AuditEvent.objects.filter(
         actor_user=iam_fixture["admin_user"],
         action="iam.user_state_changed",
@@ -1144,6 +1273,57 @@ def test_iam_admin_creates_credential_free_invited_user(iam_fixture, iam_admin_c
     ).exists()
 
 
+@pytest.mark.db
+def test_iam_admin_provisions_staff_user_with_password_role_and_workspace(
+    iam_fixture, iam_admin_client
+):
+    initial_password = "Welcome!2026Test"
+    username = f"new.staff-user.{iam_fixture['suffix']}"
+    response = iam_admin_client.post(
+        "/api/v1/iam/users/",
+        {
+            "username": username,
+            "first_name": "New",
+            "last_name": "Staff",
+            "email": f"{username}@example.test",
+            "initial_password": initial_password,
+            "role_id": str(iam_fixture["role_rec"].id),
+            "workspace_id": str(iam_fixture["ws_rec"].id),
+        },
+        format="json",
+    )
+    assert response.status_code == 201
+    body = response.json()["data"]
+    assert body["account_state"] == AccountState.ACTIVE
+    assert body["is_active"] is True
+    assert "password" not in body
+    assert "password_hash" not in body
+    user = User.objects.get(id=body["id"])
+    assert user.check_password(initial_password)
+    assert UserRole.objects.filter(user=user, role=iam_fixture["role_rec"]).exists()
+    assert WorkspaceGrant.objects.filter(
+        user_role__user=user,
+        workspace=iam_fixture["ws_rec"],
+        revoked_at__isnull=True,
+    ).exists()
+    assert AuditEvent.objects.filter(
+        actor_user=iam_fixture["admin_user"],
+        action="iam.user_state_changed",
+        resource_id=user.id,
+    ).exists()
+
+    duplicate = iam_admin_client.post(
+        "/api/v1/iam/users/",
+        {
+            "username": username,
+            "first_name": "Again",
+            "initial_password": initial_password,
+            "role_id": str(iam_fixture["role_rec"].id),
+            "workspace_id": str(iam_fixture["ws_rec"].id),
+        },
+        format="json",
+    )
+    assert duplicate.status_code == 400
 @pytest.mark.db
 def test_iam_user_role_and_workspace_grant_lifecycle_is_audited(iam_fixture, iam_admin_client):
     role, _ = Role.objects.get_or_create(

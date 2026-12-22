@@ -891,6 +891,64 @@ def test_rbac_department_isolation_and_unauthenticated_denials():
     assert own_list.status_code == 200
     assert [a["id"] for a in own_list.json()["data"]] == [opd_appt["id"]]
 
+    # A colleague in the same department must not be readable by this doctor.
+    peer_user = User.objects.create_user(
+        username=f"doc_peer_{uuid.uuid4().hex[:6]}",
+        password="synthetic-dev-password-only",
+        first_name="Peer",
+        last_name="Doctor",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    peer_role = UserRole.objects.create(
+        user=peer_user,
+        role=fx["doc1_grant"].user_role.role,
+        department=fx["opd_dept"],
+        valid_from=timezone.now(),
+        assigned_by=fx["doc_user_1"],
+        is_active=True,
+    )
+    WorkspaceGrant.objects.create(
+        user_role=peer_role,
+        workspace=fx["doc1_grant"].workspace,
+        valid_from=timezone.now(),
+        approved_by=fx["doc_user_1"],
+    )
+    peer_profile = DoctorProfile.objects.create(
+        user=peer_user,
+        registration_number=f"MED-PEER-{uuid.uuid4().hex[:8].upper()}",
+        department=fx["opd_dept"],
+        specialization=fx["doc_profile_1"].specialization,
+        default_service=fx["svc_gen"],
+    )
+    peer_appointment = Appointment.objects.create(
+        appointment_number=f"APT-PEER-{uuid.uuid4().hex[:8].upper()}",
+        patient=fx["patient_2"],
+        doctor=peer_profile,
+        department=fx["opd_dept"],
+        service=fx["svc_gen"],
+        service_code=fx["svc_gen"].service_code,
+        appointment_date=date(2027, 1, 4),
+        start_at=datetime(2027, 1, 4, 9, 0, tzinfo=IST_ZONE),
+        end_at=datetime(2027, 1, 4, 9, 15, tzinfo=IST_ZONE),
+        status=AppointmentStatus.CONFIRMED,
+    )
+    same_department_list = doc.get("/api/v1/appointments/?page_size=100")
+    assert same_department_list.status_code == 200
+    assert {a["id"] for a in same_department_list.json()["data"]} == {opd_appt["id"]}
+    assert (
+        doc.get(f"/api/v1/appointments/?doctor_id={peer_profile.id}").status_code
+        == 403
+    )
+    assert doc.get(f"/api/v1/appointments/{peer_appointment.id}/").status_code == 403
+    assert AuditEvent.objects.filter(
+        action="auth.permission_denied",
+        resource_id=peer_profile.id,
+        outcome=AuditOutcome.DENIED,
+    ).exists()
+    assert peer_appointment.status == AppointmentStatus.CONFIRMED
+
     assert doc.get(f"/api/v1/appointments/{opd_appt['id']}/").status_code == 200
     assert doc.get(f"/api/v1/appointments/{cardio_appt['id']}/").status_code == 403
     assert (
@@ -917,6 +975,19 @@ def test_rbac_department_isolation_and_unauthenticated_denials():
         ).status_code
         == 403
     )
+
+    original_department_id = fx["doc1_grant"].user_role.department_id
+    for mismatched_department_id in (None, fx["cardio_dept"].id):
+        fx["doc1_grant"].user_role.department_id = mismatched_department_id
+        fx["doc1_grant"].user_role.save(update_fields=["department"])
+        assert doc.get("/api/v1/appointments/").status_code == 403
+    fx["doc1_grant"].user_role.department_id = original_department_id
+    fx["doc1_grant"].user_role.save(update_fields=["department"])
+    fx["doc_user_1"].is_active = False
+    fx["doc_user_1"].save(update_fields=["is_active"])
+    assert doc.get("/api/v1/appointments/").status_code == 401
+    fx["doc_user_1"].is_active = True
+    fx["doc_user_1"].save(update_fields=["is_active"])
     assert (
         doc.post(
             f"/api/v1/appointments/{opd_appt['id']}/cancel/",
@@ -939,3 +1010,146 @@ def test_rbac_department_isolation_and_unauthenticated_denials():
     assert AuditEvent.objects.filter(
         action="auth.permission_denied", module_code="FR-APT", outcome=AuditOutcome.DENIED
     ).exists()
+
+
+@pytest.mark.django_db
+def test_reception_appointment_reads_and_writes_are_hospital_scoped():
+    fx = seed_appointment_fixtures()
+    reception = APIClient()
+    _attach_session(reception, fx["rec_user"], fx["rec_grant"])
+
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"APT-OTHER-{uuid.uuid4().hex[:6]}",
+        hospital_name="Other Synthetic Hospital",
+    )
+    other_department = Department.objects.create(
+        hospital=other_hospital,
+        code=f"APT-OTHER-DEPT-{uuid.uuid4().hex[:6]}",
+        name="Other Synthetic OPD",
+        is_clinical=True,
+        allows_appointments=True,
+        is_active=True,
+    )
+    other_service = ServiceCatalog.objects.create(
+        service_code=f"APT-OTHER-SVC-{uuid.uuid4().hex[:6]}",
+        name="Synthetic consultation",
+        service_category="CONSULTATION",
+        department=other_department,
+        is_active=True,
+    )
+    other_doctor_user = User.objects.create_user(
+        username=f"other_doc_{uuid.uuid4().hex[:6]}",
+        password="synthetic-dev-password-only",
+        first_name="Other",
+        last_name="Doctor",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    other_doctor = DoctorProfile.objects.create(
+        user=other_doctor_user,
+        registration_number=f"APT-OTHER-{uuid.uuid4().hex[:8].upper()}",
+        department=other_department,
+        default_service=other_service,
+    )
+    other_schedule = DoctorSchedule.objects.create(
+        doctor=other_doctor,
+        department=other_department,
+        weekday=1,
+        start_time=time(10, 0),
+        end_time=time(12, 0),
+        slot_duration_minutes=15,
+        effective_from=date(2027, 1, 1),
+        is_active=True,
+    )
+    other_patient = Patient.objects.create(
+        hospital=other_hospital,
+        uhid=f"APT-OTHER-{uuid.uuid4().hex[:10]}",
+        first_name="Other",
+        last_name="Patient",
+        age_years_estimate=28,
+    )
+    start_at = datetime(2027, 1, 4, 9, 0, tzinfo=IST_ZONE)
+    other_appointment = Appointment.objects.create(
+        appointment_number=f"APT-OTHER-{uuid.uuid4().hex[:8]}",
+        patient=other_patient,
+        doctor=other_doctor,
+        department=other_department,
+        service=other_service,
+        service_code=other_service.service_code,
+        appointment_date=start_at.date(),
+        start_at=start_at,
+        end_at=start_at + timedelta(minutes=15),
+        status=AppointmentStatus.CONFIRMED,
+    )
+
+    listed = reception.get("/api/v1/appointments/?page_size=100")
+    assert listed.status_code == 200
+    assert str(other_appointment.id) not in {
+        item["id"] for item in listed.json()["data"]
+    }
+
+    doctors = reception.get("/api/v1/appointments/doctors/?page_size=100")
+    assert doctors.status_code == 200
+    assert str(other_doctor.id) not in {item["id"] for item in doctors.json()["data"]}
+
+    availability = reception.get(
+        "/api/v1/appointments/availability/"
+        f"?doctor_id={other_doctor.id}&date=2027-01-04"
+    )
+    assert availability.status_code == 403
+
+    schedule_list = reception.get(
+        f"/api/v1/appointments/doctors/{other_doctor.id}/schedules/"
+    )
+    assert schedule_list.status_code == 403
+    schedule_update = reception.patch(
+        f"/api/v1/appointments/schedules/{other_schedule.id}/",
+        data={"is_active": False},
+        format="json",
+    )
+    assert schedule_update.status_code == 403
+
+    detail = reception.get(f"/api/v1/appointments/{other_appointment.id}/")
+    assert detail.status_code == 403
+
+    cancel = reception.post(
+        f"/api/v1/appointments/{other_appointment.id}/cancel/",
+        data={"reason": "Unauthorized cross-hospital attempt"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"cross-hospital-cancel-{uuid.uuid4().hex}",
+    )
+    assert cancel.status_code == 403
+    other_appointment.refresh_from_db()
+    assert other_appointment.status == AppointmentStatus.CONFIRMED
+
+    cross_hospital_booking = reception.post(
+        "/api/v1/appointments/",
+        data={
+            "patient_id": str(other_patient.id),
+            "doctor_id": str(other_doctor.id),
+            "department_id": str(other_department.id),
+            "start_at": start_at.isoformat(),
+            "end_at": (start_at + timedelta(minutes=15)).isoformat(),
+            "service_code": other_service.service_code,
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"cross-hospital-book-{uuid.uuid4().hex}",
+    )
+    assert cross_hospital_booking.status_code == 403
+
+    foreign_patient_local_doctor = reception.post(
+        "/api/v1/appointments/",
+        data={
+            "patient_id": str(other_patient.id),
+            "doctor_id": str(fx["doc_profile_1"].id),
+            "department_id": str(fx["opd_dept"].id),
+            "start_at": _ist_iso(date(2027, 1, 4), 9, 0),
+            "end_at": _ist_iso(date(2027, 1, 4), 9, 15),
+            "service_code": "CONS-OPD-GEN",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"cross-hospital-patient-{uuid.uuid4().hex}",
+    )
+    assert foreign_patient_local_doctor.status_code == 409
+    assert foreign_patient_local_doctor.json()["error"]["code"] == "APPOINTMENT_INVALID_CONTEXT"

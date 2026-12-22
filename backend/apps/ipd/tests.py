@@ -615,6 +615,118 @@ def test_ipd_models_non_deletable_and_db_constraints():
 
 
 @pytest.mark.django_db
+def test_ipd_recommendation_inbox_is_scoped_and_ack_is_separate_from_admission():
+    env = _setup_ipd_env()
+    client = env["rec_client"]
+
+    inbox = client.get("/api/v1/ipd/recommendations/?page_size=50")
+    assert inbox.status_code == 200
+    item = inbox.json()["data"][0]
+    assert item["recommendation_number"] == env["adm_rec"].recommendation_number
+    assert item["patient_name"] == env["patient_1"].full_name
+    assert item["originating_doctor"] == env["doc_profile_1"].display_name
+    assert item["clinical_department"] == env["opd_dept"].name
+    assert item["status"] == AdmissionRecommendationStatus.RECOMMENDED
+    assert not Admission.objects.filter(patient=env["patient_1"]).exists()
+
+    ack_key = f"inbox-ack-{uuid.uuid4().hex}"
+    ack = client.post(
+        f"/api/v1/ipd/recommendations/{env['adm_rec'].id}/acknowledge/",
+        data={},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=ack_key,
+    )
+    assert ack.status_code == 200
+    env["adm_rec"].refresh_from_db()
+    assert env["adm_rec"].status == AdmissionRecommendationStatus.IPD_ACKNOWLEDGED
+    assert not Admission.objects.filter(patient=env["patient_1"]).exists()
+
+    doctor_view = env["doc_client"].get(
+        f"/api/v1/opd/encounters/{env['opd_enc'].id}/admission-recommendation/"
+    )
+    assert doctor_view.status_code == 200
+    assert doctor_view.json()["data"]["id"] == str(env["adm_rec"].id)
+    assert doctor_view.json()["data"]["status"] == AdmissionRecommendationStatus.IPD_ACKNOWLEDGED
+
+    replay = client.post(
+        f"/api/v1/ipd/recommendations/{env['adm_rec'].id}/acknowledge/",
+        data={},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=ack_key,
+    )
+    assert replay.status_code == 200
+    assert replay.json()["data"] == ack.json()["data"]
+    assert not Admission.objects.filter(patient=env["patient_1"]).exists()
+
+
+@pytest.mark.django_db
+def test_ipd_recommendation_inbox_and_ack_reject_unauthorized_and_cross_hospital_access():
+    env = _setup_ipd_env()
+
+    anonymous = APIClient()
+    assert anonymous.get("/api/v1/ipd/recommendations/?page_size=50").status_code in (401, 403)
+    assert anonymous.post(
+        f"/api/v1/ipd/recommendations/{env['adm_rec'].id}/acknowledge/",
+        data={},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"anon-{uuid.uuid4().hex}",
+    ).status_code in (401, 403)
+
+    # A department-scoped IPD user from another hospital cannot see or acknowledge
+    # a recommendation belonging to this hospital.
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"IPD-OTHER-{uuid.uuid4().hex[:6]}",
+        hospital_name="Other Synthetic Hospital",
+    )
+    other_dept = Department.objects.create(
+        hospital=other_hospital,
+        code=f"IPD-OTHER-DEPT-{uuid.uuid4().hex[:6]}",
+        name="Other Synthetic Clinical Department",
+        is_clinical=True,
+        is_active=True,
+    )
+    other_user = User.objects.create_user(
+        username=f"ipd.other.{uuid.uuid4().hex[:6]}",
+        password="synthetic-dev-password-only",
+        first_name="Other",
+        last_name="Hospital IPD",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    other_ur = UserRole.objects.create(
+        user=other_user,
+        role=Role.objects.get(code="R-03"),
+        department=other_dept,
+        is_active=True,
+        valid_from=timezone.now(),
+        assigned_by=env["admin_user"],
+    )
+    other_grant = WorkspaceGrant.objects.create(
+        user_role=other_ur,
+        workspace=env["ipd_ws"],
+        valid_from=timezone.now(),
+        approved_by=env["admin_user"],
+    )
+    other_client = APIClient()
+    _attach_session(other_client, other_user, other_grant)
+
+    other_inbox = other_client.get("/api/v1/ipd/recommendations/?page_size=50")
+    assert other_inbox.status_code == 200
+    assert other_inbox.json()["data"] == []
+    other_ack = other_client.post(
+        f"/api/v1/ipd/recommendations/{env['adm_rec'].id}/acknowledge/",
+        data={},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"other-hospital-{uuid.uuid4().hex}",
+    )
+    assert other_ack.status_code in (403, 404)
+    env["adm_rec"].refresh_from_db()
+    assert env["adm_rec"].status == AdmissionRecommendationStatus.RECOMMENDED
+    assert not Admission.objects.filter(patient=env["patient_1"]).exists()
+
+
+@pytest.mark.django_db
 def test_opd_recommendation_to_admission_bed_enforcement_and_rbac():
     env = _setup_ipd_env()
     doc_client = env["doc_client"]

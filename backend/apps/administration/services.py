@@ -532,6 +532,7 @@ def create_specialization(*, request, validated_data: dict) -> Specialization:
 def create_service(*, request, validated_data: dict) -> ServiceCatalog:
     actor = request.user
     department_id = validated_data.pop("department_id", None)
+    department_ids = validated_data.pop("department_ids", [])
     department = None
     if department_id is not None:
         department = Department.objects.filter(id=department_id).first()
@@ -552,6 +553,12 @@ def create_service(*, request, validated_data: dict) -> ServiceCatalog:
         )
         svc.full_clean()
         svc.save()
+        departments = list(Department.objects.filter(id__in=department_ids))
+        if len(departments) != len(set(department_ids)):
+            raise ValidationError({"department_ids": "One or more referenced departments do not exist."})
+        if department is not None and department not in departments:
+            departments.append(department)
+        svc.departments.set(departments)
         record_audit_event(
             request=request,
             actor_user=actor,
@@ -580,6 +587,13 @@ def update_service(*, request, svc: ServiceCatalog, validated_data: dict) -> Ser
                         {"department_id": "Referenced department does not exist."}
                     )
                 locked.department = dept
+        if "department_ids" in validated_data:
+            department_ids = validated_data.pop("department_ids")
+            departments = list(Department.objects.filter(id__in=department_ids))
+            if len(departments) != len(set(department_ids)):
+                raise ValidationError({"department_ids": "One or more referenced departments do not exist."})
+            locked.departments.set(departments)
+            locked.department = departments[0] if departments else None
         for field_name in ("name", "service_category", "tax_code", "is_active"):
             if field_name in validated_data:
                 setattr(locked, field_name, validated_data[field_name])
@@ -666,6 +680,60 @@ def update_tariff(*, request, tariff: Tariff, validated_data: dict) -> Tariff:
             after_snapshot=after,
         )
     return locked
+
+
+def create_tariff_revision(*, request, tariff: Tariff, validated_data: dict) -> Tariff:
+    """Create the next time-bounded tariff version and close its predecessor.
+
+    Billing charges retain a foreign key to the tariff used at charge time, so this
+    operation never changes an already-calculated charge.
+    """
+    actor = request.user
+    starts_at = validated_data["effective_from"]
+    with transaction.atomic():
+        previous = (
+            Tariff.objects.select_for_update()
+            .select_related("service")
+            .get(id=tariff.id)
+        )
+        if starts_at <= previous.effective_from:
+            raise ValidationError(
+                {"effective_from": "The new version must start after the current version begins."}
+            )
+        if previous.effective_to is not None and starts_at >= previous.effective_to:
+            raise ValidationError(
+                {"effective_from": "The new version must start before the current version ends."}
+            )
+
+        previous_before = tariff_snapshot(previous)
+        previous.effective_to = starts_at
+        previous.updated_by_id = actor.id
+        previous.full_clean()
+        previous.save(update_fields=["effective_to", "updated_by_id", "updated_at"])
+
+        revision = Tariff(
+            service=previous.service,
+            payer_category=previous.payer_category,
+            unit_price=validated_data["unit_price"],
+            effective_from=starts_at,
+            effective_to=validated_data.get("effective_to"),
+            is_active=validated_data.get("is_active", True),
+            created_by_id=actor.id,
+            updated_by_id=actor.id,
+        )
+        revision.full_clean()
+        revision.save()
+        record_audit_event(
+            request=request,
+            actor_user=actor,
+            action="adm.tariff.versioned",
+            module_code="FR-ADM",
+            resource_type="Tariff",
+            resource_id=revision.id,
+            before_snapshot={"previous_tariff": previous_before},
+            after_snapshot={"tariff": tariff_snapshot(revision), "supersedes": str(previous.id)},
+        )
+    return revision
 
 
 def create_document_sequence(*, request, validated_data: dict) -> DocumentNumberSequence:

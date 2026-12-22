@@ -1,11 +1,27 @@
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 REPO_ROOT = BASE_DIR.parent
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "insecure-dev-placeholder-set-in-env")
 DEBUG = os.environ.get("DJANGO_DEBUG", "false").lower() == "true"
+# The fixed-OTP patient registration route exists only for explicitly opted-in
+# local demonstrations.  It must never be available in a deployed API, even if
+# an environment variable is set accidentally.
+NEXTCARE_ENVIRONMENT = os.environ.get("NEXTCARE_ENVIRONMENT", "production").lower()
+NEXTCARE_ENABLE_DEMO_AUTH_FLOWS = (
+    DEBUG
+    and NEXTCARE_ENVIRONMENT in {"local", "development", "test"}
+    and os.environ.get("NEXTCARE_ENABLE_DEMO_AUTH_FLOWS", "false").lower() == "true"
+)
+# Emergency clinical access is opt-in at deployment.  It remains unavailable
+# until hospital security/governance explicitly enables it in a reviewed config.
+NEXTCARE_ENABLE_BREAK_GLASS = (
+    os.environ.get("NEXTCARE_ENABLE_BREAK_GLASS", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
 
 ALLOWED_HOSTS = [
     h.strip()
@@ -117,26 +133,51 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-# PostgreSQL only (never substitute SQLite)
-DATABASES = {
-    "default": {
+def _database_config() -> dict:
+    """Prefer DATABASE_URL (Neon and other managed PostgreSQL providers)."""
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url:
+        return {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.environ.get("POSTGRES_DB", "nextcare_dev"),
+            "USER": os.environ.get("POSTGRES_USER", "nextcare_dev"),
+            "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""),
+            "HOST": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
+            "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+            "CONN_MAX_AGE": 60,
+            "OPTIONS": {"connect_timeout": 5},
+        }
+
+    parsed = urlparse(database_url)
+    if parsed.scheme not in {"postgres", "postgresql"} or not parsed.hostname:
+        raise ValueError("DATABASE_URL must be a valid PostgreSQL URL.")
+    options = {"connect_timeout": 5}
+    sslmode = parse_qs(parsed.query).get("sslmode", [None])[0]
+    if sslmode:
+        options["sslmode"] = sslmode
+    return {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.environ.get("POSTGRES_DB", "nextcare_dev"),
-        "USER": os.environ.get("POSTGRES_USER", "nextcare_dev"),
-        "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""),
-        "HOST": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
-        "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+        "NAME": unquote(parsed.path.lstrip("/")),
+        "USER": unquote(parsed.username or ""),
+        "PASSWORD": unquote(parsed.password or ""),
+        "HOST": parsed.hostname,
+        "PORT": str(parsed.port or 5432),
         "CONN_MAX_AGE": 60,
-        "OPTIONS": {"connect_timeout": 5},
+        "OPTIONS": options,
     }
-}
+
+
+# PostgreSQL only (never substitute SQLite)
+DATABASES = {"default": _database_config()}
 
 # Custom user model (review gate before initial migration)
 AUTH_USER_MODEL = "iam.User"
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
-    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
+    # IAM-POL-006: passphrases are supported; complexity rules are deliberately
+    # avoided in favour of a meaningful minimum length and common-password checks.
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 15}},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
@@ -156,6 +197,7 @@ STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+FINANCE_ATTACHMENT_SCANNER = os.environ.get("FINANCE_ATTACHMENT_SCANNER", "").strip()
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -167,19 +209,41 @@ CSRF_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_HTTPONLY = False  # Read by same-origin React client to send X-CSRFToken
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 SESSION_COOKIE_AGE = 28800  # 8 hours
+# IAM-POL-011. The tracked session is authoritative: these values are also
+# enforced by NextCareSessionAuthentication so an active browser cookie cannot
+# outlive an idle security session.
+NEXTCARE_STAFF_SESSION_MAX_AGE_SECONDS = 8 * 60 * 60
+NEXTCARE_PATIENT_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60
+NEXTCARE_STAFF_SESSION_IDLE_SECONDS = 15 * 60
+NEXTCARE_PATIENT_SESSION_IDLE_SECONDS = 30 * 60
+
+# Password recovery remains fail-closed until a delivery channel is explicitly
+# enabled.  SMTP is delegated to Django's standard email configuration.  SMS is
+# an approved deployment adapter exposed as a dotted callable path; no vendor
+# credentials or test OTPs belong in the application source.
+NEXTCARE_FRONTEND_BASE_URL = os.environ.get("NEXTCARE_FRONTEND_BASE_URL", "").strip()
+NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED = (
+    os.environ.get("NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED", "false").lower() == "true"
+)
+NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER = os.environ.get(
+    "NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER", ""
+).strip()
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "")
 
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOWED_ORIGINS = [
     o.strip()
     for o in os.environ.get(
-        "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+        "CORS_ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080",
     ).split(",")
     if o.strip()
 ]
 CSRF_TRUSTED_ORIGINS = [
     o.strip()
     for o in os.environ.get(
-        "CSRF_TRUSTED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+        "CSRF_TRUSTED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080",
     ).split(",")
     if o.strip()
 ]
@@ -353,6 +417,12 @@ SPECTACULAR_SETTINGS = {
             ("unpublish", "unpublish"),
             ("archive", "archive"),
         ),
+        "FinanceAccountTypeEnum": "apps.finance.models.AccountType",
+        "FinanceAccountNormalBalanceEnum": "apps.finance.models.AccountNormalBalance",
+        "FinanceFinancialPeriodStatusEnum": "apps.finance.models.FinancialPeriodStatus",
+        "FinanceBankStatementStatusEnum": "apps.finance.models.BankStatementStatus",
+        "FinanceAttachmentStatusEnum": "apps.finance.models.FinanceAttachmentStatus",
+        "FinanceJournalEntryStatusEnum": "apps.finance.models.JournalEntryStatus",
         "MrdRecordSourceTypeEnum": "apps.medical_records.models.MrdRecordSourceType",
         "MrdRecordStatusEnum": "apps.medical_records.models.MrdRecordStatus",
         "MrdCompletenessStatusEnum": "apps.medical_records.models.MrdCompletenessStatus",

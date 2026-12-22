@@ -1,6 +1,6 @@
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from unittest.mock import Mock
 
@@ -81,6 +81,7 @@ from apps.operation_theatre.models import (
     OtPreopAssessment,
     OtRoom,
     OtRoomStatus,
+    OtRoomStatusHistory,
     OtRoomType,
     OtSafetyChecklist,
     OtSterileBatchValidation,
@@ -1744,3 +1745,695 @@ def test_ot_concurrent_room_booking_and_seed_demo_idempotency(settings):
     assert first_perm_count == 22
     assert Permission.objects.filter(module_code="FR-OT").count() == first_perm_count
     assert OtRoom.objects.count() == first_room_count
+
+
+def _create_second_hospital_ot_env(suffix: str = "H2"):
+    from apps.administration.models import HospitalProfile
+
+    now = timezone.now()
+    hosp2 = HospitalProfile.objects.create(
+        hospital_code=f"HOSP-{suffix}",
+        hospital_name=f"Second Hospital {suffix}",
+        is_active=True,
+    )
+    dept2 = Department.objects.create(
+        hospital=hosp2,
+        code=f"OT-{suffix}",
+        name=f"OT {suffix}",
+        is_clinical=True,
+        allows_appointments=False,
+        is_active=True,
+    )
+    ot_ws = Workspace.objects.get(slug="operation-theatre")
+    r01 = Role.objects.get(code="R-01")
+    r03 = Role.objects.get(code="R-03")
+    r04 = Role.objects.get(code="R-04")
+
+    admin2 = User.objects.create(
+        username=f"h2.admin.{suffix.lower()}",
+        first_name="H2",
+        last_name="Admin",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    ur_a2 = UserRole.objects.create(
+        user=admin2, role=r01, department=dept2, is_active=True, valid_from=now, assigned_by=admin2
+    )
+    g_a2 = WorkspaceGrant.objects.create(
+        user_role=ur_a2, workspace=ot_ws, valid_from=now, approved_by=admin2
+    )
+
+    doc2_u = User.objects.create(
+        username=f"h2.surg.{suffix.lower()}",
+        first_name="H2",
+        last_name="Surgeon",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    ur_d2 = UserRole.objects.create(
+        user=doc2_u, role=r03, department=dept2, is_active=True, valid_from=now, assigned_by=admin2
+    )
+    g_d2 = WorkspaceGrant.objects.create(
+        user_role=ur_d2, workspace=ot_ws, valid_from=now, approved_by=admin2
+    )
+    doc2 = DoctorProfile.objects.create(
+        user=doc2_u,
+        department=dept2,
+        registration_number=f"REG-{suffix}",
+        consultation_duration_minutes=30,
+        consultation_room_label="OT-H2",
+        is_available_for_booking=True,
+    )
+
+    nurse2_u = User.objects.create(
+        username=f"h2.nurse.{suffix.lower()}",
+        first_name="H2",
+        last_name="Nurse",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    ur_n2 = UserRole.objects.create(
+        user=nurse2_u, role=r04, department=dept2, is_active=True, valid_from=now, assigned_by=admin2
+    )
+    g_n2 = WorkspaceGrant.objects.create(
+        user_role=ur_n2, workspace=ot_ws, valid_from=now, approved_by=admin2
+    )
+    room2 = OtRoom.objects.create(
+        hospital=hosp2,
+        department=dept2,
+        room_code=f"OT-{suffix}-1",
+        name=f"Hospital 2 OT {suffix}",
+        room_type=OtRoomType.MAJOR_OT,
+        sterile_zone_certified=True,
+        status=OtRoomStatus.AVAILABLE,
+        created_by=admin2,
+        updated_by=admin2,
+    )
+    return {
+        "hospital": hosp2,
+        "dept": dept2,
+        "admin": admin2,
+        "admin_grant": g_a2,
+        "doc_user": doc2_u,
+        "doc_grant": g_d2,
+        "doc_profile": doc2,
+        "nurse_user": nurse2_u,
+        "nurse_grant": g_n2,
+        "room": room2,
+    }
+
+
+@pytest.mark.django_db
+def test_ot_hospital_isolation_and_team_member_validation():
+    from apps.administration.models import HospitalProfile
+
+    env = _setup_ot_env()
+    h2 = _create_second_hospital_ot_env("ISO")
+    surg_client = env["client_for"](env["surgeon_user"], env["surgeon_grant"])
+    opd_client = env["client_for"](env["opd_doc_user"], env["opd_doc_ot_grant"])
+    nurse_client = env["client_for"](env["ot_nurse_user"], env["ot_nurse_grant"])
+    h2_admin_client = env["client_for"](h2["admin"], h2["admin_grant"])
+    h2_doc_client = env["client_for"](h2["doc_user"], h2["doc_grant"])
+
+    # Same hospital GET / PATCH / mark-cleaned obey department isolation cleanly
+    assert nurse_client.get(f"/api/v1/ot/rooms/{env['ot_room_1'].id}/").status_code == 200
+    assert opd_client.get(f"/api/v1/ot/rooms/{env['ot_room_1'].id}/").status_code == 403
+    assert nurse_client.post(f"/api/v1/ot/rooms/{env['ot_room_1'].id}/mark-cleaned/", format="json").status_code == 200
+
+    # Cross-hospital room GET / PATCH / mark-cleaned / availability return safe 404 (no 500 or leak)
+    assert h2_admin_client.get(f"/api/v1/ot/rooms/{env['ot_room_1'].id}/").status_code == 404
+    assert h2_admin_client.patch(
+        f"/api/v1/ot/rooms/{env['ot_room_1'].id}/",
+        {"status": OtRoomStatus.OUT_OF_SERVICE, "status_reason": "cross"},
+        format="json",
+    ).status_code == 404
+    assert h2_admin_client.post(
+        f"/api/v1/ot/rooms/{env['ot_room_1'].id}/mark-cleaned/", format="json"
+    ).status_code == 404
+    assert h2_doc_client.get(
+        "/api/v1/ot/availability/",
+        {
+            "start_at": (timezone.now() + timedelta(hours=1)).isoformat(),
+            "end_at": (timezone.now() + timedelta(hours=2)).isoformat(),
+            "ot_room_id": str(env["ot_room_1"].id),
+        },
+    ).status_code == 404
+
+    # Deactivate extra hospital so single-hospital team checks remain cleanly scoped
+    HospitalProfile.objects.filter(id=h2["hospital"].id).update(is_active=False)
+
+    pat = env["mk_patient"]("TM1", "Neha", "Kapoor")
+    now = timezone.now()
+    base_payload = {
+        "patient_id": str(pat.id),
+        "ot_room_id": str(env["ot_room_1"].id),
+        "primary_surgeon_id": str(env["surgeon_profile"].id),
+        "procedure_name": "Team Validation Surgery",
+        "preop_diagnosis": "Test",
+        "scheduled_start_at": (now + timedelta(hours=2)).isoformat(),
+        "scheduled_end_at": (now + timedelta(hours=3)).isoformat(),
+    }
+
+    # Cross-hospital team member rejected (404)
+    assert surg_client.post(
+        "/api/v1/ot/surgeries/",
+        {**base_payload, "team_members": [{"role_in_ot": "scrub_nurse", "user_id": str(h2["nurse_user"].id)}]},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tm-h2-{uuid.uuid4()}",
+    ).status_code == 404
+
+    # Unauthorized role team member (receptionist R-05) rejected (403)
+    assert surg_client.post(
+        "/api/v1/ot/surgeries/",
+        {**base_payload, "team_members": [{"role_in_ot": "ot_technician", "user_id": str(env["rec_user"].id)}]},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tm-rec-{uuid.uuid4()}",
+    ).status_code == 403
+
+    # Out-of-department doctor team member rejected (403)
+    assert surg_client.post(
+        "/api/v1/ot/surgeries/",
+        {**base_payload, "team_members": [{"role_in_ot": "assistant_surgeon", "user_id": str(env["opd_doc_user"].id)}]},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tm-opd-{uuid.uuid4()}",
+    ).status_code == 403
+
+    # Inactive team member rejected (403)
+    inactive_user = User.objects.create(
+        username="ot.inactive.nurse",
+        first_name="Inactive",
+        last_name="Nurse",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=False,
+    )
+    assert surg_client.post(
+        "/api/v1/ot/surgeries/",
+        {**base_payload, "team_members": [{"role_in_ot": "scrub_nurse", "user_id": str(inactive_user.id)}]},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tm-inact-{uuid.uuid4()}",
+    ).status_code == 403
+
+    # Valid same-hospital/department active OT nurse succeeds (201)
+    ok = surg_client.post(
+        "/api/v1/ot/surgeries/",
+        {**base_payload, "team_members": [{"role_in_ot": "scrub_nurse", "user_id": str(env["ot_nurse_user"].id)}]},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tm-ok-{uuid.uuid4()}",
+    )
+    assert ok.status_code == 201
+
+
+@pytest.mark.django_db(transaction=True)
+def test_ot_anaesthetist_team_conflicts_concurrent_reschedule_and_idempotency():
+    env = _setup_ot_env()
+    surg_client = env["client_for"](env["surgeon_user"], env["surgeon_grant"])
+    ot_ws = Workspace.objects.get(slug="operation-theatre")
+    r03 = Role.objects.get(code="R-03")
+    now = timezone.now()
+
+    doc3_u = User.objects.create(
+        username="ot.surgeon3",
+        first_name="Third",
+        last_name="Surgeon",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    ur3 = UserRole.objects.create(
+        user=doc3_u, role=r03, department=env["ot_dept"], is_active=True, valid_from=now, assigned_by=env["admin_user"]
+    )
+    g3 = WorkspaceGrant.objects.create(user_role=ur3, workspace=ot_ws, valid_from=now, approved_by=env["admin_user"])
+    doc3_prof = DoctorProfile.objects.create(
+        user=doc3_u, department=env["ot_dept"], registration_number="OT-DOC-3", is_available_for_booking=True
+    )
+    doc3_client = env["client_for"](doc3_u, g3)
+
+    t0 = now + timedelta(hours=10)
+    t1 = t0 + timedelta(hours=2)
+    pat1 = env["mk_patient"]("C10", "Priya", "Nair")
+    pat2 = env["mk_patient"]("C11", "Karthik", "Menon")
+
+    idem1 = f"ana-idem-{uuid.uuid4()}"
+    p1 = {
+        "patient_id": str(pat1.id),
+        "ot_room_id": str(env["ot_room_1"].id),
+        "primary_surgeon_id": str(env["surgeon_profile"].id),
+        "anaesthetist_id": str(env["ana_profile"].id),
+        "urgency": OtUrgency.ELECTIVE,
+        "procedure_name": "Anaesthetist Case 1",
+        "preop_diagnosis": "Test Dx",
+        "scheduled_start_at": t0.isoformat(),
+        "scheduled_end_at": t1.isoformat(),
+        "team_members": [{"role_in_ot": "scrub_nurse", "user_id": str(env["ot_nurse_user"].id)}],
+    }
+    res1 = surg_client.post("/api/v1/ot/surgeries/", p1, format="json", HTTP_IDEMPOTENCY_KEY=idem1)
+    assert res1.status_code == 201
+    s1_id = res1.data["data"]["id"]
+
+    # Idempotency: exact replay returns 200; changed optional field (urgency/notes) with same key -> 409
+    assert surg_client.post("/api/v1/ot/surgeries/", p1, format="json", HTTP_IDEMPOTENCY_KEY=idem1).status_code == 200
+    assert surg_client.post(
+        "/api/v1/ot/surgeries/", {**p1, "urgency": OtUrgency.URGENT}, format="json", HTTP_IDEMPOTENCY_KEY=idem1
+    ).status_code == 409
+
+    # Anaesthetist conflict in second OT room -> 409
+    ana_conf = doc3_client.post(
+        "/api/v1/ot/surgeries/",
+        {
+            "patient_id": str(pat2.id),
+            "ot_room_id": str(env["ot_room_2"].id),
+            "primary_surgeon_id": str(doc3_prof.id),
+            "anaesthetist_id": str(env["ana_profile"].id),
+            "procedure_name": "Anaesthetist Conflict",
+            "preop_diagnosis": "Test Dx",
+            "scheduled_start_at": (t0 + timedelta(minutes=30)).isoformat(),
+            "scheduled_end_at": (t1 + timedelta(minutes=30)).isoformat(),
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"ana-conf-{uuid.uuid4()}",
+    )
+    assert ana_conf.status_code == 409
+    assert ana_conf.data["error"]["code"] == "OT_ANAESTHETIST_TIME_CONFLICT"
+
+    # Team-member conflict (ot.nurse already booked on s1) -> 409
+    tm_conf = doc3_client.post(
+        "/api/v1/ot/surgeries/",
+        {
+            "patient_id": str(pat2.id),
+            "ot_room_id": str(env["ot_room_2"].id),
+            "primary_surgeon_id": str(doc3_prof.id),
+            "procedure_name": "Nurse Conflict",
+            "preop_diagnosis": "Test Dx",
+            "scheduled_start_at": (t0 + timedelta(minutes=30)).isoformat(),
+            "scheduled_end_at": (t1 + timedelta(minutes=30)).isoformat(),
+            "team_members": [{"role_in_ot": "scrub_nurse", "user_id": str(env["ot_nurse_user"].id)}],
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tm-conf-{uuid.uuid4()}",
+    )
+    assert tm_conf.status_code == 409
+    assert tm_conf.data["error"]["code"] == "OT_TEAM_MEMBER_TIME_CONFLICT"
+
+    # Non-overlapping window succeeds cleanly
+    t2 = t1 + timedelta(minutes=15)
+    t3 = t2 + timedelta(hours=1)
+    non_ov = doc3_client.post(
+        "/api/v1/ot/surgeries/",
+        {
+            "patient_id": str(pat2.id),
+            "ot_room_id": str(env["ot_room_2"].id),
+            "primary_surgeon_id": str(doc3_prof.id),
+            "anaesthetist_id": str(env["ana_profile"].id),
+            "procedure_name": "Non-overlapping Case",
+            "preop_diagnosis": "Test Dx",
+            "scheduled_start_at": t2.isoformat(),
+            "scheduled_end_at": t3.isoformat(),
+            "team_members": [{"role_in_ot": "scrub_nurse", "user_id": str(env["ot_nurse_user"].id)}],
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"non-ov-{uuid.uuid4()}",
+    )
+    assert non_ov.status_code == 201
+    s2_id = non_ov.data["data"]["id"]
+
+    # Rescheduling s2 onto s1's window fails due to anaesthetist/team conflict (409)
+    assert doc3_client.post(
+        f"/api/v1/ot/surgeries/{s2_id}/reschedule/",
+        {"scheduled_start_at": t0.isoformat(), "scheduled_end_at": t1.isoformat()},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"re-conf-{uuid.uuid4()}",
+    ).status_code == 409
+
+    # Cancelling s1 releases anaesthetist and team -> reschedule succeeds
+    assert surg_client.post(
+        f"/api/v1/ot/surgeries/{s1_id}/cancel/",
+        {"reason": "Cancelled"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"can-s1-{uuid.uuid4()}",
+    ).status_code == 200
+    assert doc3_client.post(
+        f"/api/v1/ot/surgeries/{s2_id}/reschedule/",
+        {"scheduled_start_at": t0.isoformat(), "scheduled_end_at": t1.isoformat()},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"re-ok-{uuid.uuid4()}",
+    ).status_code == 200
+
+
+@pytest.mark.django_db
+def test_ot_hospital_context_resolution_zero_one_multi_hospital():
+    from apps.administration.models import HospitalProfile
+
+    env = _setup_ot_env()
+    admin_client = env["client_for"](env["admin_user"], env["admin_grant"])
+    # 1 active hospital: department-null admin succeeds (200)
+    assert admin_client.get("/api/v1/ot/rooms/").status_code == 200
+
+    # Multiple active hospitals: department-null admin fails closed (403), while dept-bound user succeeds
+    h2 = _create_second_hospital_ot_env("MULTI")
+    assert admin_client.get("/api/v1/ot/rooms/").status_code == 403
+    h2_admin_client = env["client_for"](h2["admin"], h2["admin_grant"])
+    h2_rooms = h2_admin_client.get("/api/v1/ot/rooms/")
+    assert h2_rooms.status_code == 200
+    assert [r["room_code"] for r in h2_rooms.data["data"]] == [h2["room"].room_code]
+
+    # Zero active hospitals: fails closed (409)
+    HospitalProfile.objects.update(is_active=False)
+    assert admin_client.get("/api/v1/ot/rooms/").status_code == 409
+
+
+@pytest.mark.django_db
+def test_ot_utilization_reporting_and_reassignment_lifecycle():
+    env = _setup_ot_env()
+    surg_client = env["client_for"](env["surgeon_user"], env["surgeon_grant"])
+    nurse_client = env["client_for"](env["ot_nurse_user"], env["ot_nurse_grant"])
+    rec_client = env["client_for"](env["rec_user"], env["rec_ot_grant"])
+    opd_client = env["client_for"](env["opd_doc_user"], env["opd_doc_ot_grant"])
+
+    # Empty utilization report returns 0s without PII
+    empty_rpt = surg_client.get("/api/v1/ot/utilization/")
+    assert empty_rpt.status_code == 200
+    assert empty_rpt.data["data"]["summary"]["total_surgeries"] == 0
+    assert empty_rpt.data["data"]["summary"]["utilization_rate_percent"] is None
+
+    # Invalid date range rejected 400; unauthorized role R-05 rejected 403
+    assert surg_client.get("/api/v1/ot/utilization/?date_from=2026-12-20&date_to=2026-12-10").status_code == 400
+    assert rec_client.get("/api/v1/ot/utilization/").status_code == 403
+
+    now = timezone.now()
+    pat1 = env["mk_patient"]("U01", "Asha", "Devi")
+    adm1 = _create_ipd_admission(env, pat1, env["ward_bed_1"])
+
+    # Scheduled surgery -> record_anaesthesia blocked in SCHEDULED state (409)
+    s_res = surg_client.post(
+        "/api/v1/ot/surgeries/",
+        {
+            "admission_id": str(adm1.id),
+            "ot_room_id": str(env["ot_room_1"].id),
+            "primary_surgeon_id": str(env["surgeon_profile"].id),
+            "procedure_name": "Reassign & Utilization Test",
+            "preop_diagnosis": "Dx",
+            "scheduled_start_at": (now + timedelta(hours=1)).isoformat(),
+            "scheduled_end_at": (now + timedelta(hours=3)).isoformat(),
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"ot-u1-{uuid.uuid4()}",
+    )
+    assert s_res.status_code == 201
+    s_id = s_res.data["data"]["id"]
+
+    assert surg_client.post(
+        f"/api/v1/ot/surgeries/{s_id}/anaesthesia/",
+        {"anaesthesia_type": AnaesthesiaType.GENERAL},
+        format="json",
+    ).status_code == 409
+
+    # Reassign anaesthetist & team member in SCHEDULED state -> audited + idempotent
+    re_idem = f"ot-reas-{uuid.uuid4()}"
+    re_res = surg_client.post(
+        f"/api/v1/ot/surgeries/{s_id}/reassign/",
+        {
+            "anaesthetist_id": str(env["ana_profile"].id),
+            "team_members": [{"role_in_ot": "scrub_nurse", "user_id": str(env["ot_nurse_user"].id)}],
+            "reason": "Assign dedicated OT anaesthetist & scrub nurse",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=re_idem,
+    )
+    assert re_res.status_code == 200
+    assert str(re_res.data["data"]["anaesthetist"]) == str(env["ana_profile"].id)
+    assert AuditEvent.objects.filter(action="ot.surgery_reassigned", module_code="FR-OT").exists()
+    assert opd_client.get("/api/v1/ot/utilization/?ot_room_id=" + str(env["ot_room_1"].id)).status_code == 403
+
+    # Create a completed surgery with actual timestamps + a cancelled surgery and verify utilization math
+    OtSurgery.objects.create(
+        surgery_number="OT-UTIL-COMP",
+        hospital=env["hospital"],
+        patient=pat1,
+        encounter=adm1.encounter,
+        department=env["ot_dept"],
+        ot_room=env["ot_room_2"],
+        primary_surgeon=env["surgeon_profile"],
+        procedure_name="Completed Proc",
+        preop_diagnosis="Dx",
+        scheduled_start_at=now - timedelta(hours=4),
+        scheduled_end_at=now - timedelta(hours=2),
+        actual_start_at=now - timedelta(hours=4),
+        actual_end_at=now - timedelta(hours=2, minutes=30),
+        status=OtSurgeryStatus.COMPLETED,
+        created_by=env["surgeon_user"],
+        updated_by=env["surgeon_user"],
+    )
+    OtSurgery.objects.create(
+        surgery_number="OT-UTIL-CANC",
+        hospital=env["hospital"],
+        patient=pat1,
+        encounter=adm1.encounter,
+        department=env["ot_dept"],
+        ot_room=env["ot_room_2"],
+        primary_surgeon=env["surgeon_profile"],
+        procedure_name="Cancelled Proc",
+        preop_diagnosis="Dx",
+        scheduled_start_at=now + timedelta(hours=5),
+        scheduled_end_at=now + timedelta(hours=6),
+        status=OtSurgeryStatus.CANCELLED,
+        cancellation_reason="Test cancel",
+        created_by=env["surgeon_user"],
+        updated_by=env["surgeon_user"],
+    )
+
+    rpt = surg_client.get("/api/v1/ot/utilization/")
+    assert rpt.status_code == 200
+    summary = rpt.data["data"]["summary"]
+    assert summary["total_surgeries"] == 3
+    assert summary["completed_count"] == 1
+    assert summary["cancelled_count"] == 1
+    assert summary["total_scheduled_minutes"] == 240
+    assert summary["total_actual_theatre_minutes"] == 90
+    assert summary["utilization_rate_percent"] == 37.5
+    assert "patient" not in str(rpt.data["data"]).lower()
+
+    # Duplicate completion and post-completion reassignment are both blocked (409)
+    assert OtSterileBatchValidation.__name__ == "OtSterileBatchValidation"
+    assert surg_client.post(
+        f"/api/v1/ot/surgeries/{s_id}/complete/",
+        {},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"comp-dup-{uuid.uuid4()}",
+    ).status_code == 409
+    OtSurgery.objects.filter(id=s_id).update(status=OtSurgeryStatus.COMPLETED)
+    assert surg_client.post(
+        f"/api/v1/ot/surgeries/{s_id}/complete/",
+        {},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"comp-dup2-{uuid.uuid4()}",
+    ).status_code == 409
+    assert surg_client.post(
+        f"/api/v1/ot/surgeries/{s_id}/reassign/",
+        {"anaesthetist_id": None, "reason": "Too late"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"re-late-{uuid.uuid4()}",
+    ).status_code == 409
+    assert nurse_client.get("/api/v1/ot/utilization/").status_code == 200
+
+
+@pytest.mark.django_db(transaction=True)
+def test_ot_room_status_history_lifecycle_concurrency_and_duration_math():
+    env = _setup_ot_env()
+    admin_client = env["client_for"](env["admin_user"], env["admin_grant"])
+    nurse_client = env["client_for"](env["ot_nurse_user"], env["ot_nurse_grant"])
+    opd_client = env["client_for"](env["opd_doc_user"], env["opd_doc_ot_grant"])
+
+    # 1. Room creation records initial room_created transition (previous_status=None -> available)
+    created = admin_client.post(
+        "/api/v1/ot/rooms/",
+        {
+            "department_id": str(env["ot_dept"].id),
+            "room_code": "OT-HIST-01",
+            "name": "History Audited OT",
+            "room_type": OtRoomType.MAJOR_OT,
+            "sterile_zone_certified": True,
+        },
+        format="json",
+    )
+    assert created.status_code == 201
+    room_id = created.data["data"]["id"]
+    assert OtRoomStatusHistory.objects.filter(ot_room_id=room_id).count() == 1
+    first_hist = OtRoomStatusHistory.objects.get(ot_room_id=room_id)
+    assert first_hist.previous_status is None
+    assert first_hist.new_status == OtRoomStatus.AVAILABLE
+    assert first_hist.source_action == "room_created"
+
+    # 2. Missing status_reason for out_of_service fails 400; valid transition + idempotent replay avoids duplicates
+    assert admin_client.patch(
+        f"/api/v1/ot/rooms/{room_id}/",
+        {"status": OtRoomStatus.OUT_OF_SERVICE, "status_reason": "  "},
+        format="json",
+    ).status_code == 400
+
+    patch_key = f"room-oos-{uuid.uuid4()}"
+    for _ in range(2):
+        oos = admin_client.patch(
+            f"/api/v1/ot/rooms/{room_id}/",
+            {"status": OtRoomStatus.OUT_OF_SERVICE, "status_reason": "HEPA filter service"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=patch_key,
+        )
+        assert oos.status_code == 200
+        assert oos.data["data"]["status"] == OtRoomStatus.OUT_OF_SERVICE
+    assert OtRoomStatusHistory.objects.filter(ot_room_id=room_id).count() == 2
+
+    # 3. Mark cleaned records room_cleaned transition; idempotent replay creates no extra row
+    clean_key = f"room-clean-{uuid.uuid4()}"
+    for _ in range(2):
+        cleaned = nurse_client.post(
+            f"/api/v1/ot/rooms/{room_id}/mark-cleaned/",
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=clean_key,
+        )
+        assert cleaned.status_code == 200
+        assert cleaned.data["data"]["status"] == OtRoomStatus.AVAILABLE
+    assert OtRoomStatusHistory.objects.filter(ot_room_id=room_id).count() == 3
+
+    # Non-deletable POL-11 enforcement
+    with pytest.raises(PermissionError):
+        first_hist.delete()
+    with pytest.raises(PermissionError):
+        OtRoomStatusHistory.objects.filter(id=first_hist.id).delete()
+
+    # 4. Concurrent room PATCH updates serialize cleanly without 500 or partial state
+    def _flip_room(idx: int):
+        connections.close_all()
+        c = env["client_for"](env["admin_user"], env["admin_grant"])
+        st = OtRoomStatus.CLEANING_REQUIRED if idx % 2 == 0 else OtRoomStatus.OUT_OF_SERVICE
+        r = c.patch(
+            f"/api/v1/ot/rooms/{room_id}/",
+            {"status": st, "status_reason": f"Concurrent check {idx}"},
+            format="json",
+        )
+        return r.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(_flip_room, [1, 2]))
+    assert all(sc in (200, 409) for sc in statuses)
+    assert nurse_client.post(f"/api/v1/ot/rooms/{room_id}/mark-cleaned/", format="json").status_code == 200
+
+    # 5. Room history endpoints: pagination, filters, department & hospital isolation
+    hist_page1 = nurse_client.get(f"/api/v1/ot/rooms/{room_id}/history/?page=1&page_size=2")
+    assert hist_page1.status_code == 200
+    assert len(hist_page1.data["data"]) == 2
+    assert hist_page1.data["meta"]["pagination"]["count"] >= 4
+    assert hist_page1.data["meta"]["pagination"]["next"] is not None
+
+    assert nurse_client.get(f"/api/v1/ot/rooms/{room_id}/history/?status=bad_status").status_code == 400
+    assert nurse_client.get(
+        f"/api/v1/ot/rooms/{room_id}/history/?date_from=2026-12-10&date_to=2026-12-01"
+    ).status_code == 400
+    assert opd_client.get(f"/api/v1/ot/rooms/{room_id}/history/").status_code == 403
+    assert admin_client.get(f"/api/v1/ot/room-history/?ot_room_id={room_id}").status_code == 200
+
+    h2 = _create_second_hospital_ot_env("HIST")
+    h2_client = env["client_for"](h2["admin"], h2["admin_grant"])
+    assert h2_client.get(f"/api/v1/ot/rooms/{room_id}/history/").status_code == 404
+
+    # 6. Historical duration & coverage math without fabrication:
+    # Rebuild exact timeline on OT-HIST-01 inside a past 120-minute window [base, base+120m):
+    # - 30 min available, 45 min in_use, 15 min cleaning_required, 30 min available => 120m complete!
+    OtRoomStatusHistory._meta.base_manager.filter(ot_room_id=room_id).delete()
+    target_day = (timezone.now() - timedelta(days=2)).date()
+    tz = timezone.get_current_timezone()
+    day_start = timezone.make_aware(datetime.combine(target_day, time.min), tz)
+    room_obj = OtRoom.objects.get(id=room_id)
+    OtRoom.objects.filter(id=room_id).update(created_at=day_start)
+
+    # Window for single day target_day = 1440 mins total:
+    # Create transitions at +0m (available), +30m (in_use), +75m (cleaning_required), +90m (available)
+    OtRoomStatusHistory.objects.create(
+        ot_room=room_obj,
+        hospital=env["hospital"],
+        previous_status=None,
+        new_status=OtRoomStatus.AVAILABLE,
+        source_action="room_created",
+        reason="Day start baseline",
+        changed_by=env["admin_user"],
+        recorded_at=day_start,
+    )
+    OtRoomStatusHistory.objects.create(
+        ot_room=room_obj,
+        hospital=env["hospital"],
+        previous_status=OtRoomStatus.AVAILABLE,
+        new_status=OtRoomStatus.IN_USE,
+        source_action="surgery_started",
+        reason="Case started",
+        changed_by=env["surgeon_user"],
+        recorded_at=day_start + timedelta(minutes=30),
+    )
+    OtRoomStatusHistory.objects.create(
+        ot_room=room_obj,
+        hospital=env["hospital"],
+        previous_status=OtRoomStatus.IN_USE,
+        new_status=OtRoomStatus.CLEANING_REQUIRED,
+        source_action="surgery_completed",
+        reason="Turnover cleaning",
+        changed_by=env["surgeon_user"],
+        recorded_at=day_start + timedelta(minutes=75),
+    )
+    OtRoomStatusHistory.objects.create(
+        ot_room=room_obj,
+        hospital=env["hospital"],
+        previous_status=OtRoomStatus.CLEANING_REQUIRED,
+        new_status=OtRoomStatus.AVAILABLE,
+        source_action="room_cleaned",
+        reason="Terminal clean",
+        changed_by=env["ot_nurse_user"],
+        recorded_at=day_start + timedelta(minutes=90),
+    )
+
+    rpt_complete = nurse_client.get(
+        f"/api/v1/ot/utilization/?ot_room_id={room_id}&date_from={target_day.isoformat()}&date_to={target_day.isoformat()}"
+    )
+    assert rpt_complete.status_code == 200
+    comp_row = rpt_complete.data["data"]["rooms"][0]
+    assert comp_row["history_coverage_status"] == "complete"
+    assert comp_row["unrecorded_minutes"] == 0.0
+    assert comp_row["verified_occupied_minutes"] == 45.0
+    assert comp_row["verified_cleaning_minutes"] == 15.0
+    assert comp_row["verified_available_minutes"] == 1380.0
+    assert comp_row["verified_out_of_service_minutes"] == 0.0
+    assert comp_row["history_utilization_rate_percent"] == round((45.0 / 1425.0) * 100.0, 2)
+
+    # Pre-history gap on ot_room_1 (no history for that window -> "unavailable", zero fabricated time)
+    rpt_unavail = nurse_client.get(
+        f"/api/v1/ot/utilization/?ot_room_id={env['ot_room_1'].id}&date_from={target_day.isoformat()}&date_to={target_day.isoformat()}"
+    )
+    assert rpt_unavail.status_code == 200
+    unavail_row = rpt_unavail.data["data"]["rooms"][0]
+    assert unavail_row["history_coverage_status"] == "unavailable"
+    assert unavail_row["verified_available_minutes"] == 0.0
+    assert unavail_row["verified_occupied_minutes"] == 0.0
+    assert unavail_row["unrecorded_minutes"] == 1440.0
+    assert unavail_row["history_utilization_rate_percent"] is None
+
+    # Partial history: create a room without initial baseline on target_day and add one transition at +600m
+    OtRoomStatusHistory.objects.create(
+        ot_room=env["ot_room_1"],
+        hospital=env["hospital"],
+        previous_status=OtRoomStatus.AVAILABLE,
+        new_status=OtRoomStatus.OUT_OF_SERVICE,
+        source_action="room_updated",
+        reason="Midday maintenance",
+        changed_by=env["admin_user"],
+        recorded_at=day_start + timedelta(minutes=600),
+    )
+    rpt_partial = nurse_client.get(
+        f"/api/v1/ot/utilization/?ot_room_id={env['ot_room_1'].id}&date_from={target_day.isoformat()}&date_to={target_day.isoformat()}"
+    )
+    assert rpt_partial.status_code == 200
+    part_row = rpt_partial.data["data"]["rooms"][0]
+    assert part_row["history_coverage_status"] == "partial"
+    assert part_row["unrecorded_minutes"] == 600.0
+    assert part_row["verified_out_of_service_minutes"] == 840.0
+    assert part_row["verified_available_minutes"] == 0.0
