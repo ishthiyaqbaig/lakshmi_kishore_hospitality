@@ -682,7 +682,7 @@ class PhysicalVerificationCountSerializer(serializers.ModelSerializer):
     store_id = serializers.UUIDField(read_only=True)
     counted_by_id = serializers.UUIDField(read_only=True)
     assigned_by_id = serializers.UUIDField(read_only=True)
-    reviewer_id = serializers.UUIDField(read_only=True)
+    reviewer_id = serializers.UUIDField(source="reviewed_by_id", read_only=True)
     lines = PhysicalVerificationLineSerializer(many=True, read_only=True)
 
     class Meta:

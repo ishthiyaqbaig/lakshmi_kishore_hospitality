@@ -48,4 +48,30 @@ class Migration(migrations.Migration):
                 max_length=24,
             ),
         ),
+        migrations.AddField(
+            model_name="physicalverificationcount",
+            name="assigned_by",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="assigned_inventory_verification_sheets",
+                to="iam.user",
+            ),
+        ),
+        migrations.RenameField(
+            model_name="physicalverificationcount",
+            old_name="baseline_captured_at",
+            new_name="baseline_at",
+        ),
+        migrations.AddField(
+            model_name="physicalverificationcount",
+            name="recount_requested_at",
+            field=models.DateTimeField(blank=True, null=True),
+        ),
+        migrations.AddField(
+            model_name="physicalverificationcount",
+            name="recount_reason",
+            field=models.CharField(blank=True, default="", max_length=255),
+        ),
     ]

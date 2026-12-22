@@ -2532,7 +2532,7 @@ def review_physical_verification_op(*, request, verification_id: uuid.UUID, data
         if not data["approve"]:
             ver.status, ver.recount_requested_at, ver.recount_reason = VerificationStatus.RECOUNT_REQUIRED, now, data.get("notes", "")
         else:
-            ver.reviewer, ver.reviewed_at = actor.user, now
+            ver.reviewed_by, ver.reviewed_at = actor.user, now
             deltas = [
                 (line, (line.recount_quantity if line.recount_quantity is not None else line.counted_quantity) - line.expected_quantity)
                 for line in ver.lines.all()

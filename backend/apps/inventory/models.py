@@ -847,10 +847,13 @@ class PhysicalVerificationCount(NonDeletableInventoryModel):
     )
     verification_type = models.CharField(max_length=16, choices=VerificationType.choices, default=VerificationType.AD_HOC)
     scheduled_for = models.DateTimeField(null=True, blank=True)
+    assigned_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="assigned_inventory_verification_sheets")
     assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="assigned_inventory_verifications")
-    baseline_captured_at = models.DateTimeField(null=True, blank=True)
+    baseline_at = models.DateTimeField(null=True, blank=True)
     reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="reviewed_inventory_verifications")
     reviewed_at = models.DateTimeField(null=True, blank=True)
+    recount_requested_at = models.DateTimeField(null=True, blank=True)
+    recount_reason = models.CharField(max_length=255, blank=True, default="")
     counted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
