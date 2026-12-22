@@ -1,5 +1,7 @@
 from decimal import ROUND_HALF_UP, Decimal
 
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.payroll.models import PayrollPaymentMode
@@ -66,6 +68,7 @@ class FinanceExpenseEvidenceSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    @extend_schema_field(OpenApiTypes.URI)
     def get_download_url(self, obj):
         return f"/api/v1/finance/expense-evidence/{obj.id}/download/"
 
@@ -1113,6 +1116,7 @@ class JournalEntrySerializer(serializers.ModelSerializer):
     lines = JournalLineSerializer(many=True, read_only=True)
     reversal_entry_id = serializers.SerializerMethodField()
 
+    @extend_schema_field(OpenApiTypes.UUID)
     def get_reversal_entry_id(self, obj):
         if obj.reversal_of_id:
             return None

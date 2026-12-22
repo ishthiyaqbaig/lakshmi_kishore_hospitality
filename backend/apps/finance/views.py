@@ -1099,6 +1099,7 @@ class FinancePaymentVoucherListCreateView(FinanceScopedView):
     }
 
     @extend_schema(responses={200: dict}, tags=["Finance"])
+    @extend_schema(operation_id="finance_payment_vouchers_list")
     def get(self, request):
         hospital_id = self.hospital_id(request)
         queryset = FinancePaymentVoucher.objects.filter(
@@ -1180,6 +1181,7 @@ class FinancePaymentVoucherDetailView(FinanceScopedView):
         responses={200: FinancePaymentVoucherSerializer, 403: dict, 404: dict},
         tags=["Finance"],
     )
+    @extend_schema(operation_id="finance_payment_voucher_detail")
     def get(self, request, voucher_id):
         voucher = self.get_object(request, voucher_id)
         data = dict(FinancePaymentVoucherSerializer(voucher).data)
@@ -1226,6 +1228,7 @@ class FinanceContraVoucherListCreateView(FinanceScopedView):
     }
 
     @extend_schema(responses={200: dict}, tags=["Finance"])
+    @extend_schema(operation_id="finance_contra_vouchers_list")
     def get(self, request):
         hospital_id = self.hospital_id(request)
         queryset = FinanceContraVoucher.objects.filter(
@@ -1311,6 +1314,7 @@ class FinanceContraVoucherDetailView(FinanceScopedView):
         responses={200: FinanceContraVoucherSerializer, 403: dict, 404: dict},
         tags=["Finance"],
     )
+    @extend_schema(operation_id="finance_contra_voucher_detail")
     def get(self, request, voucher_id):
         voucher = self.get_object(request, voucher_id)
         data = dict(FinanceContraVoucherSerializer(voucher).data)
@@ -1360,6 +1364,7 @@ class FinanceExpenseDraftListCreateView(FinanceScopedView):
     }
 
     @extend_schema(responses={200: dict}, tags=["Finance"])
+    @extend_schema(operation_id="finance_expenses_list")
     def get(self, request):
         hospital_id = self.hospital_id(request)
         queryset = FinanceExpenseDraft.objects.filter(
@@ -1451,6 +1456,7 @@ class FinanceExpenseDraftDetailView(FinanceScopedView):
         responses={200: FinanceExpenseDraftSerializer, 403: dict, 404: dict},
         tags=["Finance"],
     )
+    @extend_schema(operation_id="finance_expense_detail")
     def get(self, request, expense_id):
         expense = self.get_object(request, expense_id)
         data = dict(FinanceExpenseDraftSerializer(expense).data)
@@ -1497,6 +1503,7 @@ class FinanceReceiptVoucherListCreateView(FinanceScopedView):
         responses={200: dict},
         tags=["Finance"],
     )
+    @extend_schema(operation_id="finance_receipt_vouchers_list")
     def get(self, request):
         hospital_id = self.hospital_id(request)
         queryset = FinanceReceiptVoucher.objects.filter(
@@ -1583,6 +1590,7 @@ class FinanceReceiptVoucherDetailView(FinanceScopedView):
         responses={200: FinanceReceiptVoucherSerializer, 403: dict, 404: dict},
         tags=["Finance"],
     )
+    @extend_schema(operation_id="finance_receipt_voucher_detail")
     def get(self, request, voucher_id):
         voucher = self.get_object(request, voucher_id)
         data = dict(FinanceReceiptVoucherSerializer(voucher).data)

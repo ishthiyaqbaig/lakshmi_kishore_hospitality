@@ -351,6 +351,7 @@ class PasswordResetRequestView(APIView):
 
     permission_classes = [AllowAny]
 
+    @extend_schema(request=PasswordResetRequestSerializer, responses={202: OpenApiTypes.OBJECT})
     def post(self, request):
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -366,6 +367,7 @@ class PasswordResetRequestView(APIView):
 class PasswordResetVerifyView(APIView):
     permission_classes = [AllowAny]
 
+    @extend_schema(request=PasswordResetVerifySerializer, responses={200: OpenApiTypes.OBJECT})
     def post(self, request):
         serializer = PasswordResetVerifySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -380,6 +382,7 @@ class PasswordResetVerifyView(APIView):
 class PasswordResetConfirmView(APIView):
     permission_classes = [AllowAny]
 
+    @extend_schema(request=PasswordResetConfirmSerializer, responses={200: OpenApiTypes.OBJECT})
     def post(self, request):
         serializer = PasswordResetConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -410,6 +413,7 @@ class BreakGlassActivateView(APIView):
     allowed_workspaces = ("doctor",)
     allowed_role_codes = ("R-03",)
 
+    @extend_schema(request=BreakGlassActivateSerializer, responses={201: BreakGlassGrantSerializer})
     def post(self, request):
         serializer = BreakGlassActivateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -435,6 +439,7 @@ class BreakGlassActivateView(APIView):
 class BreakGlassActiveView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
     def get(self, request):
         session = getattr(request, "auth", None)
         grant = active_grants_for_user(request.user).filter(
@@ -461,6 +466,7 @@ class BreakGlassGrantMineView(APIView):
     allowed_workspaces = ("doctor",)
     allowed_role_codes = ("R-03",)
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
     def get(self, request):
         department = request.active_grant.user_role.department
         if department is None:
@@ -475,6 +481,7 @@ class BreakGlassGrantMineView(APIView):
 class BreakGlassGrantRevokeView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=None, responses={200: OpenApiTypes.OBJECT})
     def post(self, request, event_id):
         record_audit_event(request=request, actor_user=request.user, action="break_glass.revocation_denied", module_code="FR-IAM", resource_type="BreakGlassEvent", outcome=AuditOutcome.DENIED, reason="grant_revocation_permission_not_approved")
         return api_error(code="BREAK_GLASS_ADMIN_PERMISSION_NOT_APPROVED", message="Administrative grant revocation requires an approved grant-specific IAM permission.", status_code=403, request=request)
@@ -483,6 +490,7 @@ class BreakGlassGrantRevokeView(APIView):
 class BreakGlassGrantEventsView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
     def get(self, request, event_id):
         event = get_object_or_404(BreakGlassEvent, id=event_id)
         current = active_grants_for_user(request.user).filter(
@@ -509,6 +517,7 @@ class BreakGlassGrantEventsView(APIView):
 class BreakGlassEndView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(request=None, responses={200: OpenApiTypes.OBJECT})
     def post(self, request, event_id):
         session = getattr(request, "auth", None)
         grant = active_grants_for_user(request.user).filter(
@@ -540,6 +549,7 @@ class BreakGlassReviewView(APIView):
     required_permissions = [("FR-IAM", "users", PermissionAction.ADMINISTER_ACCESS)]
     allowed_workspaces = ("administration",)
 
+    @extend_schema(request=BreakGlassReviewSerializer, responses={200: OpenApiTypes.OBJECT})
     def post(self, request, event_id):
         department = getattr(request.active_grant.user_role, "department", None)
         if department is None:
@@ -574,6 +584,7 @@ class BreakGlassPolicyActiveView(APIView):
     allowed_workspaces = ("doctor",)
     allowed_role_codes = ("R-03",)
 
+    @extend_schema(responses={200: BreakGlassPolicySerializer})
     def get(self, request):
         if not break_glass_enabled():
             return api_success(None, request=request)
@@ -587,9 +598,11 @@ class BreakGlassPolicyActiveView(APIView):
 
 @method_decorator(csrf_protect, name="dispatch")
 class BreakGlassPolicyListView(BreakGlassPolicyBaseView):
+    @extend_schema(responses={200: BreakGlassPolicySerializer(many=True)})
     def get(self, request):
         return api_success(BreakGlassPolicySerializer(self.qs(request).order_by("-version"), many=True).data, request=request)
 
+    @extend_schema(request=BreakGlassPolicyWriteSerializer, responses={201: BreakGlassPolicySerializer})
     def post(self, request):
         department = getattr(request.active_grant.user_role, "department", None)
         if not department:
@@ -605,6 +618,7 @@ class BreakGlassPolicyListView(BreakGlassPolicyBaseView):
 
 @method_decorator(csrf_protect, name="dispatch")
 class BreakGlassPolicyDetailView(BreakGlassPolicyBaseView):
+    @extend_schema(request=BreakGlassPolicyWriteSerializer, responses={200: BreakGlassPolicySerializer})
     def patch(self, request, policy_id):
         policy = get_object_or_404(self.qs(request), id=policy_id)
         if policy.status != "draft":
@@ -622,6 +636,7 @@ class BreakGlassPolicyDetailView(BreakGlassPolicyBaseView):
 class BreakGlassPolicyLifecycleView(BreakGlassPolicyBaseView):
     expected_status = next_status = action_name = ""
 
+    @extend_schema(request=None, responses={200: BreakGlassPolicySerializer})
     def post(self, request, policy_id):
         with transaction.atomic():
             policy = get_object_or_404(self.qs(request).select_for_update(), id=policy_id)

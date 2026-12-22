@@ -43,8 +43,8 @@ from .serializers import (
     SpecializationSerializer,
     TariffCreateSerializer,
     TariffPatchSerializer,
-    TariffRevisionCreateSerializer,
     TariffResolveSerializer,
+    TariffRevisionCreateSerializer,
     TariffSerializer,
 )
 from .services import (
@@ -54,13 +54,13 @@ from .services import (
     create_service,
     create_specialization,
     create_tariff,
+    create_tariff_revision,
     resolve_active_tariff,
     update_department,
     update_document_sequence,
     update_hospital_profile,
     update_service,
     update_tariff,
-    create_tariff_revision,
 )
 
 
@@ -637,6 +637,7 @@ class TariffHistoryView(APIView):
     audit_module_code = "FR-ADM"
     audit_resource_type = "Tariff"
 
+    @extend_schema(responses={200: TariffSerializer(many=True)})
     def get(self, request, pk):
         tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
         versions = Tariff.objects.select_related("service").filter(

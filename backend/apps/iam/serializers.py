@@ -1,3 +1,5 @@
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import (
@@ -114,6 +116,7 @@ class BreakGlassGrantSerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
+    @extend_schema_field(OpenApiTypes.STR)
     def get_status(self, event):
         if event.revoked_at:
             return "revoked"
@@ -162,7 +165,11 @@ class BreakGlassPolicyWriteSerializer(serializers.Serializer):
         return attrs
 
 class BreakGlassPolicySerializer(serializers.ModelSerializer):
-    hospital_id = serializers.UUIDField(source="hospital_id", read_only=True)
+    hospital_id = serializers.UUIDField(read_only=True)
+    status = serializers.ChoiceField(
+        choices=("draft", "submitted", "approved", "published", "superseded"),
+        read_only=True,
+    )
     class Meta:
         model = BreakGlassPolicy
         fields = ("id", "hospital_id", "version", "status", "enabled", "eligible_role_codes", "duration_minutes", "review_deadline_hours", "allowed_record_categories", "allowed_actions", "reauthentication_mode", "notification_recipient_groups", "escalation_after_hours", "cross_hospital_enabled", "created_at", "updated_at", "submitted_at", "approved_at", "published_at")

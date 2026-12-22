@@ -78,14 +78,15 @@ describe("module dashboard access", () => {
       />,
     );
     await screen.findByRole("option", { name: /UHID-DEMO-1001/ });
-    fireEvent.change(screen.getByLabelText(/Patient ID/), { target: { value: "patient-uuid" } });
+    fireEvent.change(screen.getByLabelText(/Known patient ID/), { target: { value: "patient-uuid" } });
     fireEvent.change(screen.getByLabelText(/Presenting complaint/), { target: { value: "Chest discomfort" } });
     fireEvent.click(screen.getByRole("button", { name: "Submit to live API" }));
     await screen.findByText("Saved successfully (ER-DEMO-001).");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/", {
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/", expect.objectContaining({
       method: "POST",
       body: JSON.stringify({ patient_id: "patient-uuid", chief_complaint: "Chest discomfort" }),
-    }));
+      headers: expect.objectContaining({ "Idempotency-Key": expect.any(String) }),
+    })));
   });
 
   it("records emergency triage with the required idempotency header after explicit confirmation", async () => {
@@ -141,10 +142,12 @@ describe("module dashboard access", () => {
     fireEvent.change(screen.getByLabelText("Treatment given"), { target: { value: "Oxygen by mask" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm Record clinical assessment" }));
     await screen.findByText("Record clinical assessment completed (assessment-uuid).");
-    expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/visit-uuid/assessments/", {
+    const call = apiRequest.mock.calls.find(([path]) => path === "/emergency/visits/visit-uuid/assessments/");
+    expect(call?.[1]).toMatchObject({
       method: "POST",
-      body: JSON.stringify({ assessment_summary: "Airway patent; clinician assessment recorded.", treatment_given: "Oxygen by mask" }),
+      body: JSON.stringify({ assessment_summary: "Airway patent; clinician assessment recorded.", treatment_given: "Oxygen by mask", sync_to_emr: false }),
     });
+    expect(new Headers(call?.[1]?.headers).get("Idempotency-Key")).toBeTruthy();
   });
 
   it("reserves a bed through the guarded API with patient identity and idempotency", async () => {
@@ -181,7 +184,7 @@ describe("module dashboard access", () => {
     } as never));
     render(<ModuleDashboard module={inpatientModule} portal={inpatientPortal} roleCode="R-04" departmentId={null} language="en" grants={[]} effectivePermissions={[
       { module_code: "FR-IPD", resource_code: "admission", action: "view", scope_type: "hospital" },
-      { module_code: "FR-IPD", resource_code: "bed_transfer", action: "create", scope_type: "hospital" },
+      { module_code: "FR-IPD", resource_code: "admission", action: "transfer", scope_type: "hospital" },
     ]} onNavigatePath={() => {}} />);
     await screen.findByText("IPD-002");
     fireEvent.click(screen.getByRole("button", { name: "Transfer to clean bed" }));
