@@ -11660,6 +11660,176 @@ paths:
         '401': {description: Authentication required.}
         '403': {description: Finance approval permission required.}
         '404': {description: Voucher not found in active hospital.}
+  /api/v1/finance/receipt-vouchers/{voucher_id}/submit/:
+    post:
+      operationId: api_v1_finance_receipt_vouchers_submit
+      description: Links a receipt draft to the controlled voucher approval and posting lifecycle using an explicit open period and account pair.
+      parameters:
+      - {in: path, name: voucher_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period_id, debit_account_id, credit_account_id]
+              properties:
+                period_id: {type: string, format: uuid}
+                debit_account_id: {type: string, format: uuid}
+                credit_account_id: {type: string, format: uuid}
+      responses:
+        '200': {description: Linked Finance voucher workflow.}
+        '400': {description: Invalid account mapping or open period.}
+        '403': {description: Voucher submission permission required.}
+  /api/v1/finance/payment-vouchers/{voucher_id}/submit/:
+    post:
+      operationId: api_v1_finance_payment_vouchers_submit
+      description: Links a payment draft to Finance approval and accounting posting. Does not execute a payment.
+      parameters:
+      - {in: path, name: voucher_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period_id, debit_account_id, credit_account_id]
+              properties:
+                period_id: {type: string, format: uuid}
+                debit_account_id: {type: string, format: uuid}
+                credit_account_id: {type: string, format: uuid}
+      responses:
+        '200': {description: Linked Finance voucher workflow.}
+        '400': {description: Invalid account mapping or open period.}
+        '403': {description: Voucher submission permission required.}
+  /api/v1/finance/contra-vouchers/{voucher_id}/submit/:
+    post:
+      operationId: api_v1_finance_contra_vouchers_submit
+      description: Links a contra draft to the Finance approval and journal lifecycle using the configured bank-account mappings.
+      parameters:
+      - {in: path, name: voucher_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period_id]
+              properties: {period_id: {type: string, format: uuid}}
+      responses:
+        '200': {description: Linked Finance voucher workflow.}
+        '400': {description: Invalid bank mappings or open period.}
+        '403': {description: Voucher submission permission required.}
+  /api/v1/finance/petty-cash-movements/:
+    get:
+      operationId: api_v1_finance_petty_cash_movements_list
+      description: Lists hospital- and department-scoped petty-cash movements, optionally filtered by status and fund_id.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Scoped petty-cash movement list.}, '403': {description: Petty-cash movement view permission required.}}
+    post:
+      operationId: api_v1_finance_petty_cash_movements_create
+      description: Creates an auditable draft movement. Ledger-affecting movement kinds require explicit same-hospital account attribution.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses: {'201': {description: Petty-cash movement draft.}, '400': {description: Invalid fund, period, custodian, or account.}, '403': {description: Petty-cash movement create permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/submit/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_submit
+      description: Submit a draft petty-cash movement for Department review.
+      parameters:
+      - {in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Updated petty-cash movement.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Action-specific permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/department-approve/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_department_approve
+      description: Department reviewer must be different from the preparer and custodian.
+      parameters: [{in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Department-approved movement.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Department approval permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/approve/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_approve
+      description: Independent Finance approval after Department review.
+      parameters: [{in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Finance-approved movement.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Finance approval permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/reject/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_reject
+      description: Reject a Department-approved movement with a reason.
+      parameters: [{in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [reason], properties: {reason: {type: string, maxLength: 500}}}}}}
+      responses: {'200': {description: Rejected movement.}, '400': {description: Rejection reason or transition is invalid.}, '403': {description: Finance rejection permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/post/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_post
+      description: Post a Finance-approved movement through a balanced journal. Poster is separate from preparer and approvers.
+      parameters: [{in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Posted movement and linked journal.}, '400': {description: Invalid posting or separation of duties.}, '403': {description: Petty-cash posting permission required.}}
+  /api/v1/finance/financial-adjustments/:
+    get:
+      operationId: api_v1_finance_adjustments_list
+      description: Lists hospital-scoped linked adjustments and their journal status.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Financial adjustments.}, '403': {description: Adjustment view permission required.}}
+    post:
+      operationId: api_v1_finance_adjustments_create
+      description: Prepares a balanced adjustment journal linked to a posted original journal. Posting occurs in an explicitly selected open period, including when the original period is closed.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [original_journal_id, entry_number, period_id, entry_date, reason, lines]}}}}
+      responses: {'201': {description: Adjustment draft and linked journal.}, '400': {description: Invalid original, period, reason, or unbalanced lines.}, '403': {description: Adjustment create permission required.}}
+  /api/v1/finance/financial-adjustments/{adjustment_id}/submit/:
+    post:
+      operationId: api_v1_finance_adjustment_submit
+      description: Submit an adjustment journal for independent approval.
+      parameters:
+      - {in: path, name: adjustment_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Updated linked adjustment.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Action-specific permission required.}}
+  /api/v1/finance/financial-adjustments/{adjustment_id}/approve/:
+    post:
+      operationId: api_v1_finance_adjustment_approve
+      description: Approve an adjustment independently of its preparer.
+      parameters: [{in: path, name: adjustment_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Approved adjustment.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Adjustment approval permission required.}}
+  /api/v1/finance/financial-adjustments/{adjustment_id}/reject/:
+    post:
+      operationId: api_v1_finance_adjustment_reject
+      description: Reject an adjustment with a reason.
+      parameters: [{in: path, name: adjustment_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [reason], properties: {reason: {type: string, maxLength: 500}}}}}}
+      responses: {'200': {description: Rejected adjustment.}, '400': {description: Rejection reason or transition is invalid.}, '403': {description: Adjustment rejection permission required.}}
+  /api/v1/finance/financial-adjustments/{adjustment_id}/post/:
+    post:
+      operationId: api_v1_finance_adjustment_post
+      description: Post an approved adjustment through its linked journal. Poster must be independent of preparer and approver.
+      parameters: [{in: path, name: adjustment_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Posted adjustment and linked journal.}, '400': {description: Invalid posting or separation of duties.}, '403': {description: Adjustment posting permission required.}}
   /api/v1/finance/subledger/{resource}/:
     get:
       operationId: api_v1_finance_subledger_retrieve

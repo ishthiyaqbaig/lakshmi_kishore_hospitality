@@ -73,12 +73,14 @@ from .models import (
     FinanceExpenseDecision,
     FinanceExpenseDraft,
     FinanceExpenseDraftStatus,
+    FinanceFinancialAdjustment,
     FinanceExpenseEvidence,
     FinanceExpenseEvidencePolicy,
     FinanceExpensePayout,
     FinancePaymentVoucher,
     FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
+    FinancePettyCashMovement,
     FinancePostingMapping,
     FinanceReceiptVoucher,
     FinanceVoucher,
@@ -102,6 +104,8 @@ from .services import (
     consume_settlement_outbox,
     create_expense_accounting_entry,
     create_finance_voucher,
+    create_financial_adjustment,
+    create_petty_cash_movement,
     decide_finance_voucher,
     create_fiscal_year,
     create_journal_entry,
@@ -109,7 +113,11 @@ from .services import (
     import_bank_statement,
     match_bank_statement_line,
     post_finance_voucher,
+    post_financial_adjustment,
+    post_petty_cash_movement,
     submit_finance_voucher,
+    submit_specialized_voucher,
+    transition_petty_cash_movement,
     post_journal_entry,
     post_payroll_accounting_batch,
     reconcile_bank_statement_line,
@@ -8674,3 +8682,149 @@ def test_demo_seed_allocation_is_audited_idempotent_and_balance_bounded(ledger):
             amount=Decimal("31.00"),
             user=ledger.actor,
         )
+
+
+@pytest.mark.django_db
+def test_financial_adjustment_uses_independent_approver_and_poster(ledger):
+    original = _posted_invoice_test_journal(
+        ledger, entry_number="ADJ-ORIGINAL", amount=Decimal("100.00")
+    )
+    expense = FinanceAccount.objects.create(
+        hospital=ledger.hospital, code="ADJ-EXP", name="Adjustment expense",
+        account_type=AccountType.EXPENSE,
+    )
+    adjustment = create_financial_adjustment(
+        hospital_id=ledger.hospital.id, actor=ledger.actor, request=None,
+        data={
+            "original_journal_id": original.id,
+            "entry_number": "ADJ-CORRECTION-1",
+            "period_id": ledger.period.id,
+            "entry_date": date(2026, 8, 1),
+            "reason": "Synthetic authorized correction",
+            "lines": [
+                {"account_id": expense.id, "debit": "10.00"},
+                {"account_id": ledger.cash.id, "credit": "10.00"},
+            ],
+        },
+    )
+    entry = submit_journal_entry(
+        hospital_id=ledger.hospital.id, entry_id=adjustment.adjustment_journal_id,
+        actor=ledger.actor, request=None,
+    )
+    with pytest.raises(ValidationError, match="cannot approve"):
+        approve_journal_entry(
+            hospital_id=ledger.hospital.id, entry_id=entry.id,
+            actor=ledger.actor, request=None,
+        )
+    approve_journal_entry(
+        hospital_id=ledger.hospital.id, entry_id=entry.id,
+        actor=ledger.reviewer, request=None,
+    )
+    with pytest.raises(ValidationError, match="independent"):
+        post_financial_adjustment(
+            hospital_id=ledger.hospital.id, adjustment_id=adjustment.id,
+            actor=ledger.reviewer, request=None,
+        )
+    poster = User.objects.create_user(
+        "finance-adjustment-poster", "StrongPass789!",
+        identity_type=IdentityType.STAFF, account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    posted = post_financial_adjustment(
+        hospital_id=ledger.hospital.id, adjustment_id=adjustment.id,
+        actor=poster, request=None,
+    )
+    original.refresh_from_db()
+    assert original.status == JournalEntryStatus.POSTED
+    assert original.total_debit == Decimal("100.00")
+    assert posted.adjustment_journal.status == JournalEntryStatus.POSTED
+    assert posted.posted_by_id == poster.id
+
+
+@pytest.mark.django_db
+def test_petty_cash_issue_requires_department_finance_and_separate_poster(ledger):
+    cost_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital, code="PC-CC", name="Petty cost centre",
+        department=ledger.department,
+    )
+    fund = FinancePettyCashFund.objects.create(
+        hospital=ledger.hospital, code="PC-TEST", name="Synthetic petty fund",
+        ledger_account=ledger.cash, cost_centre=cost_centre,
+    )
+    advance = FinanceAccount.objects.create(
+        hospital=ledger.hospital, code="PC-ADV", name="Staff advances",
+        account_type=AccountType.ASSET,
+    )
+    assignment = FinancePettyCashCustodianAssignment.objects.create(
+        hospital=ledger.hospital, fund=fund, custodian=ledger.actor,
+        created_by_id=ledger.reviewer.id, updated_by_id=ledger.reviewer.id,
+    )
+    finance_approver = User.objects.create_user(
+        "finance-petty-approver", "StrongPass789!",
+        identity_type=IdentityType.STAFF, account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    poster = User.objects.create_user(
+        "finance-petty-poster", "StrongPass101!",
+        identity_type=IdentityType.STAFF, account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    movement = create_petty_cash_movement(
+        hospital_id=ledger.hospital.id, actor=ledger.actor, request=None,
+        data={
+            "fund_id": fund.id, "movement_type": "issue",
+            "transaction_date": date(2026, 8, 2), "period_id": ledger.period.id,
+            "amount": Decimal("20.00"), "counterpart_account_id": advance.id,
+            "custodian_assignment_id": assignment.id,
+            "description": "Synthetic petty cash advance",
+        },
+    )
+    movement = transition_petty_cash_movement(
+        movement=movement, actor=ledger.actor, request=None, action="submit"
+    )
+    movement = transition_petty_cash_movement(
+        movement=movement, actor=ledger.reviewer, request=None,
+        action="department_approve",
+    )
+    with pytest.raises(ValidationError, match="independent"):
+        transition_petty_cash_movement(
+            movement=movement, actor=ledger.reviewer, request=None, action="approve"
+        )
+    movement = transition_petty_cash_movement(
+        movement=movement, actor=finance_approver, request=None, action="approve"
+    )
+    with pytest.raises(ValidationError, match="independent"):
+        post_petty_cash_movement(movement=movement, actor=finance_approver, request=None)
+    posted = post_petty_cash_movement(movement=movement, actor=poster, request=None)
+    assert posted.status == "posted"
+    assert posted.journal_entry.status == JournalEntryStatus.POSTED
+    assert FinancePettyCashMovement.objects.filter(fund=fund, status="posted").count() == 1
+
+
+@pytest.mark.django_db
+def test_specialized_receipt_links_to_controlled_voucher_without_posting(ledger):
+    receipt = FinanceReceiptVoucher.objects.create(
+        hospital=ledger.hospital,
+        received_from="Synthetic payer",
+        received_on=ledger.period.starts_on,
+        amount=Decimal("25.00"),
+        payment_mode="bank_transfer",
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+    workflow = submit_specialized_voucher(
+        hospital_id=ledger.hospital.id,
+        kind="receipt",
+        voucher_id=receipt.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "debit_account_id": ledger.cash.id,
+            "credit_account_id": ledger.revenue.id,
+        },
+    )
+    receipt.refresh_from_db()
+    assert receipt.workflow_voucher_id == workflow.id
+    assert workflow.status == "draft"
+    assert workflow.journal_entry_id is None

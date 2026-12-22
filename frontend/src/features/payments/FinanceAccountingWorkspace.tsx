@@ -18,6 +18,7 @@ import { FinanceContraVoucherDraftWorkspace } from "./FinanceContraVoucherDraftW
 import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
 import { FinanceExpenseCategoryWorkspace } from "./FinanceExpenseCategoryWorkspace";
 import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
+import { FinanceControlsWorkspace } from "./FinanceControlsWorkspace";
 
 type Permission = {
   module_code: string;
@@ -291,7 +292,13 @@ export function FinanceAccountingWorkspace({
         allowed(permissions, "petty_cash_fund", "configure") ||
         allowed(permissions, "petty_cash_custodian", "view") ||
         allowed(permissions, "petty_cash_custodian", "create") ||
-        allowed(permissions, "petty_cash_custodian", "update"),
+        allowed(permissions, "petty_cash_custodian", "update") ||
+        allowed(permissions, "petty_cash_movement", "view") ||
+        allowed(permissions, "petty_cash_movement", "create") ||
+        allowed(permissions, "petty_cash_department_approval", "approve") ||
+        allowed(permissions, "petty_cash_finance_approval", "approve") ||
+        allowed(permissions, "petty_cash_finance_approval", "reject") ||
+        allowed(permissions, "petty_cash_post", "approve"),
     ],
     ["Department Revenue & Expense", allowed(permissions, "report", "view")],
     ["Bank & Reconciliation", allowed(permissions, "bank_account", "view")],
@@ -301,6 +308,21 @@ export function FinanceAccountingWorkspace({
     ["Profit and Loss", allowed(permissions, "report", "view")],
     ["Balance Sheet", allowed(permissions, "report", "view")],
     ["Finance Audit History", allowed(permissions, "report", "view")],
+    [
+      "Voucher Approvals",
+      allowed(permissions, "voucher", "view") ||
+        allowed(permissions, "voucher_approval", "approve") ||
+        allowed(permissions, "voucher_approval", "reject") ||
+        allowed(permissions, "voucher_post", "approve"),
+    ],
+    [
+      "Financial Adjustments",
+      allowed(permissions, "financial_adjustment", "view") ||
+        allowed(permissions, "financial_adjustment", "create") ||
+        allowed(permissions, "financial_adjustment_approval", "approve") ||
+        allowed(permissions, "financial_adjustment_approval", "reject") ||
+        allowed(permissions, "financial_adjustment_post", "approve"),
+    ],
     [
       "Receipt Vouchers",
       allowed(permissions, "journal_entry", "view") ||
@@ -2067,6 +2089,7 @@ export function FinanceAccountingWorkspace({
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
         />
       )}
 
@@ -2075,6 +2098,7 @@ export function FinanceAccountingWorkspace({
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
         />
       )}
 
@@ -2083,6 +2107,7 @@ export function FinanceAccountingWorkspace({
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
           canViewBankAccounts={allowed(permissions, "bank_account", "view")}
         />
       )}
@@ -2165,6 +2190,17 @@ export function FinanceAccountingWorkspace({
           costCentres={costCentres}
         />
       )}
+
+      {(activeSection === "Voucher Approvals" ||
+        activeSection === "Financial Adjustments" ||
+        activeSection === "Petty Cash Funds") &&
+        !loading && (
+          <FinanceControlsWorkspace
+            allowed={(resource, action) =>
+              allowed(permissions, resource, action)
+            }
+          />
+        )}
 
       {activeSection === "Chart of Accounts" && !loading && (
         <div className="space-y-4">

@@ -61,6 +61,7 @@ from .models import (
     FinanceExpenseDecision,
     FinanceExpenseDraft,
     FinanceExpenseDraftStatus,
+    FinanceFinancialAdjustment,
     FinanceExpenseEvidence,
     FinanceExpenseEvidencePolicy,
     FinanceExpensePayout,
@@ -69,6 +70,8 @@ from .models import (
     FinancePaymentVoucherStatus,
     FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
+    FinancePettyCashMovement,
+    FinancePettyCashMovementStatus,
     FinancePostingMapping,
     FinanceReceiptVoucher,
     FinanceReceiptVoucherStatus,
@@ -118,11 +121,16 @@ from .serializers import (
     FinancePettyCashCustodianAssignmentSerializer,
     FinancePettyCashCustodianRevokeSerializer,
     FinancePettyCashFundSerializer,
+    FinancePettyCashMovementSerializer,
+    FinancePettyCashDecisionSerializer,
+    FinanceFinancialAdjustmentInputSerializer,
+    FinanceFinancialAdjustmentSerializer,
     FinancePostingMappingSerializer,
     FinanceReceiptVoucherSerializer,
     FinanceVoucherInputSerializer,
     FinanceVoucherRejectSerializer,
     FinanceVoucherSerializer,
+    SpecializedVoucherSubmitSerializer,
     FinancialPeriodPatchSerializer,
     FinancialPeriodSerializer,
     FiscalYearSerializer,
@@ -141,6 +149,8 @@ from .services import (
     create_expense_accounting_entry,
     create_expense_draft,
     create_finance_voucher,
+    create_financial_adjustment,
+    create_petty_cash_movement,
     decide_finance_voucher,
     create_fiscal_year,
     create_journal_entry,
@@ -151,7 +161,11 @@ from .services import (
     import_bank_statement,
     match_bank_statement_line,
     post_finance_voucher,
+    post_financial_adjustment,
+    post_petty_cash_movement,
     submit_finance_voucher,
+    submit_specialized_voucher,
+    transition_petty_cash_movement,
     post_journal_entry,
     post_payroll_accounting_batch,
     reconcile_bank_statement_line,
@@ -4479,6 +4493,187 @@ class FinanceVoucherRejectView(FinanceScopedView):
         serializer.is_valid(raise_exception=True)
         voucher = decide_finance_voucher(hospital_id=self.hospital_id(request), voucher_id=voucher_id, actor=request.user, request=request, approved=False, reason=serializer.validated_data["reason"])
         return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class SpecializedVoucherSubmitView(FinanceScopedView):
+    audit_resource_type = "FinanceVoucher"
+    permission_map = {"POST": [("FR-FIN", "voucher", PermissionAction.SUBMIT)]}
+    voucher_kind = ""
+
+    @extend_schema(request=SpecializedVoucherSubmitSerializer, responses={200: FinanceVoucherSerializer}, tags=["Finance"])
+    def post(self, request, voucher_id):
+        serializer = SpecializedVoucherSubmitSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        voucher = submit_specialized_voucher(
+            hospital_id=self.hospital_id(request), kind=self.voucher_kind,
+            voucher_id=voucher_id, actor=request.user, request=request,
+            data=serializer.validated_data,
+        )
+        return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class FinanceReceiptVoucherSubmitView(SpecializedVoucherSubmitView):
+    voucher_kind = "receipt"
+
+
+class FinancePaymentVoucherSubmitView(SpecializedVoucherSubmitView):
+    voucher_kind = "payment"
+
+
+class FinanceContraVoucherSubmitView(SpecializedVoucherSubmitView):
+    voucher_kind = "contra"
+
+
+class FinancePettyCashMovementListCreateView(FinancePettyCashPermissionScopeMixin, FinanceScopedView):
+    audit_resource_type = "FinancePettyCashMovement"
+    permission_map = {
+        "GET": [("FR-FIN", "petty_cash_movement", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "petty_cash_movement", PermissionAction.CREATE)],
+    }
+
+    @extend_schema(responses={200: FinancePettyCashMovementSerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        qs = FinancePettyCashMovement.objects.filter(hospital_id=self.hospital_id(request)).select_related("fund", "period", "counterpart_account", "journal_entry")
+        department_id = self.get_permission_department_id(request)
+        if department_id is not None:
+            qs = qs.filter(fund__cost_centre__department_id=department_id)
+        status_filter = request.query_params.get("status")
+        if status_filter:
+            if status_filter not in FinancePettyCashMovementStatus.values:
+                raise ValidationError({"status": "Unknown movement status."})
+            qs = qs.filter(status=status_filter)
+        fund_id = request.query_params.get("fund_id")
+        if fund_id:
+            qs = qs.filter(fund_id=fund_id)
+        page = NextCarePageNumberPagination()
+        rows = page.paginate_queryset(qs, request, view=self)
+        return page.get_paginated_response(FinancePettyCashMovementSerializer(rows, many=True).data)
+
+    @extend_schema(request=FinancePettyCashMovementSerializer, responses={201: FinancePettyCashMovementSerializer}, tags=["Finance"])
+    def post(self, request):
+        serializer = FinancePettyCashMovementSerializer(data=request.data, context={"hospital_id": self.hospital_id(request)})
+        serializer.is_valid(raise_exception=True)
+        department_id = self.get_permission_department_id(request)
+        fund = FinancePettyCashFund.objects.filter(id=serializer.validated_data["fund_id"], hospital_id=self.hospital_id(request)).select_related("cost_centre").first()
+        if department_id is not None and (fund is None or not fund.cost_centre_id or fund.cost_centre.department_id != department_id):
+            raise PermissionDenied("Department-scoped users may only create movements for their own department fund.")
+        movement = create_petty_cash_movement(hospital_id=self.hospital_id(request), actor=request.user, request=request, data=serializer.validated_data)
+        return api_success(FinancePettyCashMovementSerializer(movement).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinancePettyCashMovementActionView(FinancePettyCashPermissionScopeMixin, FinanceScopedView):
+    audit_resource_type = "FinancePettyCashMovement"
+    action = ""
+    permission_map = {}
+
+    def _get_movement(self, request, movement_id):
+        movement = FinancePettyCashMovement.objects.select_related("fund", "fund__cost_centre", "custodian_assignment", "period").filter(id=movement_id, hospital_id=self.hospital_id(request)).first()
+        if movement is None:
+            raise NotFound("Petty cash movement was not found.")
+        department_id = self.get_permission_department_id(request)
+        if department_id is not None and (not movement.fund.cost_centre_id or movement.fund.cost_centre.department_id != department_id):
+            raise NotFound("Petty cash movement was not found.")
+        return movement
+
+    def post(self, request, movement_id):
+        movement = self._get_movement(request, movement_id)
+        reason = ""
+        if self.action == "reject":
+            serializer = FinancePettyCashDecisionSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            reason = serializer.validated_data.get("reason", "")
+            if not reason.strip():
+                raise ValidationError({"reason": "A rejection reason is required."})
+        if self.action == "post":
+            movement = post_petty_cash_movement(movement=movement, actor=request.user, request=request)
+        else:
+            movement = transition_petty_cash_movement(movement=movement, actor=request.user, request=request, action=self.action, reason=reason)
+        return api_success(FinancePettyCashMovementSerializer(movement).data, request=request)
+
+
+class FinancePettyCashMovementSubmitView(FinancePettyCashMovementActionView):
+    action = "submit"
+    permission_map = {"POST": [("FR-FIN", "petty_cash_movement", PermissionAction.SUBMIT)]}
+
+
+class FinancePettyCashMovementDepartmentApproveView(FinancePettyCashMovementActionView):
+    action = "department_approve"
+    permission_map = {"POST": [("FR-FIN", "petty_cash_department_approval", PermissionAction.APPROVE)]}
+
+
+class FinancePettyCashMovementApproveView(FinancePettyCashMovementActionView):
+    action = "approve"
+    permission_map = {"POST": [("FR-FIN", "petty_cash_finance_approval", PermissionAction.APPROVE)]}
+
+
+class FinancePettyCashMovementRejectView(FinancePettyCashMovementActionView):
+    action = "reject"
+    permission_map = {"POST": [("FR-FIN", "petty_cash_finance_approval", PermissionAction.REJECT)]}
+
+
+class FinancePettyCashMovementPostView(FinancePettyCashMovementActionView):
+    action = "post"
+    permission_map = {"POST": [("FR-FIN", "petty_cash_post", PermissionAction.APPROVE)]}
+
+
+class FinanceFinancialAdjustmentListCreateView(FinanceScopedView):
+    audit_resource_type = "FinanceFinancialAdjustment"
+    permission_map = {"GET": [("FR-FIN", "financial_adjustment", PermissionAction.VIEW)], "POST": [("FR-FIN", "financial_adjustment", PermissionAction.CREATE)]}
+
+    def get(self, request):
+        qs = FinanceFinancialAdjustment.objects.filter(hospital_id=self.hospital_id(request)).select_related("original_journal", "adjustment_journal")
+        return api_success(FinanceFinancialAdjustmentSerializer(qs[:200], many=True).data, request=request)
+
+    @extend_schema(request=FinanceFinancialAdjustmentInputSerializer, responses={201: FinanceFinancialAdjustmentSerializer}, tags=["Finance"])
+    def post(self, request):
+        serializer = FinanceFinancialAdjustmentInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        adjustment = create_financial_adjustment(hospital_id=self.hospital_id(request), actor=request.user, request=request, data=serializer.validated_data)
+        return api_success(FinanceFinancialAdjustmentSerializer(adjustment).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceFinancialAdjustmentActionView(FinanceScopedView):
+    audit_resource_type = "FinanceFinancialAdjustment"
+    action = ""
+    permission_map = {}
+
+    def post(self, request, adjustment_id):
+        adjustment = FinanceFinancialAdjustment.objects.select_related("adjustment_journal").filter(id=adjustment_id, hospital_id=self.hospital_id(request)).first()
+        if adjustment is None:
+            raise NotFound("Financial adjustment was not found.")
+        journal = adjustment.adjustment_journal
+        if self.action == "submit":
+            journal = submit_journal_entry(hospital_id=self.hospital_id(request), entry_id=journal.id, actor=request.user, request=request)
+        elif self.action == "approve":
+            journal = approve_journal_entry(hospital_id=self.hospital_id(request), entry_id=journal.id, actor=request.user, request=request)
+        elif self.action == "reject":
+            serializer = JournalRejectionSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            journal = reject_journal_entry(hospital_id=self.hospital_id(request), entry_id=journal.id, actor=request.user, reason=serializer.validated_data["reason"], request=request)
+        elif self.action == "post":
+            adjustment = post_financial_adjustment(hospital_id=self.hospital_id(request), adjustment_id=adjustment.id, actor=request.user, request=request)
+        adjustment = FinanceFinancialAdjustment.objects.select_related("original_journal", "adjustment_journal").get(id=adjustment.id, hospital_id=self.hospital_id(request))
+        return api_success(FinanceFinancialAdjustmentSerializer(adjustment).data, request=request)
+
+
+class FinanceFinancialAdjustmentSubmitView(FinanceFinancialAdjustmentActionView):
+    action = "submit"
+    permission_map = {"POST": [("FR-FIN", "financial_adjustment", PermissionAction.SUBMIT)]}
+
+
+class FinanceFinancialAdjustmentApproveView(FinanceFinancialAdjustmentActionView):
+    action = "approve"
+    permission_map = {"POST": [("FR-FIN", "financial_adjustment_approval", PermissionAction.APPROVE)]}
+
+
+class FinanceFinancialAdjustmentRejectView(FinanceFinancialAdjustmentActionView):
+    action = "reject"
+    permission_map = {"POST": [("FR-FIN", "financial_adjustment_approval", PermissionAction.REJECT)]}
+
+
+class FinanceFinancialAdjustmentPostView(FinanceFinancialAdjustmentActionView):
+    action = "post"
+    permission_map = {"POST": [("FR-FIN", "financial_adjustment_post", PermissionAction.APPROVE)]}
 
 
 class FinanceSubledgerView(FinanceScopedView):

@@ -2,6 +2,7 @@ import csv
 import hashlib
 import io
 import os
+import uuid
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
@@ -48,6 +49,11 @@ from .models import (
     FinanceExpenseEvidencePolicy,
     FinanceExpensePayout,
     FinanceExpensePayoutStatus,
+    FinanceFinancialAdjustment,
+    FinancePettyCashMovement,
+    FinancePettyCashMovementStatus,
+    FinancePettyCashMovementType,
+    FinancePettyCashCustodianAssignment,
     FinanceExpenseSettlementMethod,
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
@@ -426,6 +432,12 @@ def create_finance_voucher(*, hospital_id, actor, request, data):
         debit.account_type != "asset" or credit.account_type != "asset"
     ):
         raise ValidationError({"accounts": "Contra vouchers may transfer only between asset accounts."})
+    cost_centre = None
+    cost_centre_id = data.get("cost_centre_id")
+    if cost_centre_id:
+        cost_centre = FinanceCostCentre.objects.filter(id=cost_centre_id, hospital_id=hospital_id, is_active=True).first()
+        if cost_centre is None:
+            raise ValidationError({"cost_centre_id": "Select an active cost centre in this hospital."})
     amount = _amount(data["amount"], "amount")
     if amount <= 0:
         raise ValidationError({"amount": "Voucher amount must be positive."})
@@ -434,7 +446,8 @@ def create_finance_voucher(*, hospital_id, actor, request, data):
         voucher_date=data["voucher_date"], period=period,
         counterparty=data.get("counterparty", "").strip(), payment_mode=data.get("payment_mode", "").strip(),
         reference_number=data.get("reference_number", "").strip(), purpose=data["purpose"].strip(), amount=amount,
-        debit_account=debit, credit_account=credit, created_by_id=actor.id, updated_by_id=actor.id,
+        debit_account=debit, credit_account=credit, cost_centre=cost_centre,
+        created_by_id=actor.id, updated_by_id=actor.id,
     )
     record_audit_event(
         request=request, actor_user=actor, action="finance.voucher.created", module_code="FR-FIN",
@@ -512,8 +525,8 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
             "description": f"{voucher.voucher_type.title()} voucher {voucher.voucher_number}: {voucher.purpose}"[:500],
             "source_system": "FR-FIN-VOUCHER", "source_reference": str(voucher.id),
             "lines": [
-                {"account_id": voucher.debit_account_id, "debit": voucher.amount, "credit": Decimal("0.00"), "description": voucher.purpose[:300]},
-                {"account_id": voucher.credit_account_id, "debit": Decimal("0.00"), "credit": voucher.amount, "description": voucher.purpose[:300]},
+                {"account_id": voucher.debit_account_id, "debit": voucher.amount, "credit": Decimal("0.00"), "description": voucher.purpose[:300], "cost_centre_id": voucher.cost_centre_id if voucher.voucher_type == FinanceVoucherType.PAYMENT else None},
+                {"account_id": voucher.credit_account_id, "debit": Decimal("0.00"), "credit": voucher.amount, "description": voucher.purpose[:300], "cost_centre_id": voucher.cost_centre_id if voucher.voucher_type == FinanceVoucherType.RECEIPT else None},
             ],
         },
     )
@@ -536,6 +549,255 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
         after_snapshot={"journal_entry_id": str(posted_entry.id), "status": voucher.status},
     )
     return voucher
+
+
+@transaction.atomic
+def submit_specialized_voucher(*, hospital_id, kind, voucher_id, actor, request, data):
+    config = {
+        "receipt": (FinanceReceiptVoucher, FinanceReceiptVoucherStatus.DRAFT),
+        "payment": (FinancePaymentVoucher, FinancePaymentVoucherStatus.DRAFT),
+        "contra": (FinanceContraVoucher, FinanceContraVoucherStatus.DRAFT),
+    }
+    if kind not in config:
+        raise ValidationError({"voucher_type": "Unsupported specialized voucher type."})
+    model, draft_status = config[kind]
+    voucher = model.objects.select_for_update().filter(id=voucher_id, hospital_id=hospital_id).first()
+    if voucher is None:
+        raise NotFound("Voucher draft was not found.")
+    if voucher.workflow_voucher_id:
+        return voucher.workflow_voucher
+    if voucher.status != draft_status:
+        raise ValidationError({"status": "Only an unlinked draft can enter approval."})
+    period = FinancialPeriod.objects.filter(id=data["period_id"], hospital_id=hospital_id, status=FinancialPeriodStatus.OPEN).first()
+    transaction_date = voucher.received_on if kind == "receipt" else voucher.payment_date if kind == "payment" else voucher.transfer_date
+    if period is None or not period.starts_on <= transaction_date <= period.ends_on:
+        raise ValidationError({"period_id": "An open same-hospital period containing the voucher date is required."})
+    if kind == "receipt":
+        debit_id, credit_id = data.get("debit_account_id"), data.get("credit_account_id")
+        counterparty, payment_mode, reference, purpose = voucher.received_from, voucher.payment_mode, voucher.reference_number, voucher.narration or "Receipt voucher"
+    elif kind == "payment":
+        debit_id, credit_id = data.get("debit_account_id"), data.get("credit_account_id")
+        counterparty, payment_mode, reference, purpose = voucher.payee_name, voucher.payment_mode, voucher.reference_number, voucher.narration or "Payment voucher"
+    else:
+        source, destination = voucher.source_bank_account, voucher.destination_bank_account
+        if not source or not destination or source.hospital_id != hospital_id or destination.hospital_id != hospital_id:
+            raise ValidationError({"bank_accounts": "Contra posting requires two configured same-hospital bank accounts."})
+        debit_id, credit_id = source.finance_account_id, destination.finance_account_id
+        counterparty, payment_mode, reference, purpose = "Bank transfer", "bank_transfer", voucher.reference_number, voucher.narration or "Contra voucher"
+    if not debit_id or not credit_id:
+        raise ValidationError({"accounts": "Explicit debit and credit account mappings are required."})
+    generic = create_finance_voucher(
+        hospital_id=hospital_id, actor=actor, request=request,
+        data={
+            "voucher_number": f"{kind[:3].upper()}-{voucher.id.hex[:24]}",
+            "voucher_type": kind, "voucher_date": transaction_date, "period_id": period.id,
+            "counterparty": counterparty, "payment_mode": payment_mode,
+            "reference_number": reference, "purpose": purpose,
+            "amount": voucher.amount, "debit_account_id": debit_id,
+            "credit_account_id": credit_id,
+            "cost_centre_id": voucher.cost_centre_id if kind == "payment" else None,
+        },
+    )
+    voucher.workflow_voucher = generic
+    voucher.updated_by_id = actor.id
+    voucher.save(update_fields=["workflow_voucher", "updated_by_id", "updated_at"])
+    record_audit_event(request=request, actor_user=actor, action=f"finance.{kind}_voucher.workflow_created", module_code="FR-FIN", resource_type=type(voucher).__name__, resource_id=voucher.id, after_snapshot={"workflow_voucher_id": str(generic.id)})
+    return generic
+
+
+@transaction.atomic
+def create_financial_adjustment(*, hospital_id, actor, request, data):
+    original = JournalEntry.objects.select_for_update().filter(id=data["original_journal_id"], hospital_id=hospital_id, status=JournalEntryStatus.POSTED).first()
+    if original is None:
+        raise ValidationError({"original_journal_id": "Select a posted journal in this hospital."})
+    if ReceivableInvoice.objects.filter(journal_entry_id=original.id).exists() or PayableInvoice.objects.filter(journal_entry_id=original.id).exists():
+        raise ValidationError({"original_journal_id": "AR/AP source journals must use their source correction workflow."})
+    adjustment_id = uuid.uuid4()
+    entry = create_journal_entry(
+        hospital_id=hospital_id, actor=actor, request=request,
+        data={
+            "entry_number": data["entry_number"], "period_id": data["period_id"],
+            "entry_date": data["entry_date"],
+            "description": f"Adjustment to {original.entry_number}: {data['reason']}"[:500],
+            "source_system": "FR-FIN-ADJUSTMENT", "source_reference": str(adjustment_id),
+            "lines": data["lines"],
+        },
+    )
+    adjustment = FinanceFinancialAdjustment.objects.create(
+        id=adjustment_id, hospital_id=hospital_id, original_journal=original,
+        adjustment_journal=entry, reason=data["reason"].strip(),
+        created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    record_audit_event(request=request, actor_user=actor, action="finance.adjustment.created", module_code="FR-FIN", resource_type="FinanceFinancialAdjustment", resource_id=adjustment.id, after_snapshot={"original_journal_id": str(original.id), "adjustment_journal_id": str(entry.id), "reason": adjustment.reason})
+    return adjustment
+
+
+@transaction.atomic
+def post_financial_adjustment(*, hospital_id, adjustment_id, actor, request):
+    adjustment = FinanceFinancialAdjustment.objects.select_for_update().select_related("adjustment_journal").filter(id=adjustment_id, hospital_id=hospital_id).first()
+    if adjustment is None:
+        raise NotFound("Financial adjustment was not found.")
+    journal = adjustment.adjustment_journal
+    if journal.status == JournalEntryStatus.POSTED:
+        return adjustment
+    if journal.status != JournalEntryStatus.APPROVED:
+        raise ValidationError({"status": "Only independently approved adjustments can be posted."})
+    if actor.id in {adjustment.created_by_id, journal.approved_by_id}:
+        raise ValidationError({"poster": "Adjustment poster must be independent of preparer and approver."})
+    journal = post_journal_entry(hospital_id=hospital_id, entry_id=journal.id, actor=actor, request=request)
+    adjustment.posted_by_id = actor.id
+    adjustment.posted_at = timezone.now()
+    adjustment.updated_by_id = actor.id
+    adjustment.save(update_fields=["posted_by_id", "posted_at", "updated_by_id", "updated_at"])
+    record_audit_event(request=request, actor_user=actor, action="finance.adjustment.posted", module_code="FR-FIN", resource_type="FinanceFinancialAdjustment", resource_id=adjustment.id, after_snapshot={"adjustment_journal_id": str(journal.id), "original_journal_id": str(adjustment.original_journal_id)})
+    return adjustment
+
+
+@transaction.atomic
+def create_petty_cash_movement(*, hospital_id, actor, request, data):
+    fund = FinancePettyCashFund.objects.select_for_update().filter(id=data["fund_id"], hospital_id=hospital_id, is_active=True).first()
+    if not fund:
+        raise NotFound("Active petty cash fund was not found.")
+    kind = data["movement_type"]
+    if kind == FinancePettyCashMovementType.VARIANCE:
+        raise ValidationError({"movement_type": "Variance records are generated only from independently verified cash counts."})
+    assignment_id = data.get("custodian_assignment_id")
+    if kind in {FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT, FinancePettyCashMovementType.RETURN}:
+        assignment = FinancePettyCashCustodianAssignment.objects.filter(id=assignment_id, fund=fund, hospital_id=hospital_id, custodian=actor, is_active=True).first()
+        if assignment is None:
+            raise ValidationError({"custodian_assignment_id": "An active assignment for the acting custodian is required."})
+    elif kind == FinancePettyCashMovementType.COUNT:
+        active_custodians = FinancePettyCashCustodianAssignment.objects.filter(fund=fund, is_active=True, custodian=actor).exists()
+        if active_custodians:
+            raise ValidationError({"counter": "Physical cash count must be performed by someone other than the custodian."})
+    if kind == FinancePettyCashMovementType.OPENING and FinancePettyCashMovement.objects.filter(fund=fund, movement_type=kind, status=FinancePettyCashMovementStatus.POSTED).exists():
+        raise ValidationError({"movement_type": "Opening balance is already posted for this fund."})
+    movement = FinancePettyCashMovement.objects.create(
+        hospital_id=hospital_id, fund=fund, movement_type=kind,
+        transaction_date=data["transaction_date"], period_id=data["period_id"],
+        amount=Decimal("0.00") if kind == FinancePettyCashMovementType.COUNT else data["amount"], physical_cash=data.get("physical_cash"),
+        counterpart_account_id=data.get("counterpart_account_id"),
+        custodian_assignment_id=assignment_id, description=data["description"].strip(),
+        source_reference=data.get("source_reference", ""), created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    record_audit_event(request=request, actor_user=actor, action="finance.petty_cash_movement.created", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, after_snapshot={"movement_type": kind, "amount": str(movement.amount), "fund_id": str(fund.id)})
+    return movement
+
+
+@transaction.atomic
+def transition_petty_cash_movement(*, movement, actor, request, action, reason=""):
+    movement = FinancePettyCashMovement.objects.select_for_update().select_related("fund", "custodian_assignment", "period").get(id=movement.id)
+    old_status = movement.status
+    if action == "submit":
+        if movement.status != FinancePettyCashMovementStatus.DRAFT:
+            raise ValidationError({"status": "Only draft petty-cash movements can be submitted."})
+        movement.status = FinancePettyCashMovementStatus.SUBMITTED
+    elif action == "department_approve":
+        if movement.status != FinancePettyCashMovementStatus.SUBMITTED:
+            raise ValidationError({"status": "Only submitted movements can receive Department review."})
+        if actor.id == movement.created_by_id or actor.id == getattr(movement.custodian_assignment, "custodian_id", None):
+            raise ValidationError({"approver": "Preparer or custodian cannot perform Department review."})
+        movement.status = FinancePettyCashMovementStatus.DEPARTMENT_APPROVED
+        movement.department_approved_by_id = actor.id
+        movement.department_approved_at = timezone.now()
+    elif action in {"approve", "reject"}:
+        if movement.status != FinancePettyCashMovementStatus.DEPARTMENT_APPROVED:
+            raise ValidationError({"status": "Department approval is required before Finance decision."})
+        if actor.id in {movement.created_by_id, movement.department_approved_by_id, getattr(movement.custodian_assignment, "custodian_id", None)}:
+            raise ValidationError({"approver": "Finance approver must be independent of preparer, custodian, and Department reviewer."})
+        if action == "reject" and not reason.strip():
+            raise ValidationError({"reason": "A rejection reason is required."})
+        if action == "approve":
+            movement.status = FinancePettyCashMovementStatus.APPROVED
+            movement.finance_approved_by_id = actor.id
+            movement.finance_approved_at = timezone.now()
+        else:
+            movement.status = FinancePettyCashMovementStatus.REJECTED
+            movement.rejected_by_id = actor.id
+            movement.rejected_at = timezone.now()
+            movement.rejection_reason = reason.strip()
+    else:
+        raise ValidationError({"action": "Unsupported petty-cash action."})
+    movement.updated_by_id = actor.id
+    movement.save()
+    record_audit_event(request=request, actor_user=actor, action=f"finance.petty_cash_movement.{action}", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, before_snapshot={"status": old_status}, after_snapshot={"status": movement.status, "reason": movement.rejection_reason})
+    return movement
+
+
+@transaction.atomic
+def post_petty_cash_movement(*, movement, actor, request):
+    movement = FinancePettyCashMovement.objects.select_for_update().select_related("fund", "period", "counterpart_account").get(id=movement.id)
+    FinancePettyCashFund.objects.select_for_update().get(id=movement.fund_id, hospital_id=movement.hospital_id)
+    if movement.status != FinancePettyCashMovementStatus.APPROVED:
+        raise ValidationError({"status": "Only Finance-approved movements can post."})
+    if actor.id in {movement.created_by_id, movement.department_approved_by_id, movement.finance_approved_by_id}:
+        raise ValidationError({"poster": "Poster must be independent of preparer and approvers."})
+    fund_account = movement.fund.ledger_account
+    if not fund_account or not fund_account.is_active or not fund_account.is_postable:
+        raise ValidationError({"fund": "Configure an active postable petty-cash asset account before posting."})
+    if movement.movement_type == FinancePettyCashMovementType.COUNT:
+        balance = Decimal("0.00")
+        for row in FinancePettyCashMovement.objects.filter(fund=movement.fund, status=FinancePettyCashMovementStatus.POSTED):
+            if row.movement_type == FinancePettyCashMovementType.COUNT:
+                balance += row.amount if row.variance_is_excess else -row.amount if row.variance_is_excess is False else Decimal("0.00")
+            elif row.movement_type in {FinancePettyCashMovementType.OPENING, FinancePettyCashMovementType.RETURN, FinancePettyCashMovementType.REPLENISHMENT}:
+                balance += row.amount
+            else:
+                balance -= row.amount
+        variance = movement.physical_cash - balance
+        if variance == 0:
+            movement.amount = Decimal("0.00")
+            movement.status = FinancePettyCashMovementStatus.POSTED
+            movement.posted_by_id = actor.id
+            movement.posted_at = timezone.now()
+            movement.updated_by_id = actor.id
+            movement.save(update_fields=["amount", "status", "posted_by_id", "posted_at", "updated_by_id", "updated_at"])
+            record_audit_event(request=request, actor_user=actor, action="finance.petty_cash_movement.count_reconciled", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, after_snapshot={"physical_cash": str(movement.physical_cash), "book_balance": str(balance), "status": movement.status})
+            return movement
+        movement.amount = abs(variance)
+        movement.variance_is_excess = variance > 0
+    account = movement.counterpart_account
+    if not account or account.hospital_id != movement.hospital_id or not account.is_active or not account.is_postable:
+        raise ValidationError({"counterpart_account_id": "Configure a valid same-hospital counterpart account."})
+    if movement.movement_type == FinancePettyCashMovementType.SETTLEMENT and account.account_type != "expense":
+        raise ValidationError({"counterpart_account_id": "Expense settlement requires an expense account."})
+    if movement.movement_type == FinancePettyCashMovementType.ISSUE and account.account_type != "asset":
+        raise ValidationError({"counterpart_account_id": "Cash issue requires an advance asset account."})
+    if movement.movement_type in {FinancePettyCashMovementType.VARIANCE, FinancePettyCashMovementType.COUNT} and account.account_type != ("revenue" if movement.variance_is_excess else "expense"):
+        raise ValidationError({"counterpart_account_id": "Variance requires a revenue account for excess or expense account for shortage."})
+    if movement.movement_type == FinancePettyCashMovementType.REPLENISHMENT and account.account_type != "asset":
+        raise ValidationError({"counterpart_account_id": "Replenishment source must be an asset account."})
+    if movement.movement_type == FinancePettyCashMovementType.RETURN and account.account_type != "asset":
+        raise ValidationError({"counterpart_account_id": "Cash return requires an advance asset account."})
+    if movement.movement_type == FinancePettyCashMovementType.OPENING and account.account_type not in {"equity", "liability"}:
+        raise ValidationError({"counterpart_account_id": "Opening balance requires an explicit equity or liability account."})
+    debit_id, credit_id = fund_account.id, account.id
+    if movement.movement_type in {FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT}:
+        debit_id, credit_id = account.id, fund_account.id
+    elif movement.movement_type in {FinancePettyCashMovementType.VARIANCE, FinancePettyCashMovementType.COUNT} and not movement.variance_is_excess:
+        debit_id, credit_id = account.id, fund_account.id
+    preparer = User.objects.get(id=movement.created_by_id)
+    finance_approver = User.objects.get(id=movement.finance_approved_by_id)
+    entry = create_journal_entry(hospital_id=movement.hospital_id, actor=preparer, request=request, data={
+        "entry_number": f"PC-{movement.id.hex[:28]}", "period_id": movement.period_id,
+        "entry_date": movement.transaction_date, "description": f"Petty cash {movement.movement_type}: {movement.description}"[:500],
+        "source_system": "FR-FIN-PETTY", "source_reference": str(movement.id),
+        "lines": [
+            {"account_id": debit_id, "debit": movement.amount, "credit": Decimal("0.00"), "description": movement.description[:300]},
+            {"account_id": credit_id, "debit": Decimal("0.00"), "credit": movement.amount, "description": movement.description[:300]},
+        ],
+    })
+    entry = submit_journal_entry(hospital_id=movement.hospital_id, entry_id=entry.id, actor=preparer, request=request)
+    entry = approve_journal_entry(hospital_id=movement.hospital_id, entry_id=entry.id, actor=finance_approver, request=request)
+    entry = post_journal_entry(hospital_id=movement.hospital_id, entry_id=entry.id, actor=actor, request=request)
+    movement.journal_entry = entry
+    movement.status = FinancePettyCashMovementStatus.POSTED
+    movement.posted_by_id = actor.id
+    movement.posted_at = timezone.now()
+    movement.updated_by_id = actor.id
+    movement.save()
+    record_audit_event(request=request, actor_user=actor, action="finance.petty_cash_movement.posted", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, after_snapshot={"journal_entry_id": str(entry.id), "status": movement.status})
+    return movement
 
 
 @transaction.atomic
@@ -647,6 +909,8 @@ def update_receipt_voucher_draft(*, voucher, actor, request, data):
     voucher = FinanceReceiptVoucher.objects.select_for_update().get(
         id=voucher.id, hospital_id=voucher.hospital_id
     )
+    if voucher.workflow_voucher_id:
+        raise ValidationError({"status": "A voucher linked to an approval workflow is immutable."})
     if voucher.status != FinanceReceiptVoucherStatus.DRAFT:
         raise ValidationError({"status": "Only draft receipt vouchers can be edited."})
     before_snapshot = _receipt_voucher_snapshot(voucher)
@@ -751,6 +1015,8 @@ def _update_finance_draft_voucher(
     locked = model.objects.select_for_update().get(
         id=voucher.id, hospital_id=voucher.hospital_id
     )
+    if locked.workflow_voucher_id:
+        raise ValidationError({"status": "A voucher linked to an approval workflow is immutable."})
     if locked.status != status_value:
         raise ValidationError({"status": "Only draft vouchers can be edited."})
     snapshot_fn = (
