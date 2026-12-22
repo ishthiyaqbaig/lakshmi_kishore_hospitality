@@ -681,8 +681,8 @@ class PhysicalVerificationLineSerializer(serializers.ModelSerializer):
 class PhysicalVerificationCountSerializer(serializers.ModelSerializer):
     store_id = serializers.UUIDField(read_only=True)
     counted_by_id = serializers.UUIDField(read_only=True)
-    assigned_by_id = serializers.UUIDField(read_only=True)
-    reviewer_id = serializers.UUIDField(source="reviewed_by_id", read_only=True)
+    assigned_to_id = serializers.UUIDField(read_only=True)
+    reviewed_by_id = serializers.UUIDField(read_only=True)
     lines = PhysicalVerificationLineSerializer(many=True, read_only=True)
 
     class Meta:
@@ -693,7 +693,7 @@ class PhysicalVerificationCountSerializer(serializers.ModelSerializer):
             "store_id",
             "status",
             "counted_by_id",
-            "verification_type", "scheduled_for", "baseline_at", "assigned_by_id", "reviewer_id", "reviewed_at", "recount_requested_at", "recount_reason",
+            "verification_type", "scheduled_for", "baseline_captured_at", "assigned_to_id", "reviewed_by_id", "reviewed_at", "recount_requested_at", "recount_reason",
             "submitted_at",
             "completed_at",
             "notes",

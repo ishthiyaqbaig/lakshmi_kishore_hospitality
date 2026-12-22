@@ -139,10 +139,12 @@ class ReturnDisposition(models.TextChoices):
 
 
 class VerificationStatus(models.TextChoices):
+    SCHEDULED = "scheduled", "Scheduled"
     IN_PROGRESS = "in_progress", "In Progress"
     SUBMITTED = "submitted", "Submitted"
-    ADJUSTMENTS_PENDING = "adjustments_pending", "Adjustments Pending"
     RECOUNT_REQUIRED = "recount_required", "Recount Required"
+    UNDER_REVIEW = "under_review", "Under Review"
+    ADJUSTMENTS_PENDING = "adjustments_pending", "Adjustments Pending"
     COMPLETED = "completed", "Completed"
 
 class VerificationType(models.TextChoices):
@@ -635,6 +637,8 @@ class DepartmentIssueRequest(NonDeletableInventoryModel):
         related_name="reviewed_inventory_requests",
     )
     reviewed_at = models.DateTimeField(null=True, blank=True)
+    recount_requested_at = models.DateTimeField(null=True, blank=True)
+    recount_reason = models.CharField(max_length=255, blank=True, default="")
     rejection_reason = models.CharField(max_length=255, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -897,6 +901,7 @@ class PhysicalVerificationLine(NonDeletableInventoryModel):
     recount_quantity = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
     recount_remarks = models.CharField(max_length=255, blank=True, default="")
     intervening_movement_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
+    expected_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
 
     class Meta:
         db_table = "inventory_physical_verification_lines"

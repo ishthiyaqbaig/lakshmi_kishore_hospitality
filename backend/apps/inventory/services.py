@@ -1104,10 +1104,8 @@ def create_stock_reservation_op(*, request, data: dict[str, Any]) -> tuple[int, 
     store = Store.objects.filter(id=data["store_id"], is_active=True).first()
     if store is None:
         raise NextCareApiError(code="STORE_NOT_FOUND", message="Active store was not found.", status_code=404)
-    if actor.role_code == "R-13":
-        assert_store_operator_access(
-            request=request, actor=actor, store=store, require_transact=True
-        )
+    if actor.hospital and store.hospital_id and store.hospital_id != actor.hospital.id:
+        raise PermissionDenied("Requests may only target an active store in the actor's hospital.")
     assert_store_operator_access(
         request=request, actor=actor, store=store, require_transact=True
     )
