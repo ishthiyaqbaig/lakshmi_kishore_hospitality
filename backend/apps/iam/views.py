@@ -11,6 +11,8 @@ from drf_spectacular.utils import extend_schema
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
 
+from apps.audit.models import AuditEvent, AuditOutcome
+from apps.common.audit import record_audit_event
 from apps.common.exceptions import api_error
 from apps.common.queries import (
     paginate_queryset,
@@ -18,8 +20,6 @@ from apps.common.queries import (
     parse_ordering_param,
 )
 from apps.common.responses import api_success
-from apps.common.audit import record_audit_event
-from apps.audit.models import AuditOutcome
 
 from .constants import V4_PORTALS
 from .models import (
@@ -41,18 +41,20 @@ from .models import (
 from .permissions import PortalPermission
 from .serializers import (
     AdminWorkspaceCatalogSerializer,
+    AdminWorkspaceGrantSummarySerializer,
     BreakGlassActivateSerializer,
+    BreakGlassAuditEventSerializer,
     BreakGlassEndSerializer,
-    BreakGlassReviewSerializer,
+    BreakGlassGrantSerializer,
     BreakGlassPolicySerializer,
     BreakGlassPolicyWriteSerializer,
-    AdminWorkspaceGrantSummarySerializer,
+    BreakGlassReviewSerializer,
     DemoPatientRegistrationRequestSerializer,
     LoginRequestSerializer,
-    PermissionCatalogSerializer,
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
     PasswordResetVerifySerializer,
+    PermissionCatalogSerializer,
     PortalSummarySerializer,
     RoleCatalogSerializer,
     UnifiedLoginRequestSerializer,
@@ -67,7 +69,11 @@ from .serializers import (
     WorkspaceSelectSerializer,
 )
 from .services import (
+    BreakGlassDisabled,
+    BreakGlassError,
     LoginError,
+    PasswordRecoveryError,
+    activate_break_glass,
     active_grants_for_user,
     admin_revoke_user_role,
     admin_revoke_user_session,
@@ -76,12 +82,10 @@ from .services import (
     admin_save_workspace_grant,
     authenticate_portal_login,
     authenticate_unified_login,
-    activate_break_glass,
-    BreakGlassError,
-    end_break_glass,
+    break_glass_enabled,
     confirm_password_recovery,
+    end_break_glass,
     logout_session,
-    PasswordRecoveryError,
     request_password_recovery,
     select_workspace_grant,
     verify_password_recovery,
@@ -402,24 +406,103 @@ class LogoutView(APIView):
 
 @method_decorator(csrf_protect, name="dispatch")
 class BreakGlassActivateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("doctor",)
+    allowed_role_codes = ("R-03",)
 
     def post(self, request):
         serializer = BreakGlassActivateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        request_audit = record_audit_event(
+            request=request, actor_user=request.user, actor_role_code="R-03",
+            action="break_glass.requested", module_code="FR-IAM",
+            resource_type="Patient", resource_id=serializer.validated_data["patient_id"],
+            patient_id=serializer.validated_data["patient_id"],
+            outcome=AuditOutcome.SUCCESS, reason=serializer.validated_data["reason_code"],
+        )
+        request.break_glass_request_audit_id = request_audit.id
         try:
             event = activate_break_glass(request, **{key: value for key, value in serializer.validated_data.items() if key != "confirm_emergency_need"})
+        except BreakGlassDisabled as exc:
+            record_audit_event(request=request, actor_user=request.user, actor_role_code="R-03", action="break_glass.activation_denied", module_code="FR-IAM", resource_type="BreakGlassEvent", outcome=AuditOutcome.DENIED, reason="feature_disabled")
+            return api_error(code="BREAK_GLASS_DISABLED", message=str(exc), status_code=503, request=request)
         except BreakGlassError as exc:
+            record_audit_event(request=request, actor_user=request.user, actor_role_code="R-03", action="break_glass.activation_denied", module_code="FR-IAM", resource_type="BreakGlassEvent", outcome=AuditOutcome.DENIED, reason="activation_denied")
             return api_error(code="BREAK_GLASS_DENIED", message=str(exc), status_code=403, request=request)
-        return api_success({"id": str(event.id), "patient_id": str(event.patient_id), "expires_at": event.expires_at, "status": "active"}, request=request, status=201)
+        return api_success(BreakGlassGrantSerializer(event).data, request=request, status=201)
 
 
 class BreakGlassActiveView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        event = BreakGlassEvent.objects.filter(user=request.user, user_session=getattr(request, "auth", None), ended_at__isnull=True, expires_at__gt=timezone.now()).order_by("-started_at").first()
-        return api_success(({"id": str(event.id), "patient_id": str(event.patient_id), "expires_at": event.expires_at, "reason_code": event.reason_code} if event else None), request=request)
+        session = getattr(request, "auth", None)
+        grant = active_grants_for_user(request.user).filter(
+            id=getattr(session, "active_grant_id", None)
+        ).select_related("workspace", "user_role__role", "user_role__department").first()
+        if grant is None:
+            return api_error(code="BREAK_GLASS_ACCESS_FORBIDDEN", message="An active authorized workspace grant is required.", status_code=403, request=request)
+        if grant.workspace.slug == "doctor" and grant.user_role.role.code == "R-03":
+            queryset = BreakGlassEvent.objects.filter(
+                user=request.user, user_session=session,
+                workspace_grant=grant,
+                policy__isnull=False, policy_version__isnull=False,
+                ended_at__isnull=True, revoked_at__isnull=True,
+                expires_at__gt=timezone.now(),
+            ).order_by("-started_at", "id") if break_glass_enabled() else BreakGlassEvent.objects.none()
+        else:
+            record_audit_event(request=request, actor_user=request.user, action="break_glass.monitor_denied", module_code="FR-IAM", resource_type="BreakGlassEvent", outcome=AuditOutcome.DENIED, reason="grant_monitoring_permission_not_approved")
+            return api_error(code="BREAK_GLASS_ADMIN_PERMISSION_NOT_APPROVED", message="Administrative grant monitoring requires an approved grant-specific IAM permission.", status_code=403, request=request)
+        return paginate_queryset(queryset, request, BreakGlassGrantSerializer)
+
+
+class BreakGlassGrantMineView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("doctor",)
+    allowed_role_codes = ("R-03",)
+
+    def get(self, request):
+        department = request.active_grant.user_role.department
+        if department is None:
+            return api_error(code="BREAK_GLASS_HOSPITAL_SCOPE_REQUIRED", message="A clinical hospital scope is required.", status_code=403, request=request)
+        queryset = BreakGlassEvent.objects.filter(
+            user=request.user, hospital_id=department.hospital_id
+        ).order_by("-started_at", "id")
+        return paginate_queryset(queryset, request, BreakGlassGrantSerializer)
+
+
+@method_decorator(csrf_protect, name="dispatch")
+class BreakGlassGrantRevokeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, event_id):
+        record_audit_event(request=request, actor_user=request.user, action="break_glass.revocation_denied", module_code="FR-IAM", resource_type="BreakGlassEvent", outcome=AuditOutcome.DENIED, reason="grant_revocation_permission_not_approved")
+        return api_error(code="BREAK_GLASS_ADMIN_PERMISSION_NOT_APPROVED", message="Administrative grant revocation requires an approved grant-specific IAM permission.", status_code=403, request=request)
+
+
+class BreakGlassGrantEventsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, event_id):
+        event = get_object_or_404(BreakGlassEvent, id=event_id)
+        current = active_grants_for_user(request.user).filter(
+            id=getattr(request.auth, "active_grant_id", None)
+        ).select_related("workspace", "user_role__role", "user_role__department").first()
+        owns_as_doctor = bool(
+            event.user_id == request.user.id
+            and current
+            and current.workspace.slug == "doctor"
+            and current.user_role.role.code == "R-03"
+            and event.workspace_grant_id == current.id
+        )
+        if not owns_as_doctor:
+            return api_error(code="BREAK_GLASS_EVENT_FORBIDDEN", message="Grant event history is not available to this account.", status_code=403, request=request)
+        events = AuditEvent.objects.filter(
+            module_code="FR-IAM", resource_type="BreakGlassEvent", resource_id=event.id
+        ).order_by("event_time", "id").values(
+            "id", "event_time", "action", "outcome", "actor_role_code", "reason"
+        )
+        return paginate_queryset(events, request, BreakGlassAuditEventSerializer)
 
 
 @method_decorator(csrf_protect, name="dispatch")
@@ -427,10 +510,25 @@ class BreakGlassEndView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, event_id):
-        event = get_object_or_404(BreakGlassEvent, id=event_id, user=request.user)
+        session = getattr(request, "auth", None)
+        grant = active_grants_for_user(request.user).filter(
+            id=getattr(session, "active_grant_id", None), workspace__slug="doctor",
+            user_role__role__code="R-03",
+        ).first()
+        if grant is None:
+            return api_error(code="BREAK_GLASS_ACCESS_FORBIDDEN", message="An active Doctor workspace grant is required.", status_code=403, request=request)
+        if not grant.user_role.department_id:
+            return api_error(code="BREAK_GLASS_HOSPITAL_SCOPE_REQUIRED", message="A clinical department scope is required.", status_code=403, request=request)
+        event = get_object_or_404(
+            BreakGlassEvent, id=event_id, user=request.user,
+            user_session=session, user_role__role__code="R-03",
+            hospital_id=grant.user_role.department.hospital_id,
+        )
+        if event.workspace_grant_id not in (None, grant.id):
+            return api_error(code="BREAK_GLASS_EVENT_FORBIDDEN", message="This grant is bound to a different Doctor workspace assignment.", status_code=403, request=request)
         serializer = BreakGlassEndSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        event = end_break_glass(request, event=event, reason=serializer.validated_data.get("reason", ""))
+        event = end_break_glass(request, event=event, reason=serializer.validated_data["reason"])
         return api_success({"id": str(event.id), "status": "ended", "ended_at": event.ended_at}, request=request)
 
 
@@ -443,7 +541,10 @@ class BreakGlassReviewView(APIView):
     allowed_workspaces = ("administration",)
 
     def post(self, request, event_id):
-        event = get_object_or_404(BreakGlassEvent, id=event_id)
+        department = getattr(request.active_grant.user_role, "department", None)
+        if department is None:
+            return api_error(code="BREAK_GLASS_HOSPITAL_SCOPE_REQUIRED", message="A hospital-scoped administration grant is required.", status_code=403, request=request)
+        event = get_object_or_404(BreakGlassEvent, id=event_id, hospital_id=department.hospital_id)
         if event.user_id == request.user.id:
             return api_error(code="BREAK_GLASS_SELF_REVIEW_FORBIDDEN", message="Emergency access cannot be reviewed by the clinician who activated it.", status_code=403, request=request)
         if event.reviewed_at is not None:
@@ -454,7 +555,7 @@ class BreakGlassReviewView(APIView):
         event.reviewed_at = timezone.now()
         event.review_outcome = serializer.validated_data["outcome"]
         event.save(update_fields=["reviewed_by", "reviewed_at", "review_outcome"])
-        record_audit_event(request=request, actor_user=request.user, action="break_glass.reviewed", module_code="FR-IAM", resource_type="BreakGlassEvent", resource_id=event.id, patient_id=event.patient_id, outcome=AuditOutcome.SUCCESS, reason=serializer.validated_data.get("notes", ""))
+        record_audit_event(request=request, actor_user=request.user, action="break_glass.reviewed", module_code="FR-IAM", resource_type="BreakGlassEvent", resource_id=event.id, patient_id=event.patient_id, outcome=AuditOutcome.SUCCESS, reason=serializer.validated_data["outcome"])
         return api_success({"id": str(event.id), "review_outcome": event.review_outcome, "reviewed_at": event.reviewed_at}, request=request)
 
 
@@ -469,9 +570,13 @@ class BreakGlassPolicyBaseView(APIView):
 
 
 class BreakGlassPolicyActiveView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("doctor",)
+    allowed_role_codes = ("R-03",)
 
     def get(self, request):
+        if not break_glass_enabled():
+            return api_success(None, request=request)
         from .services import active_grants_for_user
         session = getattr(request, "auth", None)
         grant = active_grants_for_user(request.user).filter(id=getattr(session, "active_grant_id", None)).select_related("user_role__department").first()
@@ -524,9 +629,12 @@ class BreakGlassPolicyLifecycleView(BreakGlassPolicyBaseView):
                 return api_error(code="BREAK_GLASS_POLICY_TRANSITION_INVALID", message=f"Policy must be {self.expected_status} before it can be {self.next_status}.", status_code=409, request=request)
             if self.next_status == "approved" and policy.submitted_by_id == request.user.id:
                 return api_error(code="BREAK_GLASS_POLICY_SELF_APPROVAL_FORBIDDEN", message="The submitting administrator cannot approve this policy.", status_code=403, request=request)
-            now = timezone.now(); policy.status = self.next_status
-            if self.next_status == "submitted": policy.submitted_by, policy.submitted_at = request.user, now
-            elif self.next_status == "approved": policy.approved_by, policy.approved_at = request.user, now
+            now = timezone.now()
+            policy.status = self.next_status
+            if self.next_status == "submitted":
+                policy.submitted_by, policy.submitted_at = request.user, now
+            elif self.next_status == "approved":
+                policy.approved_by, policy.approved_at = request.user, now
             else:
                 BreakGlassPolicy.objects.filter(hospital_id=policy.hospital_id, status="published").exclude(id=policy.id).update(status="superseded")
                 policy.published_by, policy.published_at = request.user, now

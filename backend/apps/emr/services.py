@@ -32,7 +32,11 @@ from apps.common.realtime import (
     emit_workspace_event,
 )
 from apps.iam.models import AccountState, PermissionAction, WorkspaceGrant
-from apps.iam.services import active_break_glass_for_request, active_grants_for_user, has_scoped_permission
+from apps.iam.services import (
+    active_break_glass_for_request,
+    active_grants_for_user,
+    has_scoped_permission,
+)
 from apps.opd.models import Encounter, EncounterStatus
 from apps.opd.services import (
     DEFAULT_OPD_READ_PERMISSIONS,
@@ -329,6 +333,7 @@ def _authorize_emr_viewer_for_patient(
     request=None,
     actor_user=None,
     actor_grant: WorkspaceGrant | None = None,
+    break_glass_categories: tuple[str, ...] | None = None,
 ) -> tuple[Patient, AuthorizedDoctorContext | AuthorizedNursingContext]:
     role_code, grant = _caller_role_and_grant(request, actor_grant=actor_grant)
     if role_code == "R-04" and grant is not None and grant.workspace.slug == "nursing":
@@ -351,10 +356,7 @@ def _authorize_emr_viewer_for_patient(
             patient_id=patient.id,
             department_id=nurse_ctx.department_id,
         ).exists()
-        emergency_grant = active_break_glass_for_request(
-            request, patient_id=patient.id, hospital_id=patient.hospital_id
-        )
-        if not has_dept_encounter and emergency_grant is None:
+        if not has_dept_encounter:
             _record_emr_denial_and_raise(
                 request=request,
                 actor_user=nurse_ctx.user,
@@ -364,8 +366,6 @@ def _authorize_emr_viewer_for_patient(
                 reason=f"no_department_encounter_for_patient:{patient.id}",
                 message="Nursing EMR read access is restricted to patients with encounters in your department.",
             )
-        if emergency_grant is not None:
-            record_audit_event(request=request, actor_user=nurse_ctx.user, actor_role_code="R-04", action="break_glass.patient_scope_used", module_code="FR-IAM", resource_type="BreakGlassEvent", resource_id=emergency_grant.id, patient_id=patient.id, outcome=AuditOutcome.SUCCESS)
         return patient, nurse_ctx
 
     return _authorize_doctor_for_patient(
@@ -374,6 +374,7 @@ def _authorize_emr_viewer_for_patient(
         request=request,
         actor_user=actor_user,
         actor_grant=actor_grant,
+        break_glass_categories=break_glass_categories,
     )
 
 
@@ -382,6 +383,7 @@ def _get_authorized_emr_encounter_for_read(
     encounter_id_raw: str,
     *,
     required_permissions: tuple[tuple[str, str, str], ...],
+    break_glass_categories: tuple[str, ...] | None = None,
 ) -> tuple[Encounter, AuthorizedDoctorContext | AuthorizedNursingContext]:
     role_code, grant = _caller_role_and_grant(request)
     if role_code == "R-04" and grant is not None and grant.workspace.slug == "nursing":
@@ -418,10 +420,41 @@ def _get_authorized_emr_encounter_for_read(
             )
         return encounter, nurse_ctx
 
-    return get_authorized_encounter_for_doctor(
-        encounter_id_raw,
-        request=request,
-        required_permissions=required_permissions,
+    enc_uuid = _parse_uuid_or_404(encounter_id_raw, "Encounter")
+    encounter = (
+        Encounter.objects.select_related(
+            "patient", "department", "doctor", "doctor__user"
+        ).filter(id=enc_uuid).first()
+    )
+    if encounter is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Encounter was not found.", status_code=404)
+    doctor_ctx = resolve_active_r03_doctor_context(
+        request=request, required_permissions=required_permissions,
+        target_resource_id=encounter.id, audit_module_code="FR-EMR",
+        audit_resource_type="Encounter",
+    )
+    try:
+        authorize_doctor_encounter_access(
+            encounter, request=request, doctor_ctx=doctor_ctx,
+            required_permissions=required_permissions, audit_module_code="FR-EMR",
+            record_denial_audit=False,
+        )
+        return encounter, doctor_ctx
+    except PermissionDenied:
+        pass
+    if break_glass_categories:
+        emergency_grant = active_break_glass_for_request(
+            request, patient_id=encounter.patient_id,
+            hospital_id=encounter.patient.hospital_id,
+            record_categories=break_glass_categories, action="read",
+        )
+        if emergency_grant is not None:
+            return encounter, doctor_ctx
+    _record_emr_denial_and_raise(
+        request=request, actor_user=doctor_ctx.user, actor_role_code=doctor_ctx.role_code,
+        resource_type="Encounter", resource_id=encounter.id,
+        reason="unassigned_encounter_without_authorized_break_glass",
+        message="Encounter access is restricted to assigned care or an authorized, scoped emergency grant.",
     )
 
 
@@ -435,6 +468,7 @@ def _authorize_doctor_for_patient(
     for_update: bool = False,
     record_denial_audit: bool = True,
     denial_sink: dict[str, Any] | None = None,
+    break_glass_categories: tuple[str, ...] | None = None,
 ) -> tuple[Patient, AuthorizedDoctorContext]:
     pat_uuid = _parse_uuid_or_404(patient_id_raw, "Patient")
     doctor_ctx = resolve_active_r03_doctor_context(
@@ -464,9 +498,12 @@ def _authorize_doctor_for_patient(
         doctor_id=doctor_ctx.doctor_profile.id,
         department_id=doctor_ctx.department_id,
     ).exists()
-    emergency_grant = active_break_glass_for_request(
-        request, patient_id=patient.id, hospital_id=patient.hospital_id
-    )
+    emergency_grant = None
+    if not has_assigned_care and break_glass_categories:
+        emergency_grant = active_break_glass_for_request(
+            request, patient_id=patient.id, hospital_id=patient.hospital_id,
+            record_categories=break_glass_categories, action="read",
+        )
     if not has_assigned_care and emergency_grant is None:
         _record_emr_denial_and_raise(
             request=request,
@@ -479,8 +516,6 @@ def _authorize_doctor_for_patient(
             record_denial_audit=record_denial_audit,
             denial_sink=denial_sink,
         )
-    if emergency_grant is not None:
-        record_audit_event(request=request, actor_user=doctor_ctx.user, actor_role_code=doctor_ctx.role_code, action="break_glass.patient_scope_used", module_code="FR-IAM", resource_type="BreakGlassEvent", resource_id=emergency_grant.id, patient_id=patient.id, outcome=AuditOutcome.SUCCESS)
     return patient, doctor_ctx
 
 
@@ -581,6 +616,7 @@ def list_patient_allergies(request, patient_id_raw: str):
         patient_id_raw=patient_id_raw,
         required_permissions=EMR_ALLERGY_VIEW_PERMS,
         request=request,
+        break_glass_categories=("allergies",),
     )
     qs = PatientAllergy.objects.select_related("recorded_by", "verified_by").filter(
         patient_id=patient.id
@@ -934,6 +970,7 @@ def list_encounter_diagnoses(request, encounter_id_raw: str):
         request,
         encounter_id_raw,
         required_permissions=EMR_DIAGNOSIS_VIEW_PERMS,
+        break_glass_categories=("encounters", "diagnoses"),
     )
     record_audit_event(
         request=request,
@@ -1156,6 +1193,7 @@ def list_encounter_clinical_notes(request, encounter_id_raw: str):
         request,
         encounter_id_raw,
         required_permissions=EMR_NOTE_VIEW_PERMS,
+        break_glass_categories=("encounters",),
     )
     record_audit_event(
         request=request,
@@ -2383,6 +2421,7 @@ def get_authorized_encounter_for_discharge_pdf(
         request,
         encounter_id_raw,
         required_permissions=EMR_NOTE_VIEW_PERMS,
+        break_glass_categories=("encounters", "documents"),
     )
     loaded = (
         Encounter.objects.select_related(
@@ -2442,12 +2481,18 @@ def get_authorized_patient_clinical_record_pdf_data(
     return loaded_patient, timeline
 
 
-def prepare_patient_timeline_queryset(request, patient_id_raw: str):
+def prepare_patient_timeline_queryset(
+    request, patient_id_raw: str, *, break_glass_categories: tuple[str, ...] | None = None
+):
     """Authorize doctor or scoped nurse and return ordered Encounter queryset for timeline."""
     patient, actor_ctx = _authorize_emr_viewer_for_patient(
         patient_id_raw=patient_id_raw,
         required_permissions=EMR_TIMELINE_VIEW_PERMS,
         request=request,
+        break_glass_categories=break_glass_categories or (
+            "demographics", "encounters", "allergies", "medications",
+            "diagnoses", "observations", "results", "documents",
+        ),
     )
     if isinstance(actor_ctx, AuthorizedNursingContext):
         qs = (
