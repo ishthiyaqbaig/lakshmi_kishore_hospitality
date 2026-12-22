@@ -2,17 +2,14 @@ from django.urls import path
 
 from .views import (
     CsrfBootstrapView,
-    BreakGlassActivateView,
-    BreakGlassActiveView,
-    BreakGlassEndView,
     DemoPatientRegistrationView,
     LoginView,
     LogoutView,
     MeView,
-    PublicPortalCatalogView,
     PasswordResetConfirmView,
     PasswordResetRequestView,
     PasswordResetVerifyView,
+    PublicPortalCatalogView,
     UnifiedLoginView,
     WorkspaceListView,
     WorkspaceSelectView,

@@ -85,7 +85,9 @@ class EmrRadiologyPdfView(EmrPatientTimelineView):
         tags=["EMR"],
     )
     def get(self, request, patient_id, report_id, version):
-        patient, actor, encounters = prepare_patient_timeline_queryset(request, str(patient_id))
+        patient, actor, encounters = prepare_patient_timeline_queryset(
+            request, str(patient_id), break_glass_categories=("encounters", "results", "documents")
+        )
         row = get_object_or_404(
             released_radiology_versions(
                 patient=patient, encounter_ids=encounters.values("id")

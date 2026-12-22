@@ -402,6 +402,19 @@ export function PatientRegistrationForm({
             <span>•</span>
             <span>Explicit consents recorded: {registered.consents.length}</span>
           </div>
+          <div
+            role="status"
+            aria-label="Patient Portal enrollment status"
+            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100"
+          >
+            <strong>Patient Portal enrollment is not active.</strong>
+            <p className="mt-1">
+              Reception registration creates the patient record only. It does not
+              create or link an IAM account. Portal access requires the hospital-approved
+              identity and account-ownership verification process; a UHID or contact
+              number alone is not proof.
+            </p>
+          </div>
           <div className="pt-1 flex flex-wrap gap-2">
             {onOpenPatient && (
               <Button

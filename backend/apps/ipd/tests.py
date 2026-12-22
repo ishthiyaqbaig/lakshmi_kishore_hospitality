@@ -11,7 +11,9 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.administration.models import (
+    Department,
     DocumentNumberSequence,
+    HospitalProfile,
     ServiceCatalog,
     Tariff,
 )
@@ -620,7 +622,7 @@ def test_ipd_recommendation_inbox_is_scoped_and_ack_is_separate_from_admission()
     client = env["rec_client"]
 
     inbox = client.get("/api/v1/ipd/recommendations/?page_size=50")
-    assert inbox.status_code == 200
+    assert inbox.status_code == 200, inbox.data
     item = inbox.json()["data"][0]
     assert item["recommendation_number"] == env["adm_rec"].recommendation_number
     assert item["patient_name"] == env["patient_1"].full_name
@@ -641,12 +643,24 @@ def test_ipd_recommendation_inbox_is_scoped_and_ack_is_separate_from_admission()
     assert env["adm_rec"].status == AdmissionRecommendationStatus.IPD_ACKNOWLEDGED
     assert not Admission.objects.filter(patient=env["patient_1"]).exists()
 
-    doctor_view = env["doc_client"].get(
+    opd_doctor_client = APIClient()
+    _attach_session(opd_doctor_client, env["doc_user_1"], env["doc1_grant"])
+    encounter_view_permission, _ = Permission.objects.get_or_create(
+        module_code="FR-OPD",
+        resource_code="encounter",
+        action=PermissionAction.VIEW,
+    )
+    RolePermission.objects.get_or_create(
+        role=env["doc1_grant"].user_role.role,
+        permission=encounter_view_permission,
+        scope_type=ScopeType.DEPARTMENT,
+    )
+    doctor_view = opd_doctor_client.get(
         f"/api/v1/opd/encounters/{env['opd_enc'].id}/admission-recommendation/"
     )
-    assert doctor_view.status_code == 200
-    assert doctor_view.json()["data"]["id"] == str(env["adm_rec"].id)
-    assert doctor_view.json()["data"]["status"] == AdmissionRecommendationStatus.IPD_ACKNOWLEDGED
+    assert doctor_view.status_code == 200, doctor_view.data
+    assert doctor_view.json()["data"][0]["id"] == str(env["adm_rec"].id)
+    assert doctor_view.json()["data"][0]["status"] == AdmissionRecommendationStatus.IPD_ACKNOWLEDGED
 
     replay = client.post(
         f"/api/v1/ipd/recommendations/{env['adm_rec'].id}/acknowledge/",

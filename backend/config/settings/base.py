@@ -16,6 +16,12 @@ NEXTCARE_ENABLE_DEMO_AUTH_FLOWS = (
     and NEXTCARE_ENVIRONMENT in {"local", "development", "test"}
     and os.environ.get("NEXTCARE_ENABLE_DEMO_AUTH_FLOWS", "false").lower() == "true"
 )
+# Emergency clinical access is opt-in at deployment.  It remains unavailable
+# until hospital security/governance explicitly enables it in a reviewed config.
+NEXTCARE_ENABLE_BREAK_GLASS = (
+    os.environ.get("NEXTCARE_ENABLE_BREAK_GLASS", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
 
 ALLOWED_HOSTS = [
     h.strip()
@@ -301,6 +307,43 @@ SPECTACULAR_SETTINGS = {
         "IpdProgressNoteTypeEnum": "apps.ipd.models.IpdProgressNoteType",
         "InpatientOrderPriorityEnum": "apps.ipd.models.InpatientOrderPriority",
         "InpatientOrderStatusEnum": "apps.ipd.models.InpatientOrderStatus",
+        "FinanceDraftStatusEnum": "apps.finance.models.FinanceReceiptVoucherStatus",
+        "FinanceVoucherStatusEnum": "apps.finance.models.FinanceVoucherStatus",
+        "BreakGlassEndedStatusEnum": (("ended", "ended"),),
+        "BreakGlassReviewOutcomeEnum": (
+            ("valid", "valid"),
+            ("clarification_required", "clarification_required"),
+            ("policy_violation", "policy_violation"),
+            ("security_incident", "security_incident"),
+            ("escalated", "escalated"),
+        ),
+        "BreakGlassGrantStatusEnum": (
+            ("active", "active"),
+            ("ended", "ended"),
+            ("expired", "expired"),
+            ("revoked", "revoked"),
+        ),
+        "MaternityEpisodeUpdateStatusEnum": (
+            ("antenatal_admitted", "Antenatal Admitted"),
+            ("in_labour", "In Labour / Delivery Room"),
+            ("delivered_postnatal", "Delivered / Postnatal Care"),
+        ),
+        "OpdReferralAcknowledgementStatusEnum": (
+            ("accepted", "accepted"),
+            ("completed", "completed"),
+        ),
+        "OpdAdmissionRecommendationStatusEnum": "apps.opd.models.AdmissionRecommendationStatus",
+        "IpdProgressNoteStatusEnum": (
+            ("in_progress", "in_progress"),
+            ("completed", "completed"),
+            ("cancelled", "cancelled"),
+        ),
+        "RadiologyPreparationStatusEnum": (
+            ("pending", "pending"),
+            ("complete", "complete"),
+            ("not_required", "not_required"),
+        ),
+        "MortuaryStorageStatusEnum": "apps.mortuary.models.StorageUnitStatus",
         "CareSettingEnum": "apps.nursing.models.CareSetting",
         "CarePlanStatusEnum": "apps.nursing.models.CarePlanStatus",
         "CareTaskStatusEnum": "apps.nursing.models.CareTaskStatus",

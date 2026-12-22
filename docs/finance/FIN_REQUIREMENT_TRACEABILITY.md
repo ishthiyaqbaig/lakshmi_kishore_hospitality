@@ -1,8 +1,21 @@
 # FR-FIN Requirement Traceability
 
 **Baseline:** `integration/full-stack-44-modules` at `ad5a9ed84fcc226d1e41e8fed6480a37539aec7b` (2026-12-19), after `git fetch origin`.
-**Source limits:** The hospital DOCX is available and Section 4.3(G) is the FR-FIN business requirement source. The separate Intern 3 allocation PDF was not available. Hospital accounting policy values remain pending.
+**Source limits:** The hospital DOCX is available and Section 4.3(G) is the FR-FIN business requirement source. The Intern 3 allocation PDF was supplied as project context and need not be tracked in Git. Hospital accounting policy values remain pending.
 **Evidence rule:** A source file alone is not runtime evidence. Covered Finance PostgreSQL cases ran against the approved isolated disposable test database. Requirements outside those tests, including concurrency stress and full API authorization, remain unverified or blocked.
+
+## Post-merge reconciliation (2026-12-22)
+
+This is the current source snapshot after reconciling PR #26 with `integration/full-stack-44-modules`. It supersedes older 2026-12-19 statements below that say voucher, AR/AP, expense, petty-cash, or bank-reconciliation models and routes do not exist. The older sections remain historical inspection notes and are not current implementation status.
+
+| Requirement area | Current source evidence | Verification status and remaining boundary |
+|---|---|---|
+| Receipt/payment/contra accounting vouchers | `FinanceVoucher`, `FinanceVoucherListCreateView`, `FinanceVoucherPostView`, and `/api/v1/finance/vouchers/` support Finance voucher posting; separate receipt/payment/contra draft models and routes remain available for operational capture. | Source present; Finance tests collected 134 cases but were not executed against PostgreSQL. Reconcile the two capture lifecycles in business acceptance before treating them as one workflow. |
+| Accounts receivable and payable | `DebtorAccount`, `ReceivableInvoice`, `PayableInvoice`, invoice lines, `SubledgerAllocation`, and `/api/v1/finance/subledger/{resource}/` support invoice posting, allocation, statements, ageing, and reconciliation. | Source present; database-backed tests remain unverified. Billing, Payments, and Procurement contracts and accounting mappings remain owner-dependent. |
+| Expense and petty cash | `FinanceExpenseDraft`, evidence/category models, `FinancePettyCashFund`, and their Finance routes provide the expense and petty cash foundation. | Source present; approval and posting acceptance, runtime evidence, and owner policy decisions remain to be verified. |
+| Bank reconciliation | Bank account, statement import, matching, and reconciliation models/routes exist on the default branch. | Source present; do not treat it as external bank connectivity or business-accepted reconciliation until runtime and policy evidence is recorded. |
+| Cross-module accounting | Payroll, Insurance, and Government settlement consumers remain separate from Billing, Payments, and Procurement source contracts. | BIL/PAY/PRO owner contracts and mappings remain pending; no approval is inferred by the merge. |
+| Merge validation | Django system check passed, Finance Ruff passed, migration autodetection reported no model changes, and 134 Finance tests collected. | Runtime database tests were not run because no disposable authenticated PostgreSQL test service was available. |
 
 ## Baseline before this continuation
 

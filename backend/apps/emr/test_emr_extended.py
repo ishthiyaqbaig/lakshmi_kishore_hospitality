@@ -279,10 +279,16 @@ def test_emr_patient_workspace_finalized_only_isolation_and_pdfs():
 
     patient_pw = "PatPortal#Emr2026"
     _ensure_patient_account(
-        username="emr.pat.one", password=patient_pw, link_patient=fx["patient_1"]
+        username="emr.pat.one",
+        password=patient_pw,
+        link_patient=fx["patient_1"],
+        verify_identity=True,
     )
     _ensure_patient_account(
-        username="emr.pat.two", password=patient_pw, link_patient=fx["patient_2"]
+        username="emr.pat.two",
+        password=patient_pw,
+        link_patient=fx["patient_2"],
+        verify_identity=True,
     )
     pat1_client = _login_client("emr.pat.one", patient_pw, "patient")
     pat2_client = _login_client("emr.pat.two", patient_pw, "patient")

@@ -127,6 +127,12 @@ describe("PatientRegistrationForm", () => {
     expect(screen.getByText(/NC-2026-000000/)).toBeInTheDocument();
     expect(screen.getByText(/Guardians recorded: 0/i)).toBeInTheDocument();
     expect(screen.getByText(/Explicit consents recorded: 0/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("status", { name: "Patient Portal enrollment status" }),
+    ).toHaveTextContent(/does not create or link an IAM account/i);
+    expect(
+      screen.getByRole("status", { name: "Patient Portal enrollment status" }),
+    ).toHaveTextContent(/UHID or contact number alone is not proof/i);
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const [duplicateUrl] = fetchSpy.mock.calls[0];

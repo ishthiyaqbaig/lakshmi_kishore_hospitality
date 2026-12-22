@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.views import APIView
 
 from apps.common.exceptions import NextCareApiError, api_error
+from apps.common.openapi import api_error_schema, api_success_schema
 from apps.common.queries import (
     paginate_queryset,
     parse_bool_param,
@@ -43,8 +44,8 @@ from .serializers import (
     SpecializationSerializer,
     TariffCreateSerializer,
     TariffPatchSerializer,
-    TariffRevisionCreateSerializer,
     TariffResolveSerializer,
+    TariffRevisionCreateSerializer,
     TariffSerializer,
 )
 from .services import (
@@ -54,13 +55,13 @@ from .services import (
     create_service,
     create_specialization,
     create_tariff,
+    create_tariff_revision,
     resolve_active_tariff,
     update_department,
     update_document_sequence,
     update_hospital_profile,
     update_service,
     update_tariff,
-    create_tariff_revision,
 )
 
 
@@ -637,6 +638,17 @@ class TariffHistoryView(APIView):
     audit_module_code = "FR-ADM"
     audit_resource_type = "Tariff"
 
+    @extend_schema(
+        operation_id="administration_tariff_history_list",
+        request=None,
+        responses={
+            200: api_success_schema("AdministrationTariffHistoryEnvelope", TariffSerializer(many=True)),
+            401: api_error_schema(),
+            403: api_error_schema(),
+            404: api_error_schema(),
+        },
+        tags=["Administration"],
+    )
     def get(self, request, pk):
         tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
         versions = Tariff.objects.select_related("service").filter(

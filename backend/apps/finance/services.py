@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.db import connection, models, transaction
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 
 from apps.administration.models import HospitalProfile
 from apps.common.audit import record_audit_event
@@ -37,6 +37,9 @@ from .models import (
     FinancePostingMapping,
     FinanceReceiptVoucher,
     FinanceReceiptVoucherStatus,
+    FinanceVoucher,
+    FinanceVoucherStatus,
+    FinanceVoucherType,
     FinancialPeriod,
     FinancialPeriodStatus,
     FiscalYear,
@@ -44,6 +47,9 @@ from .models import (
     JournalEntry,
     JournalEntryStatus,
     JournalLine,
+    PayableInvoice,
+    ReceivableInvoice,
+    SubledgerAllocation,
 )
 
 
@@ -367,6 +373,106 @@ def _create_lines(*, entry, hospital_id, actor, lines):
             created_by_id=actor.id,
             updated_by_id=actor.id,
         )
+
+
+@transaction.atomic
+def create_finance_voucher(*, hospital_id, actor, request, data):
+    hospital = HospitalProfile.objects.select_for_update().filter(id=hospital_id).first()
+    if hospital is None:
+        raise ValidationError({"hospital_id": "Hospital was not found."})
+    if FinanceVoucher.objects.filter(hospital=hospital, voucher_number=data["voucher_number"]).exists():
+        raise ValidationError({"voucher_number": "This voucher number is already used by the hospital."})
+    period = FinancialPeriod.objects.select_for_update().filter(
+        id=data["period_id"], hospital_id=hospital_id, status=FinancialPeriodStatus.OPEN
+    ).first()
+    if period is None or not period.starts_on <= data["voucher_date"] <= period.ends_on:
+        raise ValidationError({"period_id": "Choose an open hospital period containing the voucher date."})
+    debit = FinanceAccount.objects.filter(
+        id=data["debit_account_id"], hospital_id=hospital_id, is_active=True, is_postable=True
+    ).first()
+    credit = FinanceAccount.objects.filter(
+        id=data["credit_account_id"], hospital_id=hospital_id, is_active=True, is_postable=True
+    ).first()
+    if debit is None or credit is None or debit.id == credit.id:
+        raise ValidationError({"accounts": "Choose two distinct active postable accounts in this hospital."})
+    voucher_type = data["voucher_type"]
+    if voucher_type in {FinanceVoucherType.RECEIPT, FinanceVoucherType.PAYMENT}:
+        if not data.get("counterparty", "").strip():
+            raise ValidationError({"counterparty": "Payer/payee name is required for receipt/payment vouchers."})
+        if not data.get("payment_mode", "").strip():
+            raise ValidationError({"payment_mode": "Payment mode is required for receipt/payment vouchers."})
+    if voucher_type == FinanceVoucherType.RECEIPT and debit.account_type != "asset":
+        raise ValidationError({"debit_account_id": "Receipt voucher debit account must be an asset account."})
+    if voucher_type == FinanceVoucherType.PAYMENT and credit.account_type != "asset":
+        raise ValidationError({"credit_account_id": "Payment voucher credit account must be an asset account."})
+    if voucher_type == FinanceVoucherType.CONTRA and (
+        debit.account_type != "asset" or credit.account_type != "asset"
+    ):
+        raise ValidationError({"accounts": "Contra vouchers may transfer only between asset accounts."})
+    amount = _amount(data["amount"], "amount")
+    if amount <= 0:
+        raise ValidationError({"amount": "Voucher amount must be positive."})
+    voucher = FinanceVoucher.objects.create(
+        hospital_id=hospital_id, voucher_number=data["voucher_number"], voucher_type=voucher_type,
+        voucher_date=data["voucher_date"], period=period,
+        counterparty=data.get("counterparty", "").strip(), payment_mode=data.get("payment_mode", "").strip(),
+        reference_number=data.get("reference_number", "").strip(), purpose=data["purpose"].strip(), amount=amount,
+        debit_account=debit, credit_account=credit, created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    record_audit_event(
+        request=request, actor_user=actor, action="finance.voucher.created", module_code="FR-FIN",
+        resource_type="FinanceVoucher", resource_id=voucher.id,
+        after_snapshot={"voucher_number": voucher.voucher_number, "voucher_type": voucher.voucher_type,
+                        "amount": str(voucher.amount), "status": voucher.status},
+    )
+    return voucher
+
+
+@transaction.atomic
+def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
+    voucher = FinanceVoucher.objects.select_for_update().select_related(
+        "period", "debit_account", "credit_account"
+    ).filter(id=voucher_id, hospital_id=hospital_id).first()
+    if voucher is None:
+        raise ValidationError({"voucher_id": "Finance voucher was not found."})
+    if voucher.status == FinanceVoucherStatus.POSTED:
+        return voucher
+    if voucher.status != FinanceVoucherStatus.DRAFT:
+        raise ValidationError({"status": "Only draft vouchers can be posted."})
+    if voucher.period.status != FinancialPeriodStatus.OPEN or not voucher.period.starts_on <= voucher.voucher_date <= voucher.period.ends_on:
+        raise ValidationError({"period": "Voucher must be dated in an open Finance period."})
+    entry = create_journal_entry(
+        hospital_id=hospital_id, actor=actor, request=request,
+        data={
+            "entry_number": f"V-{voucher.voucher_number[:60]}-{voucher.id.hex[:8]}",
+            "period_id": voucher.period_id, "entry_date": voucher.voucher_date,
+            "description": f"{voucher.voucher_type.title()} voucher {voucher.voucher_number}: {voucher.purpose}"[:500],
+            "source_system": "FR-FIN-VOUCHER", "source_reference": str(voucher.id),
+            "lines": [
+                {"account_id": voucher.debit_account_id, "debit": voucher.amount, "credit": Decimal("0.00"), "description": voucher.purpose[:300]},
+                {"account_id": voucher.credit_account_id, "debit": Decimal("0.00"), "credit": voucher.amount, "description": voucher.purpose[:300]},
+            ],
+        },
+    )
+    posted_entry = post_journal_entry(
+        hospital_id=hospital_id,
+        entry_id=entry.id,
+        actor=actor,
+        request=request,
+        system_generated=True,
+    )
+    voucher.journal_entry = posted_entry
+    voucher.status = FinanceVoucherStatus.POSTED
+    voucher.posted_at = timezone.now()
+    voucher.posted_by_id = actor.id
+    voucher.updated_by_id = actor.id
+    voucher.save(update_fields=["journal_entry", "status", "posted_at", "posted_by_id", "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request, actor_user=actor, action="finance.voucher.posted", module_code="FR-FIN",
+        resource_type="FinanceVoucher", resource_id=voucher.id,
+        after_snapshot={"journal_entry_id": str(posted_entry.id), "status": voucher.status},
+    )
+    return voucher
 
 
 @transaction.atomic
@@ -718,7 +824,7 @@ def update_draft_journal_entry(*, hospital_id, entry_id, actor, request, data):
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status != JournalEntryStatus.DRAFT:
         raise ValidationError({"status": "Only draft journal entries can be edited."})
     period_id = data.get("period_id", entry.period_id)
@@ -786,7 +892,7 @@ def submit_journal_entry(*, hospital_id, entry_id, actor, request):
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status == JournalEntryStatus.SUBMITTED:
         return entry
     if entry.status != JournalEntryStatus.DRAFT:
@@ -868,7 +974,7 @@ def approve_journal_entry(*, hospital_id, entry_id, actor, request):
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status == JournalEntryStatus.APPROVED:
         return entry
     if entry.status != JournalEntryStatus.SUBMITTED:
@@ -917,7 +1023,7 @@ def reject_journal_entry(*, hospital_id, entry_id, actor, reason, request):
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status == JournalEntryStatus.REJECTED:
         if entry.rejection_reason == reason:
             return entry
@@ -967,8 +1073,16 @@ def reverse_journal_entry(
         .first()
     )
     if original is None:
+        raise NotFound("Journal entry was not found.")
+    if ReceivableInvoice.objects.filter(journal_entry_id=original.id).exists() or PayableInvoice.objects.filter(journal_entry_id=original.id).exists():
         raise ValidationError(
-            {"entry_id": "Only a posted journal in this hospital can be reversed."}
+            {"journal": "Invoice journals must use the credit or cancellation workflow."}
+        )
+    if FinanceVoucher.objects.filter(journal_entry_id=original.id).exists() and SubledgerAllocation.objects.filter(
+        voucher__journal_entry_id=original.id, reversed_at__isnull=True
+    ).exists():
+        raise ValidationError(
+            {"journal": "Reverse active voucher allocations before reversing the journal."}
         )
     existing = JournalEntry.objects.filter(reversal_of_id=original.id).first()
     if existing:
@@ -1050,12 +1164,19 @@ def post_journal_entry(
         .first()
     )
     if entry is None:
-        raise ValidationError({"entry_id": "Journal entry was not found."})
+        raise NotFound("Journal entry was not found.")
     if entry.status == JournalEntryStatus.POSTED:
         return entry
     if system_generated:
         if (
-            entry.source_system not in {"FR-PRL", "FR-INS", "FR-GOV"}
+            entry.source_system
+            not in {
+                "FR-PRL",
+                "FR-INS",
+                "FR-GOV",
+                "FR-FIN-VOUCHER",
+                "FR-FIN-SUBLEDGER",
+            }
             or entry.status != JournalEntryStatus.DRAFT
         ):
             raise ValidationError(

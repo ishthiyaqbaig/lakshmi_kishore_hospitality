@@ -211,7 +211,8 @@ def _setup_gov_env():
 
     p1 = fx["patient_1"]
     p1.portal_user = fx["pat_user"]
-    p1.save(update_fields=["portal_user"])
+    p1.identity_status = IdentityStatus.VERIFIED
+    p1.save(update_fields=["portal_user", "identity_status"])
 
     r01, _ = Role.objects.get_or_create(
         code="R-01",

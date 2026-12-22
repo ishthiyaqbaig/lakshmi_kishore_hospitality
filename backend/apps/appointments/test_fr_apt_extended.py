@@ -27,6 +27,7 @@ from apps.iam.models import (
 from apps.integration.models import IntegrationOutbox
 from apps.notifications.models import Notification
 from apps.opd.services import ensure_encounter
+from apps.patients.models import IdentityStatus
 
 
 def _attach_patient_portal_user(fx):
@@ -43,7 +44,8 @@ def _attach_patient_portal_user(fx):
         scope_type=ScopeType.SELF,
     )
     fx["patient_1"].portal_user = pat_user
-    fx["patient_1"].save(update_fields=["portal_user"])
+    fx["patient_1"].identity_status = IdentityStatus.VERIFIED
+    fx["patient_1"].save(update_fields=["portal_user", "identity_status"])
     client = APIClient()
     _attach_session(client, pat_user, fx["pat_grant"])
     return client
