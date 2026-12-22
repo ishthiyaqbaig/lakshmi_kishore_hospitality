@@ -64,8 +64,8 @@ class Migration(migrations.Migration):
             ],
             options={"db_table": "fin_petty_cash_movements", "ordering": ["-transaction_date", "-created_at"]},
         ),
-        migrations.AddConstraint("financepettycashmovement", models.CheckConstraint(condition=models.Q(models.Q(("amount__gt", 0)), models.Q(("movement_type", "cash_count"), ("amount", 0)), _connector="OR"), name="ck_fin_petty_move_amount_positive")),
-        migrations.AddConstraint("financepettycashmovement", models.CheckConstraint(condition=models.Q(("physical_cash__isnull", True), models.Q(("physical_cash__gte", 0)), _connector="OR"), name="ck_fin_petty_physical_cash_nonnegative")),
+        migrations.AddConstraint("financepettycashmovement", models.CheckConstraint(condition=models.Q(("amount__gt", 0), models.Q(("amount", 0), ("movement_type", "cash_count")), _connector="OR"), name="ck_fin_petty_move_amount_positive")),
+        migrations.AddConstraint("financepettycashmovement", models.CheckConstraint(condition=models.Q(("physical_cash__isnull", True), ("physical_cash__gte", 0), _connector="OR"), name="ck_fin_petty_physical_cash_nonnegative")),
         migrations.AddConstraint("financepettycashmovement", models.UniqueConstraint(condition=models.Q(("movement_type", "opening_balance"), ("status", "posted")), fields=("fund",), name="uq_fin_petty_posted_opening")),
         migrations.AddIndex("financepettycashmovement", models.Index(fields=["hospital", "fund", "status", "transaction_date"], name="idx_fin_petty_move_queue")),
         migrations.CreateModel(

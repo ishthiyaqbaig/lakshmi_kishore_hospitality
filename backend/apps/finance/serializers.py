@@ -1023,6 +1023,20 @@ class FinancePettyCashDecisionSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True)
 
 
+class JournalLineInputSerializer(serializers.Serializer):
+    account_id = serializers.UUIDField()
+    description = serializers.CharField(
+        required=False, allow_blank=True, max_length=300
+    )
+    cost_centre_id = serializers.UUIDField(required=False, allow_null=True)
+    debit = serializers.DecimalField(
+        max_digits=18, decimal_places=2, required=False, default="0.00", min_value=0
+    )
+    credit = serializers.DecimalField(
+        max_digits=18, decimal_places=2, required=False, default="0.00", min_value=0
+    )
+
+
 class FinanceFinancialAdjustmentInputSerializer(serializers.Serializer):
     original_journal_id = serializers.UUIDField()
     entry_number = serializers.CharField(max_length=80)
@@ -1486,20 +1500,6 @@ class FinancialPeriodPatchSerializer(serializers.ModelSerializer):
                 }
             )
         return attrs
-
-
-class JournalLineInputSerializer(serializers.Serializer):
-    account_id = serializers.UUIDField()
-    description = serializers.CharField(
-        required=False, allow_blank=True, max_length=300
-    )
-    cost_centre_id = serializers.UUIDField(required=False, allow_null=True)
-    debit = serializers.DecimalField(
-        max_digits=18, decimal_places=2, required=False, default="0.00", min_value=0
-    )
-    credit = serializers.DecimalField(
-        max_digits=18, decimal_places=2, required=False, default="0.00", min_value=0
-    )
 
 
 class JournalEntryCreateSerializer(serializers.Serializer):
