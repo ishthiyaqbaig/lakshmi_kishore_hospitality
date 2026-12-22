@@ -12,6 +12,7 @@ from .models import (
     DecontaminationStatus,
     DecontaminationWorkOrder,
     IndicatorResult,
+    RecallStatus,
     SetAssemblyPackage,
     SterileDistribution,
     SterilizationBatch,
@@ -48,6 +49,23 @@ class CssdInstrumentSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]
+
+
+class CssdInstrumentUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CssdInstrument
+        fields = [
+            "name",
+            "category",
+            "manufacturer",
+            "model_number",
+            "serial_number",
+            "processing_status",
+            "current_location",
+            "description",
+            "is_active",
+        ]
+        extra_kwargs = {f: {"required": False} for f in fields}
 
 
 class CssdInstrumentSetItemSerializer(serializers.ModelSerializer):
@@ -88,6 +106,22 @@ class CssdInstrumentSetSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+class CssdInstrumentSetUpdateSerializer(serializers.ModelSerializer):
+    items = CssdInstrumentSetItemSerializer(many=True, required=False)
+
+    class Meta:
+        model = CssdInstrumentSet
+        fields = [
+            "name",
+            "category",
+            "default_sterilization_method",
+            "description",
+            "items",
+            "is_active",
+        ]
+        extra_kwargs = {f: {"required": False} for f in fields}
+
+
 class SterilizationEquipmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = SterilizationEquipment
@@ -106,6 +140,23 @@ class SterilizationEquipmentSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["id", "created_at"]
+
+
+class SterilizationEquipmentUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SterilizationEquipment
+        fields = [
+            "name",
+            "sterilization_method",
+            "manufacturer",
+            "model_number",
+            "serial_number",
+            "operational_status",
+            "last_validated_at",
+            "next_validation_date",
+            "is_active",
+        ]
+        extra_kwargs = {f: {"required": False} for f in fields}
 
 
 class CssdReceiptSerializer(serializers.ModelSerializer):
@@ -152,6 +203,10 @@ class CssdReceiptSerializer(serializers.ModelSerializer):
 
 class DecontaminationWorkOrderSerializer(serializers.ModelSerializer):
     receipt_code = serializers.CharField(source="receipt.receipt_code", read_only=True)
+    instrument_set = serializers.UUIDField(source="receipt.instrument_set_id", read_only=True)
+    instrument_set_name = serializers.CharField(
+        source="receipt.instrument_set.name", read_only=True, default=None
+    )
     assigned_employee_name = serializers.CharField(
         source="assigned_employee.full_name", read_only=True, default=None
     )
@@ -163,6 +218,8 @@ class DecontaminationWorkOrderSerializer(serializers.ModelSerializer):
             "order_code",
             "receipt",
             "receipt_code",
+            "instrument_set",
+            "instrument_set_name",
             "workstation",
             "cleaning_method",
             "assigned_employee",
@@ -179,12 +236,16 @@ class DecontaminationWorkOrderSerializer(serializers.ModelSerializer):
 class DecontaminationAdvanceSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=DecontaminationStatus.choices)
     assigned_employee = serializers.UUIDField(required=False, allow_null=True)
+    workstation = serializers.CharField(required=False, allow_blank=True, max_length=80)
+    cleaning_method = serializers.CharField(required=False, allow_blank=True, max_length=120)
     inspection_notes = serializers.CharField(required=False, allow_blank=True, default="")
     rejection_reason = serializers.CharField(required=False, allow_blank=True, default="")
 
 
 class SetAssemblyPackageSerializer(serializers.ModelSerializer):
     instrument_set_name = serializers.CharField(source="instrument_set.name", read_only=True)
+    latest_batch_id = serializers.SerializerMethodField()
+    latest_batch_code = serializers.SerializerMethodField()
     verified_item_ids = serializers.ListField(
         child=serializers.UUIDField(), write_only=True, required=False
     )
@@ -210,6 +271,8 @@ class SetAssemblyPackageSerializer(serializers.ModelSerializer):
             "missing_items_notes",
             "packaged_at",
             "expiry_date",
+            "latest_batch_id",
+            "latest_batch_code",
             "verified_item_ids",
             "allow_incomplete_exception",
             "created_at",
@@ -219,8 +282,21 @@ class SetAssemblyPackageSerializer(serializers.ModelSerializer):
             "package_code",
             "set_composition_snapshot",
             "assembly_status",
+            "latest_batch_id",
+            "latest_batch_code",
             "created_at",
         ]
+
+    def _get_latest_batch(self, obj):
+        return obj.sterilization_batches.order_by("-created_at").first()
+
+    def get_latest_batch_id(self, obj) -> str | None:
+        batch = self._get_latest_batch(obj)
+        return str(batch.id) if batch else None
+
+    def get_latest_batch_code(self, obj) -> str | None:
+        batch = self._get_latest_batch(obj)
+        return batch.batch_code if batch else None
 
 
 class SterilizationBatchSerializer(serializers.ModelSerializer):
@@ -290,6 +366,10 @@ class SterileDistributionSerializer(serializers.ModelSerializer):
     destination_department_name = serializers.CharField(
         source="destination_department.name", read_only=True
     )
+    issued_by_name = serializers.CharField(source="issued_by.full_name", read_only=True, default=None)
+    received_by_name = serializers.CharField(
+        source="received_by.full_name", read_only=True, default=None
+    )
 
     class Meta:
         model = SterileDistribution
@@ -304,13 +384,26 @@ class SterileDistributionSerializer(serializers.ModelSerializer):
             "destination_department_name",
             "destination_location",
             "issued_by",
+            "issued_by_name",
             "received_by",
+            "received_by_name",
             "issued_at",
             "acknowledged_at",
             "remarks",
             "created_at",
         ]
-        read_only_fields = ["id", "distribution_code", "created_at"]
+        read_only_fields = [
+            "id",
+            "distribution_code",
+            "received_by",
+            "acknowledged_at",
+            "created_at",
+        ]
+
+
+class SterileDistributionAcknowledgeSerializer(serializers.Serializer):
+    received_by = serializers.UUIDField(required=False, allow_null=True)
+    remarks = serializers.CharField(required=False, allow_blank=True, default="")
 
 
 class CssdReturnSerializer(serializers.ModelSerializer):
@@ -360,3 +453,8 @@ class CssdRecallSerializer(serializers.ModelSerializer):
 class CssdRecallCreateSerializer(serializers.Serializer):
     batch = serializers.UUIDField()
     reason = serializers.CharField()
+
+
+class CssdRecallAdvanceSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=RecallStatus.choices)
+    disposition_notes = serializers.CharField(required=False, allow_blank=True, default="")

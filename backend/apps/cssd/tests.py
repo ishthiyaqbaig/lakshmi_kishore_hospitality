@@ -462,3 +462,609 @@ def test_cssd_end_to_end_sterilization_release_distribution_and_recall():
     assert "text/csv" in csv_resp["Content-Type"]
 
     assert AuditEvent.objects.filter(module_code="FR-CSSD").exists()
+
+
+@pytest.mark.django_db
+def test_ot_sterile_batch_contract_lifecycle_for_issued_acknowledged_and_recalled_packs():
+    from .contracts import validate_sterile_batch_for_ot
+
+    ctx = _create_cssd_context()
+    sup_client = _login_client("cssd.sup.test", "facilities")
+    hospital_id = ctx["dept_ot"].hospital_id
+
+    cat = sup_client.post(
+        "/api/v1/cssd/categories/", {"code": "GEN-OT", "name": "General OT"}, format="json"
+    ).json()["data"]
+    iset = sup_client.post(
+        "/api/v1/cssd/instrument-sets/",
+        {"set_code": "SET-OT-99", "name": "Lap Tray", "category": cat["id"]},
+        format="json",
+    ).json()["data"]
+    eq = sup_client.post(
+        "/api/v1/cssd/equipment/",
+        {"equipment_code": "AC-OT-99", "name": "Autoclave OT", "sterilization_method": "steam"},
+        format="json",
+    ).json()["data"]
+
+    sup_client.post(
+        "/api/v1/cssd/receipts/",
+        {
+            "source_department": str(ctx["dept_ot"].id),
+            "received_at": timezone.now().isoformat(),
+            "instrument_set": iset["id"],
+        },
+        format="json",
+    )
+    decon_id = sup_client.get("/api/v1/cssd/decontamination/").json()["data"][0]["id"]
+    for st in [
+        DecontaminationStatus.IN_PROGRESS,
+        DecontaminationStatus.COMPLETED,
+        DecontaminationStatus.INSPECTION_PASSED,
+    ]:
+        assert (
+            sup_client.post(
+                f"/api/v1/cssd/decontamination/{decon_id}/advance/", {"status": st}, format="json"
+            ).status_code
+            == 200
+        )
+
+    pkg = sup_client.post(
+        "/api/v1/cssd/packages/",
+        {
+            "decontamination_order": decon_id,
+            "instrument_set": iset["id"],
+            "packaging_type": PackagingType.RIGID_CONTAINER,
+            "packaged_at": timezone.now().isoformat(),
+            "expiry_date": (timezone.localdate() + timedelta(days=14)).isoformat(),
+        },
+        format="json",
+    ).json()["data"]
+
+    batch = sup_client.post(
+        "/api/v1/cssd/batches/",
+        {
+            "equipment": eq["id"],
+            "sterilization_method": SterilizationMethod.STEAM,
+            "package_ids": [pkg["id"]],
+        },
+        format="json",
+    ).json()["data"]
+
+    assert (
+        sup_client.post(
+            f"/api/v1/cssd/batches/{batch['id']}/advance/",
+            {"cycle_status": CycleStatus.RUNNING},
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert (
+        sup_client.post(
+            f"/api/v1/cssd/batches/{batch['id']}/advance/",
+            {
+                "cycle_status": CycleStatus.PASSED,
+                "physical_params_ok": True,
+                "chemical_indicator_result": IndicatorResult.PASS,
+                "biological_indicator_result": IndicatorResult.PASS,
+            },
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert (
+        sup_client.post(
+            f"/api/v1/cssd/batches/{batch['id']}/release/",
+            {"decision": CycleStatus.RELEASED},
+            format="json",
+        ).status_code
+        == 200
+    )
+
+    dist = sup_client.post(
+        "/api/v1/cssd/distributions/",
+        {
+            "package": pkg["id"],
+            "batch": batch["id"],
+            "destination_department": str(ctx["dept_ot"].id),
+            "issued_at": timezone.now().isoformat(),
+        },
+        format="json",
+    )
+    assert dist.status_code == 201
+    dist_data = dist.json()["data"]
+    assert dist_data["acknowledged_at"] is None
+
+    # Fails closed before OT acknowledgement
+    pre_ack = validate_sterile_batch_for_ot(
+        hospital_id=hospital_id,
+        batch_number=batch["batch_code"],
+        instrument_pack_code=pkg["package_code"],
+    )
+    assert pre_ack["status"] == "failed"
+    assert pre_ack["details"]["reason"] == "HOSPITAL_DELIVERY_NOT_ACKNOWLEDGED"
+
+    # Acknowledge delivery via CSSD API
+    ack = sup_client.post(
+        f"/api/v1/cssd/distributions/{dist_data['id']}/acknowledge/",
+        {"received_by": str(ctx["emp"].id), "remarks": "Seal intact"},
+        format="json",
+    )
+    assert ack.status_code == 200
+    assert ack.json()["data"]["acknowledged_at"] is not None
+
+    # Cannot acknowledge twice
+    assert (
+        sup_client.post(
+            f"/api/v1/cssd/distributions/{dist_data['id']}/acknowledge/", {}, format="json"
+        ).status_code
+        == 400
+    )
+
+    # OT contract now passes for ISSUED + acknowledged pack
+    verified = validate_sterile_batch_for_ot(
+        hospital_id=hospital_id,
+        batch_number=batch["batch_code"],
+        instrument_pack_code=pkg["package_code"],
+    )
+    assert verified["status"] == "verified"
+
+    # Recalling the batch immediately flips OT verification to recalled
+    recall_resp = sup_client.post(
+        "/api/v1/cssd/recalls/",
+        {"batch": batch["id"], "reason": "Post-issue recall check"},
+        format="json",
+    )
+    assert recall_resp.status_code == 201
+    recalled = validate_sterile_batch_for_ot(
+        hospital_id=hospital_id,
+        batch_number=batch["batch_code"],
+        instrument_pack_code=pkg["package_code"],
+    )
+    assert recalled["status"] == "recalled"
+
+
+@pytest.mark.django_db
+def test_cssd_cycle_rbac_and_state_machine_security():
+    ctx = _create_cssd_context()
+    sup_client = _login_client("cssd.sup.test", "facilities")
+    op_client = _login_client("cssd.op.test", "facilities")
+
+    # Give operator sterilization:update (still NO sterilization:release)
+    upd_perm, _ = Permission.objects.get_or_create(
+        module_code="FR-CSSD", resource_code="sterilization", action=PermissionAction.UPDATE
+    )
+    tech_role = Role.objects.get(code="R-92-CSSD-OP")
+    RolePermission.objects.get_or_create(
+        role=tech_role, permission=upd_perm, scope_type=ScopeType.HOSPITAL
+    )
+
+    cat = sup_client.post(
+        "/api/v1/cssd/categories/", {"code": "SEC", "name": "Security Cat"}, format="json"
+    ).json()["data"]
+    inst = sup_client.post(
+        "/api/v1/cssd/instruments/",
+        {"instrument_code": "INST-SEC", "name": "Forceps", "category": cat["id"]},
+        format="json",
+    ).json()["data"]
+    iset = sup_client.post(
+        "/api/v1/cssd/instrument-sets/",
+        {
+            "set_code": "SET-SEC",
+            "name": "Security Tray",
+            "category": cat["id"],
+            "items": [{"instrument": inst["id"], "required_quantity": 1, "is_mandatory": True}],
+        },
+        format="json",
+    ).json()["data"]
+    eq = sup_client.post(
+        "/api/v1/cssd/equipment/",
+        {
+            "equipment_code": "AC-SEC",
+            "name": "=CMD|FormulaTest",
+            "sterilization_method": SterilizationMethod.STEAM,
+        },
+        format="json",
+    ).json()["data"]
+
+    sup_client.post(
+        "/api/v1/cssd/receipts/",
+        {
+            "source_department": str(ctx["dept_ot"].id),
+            "received_at": timezone.now().isoformat(),
+            "instrument_set": iset["id"],
+        },
+        format="json",
+    )
+    decon_id = sup_client.get("/api/v1/cssd/decontamination/").json()["data"][0]["id"]
+    for st in [
+        DecontaminationStatus.IN_PROGRESS,
+        DecontaminationStatus.COMPLETED,
+        DecontaminationStatus.INSPECTION_PASSED,
+    ]:
+        sup_client.post(
+            f"/api/v1/cssd/decontamination/{decon_id}/advance/", {"status": st}, format="json"
+        )
+
+    # Cannot package without decontamination order or with mismatched set
+    assert (
+        sup_client.post(
+            "/api/v1/cssd/packages/",
+            {
+                "instrument_set": iset["id"],
+                "packaging_type": PackagingType.WRAP,
+                "packaged_at": timezone.now().isoformat(),
+            },
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    pkg = sup_client.post(
+        "/api/v1/cssd/packages/",
+        {
+            "decontamination_order": decon_id,
+            "instrument_set": iset["id"],
+            "packaging_type": PackagingType.WRAP,
+            "packaged_at": timezone.now().isoformat(),
+            "expiry_date": (timezone.localdate() + timedelta(days=7)).isoformat(),
+            "verified_item_ids": [inst["id"]],
+        },
+        format="json",
+    ).json()["data"]
+
+    # Reuse of same decontamination order blocked
+    assert (
+        sup_client.post(
+            "/api/v1/cssd/packages/",
+            {
+                "decontamination_order": decon_id,
+                "instrument_set": iset["id"],
+                "packaging_type": PackagingType.WRAP,
+                "packaged_at": timezone.now().isoformat(),
+                "verified_item_ids": [inst["id"]],
+            },
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    # Method mismatch against equipment blocked
+    assert (
+        sup_client.post(
+            "/api/v1/cssd/batches/",
+            {
+                "equipment": eq["id"],
+                "sterilization_method": SterilizationMethod.ETO,
+                "package_ids": [pkg["id"]],
+            },
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    batch = sup_client.post(
+        "/api/v1/cssd/batches/",
+        {
+            "equipment": eq["id"],
+            "sterilization_method": SterilizationMethod.STEAM,
+            "package_ids": [pkg["id"]],
+        },
+        format="json",
+    ).json()["data"]
+
+    # Equipment in_use cannot be manually freed while batch is active
+    assert (
+        sup_client.patch(
+            f"/api/v1/cssd/equipment/{eq['id']}/",
+            {"operational_status": EquipmentStatus.AVAILABLE},
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    # Cannot skip LOADED -> PASSED without running cycle
+    assert (
+        op_client.post(
+            f"/api/v1/cssd/batches/{batch['id']}/advance/",
+            {
+                "cycle_status": CycleStatus.PASSED,
+                "physical_params_ok": True,
+                "chemical_indicator_result": IndicatorResult.PASS,
+                "biological_indicator_result": IndicatorResult.PASS,
+            },
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    # Cannot bypass /release/ using /advance/ with cycle_status="released"
+    assert (
+        op_client.post(
+            f"/api/v1/cssd/batches/{batch['id']}/advance/",
+            {"cycle_status": CycleStatus.RELEASED},
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    # Start cycle then fail monitoring due to failed biological indicator -> cannot mark PASSED
+    assert (
+        op_client.post(
+            f"/api/v1/cssd/batches/{batch['id']}/advance/",
+            {"cycle_status": CycleStatus.RUNNING},
+            format="json",
+        ).status_code
+        == 200
+    )
+    assert (
+        op_client.post(
+            f"/api/v1/cssd/batches/{batch['id']}/advance/",
+            {
+                "cycle_status": CycleStatus.PASSED,
+                "physical_params_ok": True,
+                "chemical_indicator_result": IndicatorResult.PASS,
+                "biological_indicator_result": IndicatorResult.FAIL,
+            },
+            format="json",
+        ).status_code
+        == 400
+    )
+    fail_adv = op_client.post(
+        f"/api/v1/cssd/batches/{batch['id']}/advance/",
+        {
+            "cycle_status": CycleStatus.FAILED,
+            "physical_params_ok": True,
+            "chemical_indicator_result": IndicatorResult.PASS,
+            "biological_indicator_result": IndicatorResult.FAIL,
+        },
+        format="json",
+    )
+    assert fail_adv.status_code == 200
+
+    # Failed cycle quarantines packages and frees equipment; release must fail
+    from .models import SetAssemblyPackage, SterilizationEquipment
+
+    assert SetAssemblyPackage.objects.get(id=pkg["id"]).assembly_status == AssemblyStatus.QUARANTINED
+    assert (
+        SterilizationEquipment.objects.get(id=eq["id"]).operational_status
+        == EquipmentStatus.AVAILABLE
+    )
+    assert (
+        sup_client.post(
+            f"/api/v1/cssd/batches/{batch['id']}/release/",
+            {"decision": CycleStatus.RELEASED},
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    # CSV export neutralizes formula prefix
+    csv_text = sup_client.get("/api/v1/cssd/reports/export/").content.decode()
+    assert "'=CMD|FormulaTest" in csv_text
+
+
+@pytest.mark.django_db
+def test_cssd_instrument_guards_batch_mismatch_expiry_recall_lifecycle_and_hospital_isolation():
+    ctx = _create_cssd_context()
+    sup_client = _login_client("cssd.sup.test", "facilities")
+
+    # Second hospital setup for multi-hospital isolation
+    hospital_b = HospitalProfile.objects.create(
+        hospital_code="LKSH-CSSD-H2",
+        hospital_name="Second Hospital",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+    )
+    dept_b = Department.objects.create(
+        hospital=hospital_b, code="OT-H2", name="H2 OT", is_clinical=True
+    )
+
+    cat = sup_client.post(
+        "/api/v1/cssd/categories/", {"code": "ISO", "name": "Isolation Cat"}, format="json"
+    ).json()["data"]
+    inst = sup_client.post(
+        "/api/v1/cssd/instruments/",
+        {"instrument_code": "INST-ISO", "name": "Retractor", "category": cat["id"]},
+        format="json",
+    ).json()["data"]
+    iset = sup_client.post(
+        "/api/v1/cssd/instrument-sets/",
+        {
+            "set_code": "SET-ISO",
+            "name": "Iso Tray",
+            "category": cat["id"],
+            "items": [{"instrument": inst["id"], "required_quantity": 1, "is_mandatory": True}],
+        },
+        format="json",
+    ).json()["data"]
+    eq = sup_client.post(
+        "/api/v1/cssd/equipment/",
+        {"equipment_code": "AC-ISO", "name": "Autoclave Iso", "sterilization_method": "steam"},
+        format="json",
+    ).json()["data"]
+
+    # Cross-hospital dirty receipt must be denied (403)
+    assert (
+        sup_client.post(
+            "/api/v1/cssd/receipts/",
+            {
+                "source_department": str(dept_b.id),
+                "received_at": timezone.now().isoformat(),
+                "instrument_set": iset["id"],
+            },
+            format="json",
+        ).status_code
+        == 403
+    )
+
+    # Individual dirty instrument cannot manually be marked available_sterile
+    sup_client.post(
+        "/api/v1/cssd/receipts/",
+        {
+            "source_department": str(ctx["dept_ot"].id),
+            "received_at": timezone.now().isoformat(),
+            "instrument": inst["id"],
+        },
+        format="json",
+    )
+    assert (
+        sup_client.patch(
+            f"/api/v1/cssd/instruments/{inst['id']}/",
+            {"processing_status": "available_sterile"},
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    # Process set through decon -> package -> release -> expire -> recall
+    sup_client.post(
+        "/api/v1/cssd/receipts/",
+        {
+            "source_department": str(ctx["dept_ot"].id),
+            "received_at": timezone.now().isoformat(),
+            "instrument_set": iset["id"],
+        },
+        format="json",
+    )
+    decon_id = [
+        d
+        for d in sup_client.get("/api/v1/cssd/decontamination/").json()["data"]
+        if d["instrument_set"] == iset["id"]
+    ][0]["id"]
+    for st in [
+        DecontaminationStatus.IN_PROGRESS,
+        DecontaminationStatus.COMPLETED,
+        DecontaminationStatus.INSPECTION_PASSED,
+    ]:
+        sup_client.post(
+            f"/api/v1/cssd/decontamination/{decon_id}/advance/", {"status": st}, format="json"
+        )
+    pkg = sup_client.post(
+        "/api/v1/cssd/packages/",
+        {
+            "decontamination_order": decon_id,
+            "instrument_set": iset["id"],
+            "packaging_type": PackagingType.POUCH,
+            "packaged_at": timezone.now().isoformat(),
+            "expiry_date": (timezone.localdate() + timedelta(days=10)).isoformat(),
+            "verified_item_ids": [inst["id"]],
+        },
+        format="json",
+    ).json()["data"]
+
+    # Cannot return an unissued PACKAGED set
+    assert (
+        sup_client.post(
+            "/api/v1/cssd/returns/",
+            {
+                "package": pkg["id"],
+                "returning_department": str(ctx["dept_ot"].id),
+                "reason": "Invalid early return",
+                "returned_at": timezone.now().isoformat(),
+            },
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    batch1 = sup_client.post(
+        "/api/v1/cssd/batches/",
+        {
+            "equipment": eq["id"],
+            "sterilization_method": SterilizationMethod.STEAM,
+            "package_ids": [pkg["id"]],
+        },
+        format="json",
+    ).json()["data"]
+    sup_client.post(
+        f"/api/v1/cssd/batches/{batch1['id']}/advance/",
+        {"cycle_status": CycleStatus.RUNNING},
+        format="json",
+    )
+    sup_client.post(
+        f"/api/v1/cssd/batches/{batch1['id']}/advance/",
+        {
+            "cycle_status": CycleStatus.PASSED,
+            "physical_params_ok": True,
+            "chemical_indicator_result": IndicatorResult.PASS,
+            "biological_indicator_result": IndicatorResult.NOT_REQUIRED,
+        },
+        format="json",
+    )
+    sup_client.post(
+        f"/api/v1/cssd/batches/{batch1['id']}/release/",
+        {"decision": CycleStatus.RELEASED},
+        format="json",
+    )
+
+    # Cross-hospital distribution rejected (403)
+    assert (
+        sup_client.post(
+            "/api/v1/cssd/distributions/",
+            {
+                "package": pkg["id"],
+                "batch": batch1["id"],
+                "destination_department": str(dept_b.id),
+                "issued_at": timezone.now().isoformat(),
+            },
+            format="json",
+        ).status_code
+        == 403
+    )
+
+    # Expire package -> cannot distribute expired package
+    exp = sup_client.post(f"/api/v1/cssd/packages/{pkg['id']}/expire/", {}, format="json")
+    assert exp.status_code == 200
+    assert exp.json()["data"]["assembly_status"] == AssemblyStatus.EXPIRED
+    assert (
+        sup_client.post(
+            "/api/v1/cssd/distributions/",
+            {
+                "package": pkg["id"],
+                "batch": batch1["id"],
+                "destination_department": str(ctx["dept_ot"].id),
+                "issued_at": timezone.now().isoformat(),
+            },
+            format="json",
+        ).status_code
+        == 400
+    )
+
+    # Recall lifecycle + duplicate recall prevention
+    rec = sup_client.post(
+        "/api/v1/cssd/recalls/",
+        {"batch": batch1["id"], "reason": "Seal integrity check"},
+        format="json",
+    )
+    assert rec.status_code == 201
+    recall_id = rec.json()["data"]["id"]
+    assert (
+        sup_client.post(
+            "/api/v1/cssd/recalls/",
+            {"batch": batch1["id"], "reason": "Duplicate"},
+            format="json",
+        ).status_code
+        == 400
+    )
+    # Close recall requires disposition_notes
+    assert (
+        sup_client.post(
+            f"/api/v1/cssd/recalls/{recall_id}/advance/",
+            {"status": "closed"},
+            format="json",
+        ).status_code
+        == 400
+    )
+    closed = sup_client.post(
+        f"/api/v1/cssd/recalls/{recall_id}/advance/",
+        {"status": "closed", "disposition_notes": "All packs accounted for and segregated"},
+        format="json",
+    )
+    assert closed.status_code == 200
+    assert closed.json()["data"]["status"] == "closed"
+
+    # Department-null user in multi-hospital deployment fails closed (403)
+    sup_ur = UserRole.objects.get(user__username="cssd.sup.test")
+    sup_ur.department = None
+    sup_ur.save(update_fields=["department"])
+    assert sup_client.get("/api/v1/cssd/receipts/").status_code == 403

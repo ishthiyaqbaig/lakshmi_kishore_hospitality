@@ -3,9 +3,12 @@ from django.urls import path
 from .views import (
     CssdCategoryListCreateView,
     CssdEquipmentListCreateView,
+    CssdInstrumentDetailView,
     CssdInstrumentListCreateView,
+    CssdInstrumentSetDetailView,
     CssdInstrumentSetListCreateView,
     CssdOverviewView,
+    CssdRecallAdvanceView,
     CssdRecallListCreateView,
     CssdReceiptListCreateView,
     CssdReportExportView,
@@ -13,19 +16,37 @@ from .views import (
     CssdTraceabilityView,
     DecontaminationAdvanceView,
     DecontaminationListView,
+    SetAssemblyPackageExpireView,
     SetAssemblyPackageListCreateView,
+    SterileDistributionAcknowledgeView,
     SterileDistributionListCreateView,
     SterilizationBatchListCreateView,
     SterilizationBatchReleaseView,
     SterilizationCycleAdvanceView,
+    SterilizationEquipmentDetailView,
 )
 
 urlpatterns = [
     path("overview/", CssdOverviewView.as_view(), name="cssd-overview"),
     path("categories/", CssdCategoryListCreateView.as_view(), name="cssd-categories"),
     path("instruments/", CssdInstrumentListCreateView.as_view(), name="cssd-instruments"),
+    path(
+        "instruments/<uuid:pk>/",
+        CssdInstrumentDetailView.as_view(),
+        name="cssd-instrument-detail",
+    ),
     path("instrument-sets/", CssdInstrumentSetListCreateView.as_view(), name="cssd-instrument-sets"),
+    path(
+        "instrument-sets/<uuid:pk>/",
+        CssdInstrumentSetDetailView.as_view(),
+        name="cssd-instrument-set-detail",
+    ),
     path("equipment/", CssdEquipmentListCreateView.as_view(), name="cssd-equipment"),
+    path(
+        "equipment/<uuid:pk>/",
+        SterilizationEquipmentDetailView.as_view(),
+        name="cssd-equipment-detail",
+    ),
     path("receipts/", CssdReceiptListCreateView.as_view(), name="cssd-receipts"),
     path("decontamination/", DecontaminationListView.as_view(), name="cssd-decontamination"),
     path(
@@ -34,6 +55,11 @@ urlpatterns = [
         name="cssd-decontamination-advance",
     ),
     path("packages/", SetAssemblyPackageListCreateView.as_view(), name="cssd-packages"),
+    path(
+        "packages/<uuid:pk>/expire/",
+        SetAssemblyPackageExpireView.as_view(),
+        name="cssd-package-expire",
+    ),
     path("batches/", SterilizationBatchListCreateView.as_view(), name="cssd-batches"),
     path(
         "batches/<uuid:pk>/advance/",
@@ -46,8 +72,18 @@ urlpatterns = [
         name="cssd-batch-release",
     ),
     path("distributions/", SterileDistributionListCreateView.as_view(), name="cssd-distributions"),
+    path(
+        "distributions/<uuid:pk>/acknowledge/",
+        SterileDistributionAcknowledgeView.as_view(),
+        name="cssd-distribution-acknowledge",
+    ),
     path("returns/", CssdReturnListCreateView.as_view(), name="cssd-returns"),
     path("recalls/", CssdRecallListCreateView.as_view(), name="cssd-recalls"),
+    path(
+        "recalls/<uuid:pk>/advance/",
+        CssdRecallAdvanceView.as_view(),
+        name="cssd-recall-advance",
+    ),
     path("traceability/", CssdTraceabilityView.as_view(), name="cssd-traceability"),
     path("reports/export/", CssdReportExportView.as_view(), name="cssd-reports-export"),
 ]
