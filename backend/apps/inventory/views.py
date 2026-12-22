@@ -1018,6 +1018,7 @@ class StockTransferReceiptListView(APIView):
     audit_module_code = "FR-INV"
     audit_resource_type = "StockTransferReceipt"
 
+    @extend_schema(responses={200: dict, 403: dict, 404: dict}, tags=["Inventory"])
     def get(self, request, transfer_id):
         actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
         transfer = get_object_or_404(StockTransfer, id=transfer_id)
@@ -1032,6 +1033,8 @@ class StockTransferDiscrepancyListView(APIView):
     allowed_role_codes = ("R-01", "R-13", "R-15", "R-16")
     audit_module_code = "FR-INV"
     audit_resource_type = "StockTransferDiscrepancy"
+
+    @extend_schema(responses={200: dict, 403: dict}, tags=["Inventory"])
     def get(self, request):
         actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
         qs = StockTransferDiscrepancy.objects.select_related("transfer__destination_store")
@@ -1048,6 +1051,8 @@ class StockTransferDiscrepancyResolveView(APIView):
     allowed_role_codes = ("R-01", "R-13", "R-16")
     audit_module_code = "FR-INV"
     audit_resource_type = "StockTransferDiscrepancy"
+
+    @extend_schema(request=StockTransferDiscrepancyResolveSerializer, responses={200: StockTransferDiscrepancySerializer, 400: dict, 403: dict, 404: dict, 409: dict}, tags=["Inventory"])
     def post(self, request, discrepancy_id):
         serializer = StockTransferDiscrepancyResolveSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

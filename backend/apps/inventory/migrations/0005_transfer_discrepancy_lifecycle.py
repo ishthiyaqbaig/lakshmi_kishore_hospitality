@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import migrations, models
 import django.db.models.deletion
 
@@ -73,5 +75,29 @@ class Migration(migrations.Migration):
             model_name="physicalverificationcount",
             name="recount_reason",
             field=models.CharField(blank=True, default="", max_length=255),
+        ),
+        migrations.AddField(
+            model_name="physicalverificationline",
+            name="expected_quantity",
+            field=models.DecimalField(decimal_places=3, default=Decimal("0.000"), max_digits=12),
+        ),
+        migrations.RunSQL(
+            sql="UPDATE inventory_physical_verification_lines SET expected_quantity = system_quantity",
+            reverse_sql=migrations.RunSQL.noop,
+        ),
+        migrations.AddField(
+            model_name="physicalverificationline",
+            name="recount_quantity",
+            field=models.DecimalField(blank=True, decimal_places=3, max_digits=12, null=True),
+        ),
+        migrations.AddField(
+            model_name="physicalverificationline",
+            name="recount_remarks",
+            field=models.CharField(blank=True, default="", max_length=255),
+        ),
+        migrations.AddField(
+            model_name="physicalverificationline",
+            name="intervening_movement_quantity",
+            field=models.DecimalField(decimal_places=3, default=Decimal("0.000"), max_digits=12),
         ),
     ]
