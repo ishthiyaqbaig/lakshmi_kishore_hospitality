@@ -125,6 +125,8 @@ class ReturnDisposition(models.TextChoices):
 class VerificationStatus(models.TextChoices):
     IN_PROGRESS = "in_progress", "In Progress"
     SUBMITTED = "submitted", "Submitted"
+    ADJUSTMENTS_PENDING = "adjustments_pending", "Adjustments Pending"
+    RECOUNT_REQUIRED = "recount_required", "Recount Required"
     COMPLETED = "completed", "Completed"
 
 class VerificationType(models.TextChoices):
