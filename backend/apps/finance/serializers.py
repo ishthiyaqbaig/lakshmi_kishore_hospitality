@@ -1525,6 +1525,15 @@ class FinanceVoucherInputSerializer(serializers.Serializer):
     credit_account_id = serializers.UUIDField()
 
 
+class FinanceVoucherRejectSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if not value:
+            raise serializers.ValidationError("A rejection reason is required.")
+        return value
+
+
 class FinanceVoucherSerializer(serializers.ModelSerializer):
     class Meta:
         model = FinanceVoucher
@@ -1545,6 +1554,13 @@ class FinanceVoucherSerializer(serializers.ModelSerializer):
             "journal_entry",
             "posted_at",
             "posted_by_id",
+            "submitted_at",
+            "submitted_by_id",
+            "approved_at",
+            "approved_by_id",
+            "rejected_at",
+            "rejected_by_id",
+            "rejection_reason",
             "created_at",
         ]
         read_only_fields = fields

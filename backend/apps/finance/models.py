@@ -1759,6 +1759,9 @@ class FinanceVoucherType(models.TextChoices):
 
 class FinanceVoucherStatus(models.TextChoices):
     DRAFT = "draft", "Draft"
+    SUBMITTED = "submitted", "Submitted"
+    APPROVED = "approved", "Approved"
+    REJECTED = "rejected", "Rejected"
     POSTED = "posted", "Posted"
     CANCELLED = "cancelled", "Cancelled"
 
@@ -1798,6 +1801,13 @@ class FinanceVoucher(DecoupledAuditableModel):
     )
     posted_at = models.DateTimeField(null=True, blank=True)
     posted_by_id = models.UUIDField(null=True, blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    submitted_by_id = models.UUIDField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approved_by_id = models.UUIDField(null=True, blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    rejected_by_id = models.UUIDField(null=True, blank=True)
+    rejection_reason = models.CharField(max_length=500, blank=True, default="")
 
     class Meta:
         db_table = "fin_vouchers"

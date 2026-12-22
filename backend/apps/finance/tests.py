@@ -102,12 +102,14 @@ from .services import (
     consume_settlement_outbox,
     create_expense_accounting_entry,
     create_finance_voucher,
+    decide_finance_voucher,
     create_fiscal_year,
     create_journal_entry,
     decide_expense,
     import_bank_statement,
     match_bank_statement_line,
     post_finance_voucher,
+    submit_finance_voucher,
     post_journal_entry,
     post_payroll_accounting_batch,
     reconcile_bank_statement_line,
@@ -332,6 +334,21 @@ def _approve_and_post_entry(ledger, entry, *, hospital_id=None):
         entry_id=entry.id,
         actor=ledger.actor,
         request=None,
+    )
+
+
+def _approve_and_post_voucher(ledger, voucher):
+    voucher = submit_finance_voucher(
+        hospital_id=ledger.hospital.id, voucher_id=voucher.id,
+        actor=ledger.actor, request=None,
+    )
+    voucher = decide_finance_voucher(
+        hospital_id=ledger.hospital.id, voucher_id=voucher.id,
+        actor=ledger.reviewer, request=None, approved=True,
+    )
+    return post_finance_voucher(
+        hospital_id=ledger.hospital.id, voucher_id=voucher.id,
+        actor=ledger.actor, request=None,
     )
 
 
@@ -7025,12 +7042,7 @@ def test_voucher_journal_reversal_requires_audited_reversal_of_every_allocation_
             "credit_account_id": ar_control.id,
         },
     )
-    voucher = post_finance_voucher(
-        hospital_id=ledger.hospital.id,
-        voucher_id=voucher.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    voucher = _approve_and_post_voucher(ledger, voucher)
     allocation_one = SubledgerAllocation.objects.create(
         hospital=ledger.hospital,
         side=SubledgerAllocation.RECEIVABLE,
@@ -7140,12 +7152,7 @@ def test_receipt_payment_and_contra_voucher_foundation_posts_single_journal(ledg
             "credit_account_id": ledger.revenue.id,
         },
     )
-    posted = post_finance_voucher(
-        hospital_id=ledger.hospital.id,
-        voucher_id=voucher.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    posted = _approve_and_post_voucher(ledger, voucher)
     posted.refresh_from_db()
     assert posted.status == FinanceVoucherStatus.POSTED
     assert posted.journal_entry.status == JournalEntryStatus.POSTED
@@ -7174,6 +7181,52 @@ def test_receipt_payment_and_contra_voucher_foundation_posts_single_journal(ledg
         posted.save()
     with pytest.raises(PermissionError, match="cannot be deleted"):
         posted.delete()
+
+
+@pytest.mark.django_db
+def test_finance_voucher_requires_independent_approval_before_posting(ledger):
+    voucher = create_finance_voucher(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "voucher_number": "RCPT-APPROVAL-001",
+            "voucher_type": "receipt",
+            "voucher_date": date(2026, 7, 2),
+            "period_id": ledger.period.id,
+            "counterparty": "Synthetic payer",
+            "purpose": "Approval workflow regression",
+            "amount": Decimal("30.00"),
+            "debit_account_id": ledger.cash.id,
+            "credit_account_id": ledger.revenue.id,
+        },
+    )
+    with pytest.raises(ValidationError, match="independently approved"):
+        post_finance_voucher(
+            hospital_id=ledger.hospital.id, voucher_id=voucher.id,
+            actor=ledger.actor, request=None,
+        )
+    voucher = submit_finance_voucher(
+        hospital_id=ledger.hospital.id, voucher_id=voucher.id,
+        actor=ledger.actor, request=None,
+    )
+    with pytest.raises(ValidationError, match="cannot decide"):
+        decide_finance_voucher(
+            hospital_id=ledger.hospital.id, voucher_id=voucher.id,
+            actor=ledger.actor, request=None, approved=True,
+        )
+    voucher = decide_finance_voucher(
+        hospital_id=ledger.hospital.id, voucher_id=voucher.id,
+        actor=ledger.reviewer, request=None, approved=True,
+    )
+    assert voucher.status == FinanceVoucherStatus.APPROVED
+    assert voucher.journal_entry_id is None
+    posted = post_finance_voucher(
+        hospital_id=ledger.hospital.id, voucher_id=voucher.id,
+        actor=ledger.actor, request=None,
+    )
+    assert posted.status == FinanceVoucherStatus.POSTED
+    assert posted.journal_entry.status == JournalEntryStatus.POSTED
 
 
 @pytest.mark.django_db
@@ -7236,12 +7289,7 @@ def test_subledger_allocation_requires_one_invoice_matching_side(ledger):
             "credit_account_id": ledger.revenue.id,
         },
     )
-    voucher = post_finance_voucher(
-        hospital_id=ledger.hospital.id,
-        voucher_id=voucher.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    voucher = _approve_and_post_voucher(ledger, voucher)
     with pytest.raises(IntegrityError), transaction.atomic():
         SubledgerAllocation.objects.create(
             hospital=ledger.hospital,
@@ -7645,12 +7693,7 @@ def test_ar_posting_allocation_and_reversal_preserve_journal_and_balances(
             "credit_account_id": control.id,
         },
     )
-    voucher = post_finance_voucher(
-        hospital_id=ledger.hospital.id,
-        voucher_id=voucher.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    voucher = _approve_and_post_voucher(ledger, voucher)
     after_voucher_journals = JournalEntry.objects.filter(
         hospital=ledger.hospital
     ).count()
@@ -7812,12 +7855,7 @@ def test_ap_posting_and_payment_allocation_preserve_accounting_and_balances(
             "credit_account_id": ledger.cash.id,
         },
     )
-    voucher = post_finance_voucher(
-        hospital_id=ledger.hospital.id,
-        voucher_id=voucher.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    voucher = _approve_and_post_voucher(ledger, voucher)
     journal_count = JournalEntry.objects.filter(hospital=ledger.hospital).count()
     allocation = finance_api_client.post(
         "/api/v1/finance/subledger/ap/allocate/",
@@ -7988,12 +8026,7 @@ def test_ar_ap_reconciliation_accounts_for_unallocated_advances_and_reversals(
             "credit_account_id": ar_control.id,
         },
     )
-    receipt = post_finance_voucher(
-        hospital_id=ledger.hospital.id,
-        voucher_id=receipt.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    receipt = _approve_and_post_voucher(ledger, receipt)
     payment = create_finance_voucher(
         hospital_id=ledger.hospital.id,
         actor=ledger.actor,
@@ -8011,12 +8044,7 @@ def test_ar_ap_reconciliation_accounts_for_unallocated_advances_and_reversals(
             "credit_account_id": ledger.cash.id,
         },
     )
-    payment = post_finance_voucher(
-        hospital_id=ledger.hospital.id,
-        voucher_id=payment.id,
-        actor=ledger.actor,
-        request=None,
-    )
+    payment = _approve_and_post_voucher(ledger, payment)
     ar_before_apply = balance("ar")
     ap_before_apply = balance("ap")
     assert (

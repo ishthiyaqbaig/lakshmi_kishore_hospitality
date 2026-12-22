@@ -11544,14 +11544,14 @@ paths:
   /api/v1/finance/vouchers/:
     get:
       operationId: api_v1_finance_vouchers_list
-      description: Lists hospital-scoped Finance accounting vouchers. Requires an authenticated Finance workspace grant and journal view permission.
+      description: Lists hospital-scoped Finance accounting vouchers. Requires the voucher view permission.
       tags: [Finance]
       security:
       - cookieAuth: []
       responses:
         '200': {description: Paginated Finance voucher list.}
         '401': {description: Authentication required.}
-        '403': {description: Finance journal view permission required.}
+        '403': {description: Finance voucher view permission required.}
     post:
       operationId: api_v1_finance_vouchers_create
       description: Creates a Finance receipt, payment, or contra voucher draft with explicit accounts and period.
@@ -11581,11 +11581,71 @@ paths:
         '201': {description: Finance voucher draft created.}
         '400': {description: Invalid voucher data or account/period scope.}
         '401': {description: Authentication required.}
-        '403': {description: Finance journal create permission required.}
+        '403': {description: Finance voucher create permission required.}
+  /api/v1/finance/vouchers/{voucher_id}/submit/:
+    post:
+      operationId: api_v1_finance_vouchers_submit
+      description: Submits a configured voucher for independent Finance approval. Voucher date must fall within its open period.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Submitted Finance voucher.}
+        '400': {description: Voucher cannot be submitted.}
+        '403': {description: Finance voucher submit permission required.}
+        '404': {description: Voucher not found in active hospital.}
+  /api/v1/finance/vouchers/{voucher_id}/approve/:
+    post:
+      operationId: api_v1_finance_vouchers_approve
+      description: Independently approves a submitted voucher. The creator and submitter are prohibited from approving it.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Approved Finance voucher.}
+        '400': {description: Voucher decision is invalid.}
+        '403': {description: Finance voucher approval permission required.}
+        '404': {description: Voucher not found in active hospital.}
+  /api/v1/finance/vouchers/{voucher_id}/reject/:
+    post:
+      operationId: api_v1_finance_vouchers_reject
+      description: Rejects a submitted voucher with a required reason.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, maxLength: 500}
+      responses:
+        '200': {description: Rejected Finance voucher.}
+        '400': {description: Rejection reason or status is invalid.}
+        '403': {description: Finance voucher rejection permission required.}
+        '404': {description: Voucher not found in active hospital.}
   /api/v1/finance/vouchers/{voucher_id}/post/:
     post:
       operationId: api_v1_finance_vouchers_post
-      description: Posts a validated Finance voucher to a linked journal entry.
+      description: Posts an independently approved Finance voucher to a linked balanced journal. Does not execute a payment.
       parameters:
       - in: path
         name: voucher_id

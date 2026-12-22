@@ -121,6 +121,7 @@ from .serializers import (
     FinancePostingMappingSerializer,
     FinanceReceiptVoucherSerializer,
     FinanceVoucherInputSerializer,
+    FinanceVoucherRejectSerializer,
     FinanceVoucherSerializer,
     FinancialPeriodPatchSerializer,
     FinancialPeriodSerializer,
@@ -140,6 +141,7 @@ from .services import (
     create_expense_accounting_entry,
     create_expense_draft,
     create_finance_voucher,
+    decide_finance_voucher,
     create_fiscal_year,
     create_journal_entry,
     create_payment_voucher_draft,
@@ -149,6 +151,7 @@ from .services import (
     import_bank_statement,
     match_bank_statement_line,
     post_finance_voucher,
+    submit_finance_voucher,
     post_journal_entry,
     post_payroll_accounting_batch,
     reconcile_bank_statement_line,
@@ -4396,7 +4399,7 @@ class FinanceVoucherListCreateView(FinanceScopedView):
         voucher_status = request.query_params.get("status")
         if voucher_status:
             if voucher_status not in FinanceVoucherStatus.values:
-                raise ValidationError({"status": "Choose draft, posted or cancelled."})
+                raise ValidationError({"status": "Choose draft, submitted, approved, rejected, posted or cancelled."})
             qs = qs.filter(status=voucher_status)
         search = request.query_params.get("search", "").strip()
         if search:
@@ -4433,7 +4436,7 @@ class FinanceVoucherListCreateView(FinanceScopedView):
 
 class FinanceVoucherPostView(FinanceScopedView):
     audit_resource_type = "FinanceVoucher"
-    permission_map = {"POST": [("FR-FIN", "journal_entry", PermissionAction.APPROVE)]}
+    permission_map = {"POST": [("FR-FIN", "voucher_post", PermissionAction.APPROVE)]}
 
     @extend_schema(request=None, responses={200: FinanceVoucherSerializer})
     def post(self, request, voucher_id):
@@ -4443,6 +4446,38 @@ class FinanceVoucherPostView(FinanceScopedView):
             actor=request.user,
             request=request,
         )
+        return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class FinanceVoucherSubmitView(FinanceScopedView):
+    audit_resource_type = "FinanceVoucher"
+    permission_map = {"POST": [("FR-FIN", "voucher", PermissionAction.SUBMIT)]}
+
+    @extend_schema(request=None, responses={200: FinanceVoucherSerializer})
+    def post(self, request, voucher_id):
+        voucher = submit_finance_voucher(hospital_id=self.hospital_id(request), voucher_id=voucher_id, actor=request.user, request=request)
+        return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class FinanceVoucherApproveView(FinanceScopedView):
+    audit_resource_type = "FinanceVoucher"
+    permission_map = {"POST": [("FR-FIN", "voucher_approval", PermissionAction.APPROVE)]}
+
+    @extend_schema(request=None, responses={200: FinanceVoucherSerializer})
+    def post(self, request, voucher_id):
+        voucher = decide_finance_voucher(hospital_id=self.hospital_id(request), voucher_id=voucher_id, actor=request.user, request=request, approved=True)
+        return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class FinanceVoucherRejectView(FinanceScopedView):
+    audit_resource_type = "FinanceVoucher"
+    permission_map = {"POST": [("FR-FIN", "voucher_approval", PermissionAction.REJECT)]}
+
+    @extend_schema(request=FinanceVoucherRejectSerializer, responses={200: FinanceVoucherSerializer})
+    def post(self, request, voucher_id):
+        serializer = FinanceVoucherRejectSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        voucher = decide_finance_voucher(hospital_id=self.hospital_id(request), voucher_id=voucher_id, actor=request.user, request=request, approved=False, reason=serializer.validated_data["reason"])
         return api_success(FinanceVoucherSerializer(voucher).data, request=request)
 
 

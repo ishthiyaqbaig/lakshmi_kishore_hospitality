@@ -446,6 +446,52 @@ def create_finance_voucher(*, hospital_id, actor, request, data):
 
 
 @transaction.atomic
+def submit_finance_voucher(*, hospital_id, voucher_id, actor, request):
+    voucher = FinanceVoucher.objects.select_for_update().filter(
+        id=voucher_id, hospital_id=hospital_id
+    ).first()
+    if voucher is None:
+        raise ValidationError({"voucher_id": "Finance voucher was not found."})
+    if voucher.status != FinanceVoucherStatus.DRAFT:
+        raise ValidationError({"status": "Only draft vouchers can be submitted."})
+    if voucher.period.status != FinancialPeriodStatus.OPEN or not voucher.period.starts_on <= voucher.voucher_date <= voucher.period.ends_on:
+        raise ValidationError({"period": "Voucher must be dated in an open Finance period."})
+    voucher.status = FinanceVoucherStatus.SUBMITTED
+    voucher.submitted_at = timezone.now()
+    voucher.submitted_by_id = actor.id
+    voucher.updated_by_id = actor.id
+    voucher.save(update_fields=["status", "submitted_at", "submitted_by_id", "updated_by_id", "updated_at"])
+    record_audit_event(request=request, actor_user=actor, action="finance.voucher.submitted", module_code="FR-FIN", resource_type="FinanceVoucher", resource_id=voucher.id, after_snapshot={"status": voucher.status})
+    return voucher
+
+
+@transaction.atomic
+def decide_finance_voucher(*, hospital_id, voucher_id, actor, request, approved, reason=""):
+    voucher = FinanceVoucher.objects.select_for_update().filter(
+        id=voucher_id, hospital_id=hospital_id
+    ).first()
+    if voucher is None:
+        raise ValidationError({"voucher_id": "Finance voucher was not found."})
+    if voucher.status != FinanceVoucherStatus.SUBMITTED:
+        raise ValidationError({"status": "Only submitted vouchers can be decided."})
+    if actor.id in {voucher.created_by_id, voucher.submitted_by_id}:
+        raise ValidationError({"approver": "The preparer or submitter cannot decide this voucher."})
+    if not approved and not reason.strip():
+        raise ValidationError({"reason": "A rejection reason is required."})
+    now = timezone.now()
+    voucher.status = FinanceVoucherStatus.APPROVED if approved else FinanceVoucherStatus.REJECTED
+    voucher.approved_by_id = actor.id if approved else None
+    voucher.approved_at = now if approved else None
+    voucher.rejected_by_id = None if approved else actor.id
+    voucher.rejected_at = None if approved else now
+    voucher.rejection_reason = "" if approved else reason.strip()
+    voucher.updated_by_id = actor.id
+    voucher.save(update_fields=["status", "approved_by_id", "approved_at", "rejected_by_id", "rejected_at", "rejection_reason", "updated_by_id", "updated_at"])
+    record_audit_event(request=request, actor_user=actor, action="finance.voucher.approved" if approved else "finance.voucher.rejected", module_code="FR-FIN", resource_type="FinanceVoucher", resource_id=voucher.id, after_snapshot={"status": voucher.status, "reason": voucher.rejection_reason})
+    return voucher
+
+
+@transaction.atomic
 def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
     voucher = FinanceVoucher.objects.select_for_update().select_related(
         "period", "debit_account", "credit_account"
@@ -454,8 +500,8 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
         raise ValidationError({"voucher_id": "Finance voucher was not found."})
     if voucher.status == FinanceVoucherStatus.POSTED:
         return voucher
-    if voucher.status != FinanceVoucherStatus.DRAFT:
-        raise ValidationError({"status": "Only draft vouchers can be posted."})
+    if voucher.status != FinanceVoucherStatus.APPROVED:
+        raise ValidationError({"status": "Only independently approved vouchers can be posted."})
     if voucher.period.status != FinancialPeriodStatus.OPEN or not voucher.period.starts_on <= voucher.voucher_date <= voucher.period.ends_on:
         raise ValidationError({"period": "Voucher must be dated in an open Finance period."})
     entry = create_journal_entry(

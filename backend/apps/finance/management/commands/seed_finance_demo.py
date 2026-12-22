@@ -42,8 +42,10 @@ from ...models import (
 from ...services import (
     create_finance_voucher,
     create_journal_entry,
+    decide_finance_voucher,
     post_finance_voucher,
     post_journal_entry,
+    submit_finance_voucher,
 )
 
 HOSPITAL_CODE = "LKSH-FIN-DEMO"
@@ -200,6 +202,23 @@ class Command(BaseCommand):
             raise CommandError(
                 "The local Finance demo username conflicts with a privileged or non-staff account."
             )
+        reviewer, reviewer_created = User.objects.get_or_create(
+            username=f"{USERNAME}.reviewer",
+            defaults={
+                "first_name": "Local Finance",
+                "last_name": "Reviewer",
+                "identity_type": IdentityType.STAFF,
+                "account_state": AccountState.ACTIVE,
+                "is_active": True,
+                "is_staff": False,
+                "is_superuser": False,
+            },
+        )
+        if reviewer_created:
+            reviewer.set_password(secrets.token_urlsafe(24))
+            reviewer.save(update_fields=["password"])
+        if reviewer.id == user.id or reviewer.is_superuser or reviewer.is_staff:
+            raise CommandError("Local Finance demo reviewer must be a separate non-privileged staff account.")
         generated_password = None
         if user_created or options["rotate_password"]:
             generated_password = secrets.token_urlsafe(24)
@@ -537,6 +556,13 @@ class Command(BaseCommand):
                     "credit_account_id": accounts[credit_code].id,
                 },
             )
+            voucher = submit_finance_voucher(
+                hospital_id=hospital.id, voucher_id=voucher.id, actor=user, request=None
+            )
+            decide_finance_voucher(
+                hospital_id=hospital.id, voucher_id=voucher.id,
+                actor=reviewer, request=None, approved=True,
+            )
             post_finance_voucher(
                 hospital_id=hospital.id, voucher_id=voucher.id, actor=user, request=None
             )
@@ -811,6 +837,14 @@ class Command(BaseCommand):
                         "debit_account_id": accounts[debit].id,
                         "credit_account_id": accounts[credit].id,
                     },
+                )
+                voucher = submit_finance_voucher(
+                    hospital_id=hospital.id, voucher_id=voucher.id,
+                    actor=user, request=None,
+                )
+                decide_finance_voucher(
+                    hospital_id=hospital.id, voucher_id=voucher.id,
+                    actor=reviewer, request=None, approved=True,
                 )
                 voucher = post_finance_voucher(
                     hospital_id=hospital.id,

@@ -15,7 +15,10 @@ All endpoints require an authenticated Finance workspace grant plus the listed F
 | `POST /api/v1/finance/journal-entries/{id}/post/` | `journal_entry:approve` | Validate and post a balanced journal. |
 | `POST /api/v1/finance/journal-entries/{id}/reverse/` | `journal_entry:approve` | Create and post one linked inverse journal in an explicitly selected open period; requires a reason. |
 | `GET, POST /api/v1/finance/vouchers/` | `voucher:view`, `voucher:create` | List/filter by `voucher_type`, `status`, `search`, or create receipt, payment and contra drafts. |
-| `POST /api/v1/finance/vouchers/{id}/post/` | `journal_entry:approve` | Post a balanced linked journal for a draft voucher. |
+| `POST /api/v1/finance/vouchers/{id}/submit/` | `voucher:submit` | Submit a configured generic receipt, payment, or contra voucher for independent Finance review. |
+| `POST /api/v1/finance/vouchers/{id}/approve/` | `voucher_approval:approve` | Approve a submitted voucher. The preparer and submitter cannot approve it. |
+| `POST /api/v1/finance/vouchers/{id}/reject/` | `voucher_approval:reject` | Reject a submitted voucher with a required reason. |
+| `POST /api/v1/finance/vouchers/{id}/post/` | `voucher_post:approve` | Post a balanced linked journal for an approved voucher. This does not initiate a Payments transfer. |
 | `GET /api/v1/finance/ledger/{account_id}/` | `report:view` | Posted account activity; optional `period_id`, `from_date`, `to_date`, `page`, `page_size`; includes opening balance and running balance. |
 | `GET /api/v1/finance/trial-balance/` | `report:view` | Posted debit/credit movement by account, totals and balanced indicator; optional `period_id`, `from_date`, `to_date`. |
 | `GET /api/v1/finance/reports/profit-loss/` | `report:view` | Posted revenue/expense totals; optional `period_id`, `from_date`, `to_date`. |
@@ -23,3 +26,5 @@ All endpoints require an authenticated Finance workspace grant plus the listed F
 | `POST /api/v1/finance/payroll-batches/{id}/post/` | `journal_entry:approve` | Consume one ready payroll accounting batch through configured mappings. |
 
 Dates use `YYYY-MM-DD`. Invalid date strings or reversed date ranges return validation errors. Unknown/foreign-hospital account or period references are rejected.
+
+The generic voucher API above now has an audited submit → independent Finance decision → separate journal-posting lifecycle. The specialized `/receipt-vouchers/`, `/payment-vouchers/`, and `/contra-vouchers/` endpoints remain draft-capture APIs and are not yet connected to this lifecycle. IAM permission catalog entries are introduced by migration, while production role grants remain an administrator-controlled deployment dependency.
