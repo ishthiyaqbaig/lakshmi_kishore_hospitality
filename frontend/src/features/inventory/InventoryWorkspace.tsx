@@ -126,4 +126,3 @@ function PurchaseOrdersPanel() {
   useEffect(() => { const controller = new AbortController(); void apiRequestLive<unknown>("/procurement/orders/?page_size=50", { signal: controller.signal }).then(response => setData(response.data)).catch((e: ApiErrorEnvelope) => { if (!controller.signal.aborted) setError(e.error?.message || "Purchase orders could not be loaded."); }); return () => controller.abort(); }, []);
   return <Card><h2 className="font-semibold">Purchase orders</h2><p className="mt-1 text-sm text-muted">Live Procurement orders; receiving posts stock only through the canonical Goods Receipt contract.</p>{error ? <p role="alert" className="mt-4 text-sm text-red-700">{error}</p> : <Data value={data}/>}</Card>;
 }
-
