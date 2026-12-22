@@ -331,6 +331,7 @@ SPECTACULAR_SETTINGS = {
             ("accepted", "accepted"),
             ("completed", "completed"),
         ),
+        "OpdAdmissionRecommendationStatusEnum": "apps.opd.models.AdmissionRecommendationStatus",
         "IpdProgressNoteStatusEnum": (
             ("in_progress", "in_progress"),
             ("completed", "completed"),
