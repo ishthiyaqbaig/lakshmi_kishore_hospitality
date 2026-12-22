@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $expectedBranch = 'feature/intern5-fr-patient-enrollment'
-$expectedHead = '7dd6ec90c1b36a549384c89dbbeacc5b1520fb47'
+$expectedBase = 'b0b045d6592f10aea847405434c258bfe8404512'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $gitRootOutput = & git -C $repoRoot rev-parse --show-toplevel
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the repository root.' }
@@ -17,11 +17,10 @@ $branch = ($branchOutput -join '').Trim()
 if ($branch -ne $expectedBranch) {
     throw "Refusing to run on branch '$branch'; expected '$expectedBranch'."
 }
-$headOutput = & git -C $repoRoot rev-parse HEAD
-if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the current Git HEAD.' }
-$head = ($headOutput -join '').Trim()
-if ($head -ne $expectedHead) {
-    throw "Refusing to run at HEAD '$head'; expected '$expectedHead'."
+$baseIsAncestor = & git -C $repoRoot merge-base --is-ancestor $expectedBase HEAD
+$baseCheckExitCode = $LASTEXITCODE
+if ($baseCheckExitCode -ne 0) {
+    throw "Refusing to run: validated candidate base '$expectedBase' is not an ancestor of the current HEAD."
 }
 
 $suffix = [guid]::NewGuid().ToString('N').Substring(0, 12)
