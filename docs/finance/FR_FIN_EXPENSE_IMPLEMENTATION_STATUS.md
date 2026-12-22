@@ -18,8 +18,8 @@ This status supersedes expense-specific findings in the older 2026-12-18 accepta
 | Expense policy configuration | Finance evidence requirements and expense-type compatibility checks are configurable. Hospital-specific policy values still need Finance setup. |
 | Payout lifecycle | Finance creates an idempotent outbox request, tracks provider status, creates mapped payout accounting and reconciles against a matching bank line. The provider adapter is not implemented. |
 | Accounting integration | Finance-approved expenses create balanced mapped accrual journals with cost-centre, department and source references. Existing journal controls handle posting. |
-| Security verification | The Finance module passed 170 tests in the isolated PostgreSQL test database. This does not verify production IAM grants or the full repository suite. |
-| Migration verification | Finance migrations passed the isolated test suite and migration drift checks. Migration 0021 has not been applied to shared Neon; deployment needs release approval. |
+| Security verification | A prior broader Finance run passed 170 tests in an isolated PostgreSQL test database. The current Expense-focused run is recorded below. Neither verifies production IAM grants or the full repository suite. |
+| Migration verification | Finance migrations passed the isolated test suite and migration drift checks. Shared Neon has not received Finance migration 0021 or later Finance migrations. |
 
 ## Explicit placeholders and owner dependencies
 
@@ -60,6 +60,12 @@ The current database is missing the migrations needed to configure these records
 | Petty Cash Phase 2A | Source and migration guards now reject inactive cost-centre assignment and prevent invalidating an active fund's linked asset account, cost centre, or department scope. No cash movement workflow was added. | Apply the migration only after release approval; run PostgreSQL trigger and API tests in the approved test environment. Finance policy approval remains required before Phase 2B cash movements. |
 
 No approved test database was available for this pass. Django's system check and model/migration drift check ran locally; the latter could not check applied migration history because the configured loopback database was unavailable. These results do not verify migration execution, IAM grants, API runtime, or business acceptance.
+
+## Expense module verification — 2026-12-22
+
+The focused command `pytest apps/finance/tests.py -k expense` completed with **43 passed and 132 deselected**. It ran against a uniquely named database on the repository's local Docker PostgreSQL profile. That database applied the complete project migration graph through Finance `0022_petty_cash_configuration_and_custodians` and IAM `0009_finance_period_close_permission`. The run verified source behavior on local PostgreSQL and did not migrate, seed, or write to shared Neon.
+
+Finance-owned Expense source workflows are covered by this run, including draft create/read/update, department and Finance approval separation, authority management, evidence controls, register filtering and scoping, accounting journal creation, and approval-to-payout separation. Production completion still depends on approved IAM role grants, hospital Finance configuration, the external payout adapter, and evidence scanner/storage deployment. Those integration tasks remain visible placeholders.
 
 ## Acceptance decision
 
