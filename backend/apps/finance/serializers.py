@@ -922,7 +922,8 @@ class FinancePettyCashCustodianAssignmentSerializer(serializers.ModelSerializer)
                 is_active=True,
             )
 
-    def get_custodian_name(self, obj):
+    @extend_schema_field(OpenApiTypes.STR)
+    def get_custodian_name(self, obj) -> str:
         return " ".join(
             part
             for part in (obj.custodian.first_name, obj.custodian.last_name)
