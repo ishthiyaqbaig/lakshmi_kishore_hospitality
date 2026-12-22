@@ -10074,7 +10074,7 @@ paths:
   /api/v1/finance/petty-cash-funds/:
     get:
       operationId: api_v1_finance_petty_cash_funds_list
-      description: Requires `petty_cash_fund:view`. Lists hospital-scoped fund registers only; balances and transactions are not included.
+      description: Requires `petty_cash_fund:view`. Lists hospital-scoped fund configuration. Optional search, is_active, page and page_size filters apply. Fund cost-centre scope is enforced for department grants. Balances and transactions are not included.
       parameters:
       - {in: query, name: search, schema: {type: string}}
       - {in: query, name: is_active, schema: {type: boolean}}
@@ -10087,7 +10087,7 @@ paths:
         '403': {description: Petty cash fund view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     post:
       operationId: api_v1_finance_petty_cash_funds_create
-      description: Requires `petty_cash_fund:configure`. Creates an audited fund register without assigning cash or accounting treatment.
+      description: Requires `petty_cash_fund:configure`. Creates an audited fund configuration with optional same-hospital active postable asset account and cost-centre associations. Does not record cash balances or movements.
       tags: [Finance]
       security: [{cookieAuth: []}]
       requestBody:
@@ -10112,7 +10112,7 @@ paths:
         '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     patch:
       operationId: api_v1_finance_petty_cash_fund_update
-      description: Requires `petty_cash_fund:configure`. Updates code, name or active state and records an audit event.
+      description: Requires `petty_cash_fund:configure`. Updates code, name, active state or same-hospital account and cost-centre associations and records an audit event.
       tags: [Finance]
       security: [{cookieAuth: []}]
       requestBody:
@@ -10125,6 +10125,55 @@ paths:
         '400': {description: Invalid or duplicate fund code., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '403': {description: Petty cash fund configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/petty-cash-funds/{fund_id}/custodians/:
+    parameters:
+    - {in: path, name: fund_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_petty_cash_custodians_list
+      description: Requires `petty_cash_custodian:view`. Returns retained assignment and revocation history for the hospital-scoped fund.
+      parameters:
+      - {in: query, name: is_active, schema: {type: boolean}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Custodian assignment history., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianPage'}}}}
+        '403': {description: Petty cash custodian view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_petty_cash_custodians_create
+      description: Requires `petty_cash_custodian:create`. Assigns an active staff user with an active Finance workspace grant in this hospital; assignment is audited and history is append-only.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinancePettyCashCustodianRequest'}
+      responses:
+        '201': {description: Custodian assigned., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianEnvelope'}}}}
+        '400': {description: Invalid, ineligible or duplicate custodian., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Petty cash custodian create permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/petty-cash-funds/{fund_id}/custodians/{assignment_id}/revoke/:
+    parameters:
+    - {in: path, name: fund_id, required: true, schema: {type: string, format: uuid}}
+    - {in: path, name: assignment_id, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: api_v1_finance_petty_cash_custodian_revoke
+      description: Requires `petty_cash_custodian:update`. Revokes an active assignment for a required reason and retains its history.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinancePettyCashCustodianRevokeRequest'}
+      responses:
+        '200': {description: Custodian assignment revoked., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianEnvelope'}}}}
+        '400': {description: Invalid reason or assignment already revoked., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Petty cash custodian update permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Assignment not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/expense-categories/:
     get:
       operationId: api_v1_finance_expense_categories_list
@@ -10597,7 +10646,7 @@ paths:
   /api/v1/finance/periods/{period_id}/close/:
     post:
       operationId: api_v1_finance_periods_close_create
-      description: Requires `period:configure` in the active Finance hospital.
+      description: Requires `period_close:approve` in the active Finance hospital. Period configuration permission does not grant close authority.
       parameters:
       - in: path
         name: period_id
@@ -10618,7 +10667,7 @@ paths:
           description: ''
         '400': {description: Period cannot be closed in its current state., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
-        '403': {description: Finance period configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period close approval permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '404': {description: Period not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/posting-mappings/:
     get:
@@ -11268,7 +11317,7 @@ paths:
   /api/v1/finance/fiscal-years/{fiscal_year_id}/close/:
     post:
       operationId: api_v1_finance_fiscal_years_close_create
-      description: Requires `period:configure`; closure requires periods closed and no unresolved journals.
+      description: Requires `period_close:approve`; closure requires periods closed and no unresolved journals.
       parameters:
       - in: path
         name: fiscal_year_id
@@ -11281,7 +11330,7 @@ paths:
         '200': {description: Closed fiscal year., content: {application/json: {schema: {$ref: '#/components/schemas/FiscalYearEnvelope'}}}}
         '400': {description: Open periods or unresolved journals prevent close., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
-        '403': {description: Finance period configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period close approval permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '404': {description: Fiscal year not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/periods/{period_id}/:
     get:
@@ -11495,14 +11544,14 @@ paths:
   /api/v1/finance/vouchers/:
     get:
       operationId: api_v1_finance_vouchers_list
-      description: Lists hospital-scoped Finance accounting vouchers. Requires an authenticated Finance workspace grant and journal view permission.
+      description: Lists hospital-scoped Finance accounting vouchers. Requires the voucher view permission.
       tags: [Finance]
       security:
       - cookieAuth: []
       responses:
         '200': {description: Paginated Finance voucher list.}
         '401': {description: Authentication required.}
-        '403': {description: Finance journal view permission required.}
+        '403': {description: Finance voucher view permission required.}
     post:
       operationId: api_v1_finance_vouchers_create
       description: Creates a Finance receipt, payment, or contra voucher draft with explicit accounts and period.
@@ -11532,11 +11581,71 @@ paths:
         '201': {description: Finance voucher draft created.}
         '400': {description: Invalid voucher data or account/period scope.}
         '401': {description: Authentication required.}
-        '403': {description: Finance journal create permission required.}
+        '403': {description: Finance voucher create permission required.}
+  /api/v1/finance/vouchers/{voucher_id}/submit/:
+    post:
+      operationId: api_v1_finance_vouchers_submit
+      description: Submits a configured voucher for independent Finance approval. Voucher date must fall within its open period.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Submitted Finance voucher.}
+        '400': {description: Voucher cannot be submitted.}
+        '403': {description: Finance voucher submit permission required.}
+        '404': {description: Voucher not found in active hospital.}
+  /api/v1/finance/vouchers/{voucher_id}/approve/:
+    post:
+      operationId: api_v1_finance_vouchers_approve
+      description: Independently approves a submitted voucher. The creator and submitter are prohibited from approving it.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Approved Finance voucher.}
+        '400': {description: Voucher decision is invalid.}
+        '403': {description: Finance voucher approval permission required.}
+        '404': {description: Voucher not found in active hospital.}
+  /api/v1/finance/vouchers/{voucher_id}/reject/:
+    post:
+      operationId: api_v1_finance_vouchers_reject
+      description: Rejects a submitted voucher with a required reason.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, maxLength: 500}
+      responses:
+        '200': {description: Rejected Finance voucher.}
+        '400': {description: Rejection reason or status is invalid.}
+        '403': {description: Finance voucher rejection permission required.}
+        '404': {description: Voucher not found in active hospital.}
   /api/v1/finance/vouchers/{voucher_id}/post/:
     post:
       operationId: api_v1_finance_vouchers_post
-      description: Posts a validated Finance voucher to a linked journal entry.
+      description: Posts an independently approved Finance voucher to a linked balanced journal. Does not execute a payment.
       parameters:
       - in: path
         name: voucher_id
@@ -11551,6 +11660,176 @@ paths:
         '401': {description: Authentication required.}
         '403': {description: Finance approval permission required.}
         '404': {description: Voucher not found in active hospital.}
+  /api/v1/finance/receipt-vouchers/{voucher_id}/submit/:
+    post:
+      operationId: api_v1_finance_receipt_vouchers_submit
+      description: Links a receipt draft to the controlled voucher approval and posting lifecycle using an explicit open period and account pair.
+      parameters:
+      - {in: path, name: voucher_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period_id, debit_account_id, credit_account_id]
+              properties:
+                period_id: {type: string, format: uuid}
+                debit_account_id: {type: string, format: uuid}
+                credit_account_id: {type: string, format: uuid}
+      responses:
+        '200': {description: Linked Finance voucher workflow.}
+        '400': {description: Invalid account mapping or open period.}
+        '403': {description: Voucher submission permission required.}
+  /api/v1/finance/payment-vouchers/{voucher_id}/submit/:
+    post:
+      operationId: api_v1_finance_payment_vouchers_submit
+      description: Links a payment draft to Finance approval and accounting posting. Does not execute a payment.
+      parameters:
+      - {in: path, name: voucher_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period_id, debit_account_id, credit_account_id]
+              properties:
+                period_id: {type: string, format: uuid}
+                debit_account_id: {type: string, format: uuid}
+                credit_account_id: {type: string, format: uuid}
+      responses:
+        '200': {description: Linked Finance voucher workflow.}
+        '400': {description: Invalid account mapping or open period.}
+        '403': {description: Voucher submission permission required.}
+  /api/v1/finance/contra-vouchers/{voucher_id}/submit/:
+    post:
+      operationId: api_v1_finance_contra_vouchers_submit
+      description: Links a contra draft to the Finance approval and journal lifecycle using the configured bank-account mappings.
+      parameters:
+      - {in: path, name: voucher_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [period_id]
+              properties: {period_id: {type: string, format: uuid}}
+      responses:
+        '200': {description: Linked Finance voucher workflow.}
+        '400': {description: Invalid bank mappings or open period.}
+        '403': {description: Voucher submission permission required.}
+  /api/v1/finance/petty-cash-movements/:
+    get:
+      operationId: api_v1_finance_petty_cash_movements_list
+      description: Lists hospital- and department-scoped petty-cash movements, optionally filtered by status and fund_id.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Scoped petty-cash movement list.}, '403': {description: Petty-cash movement view permission required.}}
+    post:
+      operationId: api_v1_finance_petty_cash_movements_create
+      description: Creates an auditable draft movement. Ledger-affecting movement kinds require explicit same-hospital account attribution.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses: {'201': {description: Petty-cash movement draft.}, '400': {description: Invalid fund, period, custodian, or account.}, '403': {description: Petty-cash movement create permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/submit/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_submit
+      description: Submit a draft petty-cash movement for Department review.
+      parameters:
+      - {in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Updated petty-cash movement.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Action-specific permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/department-approve/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_department_approve
+      description: Department reviewer must be different from the preparer and custodian.
+      parameters: [{in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Department-approved movement.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Department approval permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/approve/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_approve
+      description: Independent Finance approval after Department review.
+      parameters: [{in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Finance-approved movement.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Finance approval permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/reject/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_reject
+      description: Reject a Department-approved movement with a reason.
+      parameters: [{in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [reason], properties: {reason: {type: string, maxLength: 500}}}}}}
+      responses: {'200': {description: Rejected movement.}, '400': {description: Rejection reason or transition is invalid.}, '403': {description: Finance rejection permission required.}}
+  /api/v1/finance/petty-cash-movements/{movement_id}/post/:
+    post:
+      operationId: api_v1_finance_petty_cash_movement_post
+      description: Post a Finance-approved movement through a balanced journal. Poster is separate from preparer and approvers.
+      parameters: [{in: path, name: movement_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Posted movement and linked journal.}, '400': {description: Invalid posting or separation of duties.}, '403': {description: Petty-cash posting permission required.}}
+  /api/v1/finance/financial-adjustments/:
+    get:
+      operationId: api_v1_finance_adjustments_list
+      description: Lists hospital-scoped linked adjustments and their journal status.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Financial adjustments.}, '403': {description: Adjustment view permission required.}}
+    post:
+      operationId: api_v1_finance_adjustments_create
+      description: Prepares a balanced adjustment journal linked to a posted original journal. Posting occurs in an explicitly selected open period, including when the original period is closed.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [original_journal_id, entry_number, period_id, entry_date, reason, lines]}}}}
+      responses: {'201': {description: Adjustment draft and linked journal.}, '400': {description: Invalid original, period, reason, or unbalanced lines.}, '403': {description: Adjustment create permission required.}}
+  /api/v1/finance/financial-adjustments/{adjustment_id}/submit/:
+    post:
+      operationId: api_v1_finance_adjustment_submit
+      description: Submit an adjustment journal for independent approval.
+      parameters:
+      - {in: path, name: adjustment_id, required: true, schema: {type: string, format: uuid}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Updated linked adjustment.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Action-specific permission required.}}
+  /api/v1/finance/financial-adjustments/{adjustment_id}/approve/:
+    post:
+      operationId: api_v1_finance_adjustment_approve
+      description: Approve an adjustment independently of its preparer.
+      parameters: [{in: path, name: adjustment_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Approved adjustment.}, '400': {description: Invalid transition or separation of duties.}, '403': {description: Adjustment approval permission required.}}
+  /api/v1/finance/financial-adjustments/{adjustment_id}/reject/:
+    post:
+      operationId: api_v1_finance_adjustment_reject
+      description: Reject an adjustment with a reason.
+      parameters: [{in: path, name: adjustment_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [reason], properties: {reason: {type: string, maxLength: 500}}}}}}
+      responses: {'200': {description: Rejected adjustment.}, '400': {description: Rejection reason or transition is invalid.}, '403': {description: Adjustment rejection permission required.}}
+  /api/v1/finance/financial-adjustments/{adjustment_id}/post/:
+    post:
+      operationId: api_v1_finance_adjustment_post
+      description: Post an approved adjustment through its linked journal. Poster must be independent of preparer and approver.
+      parameters: [{in: path, name: adjustment_id, required: true, schema: {type: string, format: uuid}}]
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses: {'200': {description: Posted adjustment and linked journal.}, '400': {description: Invalid posting or separation of duties.}, '403': {description: Adjustment posting permission required.}}
   /api/v1/finance/subledger/{resource}/:
     get:
       operationId: api_v1_finance_subledger_retrieve
@@ -92635,6 +92914,11 @@ components:
         id: {type: string, format: uuid, readOnly: true}
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        ledger_account: {type: string, format: uuid, nullable: true}
+        ledger_account_code: {type: string, nullable: true, readOnly: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
+        cost_centre_code: {type: string, nullable: true, readOnly: true}
+        cost_centre_department_id: {type: string, format: uuid, nullable: true, readOnly: true}
         is_active: {type: boolean}
         created_at: {type: string, format: date-time, readOnly: true}
         updated_at: {type: string, format: date-time, readOnly: true}
@@ -92644,12 +92928,16 @@ components:
       properties:
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        ledger_account: {type: string, format: uuid, nullable: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
       required: [code, name]
     PatchedFinancePettyCashFundRequest:
       type: object
       properties:
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        ledger_account: {type: string, format: uuid, nullable: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
         is_active: {type: boolean}
     FinancePettyCashFundEnvelope:
       type: object
@@ -92662,6 +92950,45 @@ components:
       type: object
       properties:
         data: {type: array, items: {$ref: '#/components/schemas/FinancePettyCashFund'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePettyCashCustodian:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        fund: {type: string, format: uuid, readOnly: true}
+        custodian: {type: string, format: uuid}
+        custodian_username: {type: string, readOnly: true}
+        custodian_name: {type: string, readOnly: true}
+        is_active: {type: boolean, readOnly: true}
+        created_at: {type: string, format: date-time, readOnly: true}
+        created_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
+        revoked_at: {type: string, format: date-time, nullable: true, readOnly: true}
+        revoked_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
+        revocation_reason: {type: string, readOnly: true}
+      required: [id, fund, custodian, custodian_username, custodian_name, is_active, created_at]
+    FinancePettyCashCustodianRequest:
+      type: object
+      properties:
+        custodian: {type: string, format: uuid}
+      required: [custodian]
+    FinancePettyCashCustodianRevokeRequest:
+      type: object
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 500}
+      required: [reason]
+    FinancePettyCashCustodianEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinancePettyCashCustodian'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePettyCashCustodianPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinancePettyCashCustodian'}}
         meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]

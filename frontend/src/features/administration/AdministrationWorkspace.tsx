@@ -325,14 +325,14 @@ export function AdministrationWorkspace({
       };
       setRoles(roleList.some((role) => role.code === bloodBankRole.code) ? roleList : [...roleList, bloodBankRole]);
       setWorkspaces(workspaceList);
-      if (!newAccountRoleId && roleList[0]) setNewAccountRoleId(roleList[0].id);
-      if (newAccountWorkspaceIds.length === 0 && workspaceList[0]) setNewAccountWorkspaceIds([workspaceList[0].id]);
+      setNewAccountRoleId((current) => current || roleList[0]?.id || "");
+      setNewAccountWorkspaceIds((current) =>
+        current.length === 0 && workspaceList[0] ? [workspaceList[0].id] : current,
+      );
       void listIamUsers()
         .then((users) => setIamUsers([...users].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))))
         .catch(() => setIamUsers([]));
-      if (!newTariffSvcId && svcs.length > 0) {
-        setNewTariffSvcId(svcs[0].id);
-      }
+      setNewTariffSvcId((current) => current || svcs[0]?.id || "");
       listAuditEventsPage({ page: 1, page_size: 1 })
         .then((auditRes) => setAuditCount(auditRes.totalCount))
         .catch(() => {});
@@ -341,7 +341,7 @@ export function AdministrationWorkspace({
     } finally {
       setLoading(false);
     }
-  }, [newTariffSvcId, newAccountWorkspaceIds.length]);
+  }, []);
 
   const loadAudit = useCallback(async () => {
     setAuditLoading(true);

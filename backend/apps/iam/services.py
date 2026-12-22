@@ -588,11 +588,13 @@ def has_scoped_permission(
             return True
         if binding.scope_type == ScopeType.DEPARTMENT:
             assigned_dept_id = grant.user_role.department_id
-            # Nullable department assignments MUST NOT grant hospital-wide access.
-            if assigned_dept_id is not None and department_id is not None:
-                if str(assigned_dept_id) == str(department_id):
-                    return True
-            elif assigned_dept_id is not None and department_id is None:
+            # A department-scoped grant is usable only when the user role has a
+            # concrete department. If a view supplies a department, it must
+            # match that assignment. Views without a department context rely on
+            # their own queryset/service scoping to the active grant's department.
+            if assigned_dept_id is not None and (
+                department_id is None or str(assigned_dept_id) == str(department_id)
+            ):
                 return True
         if binding.scope_type == ScopeType.SELF and user.identity_type == IdentityType.PATIENT:
             return True

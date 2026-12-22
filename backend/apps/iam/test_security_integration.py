@@ -526,6 +526,16 @@ def test_workspace_switching_cross_department_and_nullable_department_scope(iam_
         action=PermissionAction.CREATE,
         department_id=iam_fixture["dept_rec"].id,
     )
+    # Views without an explicit department context may rely on their own
+    # queryset scoping, but the user role must still have a concrete department.
+    assert has_scoped_permission(
+        iam_fixture["rec_user"],
+        scoped_grant,
+        module_code="FR-PAT",
+        resource_code="patient",
+        action=PermissionAction.CREATE,
+        department_id=None,
+    )
     assert not has_scoped_permission(
         iam_fixture["rec_user"],
         scoped_grant,

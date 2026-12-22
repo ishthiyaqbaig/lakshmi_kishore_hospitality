@@ -9,6 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { apiRequest } from "@/lib/api/client";
+import { SpecializedVoucherSubmit } from "./FinanceControlsWorkspace";
 
 type ReceiptVoucherDraft = {
   id: string;
@@ -20,6 +21,8 @@ type ReceiptVoucherDraft = {
   narration: string;
   status: "draft";
   journal_entry: string | null;
+  workflow_voucher_id?: string | null;
+  workflow_status?: string | null;
   created_by_id: string | null;
   created_at: string;
   updated_at: string;
@@ -58,10 +61,12 @@ export function FinanceReceiptVoucherDraftWorkspace({
   canView,
   canCreate,
   canEdit,
+  canSubmit,
 }: {
   canView: boolean;
   canCreate: boolean;
   canEdit: boolean;
+  canSubmit?: boolean;
 }) {
   const [vouchers, setVouchers] = useState<ReceiptVoucherDraft[]>([]);
   const [selected, setSelected] = useState<ReceiptVoucherDraft | null>(null);
@@ -439,6 +444,24 @@ export function FinanceReceiptVoucherDraftWorkspace({
                 <Button type="button" onClick={() => setEditing(true)}>
                   Edit draft
                 </Button>
+              )}
+              {selected.workflow_voucher_id ? (
+                <p className="text-sm">
+                  Approval workflow {selected.workflow_voucher_id} ·{" "}
+                  {selected.workflow_status}
+                </p>
+              ) : (
+                selected.status === "draft" &&
+                canSubmit && (
+                  <SpecializedVoucherSubmit
+                    kind="receipt"
+                    id={selected.id}
+                    allowed={(resource, action) =>
+                      resource === "voucher" && action === "submit" && canSubmit
+                    }
+                    onSubmitted={() => openDetails(selected.id)}
+                  />
+                )
               )}
             </>
           )}

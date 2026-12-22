@@ -2,16 +2,18 @@ import csv
 import hashlib
 import io
 import os
+import uuid
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
-from django.db import connection, models, transaction
+from django.db import IntegrityError, connection, models, transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
-from apps.administration.models import HospitalProfile
+from apps.administration.models import Department, HospitalProfile
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
+from apps.iam.models import AccountState, IdentityType, User
 from apps.integration.models import (
     InboxStatus,
     IntegrationInbox,
@@ -24,14 +26,35 @@ from .models import (
     BankStatementDebitJournalSide,
     BankStatementStatus,
     FinanceAccount,
+    FinanceAttachmentStatus,
     FinanceBankAccount,
     FinanceBankStatementImport,
     FinanceBankStatementLine,
     FinanceContraVoucher,
     FinanceContraVoucherStatus,
     FinanceCostCentre,
+    FinanceExpenseApprovalAttempt,
+    FinanceExpenseApprovalAuthority,
+    FinanceExpenseApprovalDecision,
+    FinanceExpenseApprovalStage,
+    FinanceExpenseAuthorityAction,
+    FinanceExpenseAuthorityRequest,
+    FinanceExpenseAuthorityRequestStatus,
+    FinanceExpenseAuthorityReview,
+    FinanceExpenseCategory,
+    FinanceExpenseDecision,
     FinanceExpenseDraft,
     FinanceExpenseDraftStatus,
+    FinanceExpenseEvidence,
+    FinanceExpenseEvidencePolicy,
+    FinanceExpensePayout,
+    FinanceExpensePayoutStatus,
+    FinanceFinancialAdjustment,
+    FinancePettyCashMovement,
+    FinancePettyCashMovementStatus,
+    FinancePettyCashMovementType,
+    FinancePettyCashCustodianAssignment,
+    FinanceExpenseSettlementMethod,
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
     FinancePostingMapping,
@@ -409,6 +432,12 @@ def create_finance_voucher(*, hospital_id, actor, request, data):
         debit.account_type != "asset" or credit.account_type != "asset"
     ):
         raise ValidationError({"accounts": "Contra vouchers may transfer only between asset accounts."})
+    cost_centre = None
+    cost_centre_id = data.get("cost_centre_id")
+    if cost_centre_id:
+        cost_centre = FinanceCostCentre.objects.filter(id=cost_centre_id, hospital_id=hospital_id, is_active=True).first()
+        if cost_centre is None:
+            raise ValidationError({"cost_centre_id": "Select an active cost centre in this hospital."})
     amount = _amount(data["amount"], "amount")
     if amount <= 0:
         raise ValidationError({"amount": "Voucher amount must be positive."})
@@ -417,7 +446,8 @@ def create_finance_voucher(*, hospital_id, actor, request, data):
         voucher_date=data["voucher_date"], period=period,
         counterparty=data.get("counterparty", "").strip(), payment_mode=data.get("payment_mode", "").strip(),
         reference_number=data.get("reference_number", "").strip(), purpose=data["purpose"].strip(), amount=amount,
-        debit_account=debit, credit_account=credit, created_by_id=actor.id, updated_by_id=actor.id,
+        debit_account=debit, credit_account=credit, cost_centre=cost_centre,
+        created_by_id=actor.id, updated_by_id=actor.id,
     )
     record_audit_event(
         request=request, actor_user=actor, action="finance.voucher.created", module_code="FR-FIN",
@@ -425,6 +455,52 @@ def create_finance_voucher(*, hospital_id, actor, request, data):
         after_snapshot={"voucher_number": voucher.voucher_number, "voucher_type": voucher.voucher_type,
                         "amount": str(voucher.amount), "status": voucher.status},
     )
+    return voucher
+
+
+@transaction.atomic
+def submit_finance_voucher(*, hospital_id, voucher_id, actor, request):
+    voucher = FinanceVoucher.objects.select_for_update().filter(
+        id=voucher_id, hospital_id=hospital_id
+    ).first()
+    if voucher is None:
+        raise ValidationError({"voucher_id": "Finance voucher was not found."})
+    if voucher.status != FinanceVoucherStatus.DRAFT:
+        raise ValidationError({"status": "Only draft vouchers can be submitted."})
+    if voucher.period.status != FinancialPeriodStatus.OPEN or not voucher.period.starts_on <= voucher.voucher_date <= voucher.period.ends_on:
+        raise ValidationError({"period": "Voucher must be dated in an open Finance period."})
+    voucher.status = FinanceVoucherStatus.SUBMITTED
+    voucher.submitted_at = timezone.now()
+    voucher.submitted_by_id = actor.id
+    voucher.updated_by_id = actor.id
+    voucher.save(update_fields=["status", "submitted_at", "submitted_by_id", "updated_by_id", "updated_at"])
+    record_audit_event(request=request, actor_user=actor, action="finance.voucher.submitted", module_code="FR-FIN", resource_type="FinanceVoucher", resource_id=voucher.id, after_snapshot={"status": voucher.status})
+    return voucher
+
+
+@transaction.atomic
+def decide_finance_voucher(*, hospital_id, voucher_id, actor, request, approved, reason=""):
+    voucher = FinanceVoucher.objects.select_for_update().filter(
+        id=voucher_id, hospital_id=hospital_id
+    ).first()
+    if voucher is None:
+        raise ValidationError({"voucher_id": "Finance voucher was not found."})
+    if voucher.status != FinanceVoucherStatus.SUBMITTED:
+        raise ValidationError({"status": "Only submitted vouchers can be decided."})
+    if actor.id in {voucher.created_by_id, voucher.submitted_by_id}:
+        raise ValidationError({"approver": "The preparer or submitter cannot decide this voucher."})
+    if not approved and not reason.strip():
+        raise ValidationError({"reason": "A rejection reason is required."})
+    now = timezone.now()
+    voucher.status = FinanceVoucherStatus.APPROVED if approved else FinanceVoucherStatus.REJECTED
+    voucher.approved_by_id = actor.id if approved else None
+    voucher.approved_at = now if approved else None
+    voucher.rejected_by_id = None if approved else actor.id
+    voucher.rejected_at = None if approved else now
+    voucher.rejection_reason = "" if approved else reason.strip()
+    voucher.updated_by_id = actor.id
+    voucher.save(update_fields=["status", "approved_by_id", "approved_at", "rejected_by_id", "rejected_at", "rejection_reason", "updated_by_id", "updated_at"])
+    record_audit_event(request=request, actor_user=actor, action="finance.voucher.approved" if approved else "finance.voucher.rejected", module_code="FR-FIN", resource_type="FinanceVoucher", resource_id=voucher.id, after_snapshot={"status": voucher.status, "reason": voucher.rejection_reason})
     return voucher
 
 
@@ -437,8 +513,8 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
         raise ValidationError({"voucher_id": "Finance voucher was not found."})
     if voucher.status == FinanceVoucherStatus.POSTED:
         return voucher
-    if voucher.status != FinanceVoucherStatus.DRAFT:
-        raise ValidationError({"status": "Only draft vouchers can be posted."})
+    if voucher.status != FinanceVoucherStatus.APPROVED:
+        raise ValidationError({"status": "Only independently approved vouchers can be posted."})
     if voucher.period.status != FinancialPeriodStatus.OPEN or not voucher.period.starts_on <= voucher.voucher_date <= voucher.period.ends_on:
         raise ValidationError({"period": "Voucher must be dated in an open Finance period."})
     entry = create_journal_entry(
@@ -449,8 +525,8 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
             "description": f"{voucher.voucher_type.title()} voucher {voucher.voucher_number}: {voucher.purpose}"[:500],
             "source_system": "FR-FIN-VOUCHER", "source_reference": str(voucher.id),
             "lines": [
-                {"account_id": voucher.debit_account_id, "debit": voucher.amount, "credit": Decimal("0.00"), "description": voucher.purpose[:300]},
-                {"account_id": voucher.credit_account_id, "debit": Decimal("0.00"), "credit": voucher.amount, "description": voucher.purpose[:300]},
+                {"account_id": voucher.debit_account_id, "debit": voucher.amount, "credit": Decimal("0.00"), "description": voucher.purpose[:300], "cost_centre_id": voucher.cost_centre_id if voucher.voucher_type == FinanceVoucherType.PAYMENT else None},
+                {"account_id": voucher.credit_account_id, "debit": Decimal("0.00"), "credit": voucher.amount, "description": voucher.purpose[:300], "cost_centre_id": voucher.cost_centre_id if voucher.voucher_type == FinanceVoucherType.RECEIPT else None},
             ],
         },
     )
@@ -473,6 +549,255 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
         after_snapshot={"journal_entry_id": str(posted_entry.id), "status": voucher.status},
     )
     return voucher
+
+
+@transaction.atomic
+def submit_specialized_voucher(*, hospital_id, kind, voucher_id, actor, request, data):
+    config = {
+        "receipt": (FinanceReceiptVoucher, FinanceReceiptVoucherStatus.DRAFT),
+        "payment": (FinancePaymentVoucher, FinancePaymentVoucherStatus.DRAFT),
+        "contra": (FinanceContraVoucher, FinanceContraVoucherStatus.DRAFT),
+    }
+    if kind not in config:
+        raise ValidationError({"voucher_type": "Unsupported specialized voucher type."})
+    model, draft_status = config[kind]
+    voucher = model.objects.select_for_update().filter(id=voucher_id, hospital_id=hospital_id).first()
+    if voucher is None:
+        raise NotFound("Voucher draft was not found.")
+    if voucher.workflow_voucher_id:
+        return voucher.workflow_voucher
+    if voucher.status != draft_status:
+        raise ValidationError({"status": "Only an unlinked draft can enter approval."})
+    period = FinancialPeriod.objects.filter(id=data["period_id"], hospital_id=hospital_id, status=FinancialPeriodStatus.OPEN).first()
+    transaction_date = voucher.received_on if kind == "receipt" else voucher.payment_date if kind == "payment" else voucher.transfer_date
+    if period is None or not period.starts_on <= transaction_date <= period.ends_on:
+        raise ValidationError({"period_id": "An open same-hospital period containing the voucher date is required."})
+    if kind == "receipt":
+        debit_id, credit_id = data.get("debit_account_id"), data.get("credit_account_id")
+        counterparty, payment_mode, reference, purpose = voucher.received_from, voucher.payment_mode, voucher.reference_number, voucher.narration or "Receipt voucher"
+    elif kind == "payment":
+        debit_id, credit_id = data.get("debit_account_id"), data.get("credit_account_id")
+        counterparty, payment_mode, reference, purpose = voucher.payee_name, voucher.payment_mode, voucher.reference_number, voucher.narration or "Payment voucher"
+    else:
+        source, destination = voucher.source_bank_account, voucher.destination_bank_account
+        if not source or not destination or source.hospital_id != hospital_id or destination.hospital_id != hospital_id:
+            raise ValidationError({"bank_accounts": "Contra posting requires two configured same-hospital bank accounts."})
+        debit_id, credit_id = source.finance_account_id, destination.finance_account_id
+        counterparty, payment_mode, reference, purpose = "Bank transfer", "bank_transfer", voucher.reference_number, voucher.narration or "Contra voucher"
+    if not debit_id or not credit_id:
+        raise ValidationError({"accounts": "Explicit debit and credit account mappings are required."})
+    generic = create_finance_voucher(
+        hospital_id=hospital_id, actor=actor, request=request,
+        data={
+            "voucher_number": f"{kind[:3].upper()}-{voucher.id.hex[:24]}",
+            "voucher_type": kind, "voucher_date": transaction_date, "period_id": period.id,
+            "counterparty": counterparty, "payment_mode": payment_mode,
+            "reference_number": reference, "purpose": purpose,
+            "amount": voucher.amount, "debit_account_id": debit_id,
+            "credit_account_id": credit_id,
+            "cost_centre_id": voucher.cost_centre_id if kind == "payment" else None,
+        },
+    )
+    voucher.workflow_voucher = generic
+    voucher.updated_by_id = actor.id
+    voucher.save(update_fields=["workflow_voucher", "updated_by_id", "updated_at"])
+    record_audit_event(request=request, actor_user=actor, action=f"finance.{kind}_voucher.workflow_created", module_code="FR-FIN", resource_type=type(voucher).__name__, resource_id=voucher.id, after_snapshot={"workflow_voucher_id": str(generic.id)})
+    return generic
+
+
+@transaction.atomic
+def create_financial_adjustment(*, hospital_id, actor, request, data):
+    original = JournalEntry.objects.select_for_update().filter(id=data["original_journal_id"], hospital_id=hospital_id, status=JournalEntryStatus.POSTED).first()
+    if original is None:
+        raise ValidationError({"original_journal_id": "Select a posted journal in this hospital."})
+    if ReceivableInvoice.objects.filter(journal_entry_id=original.id).exists() or PayableInvoice.objects.filter(journal_entry_id=original.id).exists():
+        raise ValidationError({"original_journal_id": "AR/AP source journals must use their source correction workflow."})
+    adjustment_id = uuid.uuid4()
+    entry = create_journal_entry(
+        hospital_id=hospital_id, actor=actor, request=request,
+        data={
+            "entry_number": data["entry_number"], "period_id": data["period_id"],
+            "entry_date": data["entry_date"],
+            "description": f"Adjustment to {original.entry_number}: {data['reason']}"[:500],
+            "source_system": "FR-FIN-ADJUSTMENT", "source_reference": str(adjustment_id),
+            "lines": data["lines"],
+        },
+    )
+    adjustment = FinanceFinancialAdjustment.objects.create(
+        id=adjustment_id, hospital_id=hospital_id, original_journal=original,
+        adjustment_journal=entry, reason=data["reason"].strip(),
+        created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    record_audit_event(request=request, actor_user=actor, action="finance.adjustment.created", module_code="FR-FIN", resource_type="FinanceFinancialAdjustment", resource_id=adjustment.id, after_snapshot={"original_journal_id": str(original.id), "adjustment_journal_id": str(entry.id), "reason": adjustment.reason})
+    return adjustment
+
+
+@transaction.atomic
+def post_financial_adjustment(*, hospital_id, adjustment_id, actor, request):
+    adjustment = FinanceFinancialAdjustment.objects.select_for_update().select_related("adjustment_journal").filter(id=adjustment_id, hospital_id=hospital_id).first()
+    if adjustment is None:
+        raise NotFound("Financial adjustment was not found.")
+    journal = adjustment.adjustment_journal
+    if journal.status == JournalEntryStatus.POSTED:
+        return adjustment
+    if journal.status != JournalEntryStatus.APPROVED:
+        raise ValidationError({"status": "Only independently approved adjustments can be posted."})
+    if actor.id in {adjustment.created_by_id, journal.approved_by_id}:
+        raise ValidationError({"poster": "Adjustment poster must be independent of preparer and approver."})
+    journal = post_journal_entry(hospital_id=hospital_id, entry_id=journal.id, actor=actor, request=request)
+    adjustment.posted_by_id = actor.id
+    adjustment.posted_at = timezone.now()
+    adjustment.updated_by_id = actor.id
+    adjustment.save(update_fields=["posted_by_id", "posted_at", "updated_by_id", "updated_at"])
+    record_audit_event(request=request, actor_user=actor, action="finance.adjustment.posted", module_code="FR-FIN", resource_type="FinanceFinancialAdjustment", resource_id=adjustment.id, after_snapshot={"adjustment_journal_id": str(journal.id), "original_journal_id": str(adjustment.original_journal_id)})
+    return adjustment
+
+
+@transaction.atomic
+def create_petty_cash_movement(*, hospital_id, actor, request, data):
+    fund = FinancePettyCashFund.objects.select_for_update().filter(id=data["fund_id"], hospital_id=hospital_id, is_active=True).first()
+    if not fund:
+        raise NotFound("Active petty cash fund was not found.")
+    kind = data["movement_type"]
+    if kind == FinancePettyCashMovementType.VARIANCE:
+        raise ValidationError({"movement_type": "Variance records are generated only from independently verified cash counts."})
+    assignment_id = data.get("custodian_assignment_id")
+    if kind in {FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT, FinancePettyCashMovementType.RETURN}:
+        assignment = FinancePettyCashCustodianAssignment.objects.filter(id=assignment_id, fund=fund, hospital_id=hospital_id, custodian=actor, is_active=True).first()
+        if assignment is None:
+            raise ValidationError({"custodian_assignment_id": "An active assignment for the acting custodian is required."})
+    elif kind == FinancePettyCashMovementType.COUNT:
+        active_custodians = FinancePettyCashCustodianAssignment.objects.filter(fund=fund, is_active=True, custodian=actor).exists()
+        if active_custodians:
+            raise ValidationError({"counter": "Physical cash count must be performed by someone other than the custodian."})
+    if kind == FinancePettyCashMovementType.OPENING and FinancePettyCashMovement.objects.filter(fund=fund, movement_type=kind, status=FinancePettyCashMovementStatus.POSTED).exists():
+        raise ValidationError({"movement_type": "Opening balance is already posted for this fund."})
+    movement = FinancePettyCashMovement.objects.create(
+        hospital_id=hospital_id, fund=fund, movement_type=kind,
+        transaction_date=data["transaction_date"], period_id=data["period_id"],
+        amount=Decimal("0.00") if kind == FinancePettyCashMovementType.COUNT else data["amount"], physical_cash=data.get("physical_cash"),
+        counterpart_account_id=data.get("counterpart_account_id"),
+        custodian_assignment_id=assignment_id, description=data["description"].strip(),
+        source_reference=data.get("source_reference", ""), created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    record_audit_event(request=request, actor_user=actor, action="finance.petty_cash_movement.created", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, after_snapshot={"movement_type": kind, "amount": str(movement.amount), "fund_id": str(fund.id)})
+    return movement
+
+
+@transaction.atomic
+def transition_petty_cash_movement(*, movement, actor, request, action, reason=""):
+    movement = FinancePettyCashMovement.objects.select_for_update().select_related("fund", "custodian_assignment", "period").get(id=movement.id)
+    old_status = movement.status
+    if action == "submit":
+        if movement.status != FinancePettyCashMovementStatus.DRAFT:
+            raise ValidationError({"status": "Only draft petty-cash movements can be submitted."})
+        movement.status = FinancePettyCashMovementStatus.SUBMITTED
+    elif action == "department_approve":
+        if movement.status != FinancePettyCashMovementStatus.SUBMITTED:
+            raise ValidationError({"status": "Only submitted movements can receive Department review."})
+        if actor.id == movement.created_by_id or actor.id == getattr(movement.custodian_assignment, "custodian_id", None):
+            raise ValidationError({"approver": "Preparer or custodian cannot perform Department review."})
+        movement.status = FinancePettyCashMovementStatus.DEPARTMENT_APPROVED
+        movement.department_approved_by_id = actor.id
+        movement.department_approved_at = timezone.now()
+    elif action in {"approve", "reject"}:
+        if movement.status != FinancePettyCashMovementStatus.DEPARTMENT_APPROVED:
+            raise ValidationError({"status": "Department approval is required before Finance decision."})
+        if actor.id in {movement.created_by_id, movement.department_approved_by_id, getattr(movement.custodian_assignment, "custodian_id", None)}:
+            raise ValidationError({"approver": "Finance approver must be independent of preparer, custodian, and Department reviewer."})
+        if action == "reject" and not reason.strip():
+            raise ValidationError({"reason": "A rejection reason is required."})
+        if action == "approve":
+            movement.status = FinancePettyCashMovementStatus.APPROVED
+            movement.finance_approved_by_id = actor.id
+            movement.finance_approved_at = timezone.now()
+        else:
+            movement.status = FinancePettyCashMovementStatus.REJECTED
+            movement.rejected_by_id = actor.id
+            movement.rejected_at = timezone.now()
+            movement.rejection_reason = reason.strip()
+    else:
+        raise ValidationError({"action": "Unsupported petty-cash action."})
+    movement.updated_by_id = actor.id
+    movement.save()
+    record_audit_event(request=request, actor_user=actor, action=f"finance.petty_cash_movement.{action}", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, before_snapshot={"status": old_status}, after_snapshot={"status": movement.status, "reason": movement.rejection_reason})
+    return movement
+
+
+@transaction.atomic
+def post_petty_cash_movement(*, movement, actor, request):
+    movement = FinancePettyCashMovement.objects.select_for_update().select_related("fund", "period", "counterpart_account").get(id=movement.id)
+    FinancePettyCashFund.objects.select_for_update().get(id=movement.fund_id, hospital_id=movement.hospital_id)
+    if movement.status != FinancePettyCashMovementStatus.APPROVED:
+        raise ValidationError({"status": "Only Finance-approved movements can post."})
+    if actor.id in {movement.created_by_id, movement.department_approved_by_id, movement.finance_approved_by_id}:
+        raise ValidationError({"poster": "Poster must be independent of preparer and approvers."})
+    fund_account = movement.fund.ledger_account
+    if not fund_account or not fund_account.is_active or not fund_account.is_postable:
+        raise ValidationError({"fund": "Configure an active postable petty-cash asset account before posting."})
+    if movement.movement_type == FinancePettyCashMovementType.COUNT:
+        balance = Decimal("0.00")
+        for row in FinancePettyCashMovement.objects.filter(fund=movement.fund, status=FinancePettyCashMovementStatus.POSTED):
+            if row.movement_type == FinancePettyCashMovementType.COUNT:
+                balance += row.amount if row.variance_is_excess else -row.amount if row.variance_is_excess is False else Decimal("0.00")
+            elif row.movement_type in {FinancePettyCashMovementType.OPENING, FinancePettyCashMovementType.RETURN, FinancePettyCashMovementType.REPLENISHMENT}:
+                balance += row.amount
+            else:
+                balance -= row.amount
+        variance = movement.physical_cash - balance
+        if variance == 0:
+            movement.amount = Decimal("0.00")
+            movement.status = FinancePettyCashMovementStatus.POSTED
+            movement.posted_by_id = actor.id
+            movement.posted_at = timezone.now()
+            movement.updated_by_id = actor.id
+            movement.save(update_fields=["amount", "status", "posted_by_id", "posted_at", "updated_by_id", "updated_at"])
+            record_audit_event(request=request, actor_user=actor, action="finance.petty_cash_movement.count_reconciled", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, after_snapshot={"physical_cash": str(movement.physical_cash), "book_balance": str(balance), "status": movement.status})
+            return movement
+        movement.amount = abs(variance)
+        movement.variance_is_excess = variance > 0
+    account = movement.counterpart_account
+    if not account or account.hospital_id != movement.hospital_id or not account.is_active or not account.is_postable:
+        raise ValidationError({"counterpart_account_id": "Configure a valid same-hospital counterpart account."})
+    if movement.movement_type == FinancePettyCashMovementType.SETTLEMENT and account.account_type != "expense":
+        raise ValidationError({"counterpart_account_id": "Expense settlement requires an expense account."})
+    if movement.movement_type == FinancePettyCashMovementType.ISSUE and account.account_type != "asset":
+        raise ValidationError({"counterpart_account_id": "Cash issue requires an advance asset account."})
+    if movement.movement_type in {FinancePettyCashMovementType.VARIANCE, FinancePettyCashMovementType.COUNT} and account.account_type != ("revenue" if movement.variance_is_excess else "expense"):
+        raise ValidationError({"counterpart_account_id": "Variance requires a revenue account for excess or expense account for shortage."})
+    if movement.movement_type == FinancePettyCashMovementType.REPLENISHMENT and account.account_type != "asset":
+        raise ValidationError({"counterpart_account_id": "Replenishment source must be an asset account."})
+    if movement.movement_type == FinancePettyCashMovementType.RETURN and account.account_type != "asset":
+        raise ValidationError({"counterpart_account_id": "Cash return requires an advance asset account."})
+    if movement.movement_type == FinancePettyCashMovementType.OPENING and account.account_type not in {"equity", "liability"}:
+        raise ValidationError({"counterpart_account_id": "Opening balance requires an explicit equity or liability account."})
+    debit_id, credit_id = fund_account.id, account.id
+    if movement.movement_type in {FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT}:
+        debit_id, credit_id = account.id, fund_account.id
+    elif movement.movement_type in {FinancePettyCashMovementType.VARIANCE, FinancePettyCashMovementType.COUNT} and not movement.variance_is_excess:
+        debit_id, credit_id = account.id, fund_account.id
+    preparer = User.objects.get(id=movement.created_by_id)
+    finance_approver = User.objects.get(id=movement.finance_approved_by_id)
+    entry = create_journal_entry(hospital_id=movement.hospital_id, actor=preparer, request=request, data={
+        "entry_number": f"PC-{movement.id.hex[:28]}", "period_id": movement.period_id,
+        "entry_date": movement.transaction_date, "description": f"Petty cash {movement.movement_type}: {movement.description}"[:500],
+        "source_system": "FR-FIN-PETTY", "source_reference": str(movement.id),
+        "lines": [
+            {"account_id": debit_id, "debit": movement.amount, "credit": Decimal("0.00"), "description": movement.description[:300]},
+            {"account_id": credit_id, "debit": Decimal("0.00"), "credit": movement.amount, "description": movement.description[:300]},
+        ],
+    })
+    entry = submit_journal_entry(hospital_id=movement.hospital_id, entry_id=entry.id, actor=preparer, request=request)
+    entry = approve_journal_entry(hospital_id=movement.hospital_id, entry_id=entry.id, actor=finance_approver, request=request)
+    entry = post_journal_entry(hospital_id=movement.hospital_id, entry_id=entry.id, actor=actor, request=request)
+    movement.journal_entry = entry
+    movement.status = FinancePettyCashMovementStatus.POSTED
+    movement.posted_by_id = actor.id
+    movement.posted_at = timezone.now()
+    movement.updated_by_id = actor.id
+    movement.save()
+    record_audit_event(request=request, actor_user=actor, action="finance.petty_cash_movement.posted", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, after_snapshot={"journal_entry_id": str(entry.id), "status": movement.status})
+    return movement
 
 
 @transaction.atomic
@@ -584,6 +909,8 @@ def update_receipt_voucher_draft(*, voucher, actor, request, data):
     voucher = FinanceReceiptVoucher.objects.select_for_update().get(
         id=voucher.id, hospital_id=voucher.hospital_id
     )
+    if voucher.workflow_voucher_id:
+        raise ValidationError({"status": "A voucher linked to an approval workflow is immutable."})
     if voucher.status != FinanceReceiptVoucherStatus.DRAFT:
         raise ValidationError({"status": "Only draft receipt vouchers can be edited."})
     before_snapshot = _receipt_voucher_snapshot(voucher)
@@ -688,6 +1015,8 @@ def _update_finance_draft_voucher(
     locked = model.objects.select_for_update().get(
         id=voucher.id, hospital_id=voucher.hospital_id
     )
+    if locked.workflow_voucher_id:
+        raise ValidationError({"status": "A voucher linked to an approval workflow is immutable."})
     if locked.status != status_value:
         raise ValidationError({"status": "Only draft vouchers can be edited."})
     snapshot_fn = (
@@ -746,6 +1075,7 @@ def _expense_draft_snapshot(expense):
         "expense_date": expense.expense_date.isoformat(),
         "amount": f"{expense.amount:.2f}",
         "currency_code": expense.currency_code,
+        "settlement_method": expense.settlement_method,
         "reference_number": expense.reference_number,
         "expense_type": expense.expense_type,
         "employee_claim_details": expense.employee_claim_details,
@@ -793,8 +1123,11 @@ def update_expense_draft(*, expense, actor, request, data):
     )
     if locked is None:
         raise ValidationError({"expense_id": "Expense draft was not found."})
-    if locked.status != FinanceExpenseDraftStatus.DRAFT:
-        raise ValidationError({"status": "Only draft expenses can be edited."})
+    if locked.status not in {
+        FinanceExpenseDraftStatus.DRAFT,
+        FinanceExpenseDraftStatus.REJECTED,
+    }:
+        raise ValidationError({"status": "Only draft or rejected expenses can be edited."})
 
     before = _expense_draft_snapshot(locked)
     update_fields = []
@@ -814,6 +1147,770 @@ def update_expense_draft(*, expense, actor, request, data):
         after_snapshot=_expense_draft_snapshot(locked),
     )
     return locked
+
+
+def _expense_attempt_snapshot(attempt):
+    return {
+        "attempt_number": attempt.attempt_number,
+        "submitted_by_id": str(attempt.submitted_by_id),
+        "submitted_at": attempt.submitted_at.isoformat(),
+        "evidence_exception_reason": attempt.evidence_exception_reason,
+    }
+
+
+def _expense_authority(*, hospital_id, actor, stage, amount, department_id=None):
+    authority = FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+        hospital_id=hospital_id,
+        approver_id=actor.id,
+        stage=stage,
+        department_id=department_id,
+        is_active=True,
+    ).first()
+    if authority is None:
+        raise ValidationError({"approver": "No active authority is configured for this approver and approval stage."})
+    if amount > authority.maximum_amount:
+        raise ValidationError({"amount": "This expense exceeds your configured approval limit and must be escalated."})
+    return authority
+
+
+def _validate_expense_for_submission(*, expense, hospital_id, exception_reason):
+    errors = {}
+    if not expense.description.strip():
+        errors["description"] = "Expense description is required."
+    if expense.amount <= 0:
+        errors["amount"] = "Amount must be greater than zero."
+    if not expense.payee_name.strip():
+        errors["payee_name"] = "Payee or vendor details are required."
+    if not expense.reference_number.strip():
+        errors["reference_number"] = "A source reference is required before submission."
+    elif FinanceExpenseDraft.objects.filter(
+        hospital_id=hospital_id, reference_number=expense.reference_number
+    ).exclude(id=expense.id).exists():
+        errors["reference_number"] = "Source reference must be unique within this hospital."
+    if expense.settlement_method not in FinanceExpenseSettlementMethod.values:
+        errors["settlement_method"] = "Select bank transfer, cheque, or cash as the requested settlement method."
+    if not expense.expense_type:
+        errors["expense_type"] = "Select an expense type before submission."
+    if expense.expense_type == "employee_reimbursement" and not expense.employee_claim_details.strip():
+        errors["employee_claim_details"] = "Employee claim details are required."
+    if expense.expense_type == "emergency_operational_expense" and not expense.emergency_justification.strip():
+        errors["emergency_justification"] = "Emergency expense justification is required."
+    if expense.category_id is None or expense.subcategory_id is None:
+        errors["category_id"] = "An active category and subcategory are required before submission."
+    else:
+        category = FinanceExpenseCategory.objects.filter(
+            id=expense.category_id, hospital_id=hospital_id, parent__isnull=True, is_active=True
+        ).first()
+        subcategory = FinanceExpenseCategory.objects.filter(
+            id=expense.subcategory_id, hospital_id=hospital_id,
+            parent_id=expense.category_id, is_active=True,
+        ).first()
+        if category is None or subcategory is None:
+            errors["category_id"] = "Category and subcategory must be active and belong to this hospital."
+    cost_centre = (
+        FinanceCostCentre.objects.select_related("department")
+        .filter(id=expense.cost_centre_id, hospital_id=hospital_id, is_active=True)
+        .first()
+        if expense.cost_centre_id else None
+    )
+    if cost_centre is None or cost_centre.department_id is None:
+        errors["cost_centre_id"] = "Submission requires an active cost centre linked to a department."
+    elif cost_centre.department.hospital_id != hospital_id:
+        errors["cost_centre_id"] = "Cost centre department must belong to this hospital."
+
+    creator = User.objects.filter(id=expense.created_by_id).first()
+    if creator is None or not creator.is_active or creator.account_state != AccountState.ACTIVE or creator.identity_type != IdentityType.STAFF:
+        errors["created_by_id"] = "Expense creator must be an active staff identity."
+
+    category_ids = [expense.category_id, expense.subcategory_id]
+    policies = list(FinanceExpenseEvidencePolicy.objects.select_for_update().filter(
+        hospital_id=hospital_id, category_id__in=category_ids, is_active=True
+    ).values_list("evidence_type", flat=True))
+    if not policies:
+        errors["evidence"] = "Configure required evidence for this category before submission."
+    else:
+        allowed_evidence_by_type = {
+            "vendor_expense": {"supplier_invoice_bill"},
+            "employee_reimbursement": {"employee_receipt", "employee_claim_details"},
+            "petty_cash_expense": {"petty_cash_receipt", "petty_cash_exception_justification"},
+            "recurring_expense": {"recurring_period_invoice"},
+            "advance_expense": {"approved_advance_request", "advance_settlement"},
+            "emergency_operational_expense": {"emergency_expense_evidence"},
+        }
+        unsupported_types = set(policies) - allowed_evidence_by_type.get(expense.expense_type, set())
+        if unsupported_types:
+            errors["evidence_policy"] = "Configured evidence types are incompatible with this expense type; update the category policy."
+        safe_types = set(FinanceExpenseEvidence.objects.filter(
+            expense_id=expense.id, status=FinanceAttachmentStatus.SAFE
+        ).values_list("evidence_type", flat=True))
+        missing_types = sorted(set(policies) - safe_types)
+        if missing_types and not exception_reason:
+            errors["evidence"] = "Required evidence is missing or has not passed scanning. An authorized exception and reason are required to continue."
+        elif missing_types and exception_reason and not exception_reason.strip():
+            errors["evidence_exception_reason"] = "A nonblank exception reason is required for missing evidence."
+        elif not missing_types and exception_reason:
+            errors["evidence_exception_reason"] = "An evidence exception cannot be recorded when all required evidence is clean."
+    if errors:
+        raise ValidationError(errors)
+    return cost_centre.department_id
+
+
+@transaction.atomic
+def submit_expense(*, hospital_id, expense_id, actor, request, evidence_exception_reason=""):
+    expense = FinanceExpenseDraft.objects.select_for_update().filter(
+        id=expense_id, hospital_id=hospital_id
+    ).first()
+    if expense is None:
+        raise ValidationError({"expense_id": "Expense was not found."})
+    if expense.status not in {FinanceExpenseDraftStatus.DRAFT, FinanceExpenseDraftStatus.REJECTED}:
+        raise ValidationError({"status": "Only a draft or rejected expense can be submitted."})
+    if evidence_exception_reason and not evidence_exception_reason.strip():
+        raise ValidationError({"evidence_exception_reason": "Exception reason cannot be blank."})
+    department_id = _validate_expense_for_submission(
+        expense=expense, hospital_id=hospital_id, exception_reason=evidence_exception_reason
+    )
+    department_authorities = list(FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+        hospital_id=hospital_id, stage=FinanceExpenseApprovalStage.DEPARTMENT,
+        department_id=department_id, is_active=True, maximum_amount__gte=expense.amount,
+    ).values_list("id", flat=True))
+    if not department_authorities:
+        raise ValidationError({"approver": "No configured department approver has sufficient authority for this expense."})
+    finance_authorities = list(FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+        hospital_id=hospital_id, stage=FinanceExpenseApprovalStage.FINANCE,
+        department__isnull=True, is_active=True, maximum_amount__gte=expense.amount,
+    ).values_list("id", flat=True))
+    if not finance_authorities:
+        raise ValidationError({"approver": "No configured Finance approver has sufficient authority for this expense."})
+    attempt_number = (expense.approval_attempts.aggregate(max_number=models.Max("attempt_number"))["max_number"] or 0) + 1
+    now = timezone.now()
+    attempt = FinanceExpenseApprovalAttempt.objects.create(
+        expense=expense, attempt_number=attempt_number, submitted_by_id=actor.id,
+        submitted_at=now, evidence_exception_reason=evidence_exception_reason.strip(),
+        created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    before = _expense_draft_snapshot(expense)
+    expense.status = FinanceExpenseDraftStatus.SUBMITTED
+    expense.updated_by_id = actor.id
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_transition', %s, true)",
+            [f"{expense.id}:{expense.status}"],
+        )
+    expense.save(update_fields=["status", "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request, actor_user=actor, action="finance.expense.submitted",
+        module_code="FR-FIN", resource_type="FinanceExpenseDraft", resource_id=expense.id,
+        before_snapshot=before,
+        after_snapshot={**_expense_draft_snapshot(expense), "approval_attempt": _expense_attempt_snapshot(attempt)},
+    )
+    return expense
+
+
+@transaction.atomic
+def decide_expense(*, hospital_id, expense_id, actor, stage, decision, reason, request):
+    expense = (
+        FinanceExpenseDraft.objects.select_for_update(of=("self",))
+        .select_related("cost_centre__department")
+        .filter(id=expense_id, hospital_id=hospital_id)
+        .first()
+    )
+    if expense is None:
+        raise ValidationError({"expense_id": "Expense was not found."})
+    if actor.id == expense.created_by_id:
+        raise ValidationError({"approver": "The expense creator cannot approve or reject their own expense."})
+    if not reason.strip() and decision == FinanceExpenseDecision.REJECTED:
+        raise ValidationError({"reason": "A rejection reason is required."})
+    if expense.status == FinanceExpenseDraftStatus.SUBMITTED:
+        expected_stage = FinanceExpenseApprovalStage.DEPARTMENT
+        department_id = expense.cost_centre.department_id if expense.cost_centre_id else None
+    elif expense.status == FinanceExpenseDraftStatus.DEPARTMENT_APPROVED:
+        expected_stage = FinanceExpenseApprovalStage.FINANCE
+        department_id = None
+    else:
+        raise ValidationError({"status": "Expense is not awaiting an approval decision."})
+    if stage != expected_stage:
+        raise ValidationError({"stage": f"Expense is awaiting {expected_stage} approval."})
+    _expense_authority(
+        hospital_id=hospital_id, actor=actor, stage=stage, amount=expense.amount,
+        department_id=department_id,
+    )
+    attempt = expense.approval_attempts.order_by("-attempt_number").first()
+    if attempt is None:
+        raise ValidationError({"approval_attempt": "Submitted expense has no approval attempt."})
+    if stage == FinanceExpenseApprovalStage.FINANCE:
+        department_decision = attempt.decisions.filter(
+            stage=FinanceExpenseApprovalStage.DEPARTMENT,
+            decision=FinanceExpenseDecision.APPROVED,
+        ).first()
+        if department_decision is None:
+            raise ValidationError({"approval_attempt": "Department approval is required before Finance review."})
+        if department_decision.decided_by_id == actor.id:
+            raise ValidationError({"approver": "Finance approval must be completed by someone other than the Department approver."})
+    existing = attempt.decisions.filter(stage=stage).first()
+    if existing:
+        if existing.decision == decision and existing.decided_by_id == actor.id and existing.reason == reason.strip():
+            return expense
+        raise ValidationError({"status": "This approval stage already has a recorded decision."})
+    now = timezone.now()
+    decision_record = FinanceExpenseApprovalDecision.objects.create(
+        attempt=attempt, stage=stage, decision=decision, decided_by_id=actor.id,
+        decided_at=now, reason=reason.strip(), created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    before = _expense_draft_snapshot(expense)
+    expense.status = (
+        FinanceExpenseDraftStatus.REJECTED
+        if decision == FinanceExpenseDecision.REJECTED
+        else FinanceExpenseDraftStatus.DEPARTMENT_APPROVED
+        if stage == FinanceExpenseApprovalStage.DEPARTMENT
+        else FinanceExpenseDraftStatus.APPROVED
+    )
+    expense.updated_by_id = actor.id
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_transition', %s, true)",
+            [f"{expense.id}:{expense.status}"],
+        )
+    expense.save(update_fields=["status", "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request, actor_user=actor,
+        action=f"finance.expense.{stage}.{decision}", module_code="FR-FIN",
+        resource_type="FinanceExpenseDraft", resource_id=expense.id,
+        before_snapshot=before,
+        after_snapshot={**_expense_draft_snapshot(expense), "decision": {
+            "stage": decision_record.stage, "decision": decision_record.decision,
+            "decided_by_id": str(decision_record.decided_by_id),
+            "decided_at": decision_record.decided_at.isoformat(),
+            "reason": decision_record.reason,
+        }},
+    )
+    return expense
+
+
+@transaction.atomic
+def request_expense_authority_change(
+    *, hospital_id, actor, request, action, authority_id=None,
+    stage=None, department_id=None, approver_id=None, maximum_amount=None,
+):
+    authority = None
+    if action == FinanceExpenseAuthorityAction.NOMINATE:
+        approver = User.objects.filter(
+            id=approver_id,
+            is_active=True,
+            account_state=AccountState.ACTIVE,
+            identity_type=IdentityType.STAFF,
+        ).first()
+        if approver is None:
+            raise ValidationError({"approver_id": "Approver must be an active staff identity."})
+        if stage == FinanceExpenseApprovalStage.DEPARTMENT:
+            department = Department.objects.filter(
+                id=department_id, hospital_id=hospital_id, is_active=True
+            ).first()
+            if department is None:
+                raise ValidationError({"department_id": "Department must be active and belong to this hospital."})
+        elif stage == FinanceExpenseApprovalStage.FINANCE:
+            department = None
+        else:
+            raise ValidationError({"stage": "Select a valid approval stage."})
+    else:
+        authority = FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+            id=authority_id, hospital_id=hospital_id
+        ).first()
+        if authority is None:
+            raise NotFound("Expense authority was not found.")
+        if action == FinanceExpenseAuthorityAction.CHANGE_LIMIT and not authority.is_active:
+            raise ValidationError({"authority_id": "Only an active authority limit can be changed."})
+        if action == FinanceExpenseAuthorityAction.REVOKE and not authority.is_active:
+            raise ValidationError({"authority_id": "Authority is already inactive."})
+        if action == FinanceExpenseAuthorityAction.REACTIVATE and authority.is_active:
+            raise ValidationError({"authority_id": "Authority is already active."})
+        approver = authority.approver
+        stage = authority.stage
+        department = authority.department
+        maximum_amount = (
+            maximum_amount
+            if action == FinanceExpenseAuthorityAction.CHANGE_LIMIT
+            else authority.maximum_amount
+        )
+
+    existing_pending = FinanceExpenseAuthorityRequest.objects.filter(
+        hospital_id=hospital_id,
+        status=FinanceExpenseAuthorityRequestStatus.PENDING,
+    )
+    if authority is not None:
+        existing_pending = existing_pending.filter(authority=authority)
+    else:
+        existing_pending = existing_pending.filter(
+            action=FinanceExpenseAuthorityAction.NOMINATE,
+            approver=approver,
+            stage=stage,
+            department=department,
+        )
+    if existing_pending.exists():
+        raise ValidationError({"authority": "A pending request already exists for this authority assignment."})
+
+    authority_request = FinanceExpenseAuthorityRequest.objects.create(
+        hospital_id=hospital_id,
+        authority=authority,
+        action=action,
+        stage=stage,
+        department=department,
+        approver=approver,
+        maximum_amount=maximum_amount,
+        requested_by_id=actor.id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense_authority.requested",
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseAuthorityRequest",
+        resource_id=authority_request.id,
+        after_snapshot={
+            "action": action,
+            "authority_id": str(authority.id) if authority else None,
+            "approver_id": str(approver.id),
+            "stage": stage,
+            "department_id": str(department.id) if department else None,
+            "maximum_amount": str(maximum_amount),
+            "status": authority_request.status,
+        },
+    )
+    return authority_request
+
+
+@transaction.atomic
+def decide_expense_authority_request(
+    *, hospital_id, request_id, actor, decision, reason, request
+):
+    authority_request = FinanceExpenseAuthorityRequest.objects.select_for_update().filter(
+        id=request_id, hospital_id=hospital_id
+    ).first()
+    if authority_request is None:
+        raise NotFound("Expense authority request was not found.")
+    if authority_request.status != FinanceExpenseAuthorityRequestStatus.PENDING:
+        raise ValidationError({"status": "Only pending authority requests can be reviewed."})
+    if actor.id == authority_request.requested_by_id:
+        raise ValidationError({"reviewer": "The authority requester cannot review their own request."})
+    if actor.id == authority_request.approver_id:
+        raise ValidationError({"reviewer": "The nominated approver cannot approve their own authority."})
+    if decision == FinanceExpenseAuthorityRequestStatus.REJECTED and not reason.strip():
+        raise ValidationError({"reason": "A rejection reason is required."})
+
+    authority = authority_request.authority
+    if decision == FinanceExpenseAuthorityRequestStatus.APPROVED:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('nextcare.finance.expense_authority_request', %s, true)",
+                [str(authority_request.id)],
+            )
+        if authority_request.action == FinanceExpenseAuthorityAction.NOMINATE:
+            try:
+                authority = FinanceExpenseApprovalAuthority.objects.create(
+                    hospital_id=hospital_id,
+                    approver=authority_request.approver,
+                    stage=authority_request.stage,
+                    department=authority_request.department,
+                    maximum_amount=authority_request.maximum_amount,
+                    is_active=True,
+                    created_by_id=actor.id,
+                    updated_by_id=actor.id,
+                )
+            except IntegrityError as exc:
+                raise ValidationError({"authority": "An active authority already exists for this approver and stage."}) from exc
+        else:
+            authority = FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+                id=authority_request.authority_id, hospital_id=hospital_id
+            ).first()
+            if authority is None:
+                raise ValidationError({"authority": "The authority record is no longer available."})
+            if authority_request.action == FinanceExpenseAuthorityAction.CHANGE_LIMIT:
+                authority.maximum_amount = authority_request.maximum_amount
+                authority.updated_by_id = actor.id
+                authority.save(update_fields=["maximum_amount", "updated_by_id", "updated_at"])
+            elif authority_request.action == FinanceExpenseAuthorityAction.REVOKE:
+                authority.is_active = False
+                authority.updated_by_id = actor.id
+                authority.save(update_fields=["is_active", "updated_by_id", "updated_at"])
+            elif authority_request.action == FinanceExpenseAuthorityAction.REACTIVATE:
+                authority.is_active = True
+                authority.updated_by_id = actor.id
+                try:
+                    authority.save(update_fields=["is_active", "updated_by_id", "updated_at"])
+                except IntegrityError as exc:
+                    raise ValidationError({"authority": "Another active authority already exists for this assignment."}) from exc
+            else:
+                raise ValidationError({"action": "Unsupported authority request action."})
+
+    now = timezone.now()
+    authority_request.status = decision
+    authority_request.reviewed_by_id = actor.id
+    authority_request.reviewed_at = now
+    authority_request.review_reason = reason.strip()
+    authority_request.updated_by_id = actor.id
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_authority_review', %s, true)",
+            [f"{authority_request.id}:{decision}"],
+        )
+    authority_request.save(
+        update_fields=[
+            "status", "reviewed_by_id", "reviewed_at", "review_reason",
+            "updated_by_id", "updated_at",
+        ]
+    )
+    FinanceExpenseAuthorityReview.objects.create(
+        request=authority_request,
+        decision=decision,
+        reviewer_id=actor.id,
+        reason=reason.strip(),
+        reviewed_at=now,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action=f"finance.expense_authority.{decision}",
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseAuthorityRequest",
+        resource_id=authority_request.id,
+        reason=reason.strip(),
+        after_snapshot={
+            "action": authority_request.action,
+            "status": authority_request.status,
+            "authority_id": str(authority.id) if authority else None,
+            "reviewer_id": str(actor.id),
+        },
+    )
+    return authority_request
+
+
+@transaction.atomic
+def create_expense_accounting_entry(*, hospital_id, expense_id, actor, request):
+    expense = FinanceExpenseDraft.objects.select_for_update(of=("self",)).filter(
+        id=expense_id, hospital_id=hospital_id
+    ).select_related("cost_centre").first()
+    if expense is None:
+        raise NotFound("Expense was not found.")
+    if expense.status != FinanceExpenseDraftStatus.APPROVED:
+        raise ValidationError({"status": "Only Finance-approved expenses can be journalized."})
+    source_reference = str(expense.id)
+    existing = JournalEntry.objects.filter(
+        hospital_id=hospital_id,
+        source_system="FR-FIN-EXPENSE",
+        source_reference=source_reference,
+    ).first()
+    if existing is not None:
+        return existing
+    component = "expense_accrual"
+    mapping = FinancePostingMapping.objects.select_for_update().select_related(
+        "debit_account", "credit_account"
+    ).filter(
+        hospital_id=hospital_id,
+        source_system="FR-FIN-EXPENSE",
+        component=component,
+        is_active=True,
+    ).first()
+    if mapping is None:
+        raise ValidationError({"account_mapping": "Configure an active FR-FIN-EXPENSE expense_accrual mapping before journalizing."})
+    if (
+        mapping.debit_account.account_type != "expense"
+        or mapping.credit_account.account_type != "liability"
+        or not mapping.debit_account.is_active
+        or not mapping.debit_account.is_postable
+        or not mapping.credit_account.is_active
+        or not mapping.credit_account.is_postable
+    ):
+        raise ValidationError({"account_mapping": "Expense accrual mapping must use an active expense debit and liability credit account."})
+    periods = FinancialPeriod.objects.select_for_update().filter(
+        hospital_id=hospital_id,
+        starts_on__lte=expense.expense_date,
+        ends_on__gte=expense.expense_date,
+        status=FinancialPeriodStatus.OPEN,
+    )
+    if periods.count() != 1:
+        raise ValidationError({"period": "Exactly one open Finance period must cover the expense date."})
+    entry = create_journal_entry(
+        hospital_id=hospital_id,
+        actor=actor,
+        request=request,
+        data={
+            "period_id": periods.first().id,
+            "entry_number": f"EXP-{str(expense.id).replace('-', '')}",
+            "entry_date": expense.expense_date,
+            "description": f"Approved expense {expense.reference_number or expense.id}",
+            "source_system": "FR-FIN-EXPENSE",
+            "source_reference": source_reference,
+            "lines": [
+                {
+                    "account_id": mapping.debit_account_id,
+                    "debit": str(expense.amount),
+                    "credit": "0.00",
+                    "cost_centre_id": expense.cost_centre_id,
+                    "description": f"Expense: {expense.payee_name}",
+                },
+                {
+                    "account_id": mapping.credit_account_id,
+                    "debit": "0.00",
+                    "credit": str(expense.amount),
+                    "cost_centre_id": expense.cost_centre_id,
+                    "description": f"Payable: {expense.payee_name}",
+                },
+            ],
+        },
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense.accounting_entry_created",
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseDraft",
+        resource_id=expense.id,
+        after_snapshot={
+            "journal_entry_id": str(entry.id),
+            "source_reference": source_reference,
+            "amount": str(expense.amount),
+            "cost_centre_id": str(expense.cost_centre_id),
+            "department_id": str(expense.cost_centre.department_id),
+            "status": entry.status,
+        },
+    )
+    return entry
+
+
+@transaction.atomic
+def request_expense_payout(*, hospital_id, expense_id, actor, request):
+    expense = FinanceExpenseDraft.objects.select_for_update().filter(
+        id=expense_id, hospital_id=hospital_id
+    ).first()
+    if expense is None:
+        raise NotFound("Expense was not found.")
+    if expense.status != FinanceExpenseDraftStatus.APPROVED:
+        raise ValidationError({"status": "Only Finance-approved expenses can be paid."})
+    accrual = JournalEntry.objects.filter(
+        hospital_id=hospital_id,
+        source_system="FR-FIN-EXPENSE",
+        source_reference=str(expense.id),
+        status=JournalEntryStatus.POSTED,
+    ).first()
+    if accrual is None:
+        raise ValidationError({"accounting_entry": "Post the approved expense accrual journal before requesting payout."})
+    current = FinanceExpensePayout.objects.filter(
+        expense=expense,
+        status__in=[
+            FinanceExpensePayoutStatus.QUEUED,
+            FinanceExpensePayoutStatus.SUBMITTED,
+            FinanceExpensePayoutStatus.PAID,
+            FinanceExpensePayoutStatus.RECONCILED,
+        ],
+    ).order_by("-attempt_number").first()
+    if current is not None:
+        return current
+    attempt_number = (expense.payout_attempts.aggregate(max_number=models.Max("attempt_number"))["max_number"] or 0) + 1
+    payout = FinanceExpensePayout.objects.create(
+        hospital_id=hospital_id,
+        expense=expense,
+        attempt_number=attempt_number,
+        amount=expense.amount,
+        settlement_method=expense.settlement_method,
+        requested_by_id=actor.id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    now = timezone.now()
+    event = IntegrationOutbox.objects.create(
+        event_type="finance.expense.payout.requested.v1",
+        schema_version=1,
+        aggregate_type="FinanceExpensePayout",
+        aggregate_id=payout.id,
+        payload={
+            "payout_id": str(payout.id),
+            "payout_reference": str(payout.payout_reference),
+            "expense_id": str(expense.id),
+            "hospital_id": str(hospital_id),
+            "payee_name": expense.payee_name,
+            "amount": str(expense.amount),
+            "currency_code": expense.currency_code,
+            "settlement_method": expense.settlement_method,
+            "source_reference": expense.reference_number,
+        },
+        occurred_at=now,
+        available_at=now,
+        correlation_id=payout.id,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense.payout_queued",
+        module_code="FR-FIN",
+        resource_type="FinanceExpensePayout",
+        resource_id=payout.id,
+        after_snapshot={
+            "expense_id": str(expense.id),
+            "amount": str(payout.amount),
+            "event_id": str(event.event_id),
+            "status": payout.status,
+        },
+    )
+    return payout
+
+
+@transaction.atomic
+def update_expense_payout(*, hospital_id, payout_id, actor, status, request, provider_reference="", failure_reason=""):
+    payout = FinanceExpensePayout.objects.select_for_update(of=("self",)).select_related(
+        "expense__cost_centre"
+    ).filter(id=payout_id, hospital_id=hospital_id).first()
+    if payout is None:
+        raise NotFound("Expense payout was not found.")
+    if payout.status == status and payout.provider_reference == provider_reference:
+        return payout
+    if payout.status != FinanceExpensePayoutStatus.QUEUED and not (
+        payout.status == FinanceExpensePayoutStatus.SUBMITTED
+        and status in {FinanceExpensePayoutStatus.PAID, FinanceExpensePayoutStatus.FAILED}
+    ):
+        raise ValidationError({"status": "Payout status transition is invalid."})
+    now = timezone.now()
+    if status == FinanceExpensePayoutStatus.SUBMITTED:
+        if payout.status != FinanceExpensePayoutStatus.QUEUED or not provider_reference.strip():
+            raise ValidationError({"provider_reference": "A provider reference is required when payment is submitted."})
+        payout.provider_reference = provider_reference.strip()
+        payout.submitted_at = now
+        IntegrationOutbox.objects.filter(
+            event_type="finance.expense.payout.requested.v1",
+            aggregate_type="FinanceExpensePayout",
+            aggregate_id=payout.id,
+            status=OutboxStatus.PENDING,
+        ).update(status=OutboxStatus.PUBLISHED, published_at=now, attempt_count=models.F("attempt_count") + 1)
+    elif status == FinanceExpensePayoutStatus.FAILED:
+        if payout.status != FinanceExpensePayoutStatus.SUBMITTED or not failure_reason.strip():
+            raise ValidationError({"failure_reason": "A submitted payout and nonblank failure reason are required."})
+        payout.failure_reason = failure_reason.strip()
+    elif status == FinanceExpensePayoutStatus.PAID:
+        if payout.status != FinanceExpensePayoutStatus.SUBMITTED or not provider_reference.strip():
+            raise ValidationError({"provider_reference": "A submitted payout and provider reference are required."})
+        if payout.provider_reference and payout.provider_reference != provider_reference.strip():
+            raise ValidationError({"provider_reference": "Paid reference must match the submitted provider reference."})
+        mapping = FinancePostingMapping.objects.select_for_update().select_related(
+            "debit_account", "credit_account"
+        ).filter(
+            hospital_id=hospital_id,
+            source_system="FR-FIN-EXPENSE",
+            component="expense_payout",
+            is_active=True,
+        ).first()
+        if mapping is None:
+            raise ValidationError({"account_mapping": "Configure an active FR-FIN-EXPENSE expense_payout mapping before recording payout."})
+        if (
+            mapping.debit_account.account_type != "liability"
+            or mapping.credit_account.account_type != "asset"
+            or not mapping.debit_account.is_active
+            or not mapping.debit_account.is_postable
+            or not mapping.credit_account.is_active
+            or not mapping.credit_account.is_postable
+        ):
+            raise ValidationError({"account_mapping": "Expense payout mapping must debit a liability and credit an asset account."})
+        paid_date = timezone.localdate()
+        periods = FinancialPeriod.objects.select_for_update().filter(
+            hospital_id=hospital_id,
+            starts_on__lte=paid_date,
+            ends_on__gte=paid_date,
+            status=FinancialPeriodStatus.OPEN,
+        )
+        if periods.count() != 1:
+            raise ValidationError({"period": "Exactly one open Finance period must cover the payout date."})
+        payout_journal = create_journal_entry(
+            hospital_id=hospital_id,
+            actor=actor,
+            request=request,
+            data={
+                "period_id": periods.first().id,
+                "entry_number": f"EXP-PAY-{str(payout.id).replace('-', '')}",
+                "entry_date": paid_date,
+                "description": f"Payout for expense {payout.expense.reference_number or payout.expense_id}",
+                "source_system": "FR-FIN-EXPENSE-PAYOUT",
+                "source_reference": str(payout.payout_reference),
+                "lines": [
+                    {"account_id": mapping.debit_account_id, "debit": str(payout.amount), "credit": "0.00", "cost_centre_id": payout.expense.cost_centre_id, "description": "Clear approved expense payable"},
+                    {"account_id": mapping.credit_account_id, "debit": "0.00", "credit": str(payout.amount), "cost_centre_id": payout.expense.cost_centre_id, "description": "Expense payout"},
+                ],
+            },
+        )
+        payout.payment_journal = payout_journal
+        payout.provider_reference = provider_reference.strip()
+        payout.paid_at = now
+    else:
+        raise ValidationError({"status": "Select submitted, paid, or failed."})
+    before = {"status": payout.status, "provider_reference": payout.provider_reference}
+    payout.status = status
+    payout.updated_by_id = actor.id
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_payout_transition', %s, true)",
+            [f"{payout.id}:{status}"],
+        )
+    payout.save(update_fields=[
+        "status", "provider_reference", "failure_reason", "submitted_at", "paid_at",
+        "payment_journal", "updated_by_id", "updated_at",
+    ])
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action=f"finance.expense.payout.{status}",
+        module_code="FR-FIN",
+        resource_type="FinanceExpensePayout",
+        resource_id=payout.id,
+        before_snapshot=before,
+        after_snapshot={"status": payout.status, "provider_reference": payout.provider_reference, "payment_journal_id": str(payout.payment_journal_id) if payout.payment_journal_id else None, "failure_reason": payout.failure_reason},
+    )
+    return payout
+
+
+@transaction.atomic
+def reconcile_expense_payout(*, hospital_id, payout_id, statement_line_id, actor, request):
+    payout = FinanceExpensePayout.objects.select_for_update(of=("self",)).select_related(
+        "payment_journal"
+    ).filter(id=payout_id, hospital_id=hospital_id).first()
+    if payout is None:
+        raise NotFound("Expense payout was not found.")
+    if payout.status != FinanceExpensePayoutStatus.PAID or payout.payment_journal_id is None:
+        raise ValidationError({"status": "Only paid payouts with a payment journal can be reconciled."})
+    statement = FinanceBankStatementLine.objects.select_for_update().filter(
+        id=statement_line_id, hospital_id=hospital_id,
+        status=BankStatementStatus.RECONCILED,
+        matched_journal_line__entry_id=payout.payment_journal_id,
+        matched_journal_line__entry__status=JournalEntryStatus.POSTED,
+    ).select_related("matched_journal_line__account").first()
+    if statement is None:
+        raise ValidationError({"bank_statement_line_id": "Select a reconciled hospital bank line matched to the posted payout journal."})
+    if statement.reference.strip() != payout.provider_reference:
+        raise ValidationError({"bank_statement_line_id": "Statement reference must match the provider payout reference."})
+    if max(statement.debit, statement.credit) != payout.amount:
+        raise ValidationError({"bank_statement_line_id": "Statement amount must equal the payout amount."})
+    matched_line = statement.matched_journal_line
+    if (
+        matched_line.debit != Decimal("0.00")
+        or matched_line.credit != payout.amount
+        or matched_line.account.account_type != "asset"
+    ):
+        raise ValidationError({"bank_statement_line_id": "The statement must match the payout journal's asset credit line for the exact amount."})
+    payout.status = FinanceExpensePayoutStatus.RECONCILED
+    payout.bank_statement_line = statement
+    payout.reconciled_at = timezone.now()
+    payout.reconciled_by_id = actor.id
+    payout.updated_by_id = actor.id
+    payout.save(update_fields=["status", "bank_statement_line", "reconciled_at", "reconciled_by_id", "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense.payout.reconciled",
+        module_code="FR-FIN",
+        resource_type="FinanceExpensePayout",
+        resource_id=payout.id,
+        after_snapshot={"bank_statement_line_id": str(statement.id), "provider_reference": payout.provider_reference, "amount": str(payout.amount)},
+    )
+    return payout
 
 
 @transaction.atomic

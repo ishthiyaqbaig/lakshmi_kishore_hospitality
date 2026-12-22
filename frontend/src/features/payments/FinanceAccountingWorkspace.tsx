@@ -18,6 +18,7 @@ import { FinanceContraVoucherDraftWorkspace } from "./FinanceContraVoucherDraftW
 import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
 import { FinanceExpenseCategoryWorkspace } from "./FinanceExpenseCategoryWorkspace";
 import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
+import { FinanceControlsWorkspace } from "./FinanceControlsWorkspace";
 
 type Permission = {
   module_code: string;
@@ -288,7 +289,16 @@ export function FinanceAccountingWorkspace({
     [
       "Petty Cash Funds",
       allowed(permissions, "petty_cash_fund", "view") ||
-        allowed(permissions, "petty_cash_fund", "configure"),
+        allowed(permissions, "petty_cash_fund", "configure") ||
+        allowed(permissions, "petty_cash_custodian", "view") ||
+        allowed(permissions, "petty_cash_custodian", "create") ||
+        allowed(permissions, "petty_cash_custodian", "update") ||
+        allowed(permissions, "petty_cash_movement", "view") ||
+        allowed(permissions, "petty_cash_movement", "create") ||
+        allowed(permissions, "petty_cash_department_approval", "approve") ||
+        allowed(permissions, "petty_cash_finance_approval", "approve") ||
+        allowed(permissions, "petty_cash_finance_approval", "reject") ||
+        allowed(permissions, "petty_cash_post", "approve"),
     ],
     ["Department Revenue & Expense", allowed(permissions, "report", "view")],
     ["Bank & Reconciliation", allowed(permissions, "bank_account", "view")],
@@ -298,6 +308,21 @@ export function FinanceAccountingWorkspace({
     ["Profit and Loss", allowed(permissions, "report", "view")],
     ["Balance Sheet", allowed(permissions, "report", "view")],
     ["Finance Audit History", allowed(permissions, "report", "view")],
+    [
+      "Voucher Approvals",
+      allowed(permissions, "voucher", "view") ||
+        allowed(permissions, "voucher_approval", "approve") ||
+        allowed(permissions, "voucher_approval", "reject") ||
+        allowed(permissions, "voucher_post", "approve"),
+    ],
+    [
+      "Financial Adjustments",
+      allowed(permissions, "financial_adjustment", "view") ||
+        allowed(permissions, "financial_adjustment", "create") ||
+        allowed(permissions, "financial_adjustment_approval", "approve") ||
+        allowed(permissions, "financial_adjustment_approval", "reject") ||
+        allowed(permissions, "financial_adjustment_post", "approve"),
+    ],
     [
       "Receipt Vouchers",
       allowed(permissions, "journal_entry", "view") ||
@@ -315,8 +340,14 @@ export function FinanceAccountingWorkspace({
     ],
     [
       "Expense Drafts",
-      allowed(permissions, "journal_entry", "view") ||
-        allowed(permissions, "journal_entry", "create"),
+      allowed(permissions, "expense_draft", "view") ||
+        allowed(permissions, "expense_draft", "create") ||
+        allowed(permissions, "expense_approval", "view") ||
+        allowed(permissions, "expense_approval", "submit") ||
+        allowed(permissions, "expense_department_approval", "approve") ||
+        allowed(permissions, "expense_department_approval", "reject") ||
+        allowed(permissions, "expense_finance_approval", "approve") ||
+        allowed(permissions, "expense_finance_approval", "reject"),
     ],
     ["Other Finance Workflows", allowed(permissions, "report", "view")],
   ]
@@ -2058,6 +2089,7 @@ export function FinanceAccountingWorkspace({
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
         />
       )}
 
@@ -2066,6 +2098,7 @@ export function FinanceAccountingWorkspace({
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
         />
       )}
 
@@ -2074,18 +2107,54 @@ export function FinanceAccountingWorkspace({
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
           canViewBankAccounts={allowed(permissions, "bank_account", "view")}
         />
       )}
 
       {activeSection === "Expense Drafts" && !loading && (
         <FinanceExpenseDraftWorkspace
-          canView={allowed(permissions, "journal_entry", "view")}
-          canCreate={allowed(permissions, "journal_entry", "create")}
-          canEdit={allowed(permissions, "journal_entry", "update")}
+          canView={allowed(permissions, "expense_draft", "view")}
+          canCreate={
+            allowed(permissions, "expense_draft", "create") &&
+            allowed(permissions, "expense_category", "view")
+          }
+          canEdit={
+            allowed(permissions, "expense_draft", "update") &&
+            allowed(permissions, "expense_category", "view")
+          }
           canViewCategories={allowed(permissions, "expense_category", "view")}
           canViewEvidence={allowed(permissions, "expense_evidence", "view")}
           canUploadEvidence={allowed(permissions, "expense_evidence", "create")}
+          canViewCostCentres={allowed(permissions, "cost_centre", "view")}
+          canViewEvidencePolicy={allowed(
+            permissions,
+            "expense_evidence_policy",
+            "view",
+          )}
+          canSubmit={allowed(permissions, "expense_approval", "submit")}
+          canViewApprovals={allowed(permissions, "expense_approval", "view")}
+          canDepartmentApprove={allowed(
+            permissions,
+            "expense_department_approval",
+            "approve",
+          )}
+          canDepartmentReject={allowed(
+            permissions,
+            "expense_department_approval",
+            "reject",
+          )}
+          canFinanceApprove={allowed(
+            permissions,
+            "expense_finance_approval",
+            "approve",
+          )}
+          canFinanceReject={allowed(
+            permissions,
+            "expense_finance_approval",
+            "reject",
+          )}
+          currentUserId={userId}
         />
       )}
 
@@ -2100,8 +2169,38 @@ export function FinanceAccountingWorkspace({
         <FinancePettyCashFundWorkspace
           canView={allowed(permissions, "petty_cash_fund", "view")}
           canConfigure={allowed(permissions, "petty_cash_fund", "configure")}
+          canViewAccounts={allowed(permissions, "account", "view")}
+          canViewCostCentres={allowed(permissions, "cost_centre", "view")}
+          canViewCustodians={allowed(
+            permissions,
+            "petty_cash_custodian",
+            "view",
+          )}
+          canAssignCustodians={allowed(
+            permissions,
+            "petty_cash_custodian",
+            "create",
+          )}
+          canRevokeCustodians={allowed(
+            permissions,
+            "petty_cash_custodian",
+            "update",
+          )}
+          accounts={accounts}
+          costCentres={costCentres}
         />
       )}
+
+      {(activeSection === "Voucher Approvals" ||
+        activeSection === "Financial Adjustments" ||
+        activeSection === "Petty Cash Funds") &&
+        !loading && (
+          <FinanceControlsWorkspace
+            allowed={(resource, action) =>
+              allowed(permissions, resource, action)
+            }
+          />
+        )}
 
       {activeSection === "Chart of Accounts" && !loading && (
         <div className="space-y-4">
@@ -2524,7 +2623,7 @@ export function FinanceAccountingWorkspace({
                     {year.status}
                   </span>
                   {year.status === "open" &&
-                    allowed(permissions, "period", "configure") && (
+                    allowed(permissions, "period_close", "approve") && (
                       <Button
                         disabled={busy}
                         variant="secondary"
@@ -2556,9 +2655,9 @@ export function FinanceAccountingWorkspace({
                         "Legacy unlinked"}{" "}
                       · {period.status}
                     </span>
-                    {period.status === "open" &&
-                      allowed(permissions, "period", "configure") && (
-                        <div className="flex gap-2">
+                    {period.status === "open" && (
+                      <div className="flex gap-2">
+                        {allowed(permissions, "period", "configure") && (
                           <Button
                             disabled={busy}
                             variant="secondary"
@@ -2572,6 +2671,8 @@ export function FinanceAccountingWorkspace({
                               ? "Cancel edit"
                               : "Edit period"}
                           </Button>
+                        )}
+                        {allowed(permissions, "period_close", "approve") && (
                           <Button
                             disabled={busy}
                             variant="secondary"
@@ -2584,8 +2685,9 @@ export function FinanceAccountingWorkspace({
                           >
                             Close period
                           </Button>
-                        </div>
-                      )}
+                        )}
+                      </div>
+                    )}
                   </div>
                   {editingPeriodId === period.id && (
                     <form
