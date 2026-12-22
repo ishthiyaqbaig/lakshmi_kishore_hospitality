@@ -193,7 +193,7 @@ class LabOrderSerializer(serializers.ModelSerializer):
     patient_uhid = serializers.CharField(source="patient.uhid", read_only=True)
     encounter_id = serializers.UUIDField(read_only=True, allow_null=True)
     patient_name = serializers.SerializerMethodField()
-    ordering_clinician = serializers.CharField(source="ordered_by.get_full_name", read_only=True)
+    ordering_clinician = serializers.CharField(source="ordered_by.full_name", read_only=True)
     items = LabOrderItemSerializer(many=True, read_only=True)
     lab_department_name = serializers.CharField(source="lab_department.name", read_only=True)
 
@@ -223,7 +223,7 @@ class LabOrderCreateSerializer(serializers.Serializer):
 
 
 class LabSampleEventSerializer(serializers.ModelSerializer):
-    actor_name = serializers.CharField(source="actor.get_full_name", read_only=True)
+    actor_name = serializers.CharField(source="actor.full_name", read_only=True)
 
     class Meta:
         model = LabSampleEvent
@@ -234,14 +234,16 @@ class LabSampleEventSerializer(serializers.ModelSerializer):
 class LabSampleSerializer(serializers.ModelSerializer):
     order_number = serializers.CharField(source="order_item.order.order_number", read_only=True)
     assigned_technician_id = serializers.UUIDField(source="order_item.assigned_technician_id", read_only=True, allow_null=True)
-    assigned_technician_name = serializers.CharField(source="order_item.assigned_technician.get_full_name", read_only=True, allow_null=True)
+    assigned_technician_name = serializers.CharField(source="order_item.assigned_technician.full_name", read_only=True, allow_null=True)
     processing_started_at = serializers.DateTimeField(source="order_item.processing_started_at", read_only=True, allow_null=True)
     result_type = serializers.CharField(source="order_item.test.result_type", read_only=True)
     result_options = serializers.ListField(source="order_item.test.result_options", child=serializers.CharField(), read_only=True)
     unit = serializers.CharField(source="order_item.test.unit", read_only=True)
     patient_uhid = serializers.CharField(source="order_item.order.patient.uhid", read_only=True)
     test_name = serializers.CharField(source="order_item.test_name_snapshot", read_only=True)
-    collected_by_name = serializers.CharField(source="collected_by.get_full_name", read_only=True, allow_null=True)
+    collected_by_name = serializers.CharField(source="collected_by.full_name", read_only=True, allow_null=True)
+    active_result_id = serializers.SerializerMethodField()
+    active_result_status = serializers.SerializerMethodField()
 
     class Meta:
         model = LabSample
@@ -249,9 +251,24 @@ class LabSampleSerializer(serializers.ModelSerializer):
             "id", "order_item", "order_number", "patient_uhid", "test_name", "assigned_technician_id", "assigned_technician_name", "processing_started_at", "result_type", "result_options", "unit", "sample_number", "barcode",
             "specimen_type", "container_requirement", "status", "collected_at", "collected_by",
             "collected_by_name", "received_at", "received_by", "accepted_at", "accepted_by",
-            "rejected_at", "rejected_by", "rejection_reason", "collection_notes", "recollects_sample", "created_at",
+            "rejected_at", "rejected_by", "rejection_reason", "collection_notes", "recollects_sample",
+            "active_result_id", "active_result_status", "created_at",
         ]
         read_only_fields = fields
+
+    def _active_result(self, obj):
+        results = list(obj.results.all())
+        return results[0] if results else None
+
+    @extend_schema_field(serializers.UUIDField(allow_null=True))
+    def get_active_result_id(self, obj):
+        res = self._active_result(obj)
+        return str(res.id) if res else None
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_active_result_status(self, obj):
+        res = self._active_result(obj)
+        return res.status if res else None
 
 
 class LabResultSerializer(serializers.ModelSerializer):
@@ -259,15 +276,43 @@ class LabResultSerializer(serializers.ModelSerializer):
     order_number = serializers.CharField(source="order_item.order.order_number", read_only=True)
     test_name = serializers.CharField(source="order_item.test_name_snapshot", read_only=True)
     patient_uhid = serializers.CharField(source="order_item.order.patient.uhid", read_only=True)
+    result_type = serializers.CharField(source="order_item.test.result_type", read_only=True)
+    result_options = serializers.ListField(source="order_item.test.result_options", child=serializers.CharField(), read_only=True)
+    is_acknowledged = serializers.SerializerMethodField()
+    acknowledged_at = serializers.SerializerMethodField()
+    acknowledged_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = LabResult
         fields = [
-            "id", "order_item", "sample", "encounter_id", "order_number", "test_name", "patient_uhid", "result_value",
+            "id", "order_item", "sample", "encounter_id", "order_number", "test_name", "patient_uhid", "result_type", "result_options", "result_value",
             "numeric_value", "unit", "reference_range_snapshot", "abnormal_flag", "is_critical", "status",
             "entered_by", "updated_by", "verified_by", "verified_at", "entered_at", "processing_notes", "result_version",
+            "is_acknowledged", "acknowledged_at", "acknowledged_by_name",
         ]
-        read_only_fields = ["id", "order_number", "test_name", "patient_uhid", "reference_range_snapshot", "abnormal_flag", "is_critical", "status", "entered_by", "updated_by", "verified_by", "verified_at", "entered_at", "result_version"]
+        read_only_fields = [
+            "id", "order_number", "test_name", "patient_uhid", "result_type", "result_options", "reference_range_snapshot",
+            "abnormal_flag", "is_critical", "status", "entered_by", "updated_by", "verified_by", "verified_at",
+            "entered_at", "result_version", "is_acknowledged", "acknowledged_at", "acknowledged_by_name",
+        ]
+
+    def _latest_ack(self, obj):
+        acks = list(obj.critical_acknowledgements.all())
+        return max(acks, key=lambda row: row.acknowledged_at) if acks else None
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_is_acknowledged(self, obj):
+        return self._latest_ack(obj) is not None
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_acknowledged_at(self, obj):
+        ack = self._latest_ack(obj)
+        return ack.acknowledged_at if ack else None
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_acknowledged_by_name(self, obj):
+        ack = self._latest_ack(obj)
+        return ack.acknowledged_by.full_name if ack else None
 
 
 class LabResultCreateSerializer(serializers.Serializer):
@@ -288,13 +333,15 @@ class LabResultUpdateSerializer(serializers.Serializer):
     def validate(self, attrs):
         if not attrs:
             raise serializers.ValidationError("At least one result field must be updated.")
+        if "result_value" in attrs and not attrs["result_value"].strip():
+            raise serializers.ValidationError({"result_value": "Result value cannot be blank."})
         return attrs
 
 
 
 
 class LabResultRevisionSerializer(serializers.ModelSerializer):
-    changed_by_name = serializers.CharField(source="changed_by.get_full_name", read_only=True)
+    changed_by_name = serializers.CharField(source="changed_by.full_name", read_only=True)
 
     class Meta:
         model = LabResultRevision
@@ -303,7 +350,7 @@ class LabResultRevisionSerializer(serializers.ModelSerializer):
 
 
 class LabResultApprovalSerializer(serializers.ModelSerializer):
-    approver_name = serializers.CharField(source="approver.get_full_name", read_only=True)
+    approver_name = serializers.CharField(source="approver.full_name", read_only=True)
 
     class Meta:
         model = LabResultApproval
@@ -312,7 +359,7 @@ class LabResultApprovalSerializer(serializers.ModelSerializer):
 
 
 class LabReportApprovalSerializer(serializers.ModelSerializer):
-    approver_name = serializers.CharField(source="approver.get_full_name", read_only=True)
+    approver_name = serializers.CharField(source="approver.full_name", read_only=True)
 
     class Meta:
         model = LabReportApproval

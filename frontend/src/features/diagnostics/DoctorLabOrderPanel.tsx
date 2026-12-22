@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 
 import { EmptyState, ErrorState, LoadingState } from "@/components/shared/StateViews";
 import { FormField } from "@/components/shared/FormControls";
+import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { PreferredLanguage } from "@/features/patients/types";
-import { createLabOrder, listLabTestPackages, listLabTests } from "./api";
-import type { LabPriority, LabTest, LabTestPackage } from "./types";
+import { cancelLabOrder, createLabOrder, listLabOrders, listLabTestPackages, listLabTests } from "./api";
+import type { LabOrder, LabPriority, LabTest, LabTestPackage } from "./types";
 
 function getError(error: unknown) {
   if (error && typeof error === "object" && "error" in error) {
@@ -31,6 +32,9 @@ export function DoctorLabOrderPanel({
   const te = language === "te";
   const [tests, setTests] = useState<LabTest[]>([]);
   const [packages, setPackages] = useState<LabTestPackage[]>([]);
+  const [encounterOrders, setEncounterOrders] = useState<LabOrder[]>([]);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
   const [selectedPackages, setSelectedPackages] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [priority, setPriority] = useState<LabPriority>("routine");
@@ -45,15 +49,20 @@ export function DoctorLabOrderPanel({
     setLoading(true);
     setError("");
     try {
-      const [testRows, packageRows] = await Promise.all([listLabTests(), listLabTestPackages()]);
+      const [testRows, packageRows, orderRows] = await Promise.all([
+        listLabTests(),
+        listLabTestPackages(),
+        listLabOrders("", encounterId),
+      ]);
       setTests(testRows);
       setPackages(packageRows.filter((pkg) => pkg.is_active));
+      setEncounterOrders(orderRows.filter((order) => !order.encounter || order.encounter === encounterId));
     } catch (loadError) {
       setError(getError(loadError));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [encounterId]);
 
   useEffect(() => { void loadTests(); }, [loadTests]);
   useEffect(() => { idempotencyKeyRef.current = null; }, [patientId, encounterId, orderingDepartmentId, selected, selectedPackages, priority, notes]);
@@ -88,8 +97,29 @@ export function DoctorLabOrderPanel({
       setSelected([]);
       setSelectedPackages([]);
       setNotes("");
+      setEncounterOrders((prev) => [order, ...prev.filter((row) => row.id !== order.id)]);
     } catch (submitError) {
       setError(getError(submitError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmCancelOrder(orderId: string) {
+    if (!cancelReason.trim()) {
+      setError(te ? "రద్దు కారణం తప్పనిసరి." : "Cancellation reason is required.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await cancelLabOrder(orderId, cancelReason.trim());
+      setEncounterOrders((prev) => prev.map((row) => (row.id === orderId ? updated : row)));
+      setCancellingOrderId(null);
+      setCancelReason("");
+      setSuccess(`${te ? "ల్యాబ్ ఆర్డర్ రద్దు చేయబడింది" : "Laboratory order cancelled"}: ${updated.order_number}`);
+    } catch (cancelError) {
+      setError(getError(cancelError));
     } finally {
       setSaving(false);
     }
@@ -133,6 +163,52 @@ export function DoctorLabOrderPanel({
           </div>
           {disabled && <p className="text-xs text-muted">{te ? "పూర్తయిన ఎన్‌కౌంటర్‌కు కొత్త పరీక్షలు ఆర్డర్ చేయలేరు." : "New investigations cannot be ordered on a completed encounter."}</p>}
         </form>
+      )}
+      {encounterOrders.length > 0 && (
+        <div className="space-y-2 border-t border-line pt-3">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">
+            {te ? "ఈ ఎన్‌కౌంటర్ ల్యాబ్ ఆర్డర్లు" : "Encounter laboratory orders"}
+          </h4>
+          {encounterOrders.map((order) => (
+            <div key={order.id} className="space-y-2 rounded-lg border border-line bg-canvas p-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-mono font-semibold">{order.order_number}</span>
+                  <span className="ml-2 text-xs text-muted">
+                    {order.items.map((item) => `${item.test_name_snapshot} (${item.status})`).join(", ")}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatusBadge label={order.priority.toUpperCase()} tone={order.priority === "stat" ? "error" : "neutral"} />
+                  <StatusBadge label={order.status} tone={order.status === "cancelled" ? "error" : order.status === "released" ? "ok" : "warn"} />
+                  {!disabled && order.status === "ordered" && (
+                    <Button type="button" variant="secondary" disabled={saving} onClick={() => { setCancellingOrderId(order.id); setCancelReason(""); }}>
+                      {te ? "రద్దు చేయండి" : "Cancel order"}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {cancellingOrderId === order.id && (
+                <div className="flex flex-wrap items-end gap-2 border-t border-line pt-2">
+                  <FormField id={`cancel-order-${order.id}`} label={te ? "రద్దు కారణం" : "Cancellation reason"} required>
+                    <input
+                      id={`cancel-order-${order.id}`}
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      className="w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-sm"
+                    />
+                  </FormField>
+                  <Button type="button" variant="danger" disabled={saving || !cancelReason.trim()} onClick={() => void confirmCancelOrder(order.id)}>
+                    {te ? "నిర్ధారించండి" : "Confirm cancel"}
+                  </Button>
+                  <Button type="button" variant="secondary" onClick={() => setCancellingOrderId(null)}>
+                    {te ? "వెనుకకు" : "Close"}
+                  </Button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       )}
     </Card>
   );

@@ -402,3 +402,303 @@ def test_test_package_expands_to_order_items(lab_domain):
     assert created is True
     assert order.items.count() == 1
     assert order.items.first().test_id == lab_domain["test"].id
+
+
+def _grant_role_matrix(role, module_code, pairs):
+    for resource, action in pairs:
+        perm, _ = Permission.objects.get_or_create(
+            module_code=module_code,
+            resource_code=resource,
+            action=action,
+        )
+        RolePermission.objects.get_or_create(
+            role=role,
+            permission=perm,
+            scope_type=ScopeType.DEPARTMENT,
+        )
+
+
+@pytest.mark.django_db
+def test_end_to_end_opd_and_ipd_lab_api_lifecycle_emr_billing_and_tat(lab_domain):
+    from apps.administration.models import Specialization, SystemConfiguration, Tariff
+    from apps.appointments.models import DoctorProfile
+    from apps.billing.models import BillingChargeRequest
+    from apps.emr.services import _read_released_laboratory_integration
+    from apps.integration.models import IntegrationOutbox
+    from apps.notifications.models import Notification
+    from apps.opd.models import Encounter, EncounterStatus
+
+    now = timezone.now()
+    hospital = lab_domain["hospital"]
+    lab_dept = lab_domain["lab_department"]
+    opd_dept = lab_domain["doc_grant"].user_role.department
+    ipd_dept = Department.objects.create(
+        hospital=hospital,
+        code="IPD-WARD",
+        name="IPD Medical Ward",
+        is_clinical=True,
+    )
+
+    spec, _ = Specialization.objects.get_or_create(code="GEN", defaults={"name": "General"})
+    DoctorProfile.objects.get_or_create(
+        user=lab_domain["doc_user"],
+        defaults={"department": opd_dept, "specialization": spec, "registration_number": "DOC-LAB-01"},
+    )
+
+    # Grant full FR-LAB permissions to R-03 (clinician), R-07 (technician), R-08 (approver)
+    r03 = Role.objects.get(code="R-03")
+    _grant_role_matrix(
+        r03,
+        "FR-LAB",
+        [
+            ("lab_test", PermissionAction.VIEW),
+            ("lab_order", PermissionAction.VIEW),
+            ("lab_order", PermissionAction.CREATE),
+            ("lab_order", PermissionAction.CANCEL),
+            ("lab_report", PermissionAction.VIEW),
+            ("lab_critical", PermissionAction.VIEW),
+            ("lab_critical", PermissionAction.UPDATE),
+        ],
+    )
+    r07 = Role.objects.get(code="R-07")
+    _grant_role_matrix(
+        r07,
+        "FR-LAB",
+        [
+            ("lab_workspace", PermissionAction.VIEW),
+            ("lab_test", PermissionAction.VIEW),
+            ("lab_order", PermissionAction.VIEW),
+            ("lab_sample", PermissionAction.VIEW),
+            ("lab_sample", PermissionAction.CREATE),
+            ("lab_sample", PermissionAction.UPDATE),
+            ("lab_sample", PermissionAction.REJECT),
+            ("lab_result", PermissionAction.VIEW),
+            ("lab_result", PermissionAction.CREATE),
+            ("lab_result", PermissionAction.UPDATE),
+            ("lab_report", PermissionAction.VIEW),
+        ],
+    )
+    r08 = Role.objects.get(code="R-08")
+    _grant_role_matrix(
+        r08,
+        "FR-LAB",
+        [
+            ("lab_workspace", PermissionAction.VIEW),
+            ("lab_test", PermissionAction.VIEW),
+            ("lab_test", PermissionAction.CONFIGURE),
+            ("lab_order", PermissionAction.VIEW),
+            ("lab_sample", PermissionAction.VIEW),
+            ("lab_result", PermissionAction.VIEW),
+            ("lab_result", PermissionAction.UPDATE),
+            ("lab_result", PermissionAction.APPROVE),
+            ("lab_result", PermissionAction.RELEASE),
+            ("lab_report", PermissionAction.VIEW),
+            ("lab_report", PermissionAction.APPROVE),
+            ("lab_report", PermissionAction.RELEASE),
+            ("lab_report", PermissionAction.UPDATE),
+            ("lab_report", PermissionAction.EXPORT),
+            ("lab_critical", PermissionAction.VIEW),
+        ],
+    )
+
+    ws_lab = Workspace.objects.get(slug="laboratory")
+    ws_doc = Workspace.objects.get(slug="doctor")
+    tech_user = User.objects.create_user(
+        username="e2e.lab.tech", password="SyntheticTest!Pass99",
+        first_name="Lab", last_name="Tech", identity_type="staff", account_state="active", is_active=True,
+    )
+    tech_ur = UserRole.objects.create(user=tech_user, role=r07, department=lab_dept, assigned_by=lab_domain["rec_user"], valid_from=now - timedelta(days=1), is_active=True)
+    tech_grant = WorkspaceGrant.objects.create(user_role=tech_ur, workspace=ws_lab, approved_by=lab_domain["rec_user"], valid_from=now - timedelta(days=1))
+
+    approver_user = User.objects.create_user(
+        username="e2e.lab.approver", password="SyntheticTest!Pass99",
+        first_name="Lab", last_name="Pathologist", identity_type="staff", account_state="active", is_active=True,
+    )
+    approver_ur = UserRole.objects.create(user=approver_user, role=r08, department=lab_dept, assigned_by=lab_domain["rec_user"], valid_from=now - timedelta(days=1), is_active=True)
+    approver_grant = WorkspaceGrant.objects.create(user_role=approver_ur, workspace=ws_lab, approved_by=lab_domain["rec_user"], valid_from=now - timedelta(days=1))
+
+    ipd_doc_ur = UserRole.objects.create(user=lab_domain["doc_user"], role=r03, department=ipd_dept, assigned_by=lab_domain["rec_user"], valid_from=now - timedelta(days=1), is_active=True)
+    ipd_doc_grant = WorkspaceGrant.objects.create(user_role=ipd_doc_ur, workspace=ws_doc, approved_by=lab_domain["rec_user"], valid_from=now - timedelta(days=1))
+
+    Tariff.objects.create(service=lab_domain["service"], payer_category="SELF_PAY", unit_price="350.00", effective_from=now - timedelta(days=1))
+    SystemConfiguration.objects.update_or_create(
+        config_key="lab.billing.trigger",
+        defaults={
+            "config_value": {"trigger": "verified"},
+            "effective_from": now - timedelta(days=1),
+        },
+    )
+
+    doc_client = APIClient()
+    _attach_session(doc_client, lab_domain["doc_user"], lab_domain["doc_grant"])
+    ipd_doc_client = APIClient()
+    _attach_session(ipd_doc_client, lab_domain["doc_user"], ipd_doc_grant)
+    tech_client = APIClient()
+    _attach_session(tech_client, tech_user, tech_grant)
+    approver_client = APIClient()
+    _attach_session(approver_client, approver_user, approver_grant)
+
+    # 1. R-08 edits existing LabTest in laboratory workspace (verifying LabTestDetailView fix)
+    patch_test = approver_client.patch(
+        f"/api/v1/lab/tests/{lab_domain['test'].id}/",
+        {"turnaround_minutes": 90},
+        format="json",
+    )
+    assert patch_test.status_code == 200
+    assert patch_test.json()["data"]["turnaround_minutes"] == 90
+
+    # 2. OPD Doctor places & cancels a draft order, then places active OPD order
+    opd_enc = Encounter.objects.create(
+        encounter_number="ENC-OPD-LAB-1",
+        patient=lab_domain["patient"],
+        department=opd_dept,
+        status=EncounterStatus.IN_PROGRESS,
+        created_by=lab_domain["doc_user"],
+    )
+    cancellable = doc_client.post(
+        "/api/v1/lab/orders/",
+        {"patient_id": str(lab_domain["patient"].id), "encounter_id": str(opd_enc.id), "test_ids": [str(lab_domain["test"].id)], "priority": "routine"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="e2e-cancel-order-1",
+    )
+    assert cancellable.status_code == 201
+    cancel_id = cancellable.json()["data"]["id"]
+    assert doc_client.post(f"/api/v1/lab/orders/{cancel_id}/cancel/", {"reason": "Duplicate request"}, format="json").status_code == 200
+
+    opd_order_res = doc_client.post(
+        "/api/v1/lab/orders/",
+        {"patient_id": str(lab_domain["patient"].id), "encounter_id": str(opd_enc.id), "test_ids": [str(lab_domain["test"].id)], "priority": "stat", "clinical_notes": "Fever workup"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="e2e-opd-order-1",
+    )
+    assert opd_order_res.status_code == 201
+    opd_order_id = opd_order_res.json()["data"]["id"]
+    opd_order_no = opd_order_res.json()["data"]["order_number"]
+    opd_item_id = opd_order_res.json()["data"]["items"][0]["id"]
+
+    # encounter_id filtering on /orders/
+    filtered_orders = doc_client.get(f"/api/v1/lab/orders/?encounter_id={opd_enc.id}")
+    assert filtered_orders.status_code == 200
+    assert len(filtered_orders.json()["data"]) == 2
+
+    # IPD Doctor also places order for an IPD encounter
+    ipd_enc = Encounter.objects.create(
+        encounter_number="ENC-IPD-LAB-1",
+        patient=lab_domain["patient"],
+        department=ipd_dept,
+        visit_type="ipd",
+        status=EncounterStatus.IN_PROGRESS,
+        created_by=lab_domain["doc_user"],
+    )
+    ipd_order_res = ipd_doc_client.post(
+        "/api/v1/lab/orders/",
+        {"patient_id": str(lab_domain["patient"].id), "encounter_id": str(ipd_enc.id), "test_ids": [str(lab_domain["test"].id)], "priority": "urgent"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="e2e-ipd-order-1",
+    )
+    assert ipd_order_res.status_code == 201
+
+    # 3. Sample collection -> reject -> recollect -> collect -> receive -> accept -> start processing -> label PDF
+    samples_res = tech_client.get(f"/api/v1/lab/samples/?search={opd_order_no}")
+    assert samples_res.status_code == 200
+    sample_1_id = samples_res.json()["data"][0]["id"]
+
+    collect_1 = tech_client.post(
+        f"/api/v1/lab/samples/{sample_1_id}/collect/",
+        {"verified_patient_uhid": lab_domain["patient"].uhid, "verified_order_number": opd_order_no},
+        format="json",
+    )
+    assert collect_1.status_code == 200
+    assert tech_client.post(f"/api/v1/lab/samples/{sample_1_id}/reject/", {"reason": "Hemolysed specimen"}, format="json").status_code == 200
+    recollect_res = tech_client.post(f"/api/v1/lab/samples/{sample_1_id}/recollect/", {}, format="json")
+    assert recollect_res.status_code == 201
+    sample_2_id = recollect_res.json()["data"]["id"]
+
+    # Recollected sample advances order_item/order cleanly even with old rejected sample_1 still attached
+    assert tech_client.post(f"/api/v1/lab/samples/{sample_2_id}/collect/", {"verified_patient_uhid": lab_domain["patient"].uhid, "verified_order_number": opd_order_no}, format="json").status_code == 200
+    assert doc_client.get(f"/api/v1/lab/orders/{opd_order_id}/").json()["data"]["status"] == "collected"
+    assert tech_client.post(f"/api/v1/lab/samples/{sample_2_id}/receive/", {}, format="json").status_code == 200
+    assert tech_client.post(f"/api/v1/lab/samples/{sample_2_id}/accept/", {}, format="json").status_code == 200
+    assert tech_client.post(f"/api/v1/lab/samples/{sample_2_id}/start-processing/", {}, format="json").status_code == 200
+    label_pdf = tech_client.get(f"/api/v1/lab/samples/{sample_2_id}/label/")
+    assert label_pdf.status_code == 200 and label_pdf["Content-Type"] == "application/pdf"
+
+    # 4. Result entry -> return for correction -> technician PATCH with critical value -> alert + ack
+    enter_res = tech_client.post(
+        "/api/v1/lab/results/",
+        {"order_item_id": opd_item_id, "sample_id": sample_2_id, "result_value": "14", "numeric_value": "14", "unit": "g/L"},
+        format="json",
+    )
+    assert enter_res.status_code == 201
+    result_id = enter_res.json()["data"]["id"]
+
+    # R-07 cannot verify result
+    assert tech_client.post(f"/api/v1/lab/results/{result_id}/verify/", {"decision": "verified"}, format="json").status_code == 403
+    # R-08 returns for correction -> DRAFT
+    assert approver_client.post(f"/api/v1/lab/results/{result_id}/verify/", {"decision": "rejected", "reason": "Verify sample dilution"}, format="json").status_code == 200
+
+    # R-07 edits draft to critical value 34 (verifying NO TypeError crash on _notify_critical_result!)
+    patch_res = tech_client.patch(
+        f"/api/v1/lab/results/{result_id}/",
+        {"result_value": "34", "numeric_value": "34"},
+        format="json",
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["data"]["is_critical"] is True
+    assert patch_res.json()["data"]["abnormal_flag"] == "critical"
+    assert Notification.objects.filter(event_type="lab.result_critical", resource_id=result_id).exists()
+
+    # Doctor acknowledges critical result and sees persisted acknowledgement status
+    assert doc_client.post(f"/api/v1/lab/critical-results/{result_id}/acknowledge/", {"note": "Notified attending"}, format="json").status_code == 201
+    crit_list = doc_client.get(f"/api/v1/lab/critical-results/?encounter_id={opd_enc.id}")
+    assert crit_list.status_code == 200
+    assert crit_list.json()["data"][0]["is_acknowledged"] is True
+
+    # 5. Verify + Approve result -> Draft Report -> Approve + Release -> Billing & EMR & TAT
+    assert approver_client.post(f"/api/v1/lab/results/{result_id}/verify/", {"decision": "verified"}, format="json").status_code == 200
+    assert IntegrationOutbox.objects.filter(event_type="billing.charge_requested.v1", aggregate_id=opd_item_id).count() == 1
+    assert approver_client.post(f"/api/v1/lab/results/{result_id}/approve/", {}, format="json").status_code == 200
+
+    reports_lab = approver_client.get(f"/api/v1/lab/reports/?encounter_id={opd_enc.id}")
+    report_id = reports_lab.json()["data"][0]["id"]
+
+    # R-03 cannot view unreleased report or PDF
+    assert doc_client.get(f"/api/v1/lab/reports/{report_id}/").status_code == 404
+    assert doc_client.get(f"/api/v1/lab/reports/{report_id}/pdf/").status_code == 404
+
+    assert approver_client.post(f"/api/v1/lab/reports/{report_id}/approve/", {}, format="json").status_code == 200
+    assert approver_client.post(f"/api/v1/lab/reports/{report_id}/release/", {}, format="json").status_code == 200
+
+    # Billing charge outbox did not duplicate on release
+    assert IntegrationOutbox.objects.filter(event_type="billing.charge_requested.v1", aggregate_id=opd_item_id).count() == 1
+    assert BillingChargeRequest.objects.filter(source_record_id=opd_item_id).count() <= 1
+
+    # 6. Correct report + amend released result (critical value) + re-release v2 + EMR + TAT/Workload + invalid PDF version
+    assert approver_client.post(f"/api/v1/lab/reports/{report_id}/correct/", {"correction_reason": "Repeat run confirms 36"}, format="json").status_code == 201
+    amend_res = approver_client.post(
+        f"/api/v1/lab/results/{result_id}/amend/",
+        {"result_value": "36", "correction_reason": "Repeat run confirms 36"},
+        format="json",
+    )
+    assert amend_res.status_code == 200
+    assert doc_client.get(f"/api/v1/lab/orders/{opd_order_id}/").json()["data"]["status"] == "result_entered"
+    assert approver_client.post(f"/api/v1/lab/results/{result_id}/verify/", {"decision": "verified"}, format="json").status_code == 200
+    assert approver_client.post(f"/api/v1/lab/results/{result_id}/approve/", {}, format="json").status_code == 200
+    assert approver_client.post(f"/api/v1/lab/reports/{report_id}/approve/", {}, format="json").status_code == 200
+    assert approver_client.post(f"/api/v1/lab/reports/{report_id}/release/", {}, format="json").status_code == 200
+
+    # Treating team sees corrected released v2 report in EMR and PDF endpoint
+    emr_feed = _read_released_laboratory_integration(patient=lab_domain["patient"], encounter_ids=[opd_enc.id])
+    assert emr_feed["integration_status"] == "integrated"
+    assert len(emr_feed["items"]) == 1
+    assert emr_feed["items"][0]["results"][0]["result_value"] == "36"
+
+    report_pdf = doc_client.get(f"/api/v1/lab/reports/{report_id}/pdf/")
+    assert report_pdf.status_code == 200 and report_pdf["Content-Type"] == "application/pdf"
+    assert approver_client.get(f"/api/v1/lab/reports/{report_id}/pdf/?version=abc").status_code == 400
+
+    # Turnaround & workload endpoints
+    tat_res = approver_client.get("/api/v1/lab/reports/turnaround/")
+    assert tat_res.status_code == 200 and len(tat_res.json()["data"]) == 1
+    workload_res = approver_client.get("/api/v1/lab/reports/workload/")
+    assert workload_res.status_code == 200 and len(workload_res.json()["data"]) >= 1

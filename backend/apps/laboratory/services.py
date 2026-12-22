@@ -17,6 +17,7 @@ from apps.integration.services import schedule_outbox_dispatch
 from apps.notifications.services import create_notifications_for_users
 
 from .models import (
+    LabAbnormalFlag,
     LabCriticalAcknowledgement,
     LabItemStatus,
     LabOrder,
@@ -371,7 +372,8 @@ def _transition_sample(sample, *, to_status, actor, event_type, reason="", reque
     _record(request, actor, f"lab.sample.{event_type}", "LabSample", sample.id, sample.order_item.order.patient_id, before={"status": before}, after={"status": to_status, "reason": reason.strip()})
     _emit(f"lab.sample.{event_type}", "lab_sample", sample.id, sample.order_item.order.lab_department_id, to_status)
     item = sample.order_item
-    if to_status == LabSampleStatus.COLLECTED and not item.samples.exclude(
+    active_samples = item.samples.filter(recollections__isnull=True)
+    if to_status == LabSampleStatus.COLLECTED and not active_samples.exclude(
         status__in=[
             LabSampleStatus.COLLECTED,
             LabSampleStatus.RECEIVED,
@@ -384,18 +386,19 @@ def _transition_sample(sample, *, to_status, actor, event_type, reason="", reque
         item.save(update_fields=["status", "updated_at"])
         _update_order_status(item.order)
         _maybe_emit_billing_charge(item, "collected")
-    if to_status == LabSampleStatus.REJECTED and not item.samples.exclude(
+    if to_status == LabSampleStatus.REJECTED and not active_samples.exclude(
         status=LabSampleStatus.REJECTED
     ).exists():
         item.status = LabItemStatus.REJECTED
         item.save(update_fields=["status", "updated_at"])
         _update_order_status(item.order)
-    if to_status == LabSampleStatus.ACCEPTED:
-        item = sample.order_item
-        if not item.samples.exclude(status=LabSampleStatus.ACCEPTED).exists():
-            item.status = LabItemStatus.PROCESSING
-            item.save(update_fields=["status", "updated_at"])
-            _update_order_status(item.order)
+    if (
+        to_status == LabSampleStatus.ACCEPTED
+        and not active_samples.exclude(status=LabSampleStatus.ACCEPTED).exists()
+    ):
+        item.status = LabItemStatus.PROCESSING
+        item.save(update_fields=["status", "updated_at"])
+        _update_order_status(item.order)
     return sample
 
 
@@ -515,7 +518,7 @@ def _critical_flag(test, numeric_value):
     except (InvalidOperation, TypeError, ValueError):
         return "", False
     if low is not None and numeric_value <= low or high is not None and numeric_value >= high:
-        return LabResultStatus.RELEASED, True
+        return LabAbnormalFlag.CRITICAL, True
     if normal_low is not None and numeric_value < normal_low:
         return "low", False
     if normal_high is not None and numeric_value > normal_high:
@@ -545,8 +548,6 @@ def enter_result(*, order_item, sample, actor, result_value, numeric_value=None,
     except InvalidOperation as exc:
         raise ValidationError({"numeric_value": "Enter a valid numeric result."}) from exc
     flag, critical = _critical_flag(item.test, numeric)
-    if flag == LabResultStatus.RELEASED:
-        flag = "critical"
     result = LabResult.objects.create(
         order_item=item,
         sample=sample,
@@ -579,7 +580,7 @@ def _notify_critical_result(result):
         create_notifications_for_users(
             recipient_users=[order.ordered_by],
             event_type="lab.result_critical",
-            event_key=f"lab-critical-{result.id}",
+            event_key=f"lab-critical-{result.id}-v{result.result_version}",
             title="Critical laboratory result requires review",
             message="A critical laboratory result is ready for authorized clinical review.",
             resource_type="lab_result",
@@ -596,6 +597,29 @@ def _notify_critical_result(result):
     return True
 
 
+def _apply_result_changes(result, changes):
+    test = result.order_item.test
+    for field in ("result_value", "numeric_value", "unit", "processing_notes"):
+        if field in changes:
+            val = changes[field]
+            if isinstance(val, str):
+                val = val.strip()
+            setattr(result, field, val)
+    if test.result_type == "numeric" and "result_value" in changes and "numeric_value" not in changes:
+        try:
+            result.numeric_value = Decimal(str(result.result_value))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValidationError({"numeric_value": "This test requires a valid numeric result."}) from exc
+    _validate_result_format(test, result.result_value, result.numeric_value)
+    if result.numeric_value is not None:
+        flag, critical = _critical_flag(test, result.numeric_value)
+        result.abnormal_flag = flag
+        result.is_critical = critical
+    else:
+        result.abnormal_flag = ""
+        result.is_critical = False
+
+
 @transaction.atomic
 def update_draft_result(result, *, actor, changes, request=None):
     result = LabResult.objects.select_for_update().select_related("order_item__order", "order_item__test").get(pk=result.pk)
@@ -603,24 +627,14 @@ def update_draft_result(result, *, actor, changes, request=None):
         raise LabWorkflowError("RESULT_LOCKED", "Only draft or submitted results can be edited.")
     snapshot = _snapshot_result(result)
     LabResultRevision.objects.create(result=result, revision_number=result.result_version, snapshot=snapshot, changed_by=actor, reason="Draft result updated")
-    for field in ("result_value", "numeric_value", "unit", "processing_notes"):
-        if field in changes:
-            setattr(result, field, changes[field])
-    _validate_result_format(result.order_item.test, result.result_value, result.numeric_value)
+    _apply_result_changes(result, changes)
     result.updated_by = actor
     result.result_version += 1
     result.status = LabResultStatus.SUBMITTED
-    if result.numeric_value is not None:
-        flag, critical = _critical_flag(result.order_item.test, result.numeric_value)
-        result.abnormal_flag = "critical" if flag == LabResultStatus.RELEASED else flag
-        result.is_critical = critical
-    else:
-        result.abnormal_flag = ""
-        result.is_critical = False
     result.save()
     _record(request, actor, "lab.result.updated", "LabResult", result.id, result.order_item.order.patient_id, before=snapshot, after=_snapshot_result(result))
     if result.is_critical:
-        _notify_critical_result(result, actor)
+        _notify_critical_result(result)
         _emit("lab.result.critical", "lab_result", result.id, result.order_item.order.lab_department_id, "critical", result.result_version)
     return result
 
@@ -643,17 +657,7 @@ def amend_released_result(result, *, actor, changes, correction_reason, request=
         changed_by=actor,
         reason=correction_reason.strip(),
     )
-    for field in ("result_value", "numeric_value", "unit", "processing_notes"):
-        if field in changes:
-            setattr(result, field, changes[field])
-    _validate_result_format(result.order_item.test, result.result_value, result.numeric_value)
-    if result.numeric_value is not None:
-        flag, critical = _critical_flag(result.order_item.test, result.numeric_value)
-        result.abnormal_flag = "critical" if flag == LabResultStatus.RELEASED else flag
-        result.is_critical = critical
-    else:
-        result.abnormal_flag = ""
-        result.is_critical = False
+    _apply_result_changes(result, changes)
     result.status = LabResultStatus.AMENDED
     result.result_version += 1
     result.updated_by = actor
@@ -662,6 +666,7 @@ def amend_released_result(result, *, actor, changes, correction_reason, request=
     result.save()
     result.order_item.status = LabItemStatus.RESULT_ENTERED
     result.order_item.save(update_fields=["status", "updated_at"])
+    _update_order_status(result.order_item.order)
     report.status = LabReportStatus.DRAFT
     report.approved_by = None
     report.approved_at = None
@@ -669,7 +674,7 @@ def amend_released_result(result, *, actor, changes, correction_reason, request=
     _record(request, actor, "lab.result.amended", "LabResult", result.id, result.order_item.order.patient_id, before=before, after={**_snapshot_result(result), "correction_reason": correction_reason.strip()})
     _emit("lab.result.recorded", "lab_result", result.id, result.order_item.order.lab_department_id, result.status, result.result_version)
     if result.is_critical:
-        _notify_critical_result(result, actor)
+        _notify_critical_result(result)
         _emit("lab.result.critical", "lab_result", result.id, result.order_item.order.lab_department_id, "critical", result.result_version)
     return result
 
@@ -771,6 +776,8 @@ def release_report(report, *, actor, request=None):
     report.released_at = now
     report.save(update_fields=["status", "released_by", "released_at", "updated_at"])
     report.order.items.update(status=LabItemStatus.RELEASED)
+    for item in report.order.items.select_related("order").all():
+        _maybe_emit_billing_charge(item, "released")
     results = LabResult.objects.filter(order_item__order=report.order).select_related("order_item__order")
     for result in results:
         if result.status != LabResultStatus.RELEASED:

@@ -1,3 +1,4 @@
+import uuid
 from datetime import date
 
 from django.db.models import Count, Q
@@ -121,10 +122,15 @@ class LabAPIView(APIView):
         return qs.filter(lab_department_id=self.get_department_id())
 
     def scoped_samples(self):
-        return LabSample.objects.filter(hospital_id=self.get_hospital_id(), order_item__order__lab_department_id=self.get_department_id()).exclude(order_item__order__status=LabOrderStatus.CANCELLED).select_related("order_item__order__patient", "order_item__order", "order_item__test", "order_item__assigned_technician", "collected_by")
+        return (
+            LabSample.objects.filter(hospital_id=self.get_hospital_id(), order_item__order__lab_department_id=self.get_department_id())
+            .exclude(order_item__order__status=LabOrderStatus.CANCELLED)
+            .select_related("order_item__order__patient", "order_item__order", "order_item__test", "order_item__assigned_technician", "collected_by")
+            .prefetch_related("results")
+        )
 
     def scoped_results(self):
-        qs = LabResult.objects.filter(order_item__order__hospital_id=self.get_hospital_id()).select_related("order_item__order__patient", "order_item__test", "sample")
+        qs = LabResult.objects.filter(order_item__order__hospital_id=self.get_hospital_id()).select_related("order_item__order__patient", "order_item__test", "sample").prefetch_related("critical_acknowledgements__acknowledged_by")
         if self.get_role_code() == "R-03":
             return qs.filter(order_item__order__ordering_department_id=self.get_department_id(), order_item__order__ordered_by_id=self.request.user.id)
         return qs.filter(order_item__order__lab_department_id=self.get_department_id())
@@ -175,6 +181,16 @@ def _lab_schema(
         parameters=parameters or [],
         tags=["Laboratory"],
     )
+
+
+def _parse_optional_uuid(request, param_name):
+    raw = (request.query_params.get(param_name) or "").strip()
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(raw)
+    except ValueError as exc:
+        raise NextCareApiError(code="INVALID_UUID", message=f"Query parameter '{param_name}' must be a valid UUID.", status_code=400) from exc
 
 
 def _search_order_queryset(qs, search):
@@ -331,8 +347,8 @@ class LabTestListCreateView(LabAPIView):
 
 
 class LabTestDetailView(LabAPIView):
-    allowed_workspaces_map = {"GET": ("laboratory", "doctor", "administration"), "PATCH": ("administration",)}
-    allowed_role_codes_map = {"GET": ("R-01", "R-03", "R-07", "R-08"), "PATCH": ("R-01",)}
+    allowed_workspaces_map = {"GET": ("laboratory", "doctor", "administration"), "PATCH": ("laboratory", "administration")}
+    allowed_role_codes_map = {"GET": ("R-01", "R-03", "R-07", "R-08"), "PATCH": ("R-01", "R-08")}
     permission_map = {"GET": [("FR-LAB", "lab_test", PermissionAction.VIEW)], "PATCH": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE)]}
 
     @_lab_schema("lab_test_retrieve", LabTestSerializer)
@@ -422,6 +438,8 @@ class LabOrderListCreateView(LabAPIView):
             OpenApiParameter("search", str),
             OpenApiParameter("status", str),
             OpenApiParameter("priority", str),
+            OpenApiParameter("encounter_id", str),
+            OpenApiParameter("patient_id", str),
             OpenApiParameter("date_from", str),
             OpenApiParameter("date_to", str),
             OpenApiParameter("page", int),
@@ -435,6 +453,12 @@ class LabOrderListCreateView(LabAPIView):
             qs = qs.filter(status=request.query_params["status"])
         if request.query_params.get("priority"):
             qs = qs.filter(priority=request.query_params["priority"])
+        encounter_id = _parse_optional_uuid(request, "encounter_id")
+        if encounter_id:
+            qs = qs.filter(encounter_id=encounter_id)
+        patient_id = _parse_optional_uuid(request, "patient_id")
+        if patient_id:
+            qs = qs.filter(patient_id=patient_id)
         if request.query_params.get("date_from"):
             qs = qs.filter(ordered_at__date__gte=request.query_params["date_from"])
         if request.query_params.get("date_to"):
@@ -843,6 +867,8 @@ class LabReportListView(LabAPIView):
         LabReportSerializer(many=True),
         parameters=[
             OpenApiParameter("status", str),
+            OpenApiParameter("encounter_id", str),
+            OpenApiParameter("patient_id", str),
             OpenApiParameter("search", str),
             OpenApiParameter("page", int),
             OpenApiParameter("page_size", int),
@@ -854,6 +880,12 @@ class LabReportListView(LabAPIView):
             qs = qs.filter(released_at__isnull=False)
         if request.query_params.get("status") and self.get_role_code() != "R-03":
             qs = qs.filter(status=request.query_params["status"])
+        encounter_id = _parse_optional_uuid(request, "encounter_id")
+        if encounter_id:
+            qs = qs.filter(order__encounter_id=encounter_id)
+        patient_id = _parse_optional_uuid(request, "patient_id")
+        if patient_id:
+            qs = qs.filter(order__patient_id=patient_id)
         search = request.query_params.get("search", "").strip()
         if search:
             qs = qs.filter(Q(report_number__icontains=search) | Q(order__order_number__icontains=search) | Q(order__patient__uhid__icontains=search))
@@ -936,7 +968,16 @@ class LabReportPdfView(LabAPIView):
             if version is None:
                 raise NextCareApiError(code="REPORT_NOT_RELEASED", message="Only released reports are available to this workspace.", status_code=404)
         else:
-            version_number = request.query_params.get("version", report.current_version)
+            raw_version = request.query_params.get("version")
+            if raw_version is None or raw_version == "":
+                version_number = report.current_version
+            else:
+                try:
+                    version_number = int(raw_version)
+                except (TypeError, ValueError) as exc:
+                    raise NextCareApiError(code="INVALID_VERSION", message="Report version must be a positive integer.", status_code=400) from exc
+                if version_number < 1:
+                    raise NextCareApiError(code="INVALID_VERSION", message="Report version must be a positive integer.", status_code=400)
             version = get_object_or_404(LabReportVersion, report=report, version=version_number)
         response = HttpResponse(render_lab_report_pdf(report, version), content_type="application/pdf")
         response["Content-Disposition"] = f'inline; filename="{report.report_number}-v{version.version}.pdf"'
@@ -953,12 +994,20 @@ class LabCriticalResultListView(LabAPIView):
         "lab_critical_result_list",
         LabResultSerializer(many=True),
         parameters=[
+            OpenApiParameter("encounter_id", str),
+            OpenApiParameter("patient_id", str),
             OpenApiParameter("page", int),
             OpenApiParameter("page_size", int),
         ],
     )
     def get(self, request):
         qs = self.scoped_results().filter(is_critical=True).select_related("order_item__order__ordered_by")
+        encounter_id = _parse_optional_uuid(request, "encounter_id")
+        if encounter_id:
+            qs = qs.filter(order_item__order__encounter_id=encounter_id)
+        patient_id = _parse_optional_uuid(request, "patient_id")
+        if patient_id:
+            qs = qs.filter(order_item__order__patient_id=patient_id)
         return _paginate(request, qs, LabResultSerializer)
 
 
