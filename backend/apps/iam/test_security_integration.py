@@ -20,6 +20,7 @@ from apps.audit.models import AuditEvent
 from apps.iam.models import (
     AccountState,
     IdentityType,
+    PasswordRecoveryChallenge,
     Permission,
     PermissionAction,
     Role,
@@ -28,7 +29,6 @@ from apps.iam.models import (
     User,
     UserRole,
     UserSession,
-    PasswordRecoveryChallenge,
     Workspace,
     WorkspaceGrant,
 )

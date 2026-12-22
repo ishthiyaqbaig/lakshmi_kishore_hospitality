@@ -1,3 +1,4 @@
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.payroll.models import PayrollPaymentMode
@@ -14,9 +15,9 @@ from .models import (
     FinanceExpenseEvidence,
     FinanceExpenseEvidenceType,
     FinanceExpenseType,
-    FinancePettyCashFund,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
+    FinancePettyCashFund,
     FinancePostingMapping,
     FinanceReceiptVoucher,
     FinancialPeriod,
@@ -63,7 +64,8 @@ class FinanceExpenseEvidenceSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    def get_download_url(self, obj):
+    @extend_schema_field(serializers.CharField())
+    def get_download_url(self, obj) -> str:
         return f"/api/v1/finance/expense-evidence/{obj.id}/download/"
 
 

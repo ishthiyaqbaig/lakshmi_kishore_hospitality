@@ -13,7 +13,11 @@ from django.db import IntegrityError, connections, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.administration.models import Department, DocumentNumberSequence
+from apps.administration.models import (
+    Department,
+    DocumentNumberSequence,
+    HospitalProfile,
+)
 from apps.appointments.models import Appointment, AppointmentStatus, BookingSource
 from apps.appointments.tests import _attach_session, seed_appointment_fixtures
 from apps.audit.models import AuditEvent, AuditOutcome
@@ -49,6 +53,7 @@ from apps.patients.models import (
     IdentityStatus,
     Patient,
     PatientAppointmentRescheduleRequest,
+    PatientConsent,
     PatientGuardian,
     PatientPortalActivity,
     PatientPortalDelegation,
@@ -571,6 +576,77 @@ def test_por_guardian_dependent_delegation_verification_scopes_and_revocation():
         HTTP_X_PATIENT_CONTEXT=str(env["patient_1"].id),
     )
     assert after_revoke.status_code == 403, _err_ctx(after_revoke)
+
+
+@pytest.mark.django_db
+def test_por_delegated_access_denies_cross_hospital_patient_context():
+    env = _setup_por_env()
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"POR-XH-{uuid.uuid4().hex[:8]}",
+        hospital_name="Synthetic Separate Hospital",
+        registration_number="SYNTH-XH-REG",
+        state="Andhra Pradesh",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+        is_active=True,
+    )
+    dependent = Patient.objects.create(
+        hospital=other_hospital,
+        uhid=f"NC-POR-XH-{uuid.uuid4().hex[:10]}",
+        patient_type=PatientType.REGULAR,
+        first_name="Synthetic",
+        last_name="Dependent",
+        age_years_estimate=12,
+        identity_status=IdentityStatus.VERIFIED,
+    )
+    guardian_record = PatientGuardian.objects.create(
+        patient=dependent,
+        guardian_name=env["guardian_user"].full_name,
+        relationship="parent",
+        is_legal_guardian=True,
+        is_active=True,
+    )
+    consent = PatientConsent.objects.create(
+        patient=dependent,
+        consent_type="portal_delegation",
+        consent_status=ConsentStatus.GRANTED,
+        captured_at=timezone.now(),
+        captured_by_id=env["rec_user"].id,
+        witness_name="Synthetic authorized staff",
+    )
+    PatientPortalDelegation.objects.create(
+        hospital=other_hospital,
+        patient=dependent,
+        guardian_user=env["guardian_user"],
+        guardian_record=guardian_record,
+        consent_record=consent,
+        relationship=PortalDelegationRelationship.PARENT,
+        verification_status=PortalDelegationVerificationStatus.VERIFIED,
+        status=PortalDelegationStatus.ACTIVE,
+        scope_clinical=True,
+        scope_appointments=True,
+        scope_billing=False,
+        valid_from=timezone.now() - timedelta(minutes=1),
+        verified_by=env["rec_user"],
+        verified_at=timezone.now(),
+        created_by=env["guardian_user"],
+    )
+
+    response = env["guardian_client"].get(
+        "/api/v1/patient/consultations/",
+        HTTP_X_PATIENT_CONTEXT=str(dependent.id),
+    )
+
+    assert response.status_code == 403, _err_ctx(response)
+    response_text = json.dumps(response.data, default=str)
+    assert dependent.uhid not in response_text
+    assert dependent.first_name not in response_text
+    assert AuditEvent.objects.filter(
+        action="fr_por.delegation_access_denied",
+        resource_id=dependent.id,
+        outcome=AuditOutcome.DENIED,
+        reason="cross_hospital_delegation_denied",
+    ).exists()
 
 
 @pytest.mark.django_db

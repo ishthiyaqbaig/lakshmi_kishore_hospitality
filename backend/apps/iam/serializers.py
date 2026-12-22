@@ -1,3 +1,4 @@
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import (
@@ -51,6 +52,20 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
     new_password = serializers.CharField(write_only=True, min_length=15, max_length=128)
 
 
+class PasswordResetRequestResponseSerializer(serializers.Serializer):
+    accepted = serializers.BooleanField()
+    challenge_id = serializers.UUIDField()
+    message = serializers.CharField()
+
+
+class PasswordResetVerifyResponseSerializer(serializers.Serializer):
+    reset_proof = serializers.CharField()
+
+
+class PasswordResetConfirmResponseSerializer(serializers.Serializer):
+    reset = serializers.BooleanField()
+
+
 class BreakGlassActivateSerializer(serializers.Serializer):
     patient_id = serializers.UUIDField()
     reason_code = serializers.ChoiceField(choices=(
@@ -85,6 +100,20 @@ class BreakGlassRevokeSerializer(serializers.Serializer):
     ))
 
 
+class BreakGlassEndResponseSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    status = serializers.ChoiceField(choices=("ended",))
+    ended_at = serializers.DateTimeField()
+
+
+class BreakGlassReviewResponseSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    review_outcome = serializers.ChoiceField(
+        choices=("valid", "clarification_required", "policy_violation", "security_incident", "escalated")
+    )
+    reviewed_at = serializers.DateTimeField()
+
+
 class BreakGlassAuditEventSerializer(serializers.Serializer):
     id = serializers.UUIDField()
     event_time = serializers.DateTimeField()
@@ -114,6 +143,7 @@ class BreakGlassGrantSerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
+    @extend_schema_field(serializers.ChoiceField(choices=("active", "ended", "expired", "revoked")))
     def get_status(self, event):
         if event.revoked_at:
             return "revoked"
@@ -162,7 +192,7 @@ class BreakGlassPolicyWriteSerializer(serializers.Serializer):
         return attrs
 
 class BreakGlassPolicySerializer(serializers.ModelSerializer):
-    hospital_id = serializers.UUIDField(source="hospital_id", read_only=True)
+    hospital_id = serializers.UUIDField(read_only=True)
     class Meta:
         model = BreakGlassPolicy
         fields = ("id", "hospital_id", "version", "status", "enabled", "eligible_role_codes", "duration_minutes", "review_deadline_hours", "allowed_record_categories", "allowed_actions", "reauthentication_mode", "notification_recipient_groups", "escalation_after_hours", "cross_hospital_enabled", "created_at", "updated_at", "submitted_at", "approved_at", "published_at")
