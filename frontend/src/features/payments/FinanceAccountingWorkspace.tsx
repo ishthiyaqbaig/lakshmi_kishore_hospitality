@@ -288,7 +288,10 @@ export function FinanceAccountingWorkspace({
     [
       "Petty Cash Funds",
       allowed(permissions, "petty_cash_fund", "view") ||
-        allowed(permissions, "petty_cash_fund", "configure"),
+        allowed(permissions, "petty_cash_fund", "configure") ||
+        allowed(permissions, "petty_cash_custodian", "view") ||
+        allowed(permissions, "petty_cash_custodian", "create") ||
+        allowed(permissions, "petty_cash_custodian", "update"),
     ],
     ["Department Revenue & Expense", allowed(permissions, "report", "view")],
     ["Bank & Reconciliation", allowed(permissions, "bank_account", "view")],
@@ -2099,13 +2102,33 @@ export function FinanceAccountingWorkspace({
           canViewEvidence={allowed(permissions, "expense_evidence", "view")}
           canUploadEvidence={allowed(permissions, "expense_evidence", "create")}
           canViewCostCentres={allowed(permissions, "cost_centre", "view")}
-          canViewEvidencePolicy={allowed(permissions, "expense_evidence_policy", "view")}
+          canViewEvidencePolicy={allowed(
+            permissions,
+            "expense_evidence_policy",
+            "view",
+          )}
           canSubmit={allowed(permissions, "expense_approval", "submit")}
           canViewApprovals={allowed(permissions, "expense_approval", "view")}
-          canDepartmentApprove={allowed(permissions, "expense_department_approval", "approve")}
-          canDepartmentReject={allowed(permissions, "expense_department_approval", "reject")}
-          canFinanceApprove={allowed(permissions, "expense_finance_approval", "approve")}
-          canFinanceReject={allowed(permissions, "expense_finance_approval", "reject")}
+          canDepartmentApprove={allowed(
+            permissions,
+            "expense_department_approval",
+            "approve",
+          )}
+          canDepartmentReject={allowed(
+            permissions,
+            "expense_department_approval",
+            "reject",
+          )}
+          canFinanceApprove={allowed(
+            permissions,
+            "expense_finance_approval",
+            "approve",
+          )}
+          canFinanceReject={allowed(
+            permissions,
+            "expense_finance_approval",
+            "reject",
+          )}
           currentUserId={userId}
         />
       )}
@@ -2121,6 +2144,25 @@ export function FinanceAccountingWorkspace({
         <FinancePettyCashFundWorkspace
           canView={allowed(permissions, "petty_cash_fund", "view")}
           canConfigure={allowed(permissions, "petty_cash_fund", "configure")}
+          canViewAccounts={allowed(permissions, "account", "view")}
+          canViewCostCentres={allowed(permissions, "cost_centre", "view")}
+          canViewCustodians={allowed(
+            permissions,
+            "petty_cash_custodian",
+            "view",
+          )}
+          canAssignCustodians={allowed(
+            permissions,
+            "petty_cash_custodian",
+            "create",
+          )}
+          canRevokeCustodians={allowed(
+            permissions,
+            "petty_cash_custodian",
+            "update",
+          )}
+          accounts={accounts}
+          costCentres={costCentres}
         />
       )}
 
@@ -2545,7 +2587,7 @@ export function FinanceAccountingWorkspace({
                     {year.status}
                   </span>
                   {year.status === "open" &&
-                    allowed(permissions, "period", "configure") && (
+                    allowed(permissions, "period_close", "approve") && (
                       <Button
                         disabled={busy}
                         variant="secondary"
@@ -2577,9 +2619,9 @@ export function FinanceAccountingWorkspace({
                         "Legacy unlinked"}{" "}
                       · {period.status}
                     </span>
-                    {period.status === "open" &&
-                      allowed(permissions, "period", "configure") && (
-                        <div className="flex gap-2">
+                    {period.status === "open" && (
+                      <div className="flex gap-2">
+                        {allowed(permissions, "period", "configure") && (
                           <Button
                             disabled={busy}
                             variant="secondary"
@@ -2593,6 +2635,8 @@ export function FinanceAccountingWorkspace({
                               ? "Cancel edit"
                               : "Edit period"}
                           </Button>
+                        )}
+                        {allowed(permissions, "period_close", "approve") && (
                           <Button
                             disabled={busy}
                             variant="secondary"
@@ -2605,8 +2649,9 @@ export function FinanceAccountingWorkspace({
                           >
                             Close period
                           </Button>
-                        </div>
-                      )}
+                        )}
+                      </div>
+                    )}
                   </div>
                   {editingPeriodId === period.id && (
                     <form

@@ -44,6 +44,8 @@ from .views import (
     FinancePaymentVoucherListCreateView,
     FinancePettyCashFundDetailView,
     FinancePettyCashFundListCreateView,
+    FinancePettyCashCustodianListCreateView,
+    FinancePettyCashCustodianRevokeView,
     FinancePostingMappingView,
     FinanceReceiptVoucherDetailView,
     FinanceReceiptVoucherListCreateView,
@@ -117,6 +119,16 @@ urlpatterns = [
         "petty-cash-funds/<uuid:fund_id>/",
         FinancePettyCashFundDetailView.as_view(),
         name="fin-petty-cash-fund-detail",
+    ),
+    path(
+        "petty-cash-funds/<uuid:fund_id>/custodians/",
+        FinancePettyCashCustodianListCreateView.as_view(),
+        name="fin-petty-cash-custodians",
+    ),
+    path(
+        "petty-cash-funds/<uuid:fund_id>/custodians/<uuid:assignment_id>/revoke/",
+        FinancePettyCashCustodianRevokeView.as_view(),
+        name="fin-petty-cash-custodian-revoke",
     ),
     path(
         "payment-vouchers/",

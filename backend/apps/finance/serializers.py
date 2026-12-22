@@ -4,6 +4,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
+from apps.iam.models import AccountState, IdentityType, User
 from apps.payroll.models import PayrollPaymentMode
 from apps.procurement.models import Supplier
 
@@ -29,6 +30,7 @@ from .models import (
     FinanceExpenseType,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
+    FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
     FinancePostingMapping,
     FinanceReceiptVoucher,
@@ -790,11 +792,44 @@ class FinanceExpenseCategorySerializer(serializers.ModelSerializer):
 
 
 class FinancePettyCashFundSerializer(serializers.ModelSerializer):
+    ledger_account_code = serializers.CharField(
+        source="ledger_account.code", read_only=True, allow_null=True
+    )
+    cost_centre_code = serializers.CharField(
+        source="cost_centre.code", read_only=True, allow_null=True
+    )
+    cost_centre_department_id = serializers.UUIDField(
+        source="cost_centre.department_id", read_only=True, allow_null=True
+    )
+
     class Meta:
         model = FinancePettyCashFund
-        fields = ["id", "code", "name", "is_active", "created_at", "updated_at"]
+        fields = [
+            "id",
+            "code",
+            "name",
+            "ledger_account",
+            "ledger_account_code",
+            "cost_centre",
+            "cost_centre_code",
+            "cost_centre_department_id",
+            "is_active",
+            "created_at",
+            "updated_at",
+        ]
         read_only_fields = ["id", "created_at", "updated_at"]
         validators = []
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        hospital_id = self.context.get("hospital_id")
+        if hospital_id:
+            self.fields["ledger_account"].queryset = FinanceAccount.objects.filter(
+                hospital_id=hospital_id
+            )
+            self.fields["cost_centre"].queryset = FinanceCostCentre.objects.filter(
+                hospital_id=hospital_id, is_active=True
+            )
 
     def validate_code(self, value):
         value = value.strip().upper()
@@ -815,10 +850,93 @@ class FinancePettyCashFundSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Fund name is required.")
         return value
 
+    def validate_ledger_account(self, value):
+        if value is not None and (
+            not value.is_active
+            or not value.is_postable
+            or value.account_type != "asset"
+        ):
+            raise serializers.ValidationError(
+                "Petty cash must link to an active, postable asset account."
+            )
+        return value
+
+    def validate_cost_centre(self, value):
+        if value is not None and not value.is_active:
+            raise serializers.ValidationError(
+                "Petty cash must link to an active cost centre."
+            )
+        return value
+
     def validate(self, attrs):
-        if set(self.initial_data) - {"code", "name", "is_active"}:
+        if set(self.initial_data) - {
+            "code",
+            "name",
+            "ledger_account",
+            "cost_centre",
+            "is_active",
+        }:
             raise serializers.ValidationError("Unsupported petty cash fund field.")
         return attrs
+
+
+class FinancePettyCashCustodianAssignmentSerializer(serializers.ModelSerializer):
+    custodian_username = serializers.CharField(
+        source="custodian.username", read_only=True
+    )
+    custodian_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = FinancePettyCashCustodianAssignment
+        fields = [
+            "id",
+            "fund",
+            "custodian",
+            "custodian_username",
+            "custodian_name",
+            "is_active",
+            "created_at",
+            "created_by_id",
+            "revoked_at",
+            "revoked_by_id",
+            "revocation_reason",
+        ]
+        read_only_fields = [
+            "id",
+            "fund",
+            "is_active",
+            "created_at",
+            "created_by_id",
+            "revoked_at",
+            "revoked_by_id",
+            "revocation_reason",
+        ]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        hospital_id = self.context.get("hospital_id")
+        if hospital_id:
+            self.fields["custodian"].queryset = User.objects.filter(
+                identity_type=IdentityType.STAFF,
+                account_state=AccountState.ACTIVE,
+                is_active=True,
+            )
+
+    def get_custodian_name(self, obj):
+        return " ".join(
+            part
+            for part in (obj.custodian.first_name, obj.custodian.last_name)
+            if part
+        ) or obj.custodian.username
+
+
+class FinancePettyCashCustodianRevokeSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if not value:
+            raise serializers.ValidationError("A revocation reason is required.")
+        return value
 
 
 class FinanceAccountSerializer(serializers.ModelSerializer):

@@ -33,6 +33,7 @@ from apps.administration.models import Department, HospitalProfile
 from apps.audit.models import AuditEvent
 from apps.billing.access import hospital_id_for_grant, request_hospital_id
 from apps.common.audit import record_audit_event
+from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import execute_idempotent_operation
 from apps.common.pagination import NextCarePageNumberPagination
 from apps.common.responses import api_success
@@ -66,6 +67,7 @@ from .models import (
     FinanceJournalAttachment,
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
+    FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
     FinancePostingMapping,
     FinanceReceiptVoucher,
@@ -113,6 +115,8 @@ from .serializers import (
     FinanceJournalAttachmentSerializer,
     FinanceJournalAttachmentUploadSerializer,
     FinancePaymentVoucherSerializer,
+    FinancePettyCashCustodianAssignmentSerializer,
+    FinancePettyCashCustodianRevokeSerializer,
     FinancePettyCashFundSerializer,
     FinancePostingMappingSerializer,
     FinanceReceiptVoucherSerializer,
@@ -2332,6 +2336,24 @@ class FinanceAccountDetailView(FinanceScopedView):
                 account, data=request.data, partial=True
             )
             serializer.is_valid(raise_exception=True)
+            linked_active_fund = FinancePettyCashFund.objects.filter(
+                hospital_id=account.hospital_id,
+                ledger_account=account,
+                is_active=True,
+            ).exists()
+            if linked_active_fund and (
+                serializer.validated_data.get("is_active", account.is_active)
+                is False
+                or serializer.validated_data.get(
+                    "is_postable", account.is_postable
+                )
+                is False
+            ):
+                raise ValidationError(
+                    {
+                        "is_active": "Deactivate or reassign active petty cash funds before disabling their ledger account."
+                    }
+                )
             before = {
                 "name": account.name,
                 "is_postable": account.is_postable,
@@ -2498,7 +2520,9 @@ class FiscalYearListCreateView(FinanceScopedView):
 
 class FiscalYearCloseView(FinanceScopedView):
     audit_resource_type = "FiscalYear"
-    permission_map = {"POST": [("FR-FIN", "period", PermissionAction.CONFIGURE)]}
+    permission_map = {
+        "POST": [("FR-FIN", "period_close", PermissionAction.APPROVE)]
+    }
 
     @extend_schema(request=None, responses={200: FiscalYearSerializer})
     def post(self, request, fiscal_year_id):
@@ -3420,7 +3444,63 @@ class FinanceExpenseCategoryDetailView(FinanceScopedView):
             )
 
 
-class FinancePettyCashFundListCreateView(FinanceScopedView):
+class FinancePettyCashPermissionScopeMixin:
+    """Resolve department scope from a fund or its submitted cost centre."""
+
+    def get_permission_department_id(self, request):
+        grant_id = getattr(getattr(request, "auth", None), "active_grant_id", None)
+        hospital_id = self.permission_hospital_id(request)
+        permission_map = getattr(self, "permission_map", {})
+        required = permission_map.get(request.method.upper(), [])
+        if grant_id is None or hospital_id is None or len(required) != 1:
+            return None
+        module_code, resource_code, action = required[0]
+        grant = (
+            active_grants_for_user(request.user)
+            .select_related("user_role__department")
+            .filter(id=grant_id)
+            .first()
+        )
+        if grant is None:
+            return None
+        binding = RolePermission.objects.filter(
+            role_id=grant.user_role.role_id,
+            permission__module_code=module_code,
+            permission__resource_code=resource_code,
+            permission__action=action,
+        ).first()
+        if binding is None or binding.scope_type != ScopeType.DEPARTMENT:
+            return None
+
+        fund_id = self.kwargs.get("fund_id")
+        if fund_id:
+            fund = FinancePettyCashFund.objects.filter(
+                id=fund_id, hospital_id=hospital_id
+            ).select_related("cost_centre").first()
+            return (
+                fund.cost_centre.department_id
+                if fund and fund.cost_centre_id
+                else None
+            )
+        if resource_code == "petty_cash_fund" and request.method.upper() == "POST":
+            cost_centre_id = request.data.get("cost_centre")
+            if cost_centre_id:
+                try:
+                    cost_centre_id = UUID(str(cost_centre_id))
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError(
+                        {"cost_centre": "Use a valid UUID."}
+                    ) from exc
+                return FinanceCostCentre.objects.filter(
+                    id=cost_centre_id, hospital_id=hospital_id
+                ).values_list("department_id", flat=True).first()
+            return None
+        return grant.user_role.department_id
+
+
+class FinancePettyCashFundListCreateView(
+    FinancePettyCashPermissionScopeMixin, FinanceScopedView
+):
     audit_resource_type = "FinancePettyCashFund"
     permission_map = {
         "GET": [("FR-FIN", "petty_cash_fund", PermissionAction.VIEW)],
@@ -3430,6 +3510,9 @@ class FinancePettyCashFundListCreateView(FinanceScopedView):
     @extend_schema(responses={200: FinancePettyCashFundSerializer(many=True)}, tags=["Finance"])
     def get(self, request):
         qs = FinancePettyCashFund.objects.filter(hospital_id=self.hospital_id(request))
+        department_id = self.get_permission_department_id(request)
+        if department_id is not None:
+            qs = qs.filter(cost_centre__department_id=department_id)
         active = request.query_params.get("is_active")
         if active in {"true", "false"}:
             qs = qs.filter(is_active=active == "true")
@@ -3449,6 +3532,14 @@ class FinancePettyCashFundListCreateView(FinanceScopedView):
             data=request.data, context={"hospital_id": hospital_id}
         )
         serializer.is_valid(raise_exception=True)
+        department_id = self.get_permission_department_id(request)
+        cost_centre = serializer.validated_data.get("cost_centre")
+        if department_id is not None and (
+            cost_centre is None or cost_centre.department_id != department_id
+        ):
+            raise PermissionDenied(
+                "Department-scoped users must assign the fund to their own department cost centre."
+            )
         try:
             with transaction.atomic():
                 fund = serializer.save(
@@ -3463,7 +3554,13 @@ class FinancePettyCashFundListCreateView(FinanceScopedView):
                     module_code="FR-FIN",
                     resource_type="FinancePettyCashFund",
                     resource_id=fund.id,
-                    after_snapshot={"code": fund.code, "name": fund.name, "is_active": fund.is_active},
+                    after_snapshot={
+                        "code": fund.code,
+                        "name": fund.name,
+                        "ledger_account_id": str(fund.ledger_account_id) if fund.ledger_account_id else None,
+                        "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
+                        "is_active": fund.is_active,
+                    },
                 )
         except IntegrityError as exc:
             raise ValidationError({"code": "Fund code already exists."}) from exc
@@ -3474,7 +3571,9 @@ class FinancePettyCashFundListCreateView(FinanceScopedView):
         )
 
 
-class FinancePettyCashFundDetailView(FinanceScopedView):
+class FinancePettyCashFundDetailView(
+    FinancePettyCashPermissionScopeMixin, FinanceScopedView
+):
     audit_resource_type = "FinancePettyCashFund"
     permission_map = {
         "GET": [("FR-FIN", "petty_cash_fund", PermissionAction.VIEW)],
@@ -3485,7 +3584,7 @@ class FinancePettyCashFundDetailView(FinanceScopedView):
     def get(self, request, fund_id):
         fund = FinancePettyCashFund.objects.filter(
             id=fund_id, hospital_id=self.hospital_id(request)
-        ).first()
+        ).select_related("ledger_account", "cost_centre").first()
         if fund is None:
             raise NotFound("Petty cash fund was not found.")
         return api_success(FinancePettyCashFundSerializer(fund).data, request=request)
@@ -3496,10 +3595,16 @@ class FinancePettyCashFundDetailView(FinanceScopedView):
             with transaction.atomic():
                 fund = FinancePettyCashFund.objects.select_for_update().filter(
                     id=fund_id, hospital_id=self.hospital_id(request)
-                ).first()
+                ).select_related("cost_centre").first()
                 if fund is None:
                     raise NotFound("Petty cash fund was not found.")
-                before = {"code": fund.code, "name": fund.name, "is_active": fund.is_active}
+                before = {
+                    "code": fund.code,
+                    "name": fund.name,
+                    "ledger_account_id": str(fund.ledger_account_id) if fund.ledger_account_id else None,
+                    "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
+                    "is_active": fund.is_active,
+                }
                 serializer = FinancePettyCashFundSerializer(
                     fund,
                     data=request.data,
@@ -3507,6 +3612,38 @@ class FinancePettyCashFundDetailView(FinanceScopedView):
                     context={"hospital_id": self.hospital_id(request)},
                 )
                 serializer.is_valid(raise_exception=True)
+                department_id = self.get_permission_department_id(request)
+                cost_centre = serializer.validated_data.get(
+                    "cost_centre", fund.cost_centre
+                )
+                if department_id is not None and (
+                    cost_centre is None or cost_centre.department_id != department_id
+                ):
+                    raise PermissionDenied(
+                        "Department-scoped users may only keep the fund under their own department cost centre."
+                    )
+                resulting_active = serializer.validated_data.get(
+                    "is_active", fund.is_active
+                )
+                ledger_account = serializer.validated_data.get(
+                    "ledger_account", fund.ledger_account
+                )
+                if resulting_active and ledger_account is not None and (
+                    not ledger_account.is_active
+                    or not ledger_account.is_postable
+                    or ledger_account.account_type != "asset"
+                ):
+                    raise ValidationError(
+                        {
+                            "ledger_account": "An active petty cash fund requires an active postable asset account."
+                        }
+                    )
+                if resulting_active and cost_centre is not None and not cost_centre.is_active:
+                    raise ValidationError(
+                        {
+                            "cost_centre": "An active petty cash fund requires an active cost centre."
+                        }
+                    )
                 fund = serializer.save(updated_by_id=request.user.id)
                 record_audit_event(
                     request=request,
@@ -3516,11 +3653,184 @@ class FinancePettyCashFundDetailView(FinanceScopedView):
                     resource_type="FinancePettyCashFund",
                     resource_id=fund.id,
                     before_snapshot=before,
-                    after_snapshot={"code": fund.code, "name": fund.name, "is_active": fund.is_active},
+                    after_snapshot={
+                        "code": fund.code,
+                        "name": fund.name,
+                        "ledger_account_id": str(fund.ledger_account_id) if fund.ledger_account_id else None,
+                        "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
+                        "is_active": fund.is_active,
+                    },
                 )
         except IntegrityError as exc:
             raise ValidationError({"code": "Fund code already exists."}) from exc
         return api_success(FinancePettyCashFundSerializer(fund).data, request=request)
+
+
+class FinancePettyCashCustodianListCreateView(
+    FinancePettyCashPermissionScopeMixin, FinanceScopedView
+):
+    audit_resource_type = "FinancePettyCashCustodianAssignment"
+    permission_map = {
+        "GET": [("FR-FIN", "petty_cash_custodian", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "petty_cash_custodian", PermissionAction.CREATE)],
+    }
+
+    def _get_fund(self, request, fund_id, *, for_update=False):
+        queryset = FinancePettyCashFund.objects
+        if for_update:
+            queryset = queryset.select_for_update()
+        fund = queryset.filter(
+            id=fund_id, hospital_id=self.hospital_id(request)
+        ).select_related("cost_centre").first()
+        if fund is None:
+            raise NotFound("Petty cash fund was not found.")
+        return fund
+
+    @extend_schema(
+        responses={200: FinancePettyCashCustodianAssignmentSerializer(many=True)},
+        tags=["Finance"],
+    )
+    def get(self, request, fund_id):
+        fund = self._get_fund(request, fund_id)
+        rows = FinancePettyCashCustodianAssignment.objects.filter(
+            hospital_id=fund.hospital_id,
+            fund_id=fund.id,
+        ).select_related("custodian")
+        active = request.query_params.get("is_active")
+        if active in {"true", "false"}:
+            rows = rows.filter(is_active=active == "true")
+        page = NextCarePageNumberPagination()
+        page_rows = page.paginate_queryset(rows, request, view=self)
+        return page.get_paginated_response(
+            FinancePettyCashCustodianAssignmentSerializer(
+                page_rows, many=True
+            ).data
+        )
+
+    @extend_schema(
+        request=FinancePettyCashCustodianAssignmentSerializer,
+        responses={201: FinancePettyCashCustodianAssignmentSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request, fund_id):
+        hospital_id = self.hospital_id(request)
+        serializer = FinancePettyCashCustodianAssignmentSerializer(
+            data=request.data, context={"hospital_id": hospital_id}
+        )
+        serializer.is_valid(raise_exception=True)
+        custodian = serializer.validated_data["custodian"]
+        has_hospital_finance_grant = False
+        for grant in active_grants_for_user(custodian).filter(
+            workspace__slug="finance"
+        ):
+            try:
+                if hospital_id_for_grant(grant) == hospital_id:
+                    has_hospital_finance_grant = True
+                    break
+            except NextCareApiError:
+                continue
+        if not has_hospital_finance_grant:
+            raise ValidationError(
+                {"custodian": "Custodian must have an active Finance workspace grant in this hospital."}
+            )
+        try:
+            with transaction.atomic():
+                fund = self._get_fund(request, fund_id, for_update=True)
+                if not fund.is_active:
+                    raise ValidationError({"fund": "Custodians can only be assigned to active funds."})
+                assignment = serializer.save(
+                    hospital_id=hospital_id,
+                    fund=fund,
+                    created_by_id=request.user.id,
+                    updated_by_id=request.user.id,
+                )
+                record_audit_event(
+                    request=request,
+                    actor_user=request.user,
+                    action="finance.petty_cash_custodian.assigned",
+                    module_code="FR-FIN",
+                    resource_type="FinancePettyCashCustodianAssignment",
+                    resource_id=assignment.id,
+                    after_snapshot={
+                        "fund_id": str(fund.id),
+                        "custodian_id": str(custodian.id),
+                        "is_active": assignment.is_active,
+                    },
+                )
+        except IntegrityError as exc:
+            raise ValidationError(
+                {"custodian": "This custodian already has an active assignment to the fund."}
+            ) from exc
+        return api_success(
+            FinancePettyCashCustodianAssignmentSerializer(assignment).data,
+            request=request,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class FinancePettyCashCustodianRevokeView(
+    FinancePettyCashPermissionScopeMixin, FinanceScopedView
+):
+    audit_resource_type = "FinancePettyCashCustodianAssignment"
+    permission_map = {
+        "POST": [("FR-FIN", "petty_cash_custodian", PermissionAction.UPDATE)]
+    }
+
+    @extend_schema(
+        request=FinancePettyCashCustodianRevokeSerializer,
+        responses={200: FinancePettyCashCustodianAssignmentSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request, fund_id, assignment_id):
+        serializer = FinancePettyCashCustodianRevokeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            assignment = FinancePettyCashCustodianAssignment.objects.select_for_update().filter(
+                id=assignment_id,
+                fund_id=fund_id,
+                hospital_id=self.hospital_id(request),
+            ).select_related("custodian").first()
+            if assignment is None:
+                raise NotFound("Petty cash custodian assignment was not found.")
+            if not assignment.is_active:
+                raise ValidationError({"assignment": "Custodian assignment is already revoked."})
+            before = {
+                "custodian_id": str(assignment.custodian_id),
+                "is_active": assignment.is_active,
+            }
+            assignment.is_active = False
+            assignment.updated_by_id = request.user.id
+            assignment.revoked_at = timezone.now()
+            assignment.revoked_by_id = request.user.id
+            assignment.revocation_reason = serializer.validated_data["reason"]
+            assignment.save(
+                update_fields=[
+                    "is_active",
+                    "updated_by_id",
+                    "updated_at",
+                    "revoked_at",
+                    "revoked_by_id",
+                    "revocation_reason",
+                ]
+            )
+            record_audit_event(
+                request=request,
+                actor_user=request.user,
+                action="finance.petty_cash_custodian.revoked",
+                module_code="FR-FIN",
+                resource_type="FinancePettyCashCustodianAssignment",
+                resource_id=assignment.id,
+                before_snapshot=before,
+                after_snapshot={
+                    "custodian_id": str(assignment.custodian_id),
+                    "is_active": assignment.is_active,
+                    "revocation_reason": assignment.revocation_reason,
+                },
+            )
+        return api_success(
+            FinancePettyCashCustodianAssignmentSerializer(assignment).data,
+            request=request,
+        )
 
 
 class FinanceCostCentreListCreateView(FinanceScopedView):
@@ -3642,6 +3952,24 @@ class FinanceCostCentreDetailView(FinanceScopedView):
                 context={"hospital_id": self.hospital_id(request)},
             )
             serializer.is_valid(raise_exception=True)
+            linked_active_fund = FinancePettyCashFund.objects.filter(
+                hospital_id=cost_centre.hospital_id,
+                cost_centre=cost_centre,
+                is_active=True,
+            ).exists()
+            new_department = serializer.validated_data.get(
+                "department", cost_centre.department
+            )
+            if linked_active_fund and (
+                serializer.validated_data.get("is_active", cost_centre.is_active)
+                is False
+                or getattr(new_department, "id", None) != cost_centre.department_id
+            ):
+                raise ValidationError(
+                    {
+                        "is_active": "Deactivate or reassign active petty cash funds before disabling or changing their cost-centre department."
+                    }
+                )
             before = {
                 "code": cost_centre.code,
                 "name": cost_centre.name,
@@ -4032,7 +4360,9 @@ class FinancePostingMappingView(FinanceScopedView):
 
 class FinancialPeriodCloseView(FinanceScopedView):
     audit_resource_type = "FinancialPeriod"
-    permission_map = {"POST": [("FR-FIN", "period", PermissionAction.CONFIGURE)]}
+    permission_map = {
+        "POST": [("FR-FIN", "period_close", PermissionAction.APPROVE)]
+    }
 
     @extend_schema(request=None, responses={200: FinancialPeriodSerializer})
     def post(self, request, period_id):

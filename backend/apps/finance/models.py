@@ -1,6 +1,7 @@
 from decimal import Decimal
 from uuid import uuid4
 
+from django.conf import settings
 from django.db import models
 
 from apps.administration.models import Department, HospitalProfile
@@ -1637,12 +1638,26 @@ class FinanceExpensePayout(DecoupledAuditableModel):
 
 
 class FinancePettyCashFund(DecoupledAuditableModel):
-    """Hospital-scoped fund register only; balances and cash movements are separate workflows."""
+    """Hospital-scoped petty cash setup; cash movements remain a separate workflow."""
 
     hospital = models.ForeignKey(
         HospitalProfile,
         on_delete=models.PROTECT,
         related_name="finance_petty_cash_funds",
+    )
+    ledger_account = models.ForeignKey(
+        FinanceAccount,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="petty_cash_funds",
+    )
+    cost_centre = models.ForeignKey(
+        FinanceCostCentre,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="petty_cash_funds",
     )
     code = models.CharField(max_length=40)
     name = models.CharField(max_length=120)
@@ -1672,6 +1687,68 @@ class FinancePettyCashFund(DecoupledAuditableModel):
     def delete(self, *args, **kwargs):
         raise PermissionError(
             "Petty cash fund history cannot be deleted; deactivate it instead."
+        )
+
+
+class FinancePettyCashCustodianAssignment(DecoupledAuditableModel):
+    """Auditable fund-to-custodian assignment with one-way revocation history."""
+
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="finance_petty_cash_custodian_assignments",
+    )
+    fund = models.ForeignKey(
+        FinancePettyCashFund,
+        on_delete=models.PROTECT,
+        related_name="custodian_assignments",
+    )
+    custodian = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="finance_petty_cash_assignments",
+    )
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoked_by_id = models.UUIDField(null=True, blank=True)
+    revocation_reason = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        db_table = "fin_petty_cash_custodian_assignments"
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["fund", "custodian"],
+                condition=models.Q(is_active=True),
+                name="uq_fin_petty_custodian_active",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        is_active=True,
+                        revoked_at__isnull=True,
+                        revoked_by_id__isnull=True,
+                        revocation_reason="",
+                    )
+                    | models.Q(
+                        is_active=False,
+                        revoked_at__isnull=False,
+                        revoked_by_id__isnull=False,
+                        revocation_reason__gt="",
+                    )
+                ),
+                name="ck_fin_petty_custodian_revocation",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["hospital", "fund", "is_active"],
+                name="idx_fin_petty_custodian",
+            )
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError(
+            "Petty cash custodian history cannot be deleted; revoke the assignment instead."
         )
 
 class FinanceVoucherType(models.TextChoices):

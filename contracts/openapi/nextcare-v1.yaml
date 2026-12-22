@@ -10074,7 +10074,7 @@ paths:
   /api/v1/finance/petty-cash-funds/:
     get:
       operationId: api_v1_finance_petty_cash_funds_list
-      description: Requires `petty_cash_fund:view`. Lists hospital-scoped fund registers only; balances and transactions are not included.
+      description: Requires `petty_cash_fund:view`. Lists hospital-scoped fund configuration. Optional search, is_active, page and page_size filters apply. Fund cost-centre scope is enforced for department grants. Balances and transactions are not included.
       parameters:
       - {in: query, name: search, schema: {type: string}}
       - {in: query, name: is_active, schema: {type: boolean}}
@@ -10087,7 +10087,7 @@ paths:
         '403': {description: Petty cash fund view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     post:
       operationId: api_v1_finance_petty_cash_funds_create
-      description: Requires `petty_cash_fund:configure`. Creates an audited fund register without assigning cash or accounting treatment.
+      description: Requires `petty_cash_fund:configure`. Creates an audited fund configuration with optional same-hospital active postable asset account and cost-centre associations. Does not record cash balances or movements.
       tags: [Finance]
       security: [{cookieAuth: []}]
       requestBody:
@@ -10112,7 +10112,7 @@ paths:
         '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     patch:
       operationId: api_v1_finance_petty_cash_fund_update
-      description: Requires `petty_cash_fund:configure`. Updates code, name or active state and records an audit event.
+      description: Requires `petty_cash_fund:configure`. Updates code, name, active state or same-hospital account and cost-centre associations and records an audit event.
       tags: [Finance]
       security: [{cookieAuth: []}]
       requestBody:
@@ -10125,6 +10125,55 @@ paths:
         '400': {description: Invalid or duplicate fund code., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '403': {description: Petty cash fund configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/petty-cash-funds/{fund_id}/custodians/:
+    parameters:
+    - {in: path, name: fund_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_petty_cash_custodians_list
+      description: Requires `petty_cash_custodian:view`. Returns retained assignment and revocation history for the hospital-scoped fund.
+      parameters:
+      - {in: query, name: is_active, schema: {type: boolean}}
+      - {in: query, name: page, schema: {type: integer, minimum: 1}}
+      - {in: query, name: page_size, schema: {type: integer, minimum: 1, maximum: 100}}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Custodian assignment history., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianPage'}}}}
+        '403': {description: Petty cash custodian view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+    post:
+      operationId: api_v1_finance_petty_cash_custodians_create
+      description: Requires `petty_cash_custodian:create`. Assigns an active staff user with an active Finance workspace grant in this hospital; assignment is audited and history is append-only.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinancePettyCashCustodianRequest'}
+      responses:
+        '201': {description: Custodian assigned., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianEnvelope'}}}}
+        '400': {description: Invalid, ineligible or duplicate custodian., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Petty cash custodian create permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/petty-cash-funds/{fund_id}/custodians/{assignment_id}/revoke/:
+    parameters:
+    - {in: path, name: fund_id, required: true, schema: {type: string, format: uuid}}
+    - {in: path, name: assignment_id, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: api_v1_finance_petty_cash_custodian_revoke
+      description: Requires `petty_cash_custodian:update`. Revokes an active assignment for a required reason and retains its history.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FinancePettyCashCustodianRevokeRequest'}
+      responses:
+        '200': {description: Custodian assignment revoked., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianEnvelope'}}}}
+        '400': {description: Invalid reason or assignment already revoked., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Petty cash custodian update permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '404': {description: Assignment not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/expense-categories/:
     get:
       operationId: api_v1_finance_expense_categories_list
@@ -10597,7 +10646,7 @@ paths:
   /api/v1/finance/periods/{period_id}/close/:
     post:
       operationId: api_v1_finance_periods_close_create
-      description: Requires `period:configure` in the active Finance hospital.
+      description: Requires `period_close:approve` in the active Finance hospital. Period configuration permission does not grant close authority.
       parameters:
       - in: path
         name: period_id
@@ -10618,7 +10667,7 @@ paths:
           description: ''
         '400': {description: Period cannot be closed in its current state., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
-        '403': {description: Finance period configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period close approval permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '404': {description: Period not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/posting-mappings/:
     get:
@@ -11268,7 +11317,7 @@ paths:
   /api/v1/finance/fiscal-years/{fiscal_year_id}/close/:
     post:
       operationId: api_v1_finance_fiscal_years_close_create
-      description: Requires `period:configure`; closure requires periods closed and no unresolved journals.
+      description: Requires `period_close:approve`; closure requires periods closed and no unresolved journals.
       parameters:
       - in: path
         name: fiscal_year_id
@@ -11281,7 +11330,7 @@ paths:
         '200': {description: Closed fiscal year., content: {application/json: {schema: {$ref: '#/components/schemas/FiscalYearEnvelope'}}}}
         '400': {description: Open periods or unresolved journals prevent close., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
-        '403': {description: Finance period configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+        '403': {description: Finance period close approval permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '404': {description: Fiscal year not found in the active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
   /api/v1/finance/periods/{period_id}/:
     get:
@@ -92635,6 +92684,11 @@ components:
         id: {type: string, format: uuid, readOnly: true}
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        ledger_account: {type: string, format: uuid, nullable: true}
+        ledger_account_code: {type: string, nullable: true, readOnly: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
+        cost_centre_code: {type: string, nullable: true, readOnly: true}
+        cost_centre_department_id: {type: string, format: uuid, nullable: true, readOnly: true}
         is_active: {type: boolean}
         created_at: {type: string, format: date-time, readOnly: true}
         updated_at: {type: string, format: date-time, readOnly: true}
@@ -92644,12 +92698,16 @@ components:
       properties:
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        ledger_account: {type: string, format: uuid, nullable: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
       required: [code, name]
     PatchedFinancePettyCashFundRequest:
       type: object
       properties:
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        ledger_account: {type: string, format: uuid, nullable: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
         is_active: {type: boolean}
     FinancePettyCashFundEnvelope:
       type: object
@@ -92662,6 +92720,45 @@ components:
       type: object
       properties:
         data: {type: array, items: {$ref: '#/components/schemas/FinancePettyCashFund'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePettyCashCustodian:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        fund: {type: string, format: uuid, readOnly: true}
+        custodian: {type: string, format: uuid}
+        custodian_username: {type: string, readOnly: true}
+        custodian_name: {type: string, readOnly: true}
+        is_active: {type: boolean, readOnly: true}
+        created_at: {type: string, format: date-time, readOnly: true}
+        created_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
+        revoked_at: {type: string, format: date-time, nullable: true, readOnly: true}
+        revoked_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
+        revocation_reason: {type: string, readOnly: true}
+      required: [id, fund, custodian, custodian_username, custodian_name, is_active, created_at]
+    FinancePettyCashCustodianRequest:
+      type: object
+      properties:
+        custodian: {type: string, format: uuid}
+      required: [custodian]
+    FinancePettyCashCustodianRevokeRequest:
+      type: object
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 500}
+      required: [reason]
+    FinancePettyCashCustodianEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinancePettyCashCustodian'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePettyCashCustodianPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinancePettyCashCustodian'}}
         meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]

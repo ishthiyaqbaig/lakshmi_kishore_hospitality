@@ -75,7 +75,10 @@ from .models import (
     FinanceExpenseDraftStatus,
     FinanceExpenseEvidence,
     FinanceExpenseEvidencePolicy,
+    FinanceExpensePayout,
     FinancePaymentVoucher,
+    FinancePettyCashCustodianAssignment,
+    FinancePettyCashFund,
     FinancePostingMapping,
     FinanceReceiptVoucher,
     FinanceVoucher,
@@ -94,6 +97,7 @@ from .serializers import FinanceBankAccountSerializer
 from .services import (
     _parse_bank_statement_csv,
     approve_journal_entry,
+    close_financial_period,
     close_fiscal_year,
     consume_settlement_outbox,
     create_expense_accounting_entry,
@@ -4481,6 +4485,278 @@ def test_petty_cash_fund_register_is_scoped_permissioned_and_audited(ledger):
 
 
 @pytest.mark.django_db
+def test_petty_cash_configuration_and_custodian_history_are_scoped_and_audited(ledger):
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[
+            ("petty_cash_fund", PermissionAction.VIEW),
+            ("petty_cash_fund", PermissionAction.CONFIGURE),
+            ("petty_cash_custodian", PermissionAction.VIEW),
+            ("petty_cash_custodian", PermissionAction.CREATE),
+            ("petty_cash_custodian", PermissionAction.UPDATE),
+        ],
+    )
+    centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        code="PC-CENTRE",
+        name="Petty cash centre",
+        department=ledger.department,
+    )
+    created = client.post(
+        "/api/v1/finance/petty-cash-funds/",
+        {
+            "code": "PC-FUND",
+            "name": "Clinic cash",
+            "ledger_account": str(ledger.cash.id),
+            "cost_centre": str(centre.id),
+        },
+        format="json",
+    )
+    assert created.status_code == 201
+    fund = FinancePettyCashFund.objects.get(id=created.data["data"]["id"])
+    assert fund.ledger_account_id == ledger.cash.id
+    assert fund.cost_centre_id == centre.id
+
+    inactive_centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        code="PC-INACTIVE",
+        name="Inactive petty cash centre",
+        is_active=False,
+    )
+    invalid_centre = client.post(
+        "/api/v1/finance/petty-cash-funds/",
+        {
+            "code": "PC-INACTIVE-FUND",
+            "name": "Invalid inactive centre",
+            "cost_centre": str(inactive_centre.id),
+        },
+        format="json",
+    )
+    assert invalid_centre.status_code == 400
+    expense_account = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="PC-NOT-CASH",
+        name="Not a cash asset",
+        account_type=AccountType.EXPENSE,
+    )
+    invalid_account = client.post(
+        "/api/v1/finance/petty-cash-funds/",
+        {
+            "code": "PC-NON-ASSET",
+            "name": "Invalid non-asset account",
+            "ledger_account": str(expense_account.id),
+        },
+        format="json",
+    )
+    assert invalid_account.status_code == 400
+
+    custodian = User.objects.create_user(
+        "petty-cash-custodian",
+        "StrongPass789!",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    _finance_dashboard_api_client(
+        user=custodian,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("report", PermissionAction.VIEW)],
+    )
+    assignment_response = client.post(
+        f"/api/v1/finance/petty-cash-funds/{fund.id}/custodians/",
+        {"custodian": str(custodian.id)},
+        format="json",
+    )
+    assert assignment_response.status_code == 201
+    assignment_id = assignment_response.data["data"]["id"]
+    duplicate = client.post(
+        f"/api/v1/finance/petty-cash-funds/{fund.id}/custodians/",
+        {"custodian": str(custodian.id)},
+        format="json",
+    )
+    assert duplicate.status_code == 400
+    revoked = client.post(
+        f"/api/v1/finance/petty-cash-funds/{fund.id}/custodians/{assignment_id}/revoke/",
+        {"reason": "Custodian role ended"},
+        format="json",
+    )
+    assert revoked.status_code == 200
+    assert revoked.data["data"]["is_active"] is False
+    assert revoked.data["data"]["revocation_reason"] == "Custodian role ended"
+    history = client.get(
+        f"/api/v1/finance/petty-cash-funds/{fund.id}/custodians/"
+    )
+    assert history.status_code == 200
+    assert len(history.data["data"]) == 1
+    assignment = FinancePettyCashCustodianAssignment.objects.get(id=assignment_id)
+    assert not assignment.is_active
+    assert AuditEvent.objects.filter(
+        resource_type="FinancePettyCashCustodianAssignment",
+        resource_id=assignment.id,
+        action="finance.petty_cash_custodian.assigned",
+    ).exists()
+    assert AuditEvent.objects.filter(
+        resource_type="FinancePettyCashCustodianAssignment",
+        resource_id=assignment.id,
+        action="finance.petty_cash_custodian.revoked",
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_petty_cash_active_master_associations_cannot_be_invalidated_by_db_update(ledger):
+    centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital,
+        code="PC-GUARD",
+        name="Petty cash trigger guard",
+        department=ledger.department,
+    )
+    fund = FinancePettyCashFund.objects.create(
+        hospital=ledger.hospital,
+        code="PC-GUARD-FUND",
+        name="Protected petty cash fund",
+        ledger_account=ledger.cash,
+        cost_centre=centre,
+        created_by_id=ledger.actor.id,
+        updated_by_id=ledger.actor.id,
+    )
+
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceAccount.objects.filter(id=ledger.cash.id).update(is_active=False)
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceAccount.objects.filter(id=ledger.cash.id).update(is_postable=False)
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceCostCentre.objects.filter(id=centre.id).update(is_active=False)
+    with pytest.raises(DatabaseError), transaction.atomic():
+        FinanceCostCentre.objects.filter(id=centre.id).update(department=None)
+
+    fund.refresh_from_db()
+    assert fund.is_active is True
+    assert fund.ledger_account.is_active is True
+    assert fund.ledger_account.is_postable is True
+    assert fund.cost_centre.is_active is True
+    assert fund.cost_centre.department_id == ledger.department.id
+
+
+@pytest.mark.django_db
+def test_financial_period_close_requires_dedicated_permission_and_blocks_new_posting(
+    ledger,
+):
+    denied = _finance_dashboard_api_client(
+        user=ledger.actor, hospital=ledger.hospital, grant_report_permission=False
+    )
+    path = f"/api/v1/finance/periods/{ledger.period.id}/close/"
+    assert denied.post(path, {}, format="json").status_code == 403
+    ledger.period.refresh_from_db()
+    assert ledger.period.status == "open"
+
+    client = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("period_close", PermissionAction.APPROVE)],
+    )
+    closed = client.post(path, {}, format="json")
+    assert closed.status_code == 200
+    ledger.period.refresh_from_db()
+    assert ledger.period.status == "closed"
+    assert AuditEvent.objects.filter(
+        module_code="FR-FIN",
+        resource_type="FinancialPeriod",
+        resource_id=ledger.period.id,
+        action="finance.period.closed",
+    ).count() == 1
+
+    with pytest.raises(ValidationError, match="open financial period"):
+        create_journal_entry(
+            hospital_id=ledger.hospital.id,
+            actor=ledger.actor,
+            request=None,
+            data={
+                "period_id": ledger.period.id,
+                "entry_number": "FIN-CLOSED-PERIOD-CREATE",
+                "entry_date": date(2026, 5, 1),
+                "description": "Closed period posting denial",
+                "lines": [
+                    {"account_id": ledger.cash.id, "debit": "10.00"},
+                    {"account_id": ledger.revenue.id, "credit": "10.00"},
+                ],
+            },
+        )
+
+
+@pytest.mark.django_db
+def test_financial_period_close_rejects_unresolved_journals(ledger):
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "period_id": ledger.period.id,
+            "entry_number": "FIN-CLOSE-UNRESOLVED",
+            "entry_date": date(2026, 5, 1),
+            "description": "Synthetic unresolved journal",
+            "lines": [
+                {"account_id": ledger.cash.id, "debit": "10.00"},
+                {"account_id": ledger.revenue.id, "credit": "10.00"},
+            ],
+        },
+    )
+
+    with pytest.raises(ValidationError, match="Unresolved journal entries"):
+        close_financial_period(
+            hospital_id=ledger.hospital.id,
+            period_id=ledger.period.id,
+            actor=ledger.actor,
+            request=None,
+        )
+    ledger.period.refresh_from_db()
+    assert ledger.period.status == "open"
+    assert entry.status == JournalEntryStatus.DRAFT
+
+
+@pytest.mark.django_db
+def test_fiscal_year_close_requires_dedicated_permission(ledger):
+    year = create_fiscal_year(
+        hospital_id=ledger.hospital.id,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "name": "FY 2026 close permission",
+            "starts_on": date(2026, 1, 1),
+            "ends_on": date(2026, 12, 31),
+        },
+    )
+    ledger.period.fiscal_year = year
+    ledger.period.save(update_fields=["fiscal_year"])
+    close_financial_period(
+        hospital_id=ledger.hospital.id,
+        period_id=ledger.period.id,
+        actor=ledger.actor,
+        request=None,
+    )
+
+    path = f"/api/v1/finance/fiscal-years/{year.id}/close/"
+    denied = _finance_dashboard_api_client(
+        user=ledger.actor, hospital=ledger.hospital, grant_report_permission=False
+    )
+    assert denied.post(path, {}, format="json").status_code == 403
+    year.refresh_from_db()
+    assert year.status == "open"
+
+    authorized = _finance_dashboard_api_client(
+        user=ledger.actor,
+        hospital=ledger.hospital,
+        grant_report_permission=False,
+        extra_permissions=[("period_close", PermissionAction.APPROVE)],
+    )
+    response = authorized.post(path, {}, format="json")
+    assert response.status_code == 200
+    year.refresh_from_db()
+    assert year.status == "closed"
+@pytest.mark.django_db
 def test_expense_evidence_upload_is_quarantined_append_only_and_permissioned(ledger):
     expense = FinanceExpenseDraft.objects.create(
         hospital=ledger.hospital,
@@ -5523,6 +5799,10 @@ def test_expense_approval_routes_department_then_finance_without_posting(ledger,
         actor_user_id=finance_decision.decided_by_id,
     ).exists()
     assert not FinancePaymentVoucher.objects.filter(hospital=ledger.hospital).exists()
+    assert not FinanceExpensePayout.objects.filter(hospital=ledger.hospital).exists()
+    assert not IntegrationOutbox.objects.filter(
+        event_type="finance.expense.payout.requested.v1"
+    ).exists()
     assert not JournalEntry.objects.filter(hospital=ledger.hospital).exists()
 
 
