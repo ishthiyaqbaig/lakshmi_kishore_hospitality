@@ -1320,6 +1320,11 @@ class PhysicalVerificationActivateView(APIView):
     allowed_role_codes = ("R-01", "R-13", "R-16")
     audit_module_code = "FR-INV"
     audit_resource_type = "PhysicalVerificationCount"
+    @extend_schema(
+        request=None,
+        responses={200: PhysicalVerificationCountSerializer, 400: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Inventory"],
+    )
     def post(self, request, verification_id):
         code, data = activate_scheduled_verification_op(request=request, verification_id=verification_id)
         return api_success(data, request=request, status=code)
@@ -1332,6 +1337,11 @@ class PhysicalVerificationRecountRequestView(APIView):
     allowed_role_codes = ("R-01", "R-02", "R-13", "R-16")
     audit_module_code = "FR-INV"
     audit_resource_type = "PhysicalVerificationCount"
+    @extend_schema(
+        request=PhysicalVerificationRecountSerializer,
+        responses={200: PhysicalVerificationCountSerializer, 400: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Inventory"],
+    )
     def post(self, request, verification_id):
         serializer = PhysicalVerificationRecountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1347,6 +1357,11 @@ class _PhysicalVerificationSubmitView(APIView):
     audit_module_code = "FR-INV"
     audit_resource_type = "PhysicalVerificationCount"
     recount = False
+    @extend_schema(
+        request=PhysicalVerificationRecountSerializer,
+        responses={200: PhysicalVerificationCountSerializer, 400: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Inventory"],
+    )
     def post(self, request, verification_id):
         serializer = PhysicalVerificationRecountSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
