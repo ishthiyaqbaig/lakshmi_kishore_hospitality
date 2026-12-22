@@ -238,6 +238,7 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Roles & access/ }));
     await waitFor(() => {
       expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
+      expect(screen.getByText("R-01")).toBeInTheDocument();
       expect(screen.getByText("Authorised dashboards", { exact: true })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Create account and grant access" })).toBeInTheDocument();
     });

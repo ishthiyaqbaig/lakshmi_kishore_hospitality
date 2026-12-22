@@ -31,6 +31,9 @@ from .views import (
     FinancePostingMappingView,
     FinanceReceiptVoucherDetailView,
     FinanceReceiptVoucherListCreateView,
+    FinanceSubledgerView,
+    FinanceVoucherListCreateView,
+    FinanceVoucherPostView,
     FinancialPeriodCloseView,
     FinancialPeriodDetailView,
     FinancialPeriodListCreateView,
@@ -170,6 +173,7 @@ urlpatterns = [
         ProfitAndLossView.as_view(),
         name="fin-profit-and-loss",
     ),
+    path("reports/profit-loss/", ProfitAndLossView.as_view(), name="fin-profit-loss"),
     path(
         "reports/department-revenue-expense/",
         DepartmentRevenueExpenseView.as_view(),
@@ -271,5 +275,16 @@ urlpatterns = [
         "payroll-batches/<uuid:batch_id>/post/",
         PayrollBatchPostView.as_view(),
         name="fin-payroll-batch-post",
+    ),
+    path("vouchers/", FinanceVoucherListCreateView.as_view(), name="fin-vouchers"),
+    path(
+        "vouchers/<uuid:voucher_id>/post/",
+        FinanceVoucherPostView.as_view(),
+        name="fin-voucher-post",
+    ),
+    path(
+        "subledger/<path:resource>/",
+        FinanceSubledgerView.as_view(),
+        name="fin-subledger",
     ),
 ]

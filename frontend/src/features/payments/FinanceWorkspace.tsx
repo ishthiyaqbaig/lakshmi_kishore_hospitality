@@ -14,7 +14,11 @@ import {
   FormField,
   SearchInput,
 } from "@/components/shared/FormControls";
-import { ConfirmDialog, ErrorState, LoadingState } from "@/components/shared/StateViews";
+import {
+  ConfirmDialog,
+  ErrorState,
+  LoadingState,
+} from "@/components/shared/StateViews";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -23,6 +27,7 @@ import { generateIdempotencyKey } from "@/features/billing/api";
 import { AuthContext } from "@/features/iam/authContextHelpers";
 import { PortalArt } from "@/features/iam/PortalArt";
 import type { V4PortalMeta } from "@/features/iam/portals";
+import { FinanceJournalPanel } from "./FinanceJournalPanel";
 import {
   getPortalDisplayName,
   useI18n,
@@ -65,14 +70,16 @@ const FINANCE_TEXT = {
   en: {
     eyebrow: "FINANCE • COLLECTIONS & REFUNDS",
     badge: "Today's totals",
-    subtitle: "Review payments received, refunds, and today's total collection.",
+    subtitle:
+      "Review payments received, refunds, and today's total collection.",
     refresh: "Refresh",
     refreshing: "Refreshing...",
     openLedger: "Open Ledger",
     openReports: "Open Reports",
     todayTitle: "Today's Collections (IST)",
     pendingRefundTitle: "Pending Refund Approval Queue",
-    pendingRefundDesc: "Refunds requested by Billing are reviewed here before they are processed.",
+    pendingRefundDesc:
+      "Refunds requested by Billing are reviewed here before they are processed.",
     recentReceiptsTitle: "Recent Posted Receipts",
   },
   te: {
@@ -99,7 +106,12 @@ function getTodayIstDateString(): string {
   }).format(new Date());
 }
 
-export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }: FinanceWorkspaceProps) {
+export function FinanceWorkspace({
+  portal,
+  activeTab,
+  language,
+  onNavigateTab,
+}: FinanceWorkspaceProps) {
   const { language: ctxLang } = useI18n();
   const lang = language ?? ctxLang;
   const ft = FINANCE_TEXT[lang];
@@ -111,7 +123,9 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const [todaySummary, setTodaySummary] = useState<CollectionsSummary | null>(null);
+  const [todaySummary, setTodaySummary] = useState<CollectionsSummary | null>(
+    null,
+  );
   const [recentPayments, setRecentPayments] = useState<PaymentRecord[]>([]);
   const [pendingRefunds, setPendingRefunds] = useState<RefundRecord[]>([]);
 
@@ -163,11 +177,17 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
   // Reports tab state
   const [reportFrom, setReportFrom] = useState(() => getTodayIstDateString());
   const [reportTo, setReportTo] = useState(() => getTodayIstDateString());
-  const [reportSummary, setReportSummary] = useState<CollectionsSummary | null>(null);
+  const [reportSummary, setReportSummary] = useState<CollectionsSummary | null>(
+    null,
+  );
   const [reportLoading, setReportLoading] = useState(false);
 
-  const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
-  const [downloadingRefundId, setDownloadingRefundId] = useState<string | null>(null);
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState<
+    string | null
+  >(null);
+  const [downloadingRefundId, setDownloadingRefundId] = useState<string | null>(
+    null,
+  );
   const ledgerReqSeqRef = useRef(0);
   const refundsReqSeqRef = useRef(0);
 
@@ -304,7 +324,14 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
     if (activeTab === "Reports" && !reportSummary && !reportLoading) {
       void fetchReportRange(reportFrom, reportTo);
     }
-  }, [activeTab, fetchReportRange, reportFrom, reportLoading, reportSummary, reportTo]);
+  }, [
+    activeTab,
+    fetchReportRange,
+    reportFrom,
+    reportLoading,
+    reportSummary,
+    reportTo,
+  ]);
 
   useEffect(() => {
     if (!pendingRejectRefund) return;
@@ -338,7 +365,9 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
     try {
       const blob = await downloadRefundAcknowledgementPdf(refund.id, true);
       triggerBlobDownload(blob, `${refund.refund_number}.pdf`);
-      setSuccessMsg(`Downloaded refund acknowledgement ${refund.refund_number}.`);
+      setSuccessMsg(
+        `Downloaded refund acknowledgement ${refund.refund_number}.`,
+      );
     } catch (err) {
       setError(extractApiErrorMessage(err));
     } finally {
@@ -354,7 +383,9 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
         fetchOverviewData(),
         fetchLedgerData(),
         fetchLedgerRefunds(),
-        activeTab === "Reports" ? fetchReportRange(reportFrom, reportTo) : Promise.resolve(),
+        activeTab === "Reports"
+          ? fetchReportRange(reportFrom, reportTo)
+          : Promise.resolve(),
       ]);
     } catch (err) {
       setError(extractApiErrorMessage(err));
@@ -377,7 +408,8 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
     setApprovingId(target.id);
     setError(null);
     setSuccessMsg(null);
-    const idemKey = approveAttemptMap[target.id] ?? generateIdempotencyKey("ui-ref-app");
+    const idemKey =
+      approveAttemptMap[target.id] ?? generateIdempotencyKey("ui-ref-app");
     setApproveAttemptMap((prev) => ({ ...prev, [target.id]: idemKey }));
 
     try {
@@ -425,7 +457,11 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
     }));
 
     try {
-      const updated = await rejectRefund(target.id, { rejection_reason: cleaned }, idemKey);
+      const updated = await rejectRefund(
+        target.id,
+        { rejection_reason: cleaned },
+        idemKey,
+      );
       setPendingRejectRefund(null);
       setRejectionReason("");
       setRejectAttemptMap((prev) => {
@@ -478,7 +514,9 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
   }
 
   if (initialLoading) {
-    return <LoadingState message="Loading finance collections and refund queue..." />;
+    return (
+      <LoadingState message="Loading finance collections and refund queue..." />
+    );
   }
 
   const effectiveSummary = reportSummary ?? todaySummary;
@@ -1041,6 +1079,12 @@ export function FinanceWorkspace({ portal, activeTab, language, onNavigateTab }:
             </form>
           </Card>
         </div>
+      )}
+      {/* The standalone Finance portal supplies tab navigation; the module dashboard mounts this panel beside its dashboard. */}
+      {onNavigateTab && (
+        <FinanceJournalPanel
+          permissions={authCtx?.user?.effective_permissions ?? []}
+        />
       )}
     </div>
   );

@@ -11492,6 +11492,105 @@ paths:
         '200': {description: Provisional balance sheet movement report.}
         '400': {description: Invalid date filter.}
         '403': {description: Finance report permission required.}
+  /api/v1/finance/vouchers/:
+    get:
+      operationId: api_v1_finance_vouchers_list
+      description: Lists hospital-scoped Finance accounting vouchers. Requires an authenticated Finance workspace grant and journal view permission.
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Paginated Finance voucher list.}
+        '401': {description: Authentication required.}
+        '403': {description: Finance journal view permission required.}
+    post:
+      operationId: api_v1_finance_vouchers_create
+      description: Creates a Finance receipt, payment, or contra voucher draft with explicit accounts and period.
+      tags: [Finance]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [voucher_number, voucher_type, voucher_date, period_id, purpose, amount, debit_account_id, credit_account_id]
+              properties:
+                voucher_number: {type: string, maxLength: 80}
+                voucher_type: {type: string, enum: [receipt, payment, contra]}
+                voucher_date: {type: string, format: date}
+                period_id: {type: string, format: uuid}
+                counterparty: {type: string, maxLength: 200}
+                payment_mode: {type: string, maxLength: 80}
+                reference_number: {type: string, maxLength: 120}
+                purpose: {type: string, maxLength: 500}
+                amount: {type: string, format: decimal}
+                debit_account_id: {type: string, format: uuid}
+                credit_account_id: {type: string, format: uuid}
+      security:
+      - cookieAuth: []
+      responses:
+        '201': {description: Finance voucher draft created.}
+        '400': {description: Invalid voucher data or account/period scope.}
+        '401': {description: Authentication required.}
+        '403': {description: Finance journal create permission required.}
+  /api/v1/finance/vouchers/{voucher_id}/post/:
+    post:
+      operationId: api_v1_finance_vouchers_post
+      description: Posts a validated Finance voucher to a linked journal entry.
+      parameters:
+      - in: path
+        name: voucher_id
+        required: true
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Voucher and linked posted journal.}
+        '400': {description: Voucher cannot be posted.}
+        '401': {description: Authentication required.}
+        '403': {description: Finance approval permission required.}
+        '404': {description: Voucher not found in active hospital.}
+  /api/v1/finance/subledger/{resource}/:
+    get:
+      operationId: api_v1_finance_subledger_retrieve
+      description: Reads hospital-scoped AR/AP accounts, invoices, statements, allocations, ageing, or reconciliation resources. Requires the resource-specific Finance view permission.
+      parameters:
+      - in: path
+        name: resource
+        required: true
+        schema: {type: string}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Finance subledger resource response.}
+        '401': {description: Authentication required.}
+        '403': {description: Resource-specific Finance view permission required.}
+        '404': {description: Subledger resource not found in active hospital.}
+    post:
+      operationId: api_v1_finance_subledger_create_or_transition
+      description: Creates or transitions an AR/AP invoice or allocation using a resource-specific Finance permission. Policy and source-owner decisions remain external dependencies.
+      parameters:
+      - in: path
+        name: resource
+        required: true
+        schema: {type: string}
+      tags: [Finance]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: true}
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Finance subledger action result.}
+        '201': {description: Finance subledger resource created.}
+        '400': {description: Invalid or unauthorized resource transition.}
+        '401': {description: Authentication required.}
+        '403': {description: Resource-specific Finance action permission required.}
+        '404': {description: Subledger resource not found in active hospital.}
   /api/v1/government-schemes/authorizations/:
     get:
       operationId: api_v1_government_schemes_authorizations_list

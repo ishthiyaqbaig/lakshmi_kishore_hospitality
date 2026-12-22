@@ -720,8 +720,28 @@ def approve_payroll_run(*, payroll_run: PayrollRun, actor_user, request=None) ->
     ]
     total_debit = _q2(run.total_gross + run.total_employer_contributions)
     total_credit = _q2(run.total_net_pay + run.total_deductions + run.total_employer_contributions)
+    grant = getattr(request, "active_grant", None) if request else None
+    department = getattr(getattr(grant, "user_role", None), "department", None)
+    hospital_id = getattr(department, "hospital_id", None)
+    if hospital_id is None:
+        hospital_ids = list(
+            run.employee_records.filter(
+                employee__department__hospital_id__isnull=False
+            )
+            .values_list("employee__department__hospital_id", flat=True)
+            .distinct()[:2]
+        )
+        if len(hospital_ids) == 1:
+            hospital_id = hospital_ids[0]
+        elif len(hospital_ids) > 1:
+            raise NextCareApiError(
+                code="payroll_run_multiple_hospitals",
+                message="Payroll accounting must be prepared separately for each hospital.",
+                status_code=409,
+            )
     PayrollAccountingBatch.objects.create(
         batch_reference=batch_ref,
+        hospital_id=hospital_id,
         payroll_run=run,
         status=AccountingBatchStatus.READY_FOR_POSTING,
         journal_lines=journal_lines,

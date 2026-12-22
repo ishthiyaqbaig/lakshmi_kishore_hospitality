@@ -1,3 +1,6 @@
+from decimal import ROUND_HALF_UP, Decimal
+
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -20,6 +23,7 @@ from .models import (
     FinancePettyCashFund,
     FinancePostingMapping,
     FinanceReceiptVoucher,
+    FinanceVoucher,
     FinancialPeriod,
     FiscalYear,
     JournalEntry,
@@ -64,8 +68,8 @@ class FinanceExpenseEvidenceSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
-    @extend_schema_field(serializers.CharField())
-    def get_download_url(self, obj) -> str:
+    @extend_schema_field(OpenApiTypes.URI)
+    def get_download_url(self, obj):
         return f"/api/v1/finance/expense-evidence/{obj.id}/download/"
 
 
@@ -1110,6 +1114,18 @@ class JournalLineSerializer(serializers.ModelSerializer):
 
 class JournalEntrySerializer(serializers.ModelSerializer):
     lines = JournalLineSerializer(many=True, read_only=True)
+    reversal_entry_id = serializers.SerializerMethodField()
+
+    @extend_schema_field(OpenApiTypes.UUID)
+    def get_reversal_entry_id(self, obj):
+        if obj.reversal_of_id:
+            return None
+        reversal = getattr(obj, "reversal_entry", None)
+        return (
+            reversal.id
+            if reversal and reversal.hospital_id == obj.hospital_id
+            else None
+        )
 
     class Meta:
         model = JournalEntry
@@ -1132,6 +1148,7 @@ class JournalEntrySerializer(serializers.ModelSerializer):
             "rejected_by_id",
             "rejection_reason",
             "reversal_of",
+            "reversal_entry_id",
             "reversal_reason",
             "posted_at",
             "posted_by_id",
@@ -1160,3 +1177,104 @@ class JournalReversalSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("A reversal reason is required.")
         return value
+
+class FinanceVoucherInputSerializer(serializers.Serializer):
+    voucher_number = serializers.CharField(max_length=80)
+    voucher_type = serializers.ChoiceField(choices=("receipt", "payment", "contra"))
+    voucher_date = serializers.DateField()
+    period_id = serializers.UUIDField()
+    counterparty = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default=""
+    )
+    payment_mode = serializers.CharField(
+        max_length=80, required=False, allow_blank=True, default=""
+    )
+    reference_number = serializers.CharField(
+        max_length=120, required=False, allow_blank=True, default=""
+    )
+    purpose = serializers.CharField(max_length=500)
+    amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01")
+    )
+    debit_account_id = serializers.UUIDField()
+    credit_account_id = serializers.UUIDField()
+
+
+class FinanceVoucherSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FinanceVoucher
+        fields = [
+            "id",
+            "voucher_number",
+            "voucher_type",
+            "voucher_date",
+            "period",
+            "counterparty",
+            "payment_mode",
+            "reference_number",
+            "purpose",
+            "amount",
+            "debit_account",
+            "credit_account",
+            "status",
+            "journal_entry",
+            "posted_at",
+            "posted_by_id",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class SubledgerInvoiceLineInputSerializer(serializers.Serializer):
+    description = serializers.CharField(max_length=300)
+    quantity = serializers.DecimalField(
+        max_digits=12, decimal_places=3, min_value=Decimal("0.001")
+    )
+    unit_price = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01")
+    )
+
+
+class SubledgerInvoiceInputSerializer(serializers.Serializer):
+    party_id = serializers.UUIDField()
+    invoice_number = serializers.CharField(max_length=80)
+    invoice_date = serializers.DateField()
+    due_date = serializers.DateField()
+    description = serializers.CharField(max_length=500)
+    amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01")
+    )
+    lines = SubledgerInvoiceLineInputSerializer(many=True, min_length=1, max_length=100)
+    source_system = serializers.CharField(
+        max_length=60, required=False, default="manual_demo"
+    )
+    source_reference = serializers.CharField(
+        max_length=160, required=False, allow_blank=True, default=""
+    )
+
+    def validate(self, attrs):
+        if attrs["due_date"] < attrs["invoice_date"]:
+            raise serializers.ValidationError(
+                {"due_date": "Due date cannot be before invoice date."}
+            )
+        line_total = sum(
+            (line["quantity"] * line["unit_price"] for line in attrs["lines"]),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if any(
+            (line["quantity"] * line["unit_price"]).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            <= 0
+            for line in attrs["lines"]
+        ):
+            raise serializers.ValidationError(
+                {"lines": "Each rounded invoice line total must be positive."}
+            )
+        if line_total != attrs["amount"]:
+            raise serializers.ValidationError(
+                {
+                    "amount": "Invoice amount must equal the sum of rounded invoice line totals."
+                }
+            )
+        return attrs

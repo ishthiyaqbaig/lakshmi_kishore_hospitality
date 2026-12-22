@@ -1,0 +1,25 @@
+# FR-FIN API reference
+
+All endpoints require an authenticated Finance workspace grant plus the listed FR-FIN permission. Hospital scope comes from the active grant. Standard responses use the NextCare `{data, meta, links}` envelope.
+
+| Method and path | Permission | Behavior |
+|---|---|---|
+| `GET /api/v1/finance/dashboard/` | `report:view` | Posted-ledger overview; unsupported subledger values include reasons. |
+| `GET, POST /api/v1/finance/accounts/` | `account:view`, `account:configure` | List/create accounts. GET supports `search`, `account_type`, `is_active`, `is_postable`, `parent_id`, `ordering`, and shared page parameters. |
+| `GET, PATCH /api/v1/finance/accounts/{id}/` | `account:view`, `account:configure` | View; update permitted fields. |
+| `GET, PUT /api/v1/finance/posting-mappings/` | `account:view`, `account:configure` | List/upsert explicit hospital account pairs. |
+| `GET, POST /api/v1/finance/periods/` | `period:view`, `period:configure` | List/create non-overlapping periods. |
+| `POST /api/v1/finance/periods/{id}/close/` | `period:configure` | Close an eligible period. |
+| `GET, POST /api/v1/finance/journal-entries/` | `journal_entry:view`, `journal_entry:create` | List/create journal entries; GET supports `status`, `search`, `period_id`, `from_date`, `to_date`, `ordering`, and pagination. |
+| `PATCH /api/v1/finance/journal-entries/{id}/` | `journal_entry:update` | Update draft only. |
+| `POST /api/v1/finance/journal-entries/{id}/post/` | `journal_entry:approve` | Validate and post a balanced journal. |
+| `POST /api/v1/finance/journal-entries/{id}/reverse/` | `journal_entry:approve` | Create and post one linked inverse journal in an explicitly selected open period; requires a reason. |
+| `GET, POST /api/v1/finance/vouchers/` | `voucher:view`, `voucher:create` | List/filter by `voucher_type`, `status`, `search`, or create receipt, payment and contra drafts. |
+| `POST /api/v1/finance/vouchers/{id}/post/` | `journal_entry:approve` | Post a balanced linked journal for a draft voucher. |
+| `GET /api/v1/finance/ledger/{account_id}/` | `report:view` | Posted account activity; optional `period_id`, `from_date`, `to_date`, `page`, `page_size`; includes opening balance and running balance. |
+| `GET /api/v1/finance/trial-balance/` | `report:view` | Posted debit/credit movement by account, totals and balanced indicator; optional `period_id`, `from_date`, `to_date`. |
+| `GET /api/v1/finance/reports/profit-loss/` | `report:view` | Posted revenue/expense totals; optional `period_id`, `from_date`, `to_date`. |
+| `GET /api/v1/finance/reports/balance-sheet/` | `report:view` | Posted asset/liability/equity totals at `as_of_date` (or `to_date`). |
+| `POST /api/v1/finance/payroll-batches/{id}/post/` | `journal_entry:approve` | Consume one ready payroll accounting batch through configured mappings. |
+
+Dates use `YYYY-MM-DD`. Invalid date strings or reversed date ranges return validation errors. Unknown/foreign-hospital account or period references are rejected.
