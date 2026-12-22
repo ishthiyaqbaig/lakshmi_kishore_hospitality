@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $expectedBranch = 'feature/intern5-fr-patient-enrollment'
-$expectedHead = 'b0b045d6592f10aea847405434c258bfe8404512'
+$expectedHead = '7dd6ec90c1b36a549384c89dbbeacc5b1520fb47'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $gitRootOutput = & git -C $repoRoot rev-parse --show-toplevel
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the repository root.' }
@@ -89,7 +89,7 @@ python manage.py migrate --noinput
 echo '[STAGE] Verifying disposable database migration state'
 python manage.py migrate --check
 echo '[STAGE] Combined PAT registration, POR, IAM Break-Glass, and EMR authorization backend tests'
-python -u -m pytest apps/patients/tests.py apps/patients/test_portal.py apps/patients/test_fr_por_extended.py apps/iam/test_break_glass.py apps/emr/tests.py -vv -s --setup-show --tb=short --durations=10
+python -u -m pytest apps/patients/tests.py apps/patients/test_portal.py apps/patients/test_fr_por_extended.py apps/iam/test_break_glass.py apps/emr/tests.py apps/appointments/test_queue_checkin.py::test_pat_registration_to_apt_queue_opd_live_api_integration -vv -s --setup-show --tb=short --durations=10
 '@
 $runnerScript = $runnerScript.Replace("`r`n", "`n")
 
