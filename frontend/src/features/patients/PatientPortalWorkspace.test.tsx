@@ -388,9 +388,11 @@ describe("PatientPortalWorkspace", () => {
     });
 
     renderTab("Overview", "te");
-    expect(
-      await screen.findByText(/No active patient profile is linked\./i),
-    ).toBeInTheDocument();
+    const enrollmentError = await screen.findByRole("alert");
+    expect(enrollmentError).toHaveTextContent(/UHID.*ఫోన్ నంబర్/i);
+    expect(enrollmentError).not.toHaveTextContent(
+      /No active patient profile is linked/i,
+    );
     expect(screen.queryByText("చెల్లించాల్సిన బకాయి")).not.toBeInTheDocument();
   });
 

@@ -87,6 +87,8 @@ const TEXT = {
     refresh: "Refresh",
     loading: "Loading your health records...",
     loadErrorTitle: "Unable to load patient records",
+    patientProfileNotLinked:
+      "Your authenticated account is not linked to an active, identity-verified patient record. Portal records are unavailable. Contact Reception to complete the hospital-approved identity and account-ownership verification process. A UHID or phone number alone is not proof.",
     kpiAppointments: "Upcoming Appointments",
     kpiQueue: "Active Queue Tokens",
     kpiPrescriptions: "Finalized Prescriptions",
@@ -172,6 +174,8 @@ const TEXT = {
     refresh: "రిఫ్రెష్",
     loading: "మీ ఆరోగ్య వివరాలు లోడ్ అవుతున్నాయి...",
     loadErrorTitle: "వివరాలు లోడ్ చేయడంలో సమస్య ఏర్పడింది",
+    patientProfileNotLinked:
+      "మీ ఖాతా చెల్లుబాటు అయ్యే, గుర్తింపు ధృవీకరించిన రోగి రికార్డుతో అనుసంధానించబడలేదు. పోర్టల్ రికార్డులు అందుబాటులో లేవు. ఆసుపత్రి ఆమోదించిన గుర్తింపు మరియు ఖాతా యాజమాన్య ధృవీకరణ కోసం రిసెప్షన్‌ను సంప్రదించండి. UHID లేదా ఫోన్ నంబర్ ఒక్కటే గుర్తింపు రుజువు కాదు.",
     kpiAppointments: "రాబోయే అపాయింట్‌మెంట్లు",
     kpiQueue: "యాక్టివ్ క్యూ టోకెన్లు",
     kpiPrescriptions: "ఖరారు ప్రిస్క్రిప్షన్లు",
@@ -298,6 +302,8 @@ const PATIENT_HI = {
   refresh: "रीफ़्रेश",
   loading: "स्वास्थ्य रिकॉर्ड लोड हो रहे हैं…",
   loadErrorTitle: "मरीज के रिकॉर्ड लोड नहीं हो सके",
+  patientProfileNotLinked:
+    "आपका लॉगिन खाता किसी सक्रिय और पहचान-सत्यापित रोगी रिकॉर्ड से जुड़ा नहीं है। पोर्टल रिकॉर्ड उपलब्ध नहीं हैं। अस्पताल की स्वीकृत पहचान और खाते के स्वामित्व की जाँच पूरी करने के लिए रिसेप्शन से संपर्क करें। केवल UHID या फ़ोन नंबर पहचान का प्रमाण नहीं है।",
   kpiAppointments: "आगामी अपॉइंटमेंट",
   kpiQueue: "सक्रिय कतार टोकन",
   kpiPrescriptions: "अंतिम नुस्खे",
@@ -375,6 +381,8 @@ const PATIENT_UR = {
   refresh: "ریفریش",
   loading: "صحت کے ریکارڈ لوڈ ہو رہے ہیں…",
   loadErrorTitle: "مریض کا ریکارڈ لوڈ نہیں ہو سکا",
+  patientProfileNotLinked:
+    "آپ کا لاگ اِن اکاؤنٹ کسی فعال اور شناخت کی تصدیق شدہ مریض ریکارڈ سے منسلک نہیں ہے۔ پورٹل ریکارڈ دستیاب نہیں ہیں۔ ہسپتال کے منظور شدہ شناخت اور اکاؤنٹ کی ملکیت کی تصدیق کے لیے ریسپشن سے رابطہ کریں۔ صرف UHID یا فون نمبر شناخت کا ثبوت نہیں ہے۔",
   kpiAppointments: "آنے والی اپائنٹمنٹس",
   kpiQueue: "فعال قطار ٹوکن",
   kpiPrescriptions: "حتمی نسخے",
@@ -698,12 +706,21 @@ export function PatientPortalWorkspace({
         generation === contextLoadGenerationRef.current &&
         expectedContext === currentPatientContextRef.current
       ) {
-        setError(extractApiErrorMessage(err));
+        const apiError = (err as { error?: { code?: string; message?: string } })
+          ?.error;
+        const unlinkedPatientProfile =
+          apiError?.code === "PERMISSION_DENIED" &&
+          /no active patient profile is linked/i.test(apiError.message ?? "");
+        setError(
+          unlinkedPatientProfile
+            ? t.patientProfileNotLinked
+            : extractApiErrorMessage(err),
+        );
       }
     } finally {
       if (generation === contextLoadGenerationRef.current) setLoading(false);
     }
-  }, [patientContext]);
+  }, [patientContext, t.patientProfileNotLinked]);
 
   useEffect(() => {
     void loadData();
