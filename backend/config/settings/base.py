@@ -307,6 +307,27 @@ SPECTACULAR_SETTINGS = {
         "IpdProgressNoteTypeEnum": "apps.ipd.models.IpdProgressNoteType",
         "InpatientOrderPriorityEnum": "apps.ipd.models.InpatientOrderPriority",
         "InpatientOrderStatusEnum": "apps.ipd.models.InpatientOrderStatus",
+        "FinanceDraftStatusEnum": "apps.finance.models.FinanceReceiptVoucherStatus",
+        "MaternityEpisodeUpdateStatusEnum": (
+            ("antenatal_admitted", "Antenatal Admitted"),
+            ("in_labour", "In Labour / Delivery Room"),
+            ("delivered_postnatal", "Delivered / Postnatal Care"),
+        ),
+        "OpdReferralAcknowledgementStatusEnum": (
+            ("accepted", "accepted"),
+            ("completed", "completed"),
+        ),
+        "IpdProgressNoteStatusEnum": (
+            ("in_progress", "in_progress"),
+            ("completed", "completed"),
+            ("cancelled", "cancelled"),
+        ),
+        "RadiologyPreparationStatusEnum": (
+            ("pending", "pending"),
+            ("complete", "complete"),
+            ("not_required", "not_required"),
+        ),
+        "MortuaryStorageStatusEnum": "apps.mortuary.models.StorageUnitStatus",
         "CareSettingEnum": "apps.nursing.models.CareSetting",
         "CarePlanStatusEnum": "apps.nursing.models.CarePlanStatus",
         "CareTaskStatusEnum": "apps.nursing.models.CareTaskStatus",

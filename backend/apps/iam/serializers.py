@@ -51,6 +51,20 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
     new_password = serializers.CharField(write_only=True, min_length=15, max_length=128)
 
 
+class PasswordResetRequestResponseSerializer(serializers.Serializer):
+    accepted = serializers.BooleanField()
+    challenge_id = serializers.UUIDField()
+    message = serializers.CharField()
+
+
+class PasswordResetVerifyResponseSerializer(serializers.Serializer):
+    reset_proof = serializers.CharField()
+
+
+class PasswordResetConfirmResponseSerializer(serializers.Serializer):
+    reset = serializers.BooleanField()
+
+
 class BreakGlassActivateSerializer(serializers.Serializer):
     patient_id = serializers.UUIDField()
     reason_code = serializers.ChoiceField(choices=(
@@ -83,6 +97,20 @@ class BreakGlassRevokeSerializer(serializers.Serializer):
     reason = serializers.ChoiceField(choices=(
         "policy_review", "security_concern", "access_no_longer_needed",
     ))
+
+
+class BreakGlassEndResponseSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    status = serializers.ChoiceField(choices=("ended",))
+    ended_at = serializers.DateTimeField()
+
+
+class BreakGlassReviewResponseSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    review_outcome = serializers.ChoiceField(
+        choices=("valid", "clarification_required", "policy_violation", "security_incident", "escalated")
+    )
+    reviewed_at = serializers.DateTimeField()
 
 
 class BreakGlassAuditEventSerializer(serializers.Serializer):
