@@ -1217,6 +1217,19 @@ export function FinanceExpenseDraftWorkspace({
               </p>
             </div>
           )}
+          {selected.status === "approved" && (
+            <div
+              aria-label="Payment provider integration placeholder"
+              className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+            >
+              <p className="font-semibold">Payment provider integration pending</p>
+              <p className="mt-1">
+                Finance payout status and reconciliation APIs are available.
+                The Payments/Integration owner must connect an authorized
+                provider adapter before a real transfer can be sent.
+              </p>
+            </div>
+          )}
           {canViewApprovals &&
             approvalRows.some((item) => item.id === selected.id) &&
             (selected.status === "submitted" ||

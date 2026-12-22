@@ -803,6 +803,9 @@ describe("Finance expense draft capture", () => {
     expect(
       screen.getByText(/remains unpaid and no accounting posting occurred/),
     ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Payment provider integration placeholder"),
+    ).toHaveTextContent(/Payments\/Integration owner must connect an authorized provider adapter/);
   });
 
   it.each([
