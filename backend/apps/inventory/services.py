@@ -7,7 +7,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -53,15 +53,15 @@ from .models import (
     StockReservation,
     StockReturn,
     StockTransfer,
-    StockTransferReceipt,
     StockTransferDiscrepancy,
-    TransferDiscrepancyKind,
-    TransferDiscrepancyStatus,
-    TransferDiscrepancyResolution,
+    StockTransferReceipt,
     Store,
     StoreUserAssignment,
-    VerificationStatus,
+    TransferDiscrepancyKind,
+    TransferDiscrepancyResolution,
+    TransferDiscrepancyStatus,
     TransferStatus,
+    VerificationStatus,
 )
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
@@ -1937,7 +1937,11 @@ def receive_stock_transfer_op(*, request, transfer_id: uuid.UUID, data: dict[str
         trf.save(update_fields=["received_quantity", "destination_batch", "received_by", "received_at", "status"])
         movement = _record_batch_movement(batch=batch, store=trf.destination_store, counterparty_store=trf.source_store, item=trf.inventory_item, movement_type=StockMovementType.TRANSFER_IN, quantity_delta=qty, actor_user=actor.user, correlation_id=getattr(request, "request_id", None) or uuid.uuid4(), source_module="FR-INV", reference_type="StockTransfer", reference_id=trf.id, reference_number=trf.transfer_number, reason=data.get("notes", "") or "Transfer receipt", occurred_at=now)
         _record_change(request, action="inventory.transfer.received", resource_type="StockTransfer", obj=trf, snapshot={"transfer_number": trf.transfer_number, "receipt_id": str(receipt.id), "accepted_quantity": str(qty)})
-        from .serializers import StockTransferReceiptSerializer, StockTransferSerializer, StockMovementSerializer
+        from .serializers import (
+            StockMovementSerializer,
+            StockTransferReceiptSerializer,
+            StockTransferSerializer,
+        )
         return 201, {"receipt": StockTransferReceiptSerializer(receipt).data, "transfer": StockTransferSerializer(trf).data, "movement": StockMovementSerializer(movement).data, "idempotent_replay": False}
     return _execute_serialized_idempotent(scope="inventory.transfer.receive", actor=actor, raw_idempotency_key=request.headers.get("Idempotency-Key"), payload=request.data, work_fn=_work, extra_replay_check=lambda: assert_store_operator_access(request=request, actor=actor, store=transfer.destination_store, require_transact=True))[:2]
 
@@ -3168,18 +3172,26 @@ def build_inventory_overview(*, actor: InventoryActorContext, store_id: uuid.UUI
             valuation += batch.quantity_on_hand * batch.unit_cost
         if batch.quantity_on_hand > QTY_ZERO and batch.expiry_date:
             days = (batch.expiry_date - today).days
-            if days < 0: expiry["expired"] += 1
-            elif days <= 30: expiry["0_30_days"] += 1
-            elif days <= 60: expiry["31_60_days"] += 1
-            elif days <= 90: expiry["61_90_days"] += 1
+            if days < 0:
+                expiry["expired"] += 1
+            elif days <= 30:
+                expiry["0_30_days"] += 1
+            elif days <= 60:
+                expiry["31_60_days"] += 1
+            elif days <= 90:
+                expiry["61_90_days"] += 1
     active_items = {b.inventory_item_id for b in rows if b.inventory_item.is_active}
     health = {"healthy": 0, "low_stock": 0, "out_of_stock": 0, "unclassified": 0}
     for (sid, iid), available in item_store.items():
         item = next(b.inventory_item for b in rows if b.store_id == sid and b.inventory_item_id == iid)
-        if available <= QTY_ZERO: health["out_of_stock"] += 1
-        elif item.reorder_level is None: health["unclassified"] += 1
-        elif available <= item.reorder_level: health["low_stock"] += 1
-        else: health["healthy"] += 1
+        if available <= QTY_ZERO:
+            health["out_of_stock"] += 1
+        elif item.reorder_level is None:
+            health["unclassified"] += 1
+        elif available <= item.reorder_level:
+            health["low_stock"] += 1
+        else:
+            health["healthy"] += 1
     since = timezone.now() - timedelta(days=period_days - 1)
     movement_qs = StockMovement.objects.filter(stock_batch__in=rows, occurred_at__gte=since)
     trend = {}
@@ -3193,5 +3205,4 @@ def build_inventory_overview(*, actor: InventoryActorContext, store_id: uuid.UUI
     category_values: dict[str, Decimal] = {}
     for batch in rows:
         category_values[batch.inventory_item.category] = category_values.get(batch.inventory_item.category, Decimal("0.00")) + batch.quantity_on_hand * batch.unit_cost
-    store_filter = Q(store_id=store_id) if store_id else Q(store_id__in=[b.store_id for b in rows])
     return {"as_of": timezone.now().isoformat(), "period": f"{period_days}d", "currency": "INR", "kpis": {"stock_valuation_inr": format(_quantize_money(valuation), "f"), "active_items": len(active_items), "low_stock_items": health["low_stock"], "expiring_batches": expiry["0_30_days"], "incomplete_cost_batches": incomplete_cost}, "stock_movement_trend": day_rows, "category_valuation": [{"category": k, "value_inr": format(_quantize_money(v), "f")} for k, v in sorted(category_values.items())], "stock_health": health, "expiry_distribution": expiry, "action_queue": {"pending_stock_requests": DepartmentIssueRequest.objects.filter(store_id__in=[b.store_id for b in rows], status=IssueRequestStatus.SUBMITTED).count(), "transfers_awaiting_receipt": StockTransfer.objects.filter(destination_store_id__in=[b.store_id for b in rows], status__in=[TransferStatus.DISPATCHED, TransferStatus.PARTIALLY_RECEIVED]).count(), "adjustments_awaiting_approval": StockAdjustmentRequest.objects.filter(store_id__in=[b.store_id for b in rows], status=AdjustmentStatus.PENDING_APPROVAL).count(), "quarantined_batches": StockBatch.objects.filter(id__in=[b.id for b in rows], status=StockBatchStatus.QUARANTINED).count()}}

@@ -18,11 +18,11 @@ from .models import (
     StockReservation,
     StockReturn,
     StockTransfer,
-    StockTransferReceipt,
     StockTransferDiscrepancy,
-    TransferDiscrepancyResolution,
+    StockTransferReceipt,
     Store,
     StoreUserAssignment,
+    TransferDiscrepancyResolution,
 )
 
 MIN_POSITIVE_QTY = Decimal("0.001")
