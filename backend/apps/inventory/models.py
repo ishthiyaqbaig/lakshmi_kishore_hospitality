@@ -81,6 +81,12 @@ class StockMovementType(models.TextChoices):
     ADJUSTMENT_GAIN = "adjustment_gain", "Adjustment Gain"
     ADJUSTMENT_LOSS = "adjustment_loss", "Adjustment Loss"
 
+class TransferStatus(models.TextChoices):
+    COMPLETED = "completed", "Completed (legacy)"
+    DISPATCHED = "dispatched", "Dispatched / in transit"
+    PARTIALLY_RECEIVED = "partially_received", "Partially received"
+    DISCREPANCY = "discrepancy", "Discrepancy pending"
+
 
 class ReservationStatus(models.TextChoices):
     ACTIVE = "active", "Active"
@@ -120,6 +126,10 @@ class VerificationStatus(models.TextChoices):
     IN_PROGRESS = "in_progress", "In Progress"
     SUBMITTED = "submitted", "Submitted"
     COMPLETED = "completed", "Completed"
+
+class VerificationType(models.TextChoices):
+    AD_HOC = "ad_hoc", "Ad hoc"
+    SCHEDULED = "scheduled", "Scheduled"
 
 
 class AdjustmentType(models.TextChoices):
@@ -652,9 +662,15 @@ class StockTransfer(NonDeletableInventoryModel):
         StockBatch, on_delete=models.PROTECT, related_name="outgoing_transfers"
     )
     destination_batch = models.ForeignKey(
-        StockBatch, on_delete=models.PROTECT, related_name="incoming_transfers"
+        StockBatch, on_delete=models.PROTECT, related_name="incoming_transfers", null=True, blank=True
     )
     quantity = models.DecimalField(max_digits=12, decimal_places=3)
+    received_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
+    damaged_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
+    missing_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
+    status = models.CharField(max_length=24, choices=TransferStatus.choices, default=TransferStatus.COMPLETED)
+    received_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="received_stock_transfers")
+    received_at = models.DateTimeField(null=True, blank=True)
     unit_cost = models.DecimalField(max_digits=14, decimal_places=2)
     performed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -676,6 +692,38 @@ class StockTransfer(NonDeletableInventoryModel):
                 name="ck_inv_trf_distinct_stores",
             ),
         ]
+
+
+class StockTransferReceipt(NonDeletableInventoryModel):
+    """Append-only destination receipt history for a dispatched transfer."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    transfer = models.ForeignKey(StockTransfer, on_delete=models.PROTECT, related_name="receipts")
+    accepted_quantity = models.DecimalField(max_digits=12, decimal_places=3)
+    damaged_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
+    missing_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
+    received_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="stock_transfer_receipts")
+    notes = models.CharField(max_length=255, blank=True, default="")
+    idempotency_key = models.CharField(max_length=128, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        db_table = "inventory_stock_transfer_receipts"
+        constraints = [models.CheckConstraint(condition=Q(accepted_quantity__gte=0) & Q(damaged_quantity__gte=0) & Q(missing_quantity__gte=0), name="ck_inv_trf_receipt_nonneg")]
+
+
+class StockTransferDiscrepancy(NonDeletableInventoryModel):
+    """Explicit unresolved loss/damage record; resolution never edits ledger history."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    transfer = models.ForeignKey(StockTransfer, on_delete=models.PROTECT, related_name="discrepancies")
+    quantity = models.DecimalField(max_digits=12, decimal_places=3)
+    kind = models.CharField(max_length=16)  # damaged or missing
+    investigation_reference = models.CharField(max_length=100, blank=True, default="")
+    resolution = models.CharField(max_length=24, blank=True, default="")
+    resolved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="resolved_stock_transfer_discrepancies")
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        db_table = "inventory_stock_transfer_discrepancies"
+        constraints = [models.CheckConstraint(condition=Q(quantity__gt=0), name="ck_inv_trf_discrepancy_positive")]
 
 
 class StockReturn(NonDeletableInventoryModel):
@@ -762,6 +810,12 @@ class PhysicalVerificationCount(NonDeletableInventoryModel):
         choices=VerificationStatus.choices,
         default=VerificationStatus.IN_PROGRESS,
     )
+    verification_type = models.CharField(max_length=16, choices=VerificationType.choices, default=VerificationType.AD_HOC)
+    scheduled_for = models.DateTimeField(null=True, blank=True)
+    assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="assigned_inventory_verifications")
+    baseline_captured_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="reviewed_inventory_verifications")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
     counted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,

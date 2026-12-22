@@ -35,6 +35,8 @@ from .models import (
     StockReservation,
     StockReturn,
     StockTransfer,
+    StockTransferReceipt,
+    StockTransferDiscrepancy,
     Store,
     StoreUserAssignment,
 )
@@ -44,12 +46,15 @@ from .serializers import (
     DepartmentIssueRequestRejectSerializer,
     DepartmentIssueRequestSerializer,
     InventoryCategoryCreateSerializer,
+    InventoryCategoryPatchSerializer,
     InventoryCategorySerializer,
     InventoryItemCreateSerializer,
     InventoryItemPatchSerializer,
     InventoryItemSerializer,
     PhysicalVerificationCountSerializer,
     PhysicalVerificationCreateSerializer,
+    PhysicalVerificationReviewSerializer,
+    PhysicalVerificationRecountSerializer,
     StockAdjustmentCreateSerializer,
     StockAdjustmentDecisionSerializer,
     StockAdjustmentRequestSerializer,
@@ -63,6 +68,10 @@ from .serializers import (
     StockReturnCreateSerializer,
     StockReturnSerializer,
     StockTransferCreateSerializer,
+    StockTransferReceiveSerializer,
+    StockTransferReceiptSerializer,
+    StockTransferDiscrepancySerializer,
+    StockTransferDiscrepancyResolveSerializer,
     StockTransferSerializer,
     StoreCreateSerializer,
     StorePatchSerializer,
@@ -77,20 +86,29 @@ from .services import (
     build_inventory_alerts,
     build_stock_valuation,
     create_category,
+    update_category,
     create_department_issue_request_op,
     create_inventory_item,
     create_physical_verification_op,
+    review_physical_verification_op,
+    submit_physical_verification_op,
+    activate_scheduled_verification_op,
+    request_verification_recount_op,
     create_stock_reservation_op,
     create_store,
     decide_stock_adjustment_op,
     issue_or_consume_stock_op,
     receive_or_open_stock,
     reconcile_stock_ledger,
+    build_transfer_reconciliation,
+    build_inventory_overview,
     reject_department_issue_request_op,
     release_stock_reservation_op,
     request_stock_adjustment_op,
     resolve_inventory_actor,
     return_stock_op,
+    receive_stock_transfer_op,
+    resolve_stock_transfer_discrepancy_op,
     revoke_store_operator,
     scope_store_queryset_for_actor,
     transfer_stock_op,
@@ -165,6 +183,38 @@ class InventoryCategoryListCreateView(APIView):
         return api_success(
             InventoryCategorySerializer(cat).data, request=request, status=status.HTTP_201_CREATED
         )
+
+
+class InventoryCategoryDetailView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "master_data", PermissionAction.CONFIGURE)]
+    allowed_role_codes = ("R-01", "R-13", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "InventoryCategory"
+
+    @extend_schema(
+        operation_id="api_v1_inventory_categories_update",
+        summary="Update inventory category configuration without changing its code",
+        request=InventoryCategoryPatchSerializer,
+        responses={200: InventoryCategorySerializer, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Inventory"],
+    )
+    def patch(self, request, category_id):
+        actor = resolve_inventory_actor(
+            request,
+            required_permissions=self.required_permissions,
+            allowed_role_codes=self.allowed_role_codes,
+            audit_resource_type="InventoryCategory",
+            audit_resource_id=category_id,
+        )
+        category = get_object_or_404(InventoryCategory, id=category_id)
+        if category.hospital_id and actor.hospital and category.hospital_id != actor.hospital.id:
+            raise PermissionDenied("Category belongs to a different hospital.")
+        serializer = InventoryCategoryPatchSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_category(request=request, category=category, data=dict(serializer.validated_data))
+        return api_success(InventoryCategorySerializer(updated).data, request=request)
 
 
 class StoreListCreateView(APIView):
@@ -944,6 +994,67 @@ class StockTransferListCreateView(APIView):
         return api_success(data, request=request, status=code)
 
 
+class StockTransferReceiveView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "stock", PermissionAction.UPDATE)]
+    allowed_role_codes = ("R-01", "R-13", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "StockTransfer"
+
+    @extend_schema(operation_id="api_v1_inventory_transfers_receive", summary="Receive dispatched transfer stock into destination inventory", request=StockTransferReceiveSerializer, responses={201: dict, 400: dict, 403: dict, 404: dict, 409: dict}, tags=["Inventory"])
+    def post(self, request, transfer_id):
+        serializer = StockTransferReceiveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        code, data = receive_stock_transfer_op(request=request, transfer_id=transfer_id, data=dict(serializer.validated_data))
+        return api_success(data, request=request, status=code)
+
+
+class StockTransferReceiptListView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "stock", PermissionAction.VIEW)]
+    allowed_role_codes = ("R-01", "R-13", "R-15", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "StockTransferReceipt"
+
+    def get(self, request, transfer_id):
+        actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
+        transfer = get_object_or_404(StockTransfer, id=transfer_id)
+        assert_store_operator_access(request=request, actor=actor, store=transfer.destination_store)
+        return api_success(StockTransferReceiptSerializer(StockTransferReceipt.objects.filter(transfer=transfer), many=True).data, request=request)
+
+
+class StockTransferDiscrepancyListView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "stock", PermissionAction.VIEW)]
+    allowed_role_codes = ("R-01", "R-13", "R-15", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "StockTransferDiscrepancy"
+    def get(self, request):
+        actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
+        qs = StockTransferDiscrepancy.objects.select_related("transfer__destination_store")
+        if actor.role_code == "R-13":
+            ids = StoreUserAssignment.objects.filter(user=actor.user, is_active=True, revoked_at__isnull=True, can_view=True).values_list("store_id", flat=True)
+            qs = qs.filter(transfer__destination_store_id__in=ids)
+        return paginate_queryset(qs, request, StockTransferDiscrepancySerializer)
+
+
+class StockTransferDiscrepancyResolveView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "stock", PermissionAction.UPDATE)]
+    allowed_role_codes = ("R-01", "R-13", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "StockTransferDiscrepancy"
+    def post(self, request, discrepancy_id):
+        serializer = StockTransferDiscrepancyResolveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        code, data = resolve_stock_transfer_discrepancy_op(request=request, discrepancy_id=discrepancy_id, data=dict(serializer.validated_data))
+        return api_success(data, request=request, status=code)
+
+
 class StockReturnListCreateView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("supply-chain",)
@@ -1197,6 +1308,70 @@ class PhysicalVerificationListCreateView(APIView):
         return api_success(data, request=request, status=code)
 
 
+class PhysicalVerificationActivateView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "verification", PermissionAction.UPDATE)]
+    allowed_role_codes = ("R-01", "R-13", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "PhysicalVerificationCount"
+    def post(self, request, verification_id):
+        code, data = activate_scheduled_verification_op(request=request, verification_id=verification_id)
+        return api_success(data, request=request, status=code)
+
+
+class PhysicalVerificationRecountRequestView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "verification", PermissionAction.APPROVE)]
+    allowed_role_codes = ("R-01", "R-02", "R-13", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "PhysicalVerificationCount"
+    def post(self, request, verification_id):
+        serializer = PhysicalVerificationRecountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        code, data = request_verification_recount_op(request=request, verification_id=verification_id, reason=serializer.validated_data.get("reason", ""))
+        return api_success(data, request=request, status=code)
+
+
+class _PhysicalVerificationSubmitView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "verification", PermissionAction.UPDATE)]
+    allowed_role_codes = ("R-01", "R-13", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "PhysicalVerificationCount"
+    recount = False
+    def post(self, request, verification_id):
+        serializer = PhysicalVerificationRecountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        code, data = submit_physical_verification_op(request=request, verification_id=verification_id, lines=serializer.validated_data.get("lines", []), recount=self.recount)
+        return api_success(data, request=request, status=code)
+
+
+class PhysicalVerificationSubmitView(_PhysicalVerificationSubmitView):
+    """Submit count results captured against the locked baseline."""
+
+
+class PhysicalVerificationRecountSubmitView(_PhysicalVerificationSubmitView):
+    recount = True
+
+
+class PhysicalVerificationReviewView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [("FR-INV", "verification", PermissionAction.APPROVE)]
+    allowed_role_codes = ("R-01", "R-02", "R-13", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "PhysicalVerificationCount"
+    @extend_schema(operation_id="api_v1_inventory_verifications_review", summary="Independently review a submitted count and hand variances to dual-control adjustment approval", request=PhysicalVerificationReviewSerializer, responses={200: PhysicalVerificationCountSerializer}, tags=["Inventory"])
+    def post(self, request, verification_id):
+        serializer = PhysicalVerificationReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        code, data = review_physical_verification_op(request=request, verification_id=verification_id, data=dict(serializer.validated_data))
+        return api_success(data, request=request, status=code)
+
+
 class StockAdjustmentListCreateView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("supply-chain",)
@@ -1355,6 +1530,25 @@ class InventoryAlertsView(APIView):
         return api_success(data, request=request)
 
 
+class InventoryOverviewView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain", "management")
+    required_permissions = [("FR-INV", "stock", PermissionAction.VIEW), ("FR-INV", "batches", PermissionAction.VIEW)]
+    allowed_role_codes = ("R-01", "R-02", "R-13", "R-15", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "InventoryOverview"
+    @extend_schema(operation_id="api_v1_inventory_overview", summary="Authorized inventory overview and operational action queue", parameters=[OpenApiParameter("store", OpenApiTypes.STR, OpenApiParameter.QUERY), OpenApiParameter("category", OpenApiTypes.STR, OpenApiParameter.QUERY), OpenApiParameter("period", OpenApiTypes.STR, OpenApiParameter.QUERY, enum=["7d", "30d", "90d", "365d"])], responses={200: dict}, tags=["Inventory"])
+    def get(self, request):
+        actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_workspaces=self.allowed_workspaces, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
+        raw_store, raw_category, raw_period = request.query_params.get("store", "all"), request.query_params.get("category", "all"), request.query_params.get("period", "30d")
+        if raw_period not in {"7d", "30d", "90d", "365d"}:
+            raise ValidationError({"period": "Use 7d, 30d, 90d, or 365d."})
+        store_id = None if raw_store == "all" else _uuid_filter(request, "store")
+        if raw_store != "all" and store_id is None:
+            raise ValidationError({"store": "Use all or a store UUID."})
+        return api_success(build_inventory_overview(actor=actor, store_id=store_id, category=None if raw_category == "all" else raw_category, period_days=int(raw_period[:-1])), request=request)
+
+
 class InventoryValuationView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("supply-chain", "management", "finance")
@@ -1421,3 +1615,11 @@ class InventoryReconciliationView(APIView):
         store_id = _uuid_filter(request, "store_id")
         data = reconcile_stock_ledger(actor=actor, store_id=store_id)
         return api_success(data, request=request)
+
+
+class TransferReconciliationView(InventoryReconciliationView):
+    audit_resource_type = "InventoryTransferReconciliation"
+    @extend_schema(operation_id="api_v1_inventory_transfers_reconciliation", summary="Reconcile in-transit and unresolved transfer quantities and valuation", parameters=[OpenApiParameter("store_id", OpenApiTypes.UUID, OpenApiParameter.QUERY)], responses={200: dict}, tags=["Inventory"])
+    def get(self, request):
+        actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_workspaces=self.allowed_workspaces, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
+        return api_success(build_transfer_reconciliation(actor=actor, store_id=_uuid_filter(request, "store_id")), request=request)
