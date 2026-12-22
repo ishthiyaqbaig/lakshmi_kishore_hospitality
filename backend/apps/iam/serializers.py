@@ -1,3 +1,4 @@
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import (
@@ -142,6 +143,7 @@ class BreakGlassGrantSerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
+    @extend_schema_field(serializers.ChoiceField(choices=("active", "ended", "expired", "revoked")))
     def get_status(self, event):
         if event.revoked_at:
             return "revoked"

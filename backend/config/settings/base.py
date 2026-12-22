@@ -308,6 +308,20 @@ SPECTACULAR_SETTINGS = {
         "InpatientOrderPriorityEnum": "apps.ipd.models.InpatientOrderPriority",
         "InpatientOrderStatusEnum": "apps.ipd.models.InpatientOrderStatus",
         "FinanceDraftStatusEnum": "apps.finance.models.FinanceReceiptVoucherStatus",
+        "BreakGlassEndedStatusEnum": (("ended", "ended"),),
+        "BreakGlassReviewOutcomeEnum": (
+            ("valid", "valid"),
+            ("clarification_required", "clarification_required"),
+            ("policy_violation", "policy_violation"),
+            ("security_incident", "security_incident"),
+            ("escalated", "escalated"),
+        ),
+        "BreakGlassGrantStatusEnum": (
+            ("active", "active"),
+            ("ended", "ended"),
+            ("expired", "expired"),
+            ("revoked", "revoked"),
+        ),
         "MaternityEpisodeUpdateStatusEnum": (
             ("antenatal_admitted", "Antenatal Admitted"),
             ("in_labour", "In Labour / Delivery Room"),
