@@ -17,11 +17,15 @@ const mockApi = vi.hoisted(() => ({
   updatePrescriptionApi: vi.fn(),
   finalizePrescriptionApi: vi.fn(),
   cancelPrescriptionApi: vi.fn(),
+  amendPrescriptionApi: vi.fn(),
   downloadPrescriptionPdfApi: vi.fn(),
 }));
 
 vi.mock("./api", async () => {
-  const actual = await vi.importActual<typeof import("./api")>("./api");
+  const actual = await importActual();
+  async function importActual() {
+    return await vi.importActual<typeof import("./api")>("./api");
+  }
   return {
     ...actual,
     listMedicinesApi: mockApi.listMedicinesApi,
@@ -31,6 +35,7 @@ vi.mock("./api", async () => {
     updatePrescriptionApi: mockApi.updatePrescriptionApi,
     finalizePrescriptionApi: mockApi.finalizePrescriptionApi,
     cancelPrescriptionApi: mockApi.cancelPrescriptionApi,
+    amendPrescriptionApi: mockApi.amendPrescriptionApi,
     downloadPrescriptionPdfApi: mockApi.downloadPrescriptionPdfApi,
   };
 });
@@ -539,5 +544,174 @@ describe("PrescriptionPanel", () => {
     expect(await screen.findByText("Montelukast (Montair Demo) (10 mg)")).toBeInTheDocument();
     expect(screen.getByText("Non-Formulary")).toBeInTheDocument();
     expect(screen.getByText("Reason: Patient-specific formulation")).toBeInTheDocument();
+  });
+
+  it("reuses draft and idempotency keys safely across finalization and cancellation retries and supports doses unit", async () => {
+    const savedDraftFromFin: PrescriptionRecord = {
+      ...DRAFT_RX,
+      id: "rx-fin-retry-1",
+      prescription_number: "RX-2026-000888",
+      version: 1,
+      clinical_instructions: "Take 6 loading doses",
+      items: [{ ...DRAFT_RX.items[0], duration: 6, duration_unit: "doses" }],
+    };
+    const finalizedFromRetry: PrescriptionRecord = {
+      ...savedDraftFromFin,
+      status: "finalized",
+      version: 2,
+      finalized_at: "2026-12-06T09:30:00Z",
+    };
+
+    mockApi.createPrescriptionApi.mockResolvedValue(savedDraftFromFin);
+    mockApi.finalizePrescriptionApi
+      .mockRejectedValueOnce({ error: { message: "Temporary gateway error" } })
+      .mockResolvedValueOnce(finalizedFromRetry);
+    mockApi.cancelPrescriptionApi
+      .mockRejectedValueOnce({ error: { message: "Transient cancel timeout" } })
+      .mockResolvedValueOnce({
+        ...finalizedFromRetry,
+        status: "cancelled",
+        version: 3,
+        cancellation_reason: "Switch therapy",
+      });
+
+    render(<PrescriptionPanel roleCode="R-03" language="en" />);
+    const addButtons = await screen.findAllByRole("button", { name: "Add to Rx" });
+    fireEvent.click(addButtons[0]);
+    const durUnitSelect = screen.getByLabelText("Duration unit 1") as HTMLSelectElement;
+    expect(Array.from(durUnitSelect.options).map((o) => o.value)).toContain("doses");
+    fireEvent.change(durUnitSelect, { target: { value: "doses" } });
+    fireEvent.change(screen.getByLabelText(/General Clinical & Patient Instructions/i), {
+      target: { value: "Take 6 loading doses" },
+    });
+
+    // Attempt 1: create succeeds, finalize fails
+    fireEvent.click(screen.getByRole("button", { name: "Finalize Prescription" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Finalize now" }));
+    expect(
+      await screen.findByText(/Draft RX-2026-000888 is saved, but finalization did not complete/),
+    ).toBeInTheDocument();
+    expect(mockApi.createPrescriptionApi).toHaveBeenCalledTimes(1);
+
+    // Retry finalize: must NOT create a second draft and must reuse identical Idempotency-Key
+    fireEvent.click(screen.getByRole("button", { name: "Finalize Prescription" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Finalize now" }));
+    await waitFor(() => expect(mockApi.finalizePrescriptionApi).toHaveBeenCalledTimes(2));
+    expect(mockApi.createPrescriptionApi).toHaveBeenCalledTimes(1);
+    expect(mockApi.updatePrescriptionApi).not.toHaveBeenCalled();
+    expect(mockApi.finalizePrescriptionApi.mock.calls[0][2]).toBe(
+      mockApi.finalizePrescriptionApi.mock.calls[1][2],
+    );
+    expect(await screen.findByText(/Prescription RX-2026-000888 finalized and locked/)).toBeInTheDocument();
+
+    // Cancellation retry reuses exact same Idempotency-Key
+    fireEvent.click(screen.getByRole("button", { name: "Cancel Prescription" }));
+    fireEvent.change(screen.getByLabelText("Mandatory Cancellation Reason"), {
+      target: { value: "Switch therapy" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+    await screen.findByText(/Transient cancel timeout/);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+    await waitFor(() => expect(mockApi.cancelPrescriptionApi).toHaveBeenCalledTimes(2));
+    expect(mockApi.cancelPrescriptionApi.mock.calls[0][2]).toBe(
+      mockApi.cancelPrescriptionApi.mock.calls[1][2],
+    );
+  });
+
+  it("handles prescription amendment lineage, Pharmacy handoff/expiry states, and PDF preview cleanup", async () => {
+    const expiredFinalized: PrescriptionRecord = {
+      ...FINALIZED_RX,
+      id: "rx-exp-1",
+      prescription_number: "RX-2026-000700",
+      valid_until: "2020-01-01",
+    };
+    const replacementDraft: PrescriptionRecord = {
+      ...DRAFT_RX,
+      id: "rx-repl-1",
+      prescription_number: "RX-2026-000701",
+      amended_from_id: expiredFinalized.id,
+      amended_from_number: expiredFinalized.prescription_number,
+      amendment_reason: "Dose adjustment required",
+      amendment_history: [
+        {
+          id: expiredFinalized.id,
+          prescription_number: expiredFinalized.prescription_number,
+          status: "cancelled",
+          version: 3,
+          amendment_reason: "",
+          created_at: expiredFinalized.created_at,
+          finalized_at: expiredFinalized.finalized_at,
+          cancelled_at: "2026-12-06T10:00:00Z",
+        },
+        {
+          id: "rx-repl-1",
+          prescription_number: "RX-2026-000701",
+          status: "draft",
+          version: 1,
+          amendment_reason: "Dose adjustment required",
+          created_at: "2026-12-06T10:00:00Z",
+          finalized_at: null,
+          cancelled_at: null,
+        },
+      ],
+    };
+
+    mockApi.listPrescriptionsApi
+      .mockResolvedValueOnce({ items: [expiredFinalized], totalCount: 1 })
+      .mockResolvedValueOnce({
+        items: [replacementDraft, { ...expiredFinalized, status: "cancelled", superseded_by_id: "rx-repl-1", superseded_by_number: "RX-2026-000701", superseded_by_status: "draft" }],
+        totalCount: 2,
+      });
+    mockApi.amendPrescriptionApi.mockResolvedValue(replacementDraft);
+    const createObjectUrlSpy = vi.fn(() => "blob:rx-preview-url");
+    const revokeObjectUrlSpy = vi.fn();
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL = createObjectUrlSpy;
+        static revokeObjectURL = revokeObjectUrlSpy;
+      },
+    );
+    mockApi.downloadPrescriptionPdfApi.mockResolvedValue(new Blob(["%PDF-1.4"], { type: "application/pdf" }));
+
+    const { unmount } = render(<PrescriptionPanel roleCode="R-03" language="en" />);
+
+    // Expiry notice shown on expired finalized prescription
+    expect(await screen.findByText(/Pharmacy handoff expired:/)).toBeInTheDocument();
+
+    // PDF preview opens inline with download=false and revokes blob URL on close & unmount
+    fireEvent.click(screen.getByRole("button", { name: "Preview PDF" }));
+    expect(await screen.findByRole("dialog", { name: "Prescription PDF preview" })).toBeInTheDocument();
+    expect(mockApi.downloadPrescriptionPdfApi).toHaveBeenCalledWith("rx-exp-1", false);
+    fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:rx-preview-url");
+
+    // Amend finalized prescription into linked replacement draft
+    fireEvent.click(screen.getByRole("button", { name: "Amend Prescription" }));
+    fireEvent.change(screen.getByLabelText("Mandatory Amendment Reason"), {
+      target: { value: "Dose adjustment required" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm amendment" }));
+    expect(
+      await screen.findByText(/Amendment draft RX-2026-000701 created from RX-2026-000700/),
+    ).toBeInTheDocument();
+    expect(mockApi.amendPrescriptionApi).toHaveBeenCalledWith(
+      "rx-exp-1",
+      { amendment_reason: "Dose adjustment required", expected_version: 2 },
+      expect.any(String),
+    );
+    expect(screen.getByText(/derived from finalized prescription/)).toBeInTheDocument();
+
+    // Switch back to superseded cancelled original in list to verify full Amendment Lineage & cancelled handoff state
+    fireEvent.click(screen.getByRole("button", { name: /RX-2026-000700/i }));
+    expect(screen.getByLabelText("Amendment history")).toHaveTextContent(
+      /Amendment Lineage & Traceability.*Replacement:\s*RX-2026-000701/s,
+    );
+    expect(
+      screen.getByText(/Cancelled — excluded from active Pharmacy queue dispensing/),
+    ).toBeInTheDocument();
+
+    unmount();
+    vi.unstubAllGlobals();
   });
 });

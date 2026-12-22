@@ -490,6 +490,22 @@ export async function cancelPrescriptionApi(
   return res.data;
 }
 
+export async function amendPrescriptionApi(
+  prescriptionId: string,
+  payload: { amendment_reason: string; expected_version?: number },
+  idempotencyKey: string,
+): Promise<PrescriptionRecord> {
+  const res = await apiRequest<PrescriptionRecord>(
+    `/prescriptions/${prescriptionId}/amend/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
 export async function downloadPrescriptionPdfApi(
   prescriptionId: string,
   download = false,

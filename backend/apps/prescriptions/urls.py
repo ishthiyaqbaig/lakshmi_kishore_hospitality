@@ -4,6 +4,7 @@ from .views import (
     MedicineCollectionView,
     MedicineDetailView,
     PharmacyBillingMappingView,
+    PrescriptionAmendView,
     PrescriptionCancelView,
     PrescriptionCollectionView,
     PrescriptionDetailView,
@@ -35,6 +36,11 @@ urlpatterns = [
         "<str:prescription_id>/cancel/",
         PrescriptionCancelView.as_view(),
         name="rx-prescriptions-cancel",
+    ),
+    path(
+        "<str:prescription_id>/amend/",
+        PrescriptionAmendView.as_view(),
+        name="rx-prescriptions-amend",
     ),
     path(
         "<str:prescription_id>/pdf/",

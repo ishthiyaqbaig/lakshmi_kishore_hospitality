@@ -19,6 +19,7 @@ from .serializers import (
     MedicineCreateSerializer,
     MedicineSerializer,
     MedicineUpdateSerializer,
+    PrescriptionAmendSerializer,
     PrescriptionCancelSerializer,
     PrescriptionCreateSerializer,
     PrescriptionEncounterSummarySerializer,
@@ -27,6 +28,7 @@ from .serializers import (
     PrescriptionUpdateSerializer,
 )
 from .services import (
+    amend_prescription,
     cancel_prescription,
     create_medicine_record,
     create_prescription,
@@ -356,6 +358,45 @@ class PrescriptionCancelView(APIView):
         serializer = PrescriptionCancelSerializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)
         result = cancel_prescription(
+            request,
+            prescription_id,
+            serializer.validated_data,
+            raw_idempotency_key=request.headers.get("Idempotency-Key"),
+        )
+        return api_success(result.payload, request=request, status=result.status_code)
+
+
+class PrescriptionAmendView(APIView):
+    """Amend a finalized prescription cleanly by superseding and creating a linked draft (`POST /api/v1/prescriptions/{prescription_id}/amend/`)."""
+
+    permission_classes = [PrescriptionPortalPermission]
+    audit_module_code = "FR-RX"
+    audit_resource_type = "Prescription"
+    required_permissions = [
+        ("FR-RX", "prescription", PermissionAction.CREATE),
+        ("FR-RX", "prescription", PermissionAction.CANCEL),
+    ]
+    allowed_workspaces = ("doctor",)
+    allowed_role_codes = ("R-03",)
+
+    @extend_schema(
+        summary="Amend finalized prescription (creates linked draft and marks original cancelled with lineage)",
+        parameters=[
+            OpenApiParameter(
+                name="Idempotency-Key",
+                location=OpenApiParameter.HEADER,
+                required=True,
+                type=str,
+            )
+        ],
+        request=PrescriptionAmendSerializer,
+        responses={200: PrescriptionSerializer, 201: PrescriptionSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Prescriptions"],
+    )
+    def post(self, request, prescription_id: str):
+        serializer = PrescriptionAmendSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        result = amend_prescription(
             request,
             prescription_id,
             serializer.validated_data,

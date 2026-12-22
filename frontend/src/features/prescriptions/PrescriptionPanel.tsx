@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  Eye,
   FileDown,
+  FileEdit,
   FileText,
   Pill,
   Plus,
@@ -26,6 +28,7 @@ import type { PreferredLanguage } from "@/features/patients/types";
 import { buildWebSocketUrl } from "@/lib/realtime/socket";
 
 import {
+  amendPrescriptionApi,
   cancelPrescriptionApi,
   createPrescriptionApi,
   createRxIdempotencyKey,
@@ -91,6 +94,8 @@ const LABELS = {
     updateDraft: "Update Draft",
     finalizeBtn: "Finalize Prescription",
     cancelRxBtn: "Cancel Prescription",
+    amendRxBtn: "Amend Prescription",
+    previewPdf: "Preview PDF",
     downloadPdf: "Download PDF",
     newDraftBtn: "New Draft Prescription",
     newDraftBadge: "NEW DRAFT",
@@ -126,6 +131,9 @@ const LABELS = {
     cancelReasonLabel: "Mandatory Cancellation Reason",
     cancelReasonPlaceholder:
       "Provide clinical reason for cancelling this finalized prescription (min 3 chars)...",
+    amendReasonLabel: "Mandatory Amendment Reason",
+    amendReasonPlaceholder:
+      "Provide clinical reason for amending this finalized prescription (min 3 chars)...",
   },
   te: {
     title: "క్లినికల్ ప్రిస్క్రిప్షన్లు (OPD)",
@@ -148,6 +156,8 @@ const LABELS = {
     updateDraft: "డ్రాఫ్ట్ అప్‌డేట్ చేయండి",
     finalizeBtn: "ప్రిస్క్రిప్షన్ ఫైనలైజ్ చేయండి",
     cancelRxBtn: "ప్రిస్క్రిప్షన్ రద్దు చేయండి",
+    amendRxBtn: "ప్రిస్క్రిప్షన్ సవరించండి",
+    previewPdf: "PDF ప్రివ్యూ",
     downloadPdf: "PDF డౌన్‌లోడ్",
     newDraftBtn: "కొత్త డ్రాఫ్ట్",
     newDraftBadge: "కొత్త డ్రాఫ్ట్",
@@ -182,6 +192,8 @@ const LABELS = {
       "ఈ కన్సల్టేషన్ పూర్తయింది. కొత్త ప్రిస్క్రిప్షన్లు లేదా మార్పులు అనుమతించబడవు.",
     cancelReasonLabel: "రద్దు కారణం (తప్పనిసరి)",
     cancelReasonPlaceholder: "ప్రిస్క్రిప్షన్ రద్దు చేయడానికి క్లినికల్ కారణాన్ని నమోదు చేయండి...",
+    amendReasonLabel: "సవరణ కారణం (తప్పనిసరి)",
+    amendReasonPlaceholder: "ఫైనలైజ్ చేసిన ప్రిస్క్రిప్షన్ సవరించడానికి కారణం నమోదు చేయండి...",
   },
 } as const;
 
@@ -198,7 +210,15 @@ const DOSAGE_FORM_CHOICES = [
   "powder",
   "solution",
 ];
-const DURATION_UNITS: PrescriptionDurationUnit[] = ["hours", "days", "weeks", "months"];
+const DURATION_UNITS: PrescriptionDurationUnit[] = ["hours", "days", "weeks", "months", "doses"];
+
+function todayLocalIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 function statusTone(status: PrescriptionStatus): "ok" | "warn" | "error" | "neutral" {
   if (status === "finalized") return "ok";
@@ -363,6 +383,9 @@ export function PrescriptionPanel({
 
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
+  const [previewingPdfId, setPreviewingPdfId] = useState<string | null>(null);
+  const [previewPdf, setPreviewPdf] = useState<{ rx: PrescriptionRecord; url: string } | null>(null);
+  const previewBlobUrlRef = useRef<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
@@ -372,6 +395,8 @@ export function PrescriptionPanel({
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState<boolean>(false);
   const [cancelModalRx, setCancelModalRx] = useState<PrescriptionRecord | null>(null);
   const [cancelReason, setCancelReason] = useState<string>("");
+  const [amendModalRx, setAmendModalRx] = useState<PrescriptionRecord | null>(null);
+  const [amendReason, setAmendReason] = useState<string>("");
 
   const composerSectionRef = useRef<HTMLDivElement | null>(null);
   const medSearchInputRef = useRef<HTMLInputElement | null>(null);
@@ -379,6 +404,31 @@ export function PrescriptionPanel({
     sig: "",
     key: createRxIdempotencyKey("rx-save"),
   });
+  const finalizeIdempRef = useRef<{ sig: string; key: string }>({
+    sig: "",
+    key: createRxIdempotencyKey("rx-finalize"),
+  });
+  const cancelIdempRef = useRef<{ sig: string; key: string }>({
+    sig: "",
+    key: createRxIdempotencyKey("rx-cancel"),
+  });
+  const amendIdempRef = useRef<{ sig: string; key: string }>({
+    sig: "",
+    key: createRxIdempotencyKey("rx-amend"),
+  });
+
+  useEffect(() => {
+    return () => {
+      if (
+        previewBlobUrlRef.current &&
+        typeof URL !== "undefined" &&
+        typeof URL.revokeObjectURL === "function"
+      ) {
+        URL.revokeObjectURL(previewBlobUrlRef.current);
+        previewBlobUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const effectiveEncounterId = propEncounterId ?? selectedEncounterId;
 
@@ -880,15 +930,31 @@ export function PrescriptionPanel({
     return items;
   };
 
-  const getStableIdempKey = (prefix: string, payloadObj: unknown): string => {
-    const sig = JSON.stringify(payloadObj);
-    if (saveIdempRef.current.sig !== sig) {
-      saveIdempRef.current = {
+  const getStableKeyForRef = (
+    ref: { current: { sig: string; key: string } },
+    prefix: string,
+    payloadObj: unknown,
+  ): string => {
+    const sig = `${prefix}:${JSON.stringify(payloadObj)}`;
+    if (ref.current.sig !== sig) {
+      ref.current = {
         sig,
         key: createRxIdempotencyKey(prefix),
       };
     }
-    return saveIdempRef.current.key;
+    return ref.current.key;
+  };
+
+  const getStableIdempKey = (prefix: string, payloadObj: unknown): string =>
+    getStableKeyForRef(saveIdempRef, prefix, payloadObj);
+
+  const upsertLocalPrescription = (record: PrescriptionRecord) => {
+    setPrescriptions((prev) => {
+      const exists = prev.some((r) => r.id === record.id);
+      return exists
+        ? prev.map((r) => (r.id === record.id ? record : r))
+        : [record, ...prev];
+    });
   };
 
   const handleSaveOrUpdateDraft = async () => {
@@ -927,12 +993,7 @@ export function PrescriptionPanel({
       }
       saveIdempRef.current.sig = "";
       onPrescriptionChanged?.(saved);
-      setPrescriptions((prev) => {
-        const exists = prev.some((r) => r.id === saved.id);
-        return exists
-          ? prev.map((r) => (r.id === saved.id ? saved : r))
-          : [saved, ...prev];
-      });
+      upsertLocalPrescription(saved);
       setSelectedRxId(saved.id);
       hydrateComposerFromRx(saved, medicines);
     } catch (err) {
@@ -964,53 +1025,79 @@ export function PrescriptionPanel({
       return;
     }
     setSubmitting(true);
+    let savedDraft: PrescriptionRecord | null =
+      selectedRx && selectedRx.status === "draft" ? selectedRx : null;
     try {
       let targetRx: PrescriptionRecord;
-      if (selectedRx && selectedRx.status === "draft") {
-        const updPayload = {
-          clinical_instructions: clinicalInstructions.trim(),
-          valid_until: validUntil.trim() || null,
-          items,
-          expected_version: selectedRx.version,
-        };
-        targetRx = await updatePrescriptionApi(
-          selectedRx.id,
-          updPayload,
-          createRxIdempotencyKey("rx-prefin-upd"),
-        );
-      } else {
-        targetRx = await createPrescriptionApi(
-          {
-            encounter_id: effectiveEncounterId,
+      if (savedDraft) {
+        if (isComposerDirty) {
+          const updPayload = {
             clinical_instructions: clinicalInstructions.trim(),
             valid_until: validUntil.trim() || null,
             items,
-          },
-          createRxIdempotencyKey("rx-prefin-new"),
-        );
+            expected_version: savedDraft.version,
+          };
+          const updKey = getStableIdempKey("rx-prefin-upd", {
+            rxId: savedDraft.id,
+            ...updPayload,
+          });
+          targetRx = await updatePrescriptionApi(savedDraft.id, updPayload, updKey);
+          saveIdempRef.current.sig = "";
+          savedDraft = targetRx;
+          upsertLocalPrescription(targetRx);
+          setSelectedRxId(targetRx.id);
+          hydrateComposerFromRx(targetRx, medicines);
+        } else {
+          targetRx = savedDraft;
+        }
+      } else {
+        const createPayload = {
+          encounter_id: effectiveEncounterId,
+          clinical_instructions: clinicalInstructions.trim(),
+          valid_until: validUntil.trim() || null,
+          items,
+        };
+        const createKey = getStableIdempKey("rx-prefin-new", createPayload);
+        targetRx = await createPrescriptionApi(createPayload, createKey);
+        saveIdempRef.current.sig = "";
+        savedDraft = targetRx;
+        // Persist newly created draft into state immediately so finalization retries never create a duplicate draft
+        upsertLocalPrescription(targetRx);
+        setSelectedRxId(targetRx.id);
+        hydrateComposerFromRx(targetRx, medicines);
+        onPrescriptionChanged?.(targetRx);
       }
+
+      const finPayload = {
+        rxId: targetRx.id,
+        expectedVersion: targetRx.version,
+        nonFormularyReviewed: hasNonFormularyInDraft,
+      };
+      const finKey = getStableKeyForRef(finalizeIdempRef, "rx-finalize", finPayload);
       const finalized = await finalizePrescriptionApi(
         targetRx.id,
         targetRx.version,
-        createRxIdempotencyKey("rx-finalize"),
+        finKey,
         hasNonFormularyInDraft ? { nonFormularyReviewed: true } : undefined,
       );
+      finalizeIdempRef.current.sig = "";
       setFinalizeSafetyConfirmed(false);
-      saveIdempRef.current.sig = "";
       onPrescriptionChanged?.(finalized);
-      setPrescriptions((prev) => {
-        const exists = prev.some((r) => r.id === finalized.id);
-        return exists
-          ? prev.map((r) => (r.id === finalized.id ? finalized : r))
-          : [finalized, ...prev];
-      });
+      upsertLocalPrescription(finalized);
       setSelectedRxId(finalized.id);
       hydrateComposerFromRx(finalized, medicines);
       setActionNotice(
         `Prescription ${finalized.prescription_number} finalized and locked.`,
       );
     } catch (err) {
-      setActionError(extractRxApiError(err));
+      const baseErr = extractRxApiError(err);
+      if (savedDraft) {
+        setActionError(
+          `Draft ${savedDraft.prescription_number} is saved, but finalization did not complete (${baseErr}). Retry Finalize Prescription without re-creating the draft.`,
+        );
+      } else {
+        setActionError(baseErr);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -1027,18 +1114,18 @@ export function PrescriptionPanel({
     setActionError(null);
     setActionNotice(null);
     try {
-      const cancelled = await cancelPrescriptionApi(
-        cancelModalRx.id,
-        {
-          cancellation_reason: reason,
-          expected_version: cancelModalRx.version,
-        },
-        createRxIdempotencyKey("rx-cancel"),
-      );
+      const payload = {
+        cancellation_reason: reason,
+        expected_version: cancelModalRx.version,
+      };
+      const cancelKey = getStableKeyForRef(cancelIdempRef, "rx-cancel", {
+        rxId: cancelModalRx.id,
+        ...payload,
+      });
+      const cancelled = await cancelPrescriptionApi(cancelModalRx.id, payload, cancelKey);
+      cancelIdempRef.current.sig = "";
       onPrescriptionChanged?.(cancelled);
-      setPrescriptions((prev) =>
-        prev.map((r) => (r.id === cancelled.id ? cancelled : r)),
-      );
+      upsertLocalPrescription(cancelled);
       setSelectedRxId(cancelled.id);
       hydrateComposerFromRx(cancelled, medicines);
       setCancelModalRx(null);
@@ -1050,6 +1137,85 @@ export function PrescriptionPanel({
       setActionError(extractRxApiError(err));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmAmendRx = async () => {
+    if (!amendModalRx) return;
+    const reason = amendReason.trim();
+    if (reason.length < 3) {
+      setActionError("Amendment reason must be at least 3 characters.");
+      return;
+    }
+    setSubmitting(true);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      const payload = {
+        amendment_reason: reason,
+        expected_version: amendModalRx.version,
+      };
+      const amendKey = getStableKeyForRef(amendIdempRef, "rx-amend", {
+        rxId: amendModalRx.id,
+        ...payload,
+      });
+      const replacementDraft = await amendPrescriptionApi(
+        amendModalRx.id,
+        payload,
+        amendKey,
+      );
+      amendIdempRef.current.sig = "";
+      await loadPrescriptions(effectiveEncounterId, medicines, false);
+      setSelectedRxId(replacementDraft.id);
+      hydrateComposerFromRx(replacementDraft, medicines);
+      onPrescriptionChanged?.(replacementDraft);
+      setAmendModalRx(null);
+      setAmendReason("");
+      setActionNotice(
+        `Amendment draft ${replacementDraft.prescription_number} created from ${replacementDraft.amended_from_number ?? amendModalRx.prescription_number}. Review and finalize when ready.`,
+      );
+    } catch (err) {
+      setActionError(extractRxApiError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const closePdfPreview = () => {
+    if (
+      previewBlobUrlRef.current &&
+      typeof URL !== "undefined" &&
+      typeof URL.revokeObjectURL === "function"
+    ) {
+      URL.revokeObjectURL(previewBlobUrlRef.current);
+      previewBlobUrlRef.current = null;
+    }
+    setPreviewPdf(null);
+  };
+
+  const handlePreviewPdf = async (rx: PrescriptionRecord) => {
+    setPreviewingPdfId(rx.id);
+    setActionError(null);
+    try {
+      const blob = await downloadPrescriptionPdfApi(rx.id, false);
+      if (
+        previewBlobUrlRef.current &&
+        typeof URL !== "undefined" &&
+        typeof URL.revokeObjectURL === "function"
+      ) {
+        URL.revokeObjectURL(previewBlobUrlRef.current);
+        previewBlobUrlRef.current = null;
+      }
+      const objectUrl =
+        typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+          ? URL.createObjectURL(blob)
+          : "";
+      previewBlobUrlRef.current = objectUrl || null;
+      setPreviewPdf({ rx, url: objectUrl });
+    } catch (err) {
+      setActionError(extractRxApiError(err));
+    } finally {
+      setPreviewingPdfId(null);
     }
   };
 
@@ -1612,6 +1778,24 @@ export function PrescriptionPanel({
               )}
             </div>
 
+            {selectedRx?.amended_from_number && (
+              <div
+                role="note"
+                className="rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-ink"
+              >
+                <strong>Amendment draft</strong> derived from finalized prescription{" "}
+                <span className="font-mono font-semibold">{selectedRx.amended_from_number}</span>
+                {selectedRx.amendment_reason ? ` — Reason: ${selectedRx.amendment_reason}` : ""}
+              </div>
+            )}
+
+            <p role="note" className="rounded-lg border border-line bg-canvas p-2.5 text-xs text-muted">
+              <strong>Pharmacy handoff:</strong>{" "}
+              {selectedRx
+                ? "Draft saved locally & in FR-RX — finalize this prescription to hand it off to the Pharmacy dispensing queue."
+                : "Unsaved draft — save or finalize to create the persistent order."}
+            </p>
+
             {hasNonFormularyInDraft && (
               <div
                 role="note"
@@ -1879,15 +2063,26 @@ export function PrescriptionPanel({
                 {t.finalizeBtn}
               </Button>
               {selectedRx && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={downloadingPdfId === selectedRx.id}
-                  onClick={() => void handleDownloadPdf(selectedRx)}
-                >
-                  <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                  {t.downloadPdf}
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={previewingPdfId === selectedRx.id}
+                    onClick={() => void handlePreviewPdf(selectedRx)}
+                  >
+                    <Eye className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                    {previewingPdfId === selectedRx.id ? "Loading preview…" : t.previewPdf}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={downloadingPdfId === selectedRx.id}
+                    onClick={() => void handleDownloadPdf(selectedRx)}
+                  >
+                    <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                    {t.downloadPdf}
+                  </Button>
+                </>
               )}
             </div>
           </Card>
@@ -1921,12 +2116,39 @@ export function PrescriptionPanel({
               <Button
                 type="button"
                 variant="secondary"
+                disabled={previewingPdfId === selectedRx.id}
+                onClick={() => void handlePreviewPdf(selectedRx)}
+              >
+                <Eye className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                {previewingPdfId === selectedRx.id ? "Loading preview…" : t.previewPdf}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
                 disabled={downloadingPdfId === selectedRx.id}
                 onClick={() => void handleDownloadPdf(selectedRx)}
               >
                 <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" />
                 {t.downloadPdf}
               </Button>
+              {isDoctorWriter &&
+                selectedRx.status === "finalized" &&
+                !selectedRx.superseded_by_id &&
+                !encounterCompleted && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={submitting}
+                    onClick={() => {
+                      setAmendReason("");
+                      setActionError(null);
+                      setAmendModalRx(selectedRx);
+                    }}
+                  >
+                    <FileEdit className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                    {t.amendRxBtn}
+                  </Button>
+                )}
               {isDoctorWriter && selectedRx.status === "finalized" && (
                 <Button
                   type="button"
@@ -1944,6 +2166,73 @@ export function PrescriptionPanel({
               )}
             </div>
           </div>
+
+          {(() => {
+            if (selectedRx.status === "cancelled") {
+              return (
+                <p
+                  role="note"
+                  className="rounded-lg border border-red-200 bg-red-50/60 dark:bg-red-950/20 p-3 text-xs text-red-900 dark:text-red-200"
+                >
+                  <strong>Pharmacy handoff:</strong> Cancelled — excluded from active Pharmacy queue dispensing.
+                </p>
+              );
+            }
+            const todayIso = todayLocalIsoDate();
+            const isExpired = Boolean(selectedRx.valid_until && selectedRx.valid_until < todayIso);
+            if (isExpired) {
+              return (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950"
+                >
+                  <strong>Pharmacy handoff expired:</strong> Validity date {selectedRx.valid_until} has passed; this prescription is excluded from active Pharmacy dispensing.
+                </p>
+              );
+            }
+            return (
+              <p
+                role="status"
+                className="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3 text-xs text-emerald-950"
+              >
+                <strong>Pharmacy handoff:</strong> Finalized and eligible for Pharmacy Queue
+                {selectedRx.valid_until ? ` (valid until ${selectedRx.valid_until})` : ""}. Authorized pharmacists can view and dispense against inventory.
+              </p>
+            );
+          })()}
+
+          {(selectedRx.amended_from_number ||
+            selectedRx.superseded_by_number ||
+            (selectedRx.amendment_history?.length ?? 0) > 0) && (
+            <div
+              aria-label="Amendment history"
+              className="rounded-lg border border-line bg-canvas p-3 text-xs space-y-1.5"
+            >
+              <p className="font-semibold text-ink">
+                Amendment Lineage &amp; Traceability
+                {selectedRx.amended_from_number && (
+                  <> · Original: <span className="font-mono">{selectedRx.amended_from_number}</span></>
+                )}
+                {selectedRx.superseded_by_number && (
+                  <> · Replacement: <span className="font-mono">{selectedRx.superseded_by_number}</span> ({selectedRx.superseded_by_status?.toUpperCase()})</>
+                )}
+              </p>
+              {selectedRx.amendment_reason && (
+                <p className="text-muted">Amendment reason: {selectedRx.amendment_reason}</p>
+              )}
+              {selectedRx.amendment_history && selectedRx.amendment_history.length > 0 && (
+                <ul className="space-y-1 pt-1 text-muted">
+                  {selectedRx.amendment_history.map((entry) => (
+                    <li key={entry.id}>
+                      <span className="font-mono font-semibold text-ink">{entry.prescription_number}</span>{" "}
+                      ({entry.status.toUpperCase()} v{entry.version})
+                      {entry.amendment_reason ? ` — Reason: ${entry.amendment_reason}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {selectedRx.status === "cancelled" && (
             <div className="rounded-lg border border-red-300 bg-red-50/70 dark:bg-red-950/30 p-3 text-sm text-red-900 dark:text-red-200">
@@ -2189,6 +2478,105 @@ export function PrescriptionPanel({
                 Confirm cancellation
               </Button>
             </div>
+          </Card>
+        </div>
+      )}
+
+      {amendModalRx && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="amend-rx-dialog-title"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+        >
+          <Card className="max-w-md w-full space-y-4">
+            <h2 id="amend-rx-dialog-title" className="text-lg font-semibold text-ink">
+              Amend {amendModalRx.prescription_number}
+            </h2>
+            <p className="text-sm text-muted">
+              Amending preserves the original prescription in audit history, marks it cancelled as superseded, and opens a linked replacement draft preserving its line snapshots for clinician review and approval.
+            </p>
+            <div>
+              <label
+                htmlFor="rx-amend-reason"
+                className="block text-xs font-semibold text-muted mb-1"
+              >
+                {t.amendReasonLabel}
+              </label>
+              <textarea
+                id="rx-amend-reason"
+                rows={3}
+                value={amendReason}
+                onChange={(e) => setAmendReason(e.target.value)}
+                placeholder={t.amendReasonPlaceholder}
+                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-primary focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={submitting}
+                onClick={() => {
+                  setAmendModalRx(null);
+                  setAmendReason("");
+                }}
+              >
+                Keep finalized order
+              </Button>
+              <Button
+                type="button"
+                disabled={submitting || amendReason.trim().length < 3}
+                onClick={() => void handleConfirmAmendRx()}
+              >
+                Confirm amendment
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {previewPdf && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Prescription PDF preview"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+        >
+          <Card className="max-w-4xl w-full space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold text-ink font-mono">
+                PDF Preview — {previewPdf.rx.prescription_number}
+              </h2>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => void handleDownloadPdf(previewPdf.rx)}
+                >
+                  <FileDown className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                  {t.downloadPdf}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={closePdfPreview}
+                >
+                  Close preview
+                </Button>
+              </div>
+            </div>
+            {previewPdf.url ? (
+              <iframe
+                src={previewPdf.url}
+                title={`PDF preview for ${previewPdf.rx.prescription_number}`}
+                className="h-[70vh] w-full rounded border border-line bg-white"
+              />
+            ) : (
+              <p className="rounded border border-line bg-canvas p-4 text-sm text-muted">
+                Inline browser PDF object preview is unavailable in this environment. Use Download PDF above.
+              </p>
+            )}
           </Card>
         </div>
       )}
