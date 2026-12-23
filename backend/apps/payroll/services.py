@@ -1,4 +1,5 @@
 import csv
+from collections import defaultdict
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from io import StringIO
@@ -639,6 +640,79 @@ def submit_payroll_run(*, payroll_run: PayrollRun, actor_user, request=None) -> 
     return run
 
 
+def _payroll_accounting_totals_by_hospital(employee_records):
+    """Aggregate approved employee payroll records using department hospital scope."""
+    totals = defaultdict(
+        lambda: {
+            "gross": Decimal("0.00"),
+            "deductions": Decimal("0.00"),
+            "net_pay": Decimal("0.00"),
+            "employer_contributions": Decimal("0.00"),
+        }
+    )
+    for record in employee_records:
+        hospital_id = record.employee.department.hospital_id
+        if hospital_id is None:
+            raise NextCareApiError(
+                code="payroll_hospital_scope_unresolved",
+                message="A payroll employee record has no hospital scope.",
+                status_code=409,
+            )
+        totals[hospital_id]["gross"] += record.gross_earnings
+        totals[hospital_id]["deductions"] += record.total_deductions
+        totals[hospital_id]["net_pay"] += record.net_pay
+        totals[hospital_id]["employer_contributions"] += record.employer_contributions
+
+    if not totals:
+        raise NextCareApiError(
+            code="payroll_hospital_scope_unresolved",
+            message="An approved payroll run has no hospital-scoped employee records.",
+            status_code=409,
+        )
+
+    batches = []
+    for hospital_id in sorted(totals, key=str):
+        row = {key: _q2(value) for key, value in totals[hospital_id].items()}
+        journal_lines = []
+        components = (
+            ("gross_expense", row["gross"], Decimal("0.00")),
+            (
+                "employer_contribution_expense",
+                row["employer_contributions"],
+                Decimal("0.00"),
+            ),
+            ("salary_payable", Decimal("0.00"), row["net_pay"]),
+            (
+                "statutory_payable",
+                Decimal("0.00"),
+                _q2(row["deductions"] + row["employer_contributions"]),
+            ),
+        )
+        for mapping_key, debit, credit in components:
+            if debit or credit:
+                journal_lines.append(
+                    {
+                        "mapping_key": mapping_key,
+                        "debit": str(debit),
+                        "credit": str(credit),
+                    }
+                )
+        row["hospital_id"] = hospital_id
+        row["journal_lines"] = journal_lines
+        row["total_debit"] = _q2(row["gross"] + row["employer_contributions"])
+        row["total_credit"] = _q2(
+            row["net_pay"] + row["deductions"] + row["employer_contributions"]
+        )
+        if len(journal_lines) < 2 or row["total_debit"] != row["total_credit"]:
+            raise NextCareApiError(
+                code="payroll_batch_unbalanced",
+                message="Hospital payroll totals do not form a balanced accounting batch.",
+                status_code=409,
+            )
+        batches.append(row)
+    return batches
+
+
 @transaction.atomic
 def approve_payroll_run(*, payroll_run: PayrollRun, actor_user, request=None) -> PayrollRun:
     """Maker-checker approval: preparer/submitter cannot approve their own payroll run."""
@@ -694,62 +768,57 @@ def approve_payroll_run(*, payroll_run: PayrollRun, actor_user, request=None) ->
                     adv.status = DeductionAdvanceStatus.COMPLETED
                 adv.save(update_fields=["recovered_amount", "status", "updated_at"])
 
-    # Create Finance accounting integration batch (FR-FIN boundary)
-    batch_ref, _, _ = allocate_sequence_number("PRL_GL", default_prefix="PRLGL", default_padding=6)
-    journal_lines = [
-        {
-            "mapping_key": "gross_expense",
-            "debit": str(run.total_gross),
-            "credit": "0.00",
-        },
-        {
-            "mapping_key": "employer_contribution_expense",
-            "debit": str(run.total_employer_contributions),
-            "credit": "0.00",
-        },
-        {
-            "mapping_key": "salary_payable",
-            "debit": "0.00",
-            "credit": str(run.total_net_pay),
-        },
-        {
-            "mapping_key": "statutory_payable",
-            "debit": "0.00",
-            "credit": str(_q2(run.total_deductions + run.total_employer_contributions)),
-        },
-    ]
-    total_debit = _q2(run.total_gross + run.total_employer_contributions)
-    total_credit = _q2(run.total_net_pay + run.total_deductions + run.total_employer_contributions)
-    grant = getattr(request, "active_grant", None) if request else None
-    department = getattr(getattr(grant, "user_role", None), "department", None)
-    hospital_id = getattr(department, "hospital_id", None)
-    if hospital_id is None:
-        hospital_ids = list(
-            run.employee_records.filter(
-                employee__department__hospital_id__isnull=False
-            )
-            .values_list("employee__department__hospital_id", flat=True)
-            .distinct()[:2]
-        )
-        if len(hospital_ids) == 1:
-            hospital_id = hospital_ids[0]
-        elif len(hospital_ids) > 1:
-            raise NextCareApiError(
-                code="payroll_run_multiple_hospitals",
-                message="Payroll accounting must be prepared separately for each hospital.",
-                status_code=409,
-            )
-    PayrollAccountingBatch.objects.create(
-        batch_reference=batch_ref,
-        hospital_id=hospital_id,
-        payroll_run=run,
-        status=AccountingBatchStatus.READY_FOR_POSTING,
-        journal_lines=journal_lines,
-        total_debit=total_debit,
-        total_credit=total_credit,
-        created_by_id=actor_id,
-        updated_by_id=actor_id,
+    # Produce independently scoped Finance batches; payroll runs themselves remain global.
+    employee_records = list(
+        run.employee_records.select_related("employee__department").all()
     )
+    hospital_batches = _payroll_accounting_totals_by_hospital(employee_records)
+    summarized = {
+        "gross": _q2(sum((row["gross"] for row in hospital_batches), Decimal("0.00"))),
+        "deductions": _q2(sum((row["deductions"] for row in hospital_batches), Decimal("0.00"))),
+        "net_pay": _q2(sum((row["net_pay"] for row in hospital_batches), Decimal("0.00"))),
+        "employer_contributions": _q2(
+            sum(
+                (row["employer_contributions"] for row in hospital_batches),
+                Decimal("0.00"),
+            )
+        ),
+    }
+    expected = {
+        "gross": _q2(run.total_gross),
+        "deductions": _q2(run.total_deductions),
+        "net_pay": _q2(run.total_net_pay),
+        "employer_contributions": _q2(run.total_employer_contributions),
+    }
+    if summarized != expected:
+        raise NextCareApiError(
+            code="payroll_accounting_totals_mismatch",
+            message="Hospital payroll batches do not reconcile to the approved payroll run.",
+            status_code=409,
+        )
+
+    batch_references = []
+    for hospital_batch in hospital_batches:
+        batch_ref, _, _ = allocate_sequence_number(
+            "PRL_GL", default_prefix="PRLGL", default_padding=6
+        )
+        PayrollAccountingBatch.objects.create(
+            batch_reference=batch_ref,
+            hospital_id=hospital_batch["hospital_id"],
+            payroll_run=run,
+            status=AccountingBatchStatus.READY_FOR_POSTING,
+            journal_lines=hospital_batch["journal_lines"],
+            total_debit=hospital_batch["total_debit"],
+            total_credit=hospital_batch["total_credit"],
+            created_by_id=actor_id,
+            updated_by_id=actor_id,
+        )
+        batch_references.append(
+            {
+                "hospital_id": str(hospital_batch["hospital_id"]),
+                "batch_reference": batch_ref,
+            }
+        )
 
     record_audit_event(
         request=request,
@@ -763,7 +832,7 @@ def approve_payroll_run(*, payroll_run: PayrollRun, actor_user, request=None) ->
         after_snapshot={
             "run_number": run.run_number,
             "total_net_pay": str(run.total_net_pay),
-            "accounting_batch": batch_ref,
+            "accounting_batches": batch_references,
         },
     )
     return run

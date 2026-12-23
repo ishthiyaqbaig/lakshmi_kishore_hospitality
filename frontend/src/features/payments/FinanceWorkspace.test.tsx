@@ -20,6 +20,12 @@ const mockPaymentsApi = vi.hoisted(() => ({
   rejectRefund: vi.fn(),
   downloadRefundAcknowledgementPdf: vi.fn(),
 }));
+const mockExpenseApi = vi.hoisted(() => ({ request: vi.fn() }));
+
+vi.mock("@/lib/api/client", () => ({
+  apiRequest: mockExpenseApi.request,
+  apiUrl: (path: string) => path,
+}));
 
 vi.mock("./api", async () => {
   const actual = await vi.importActual<typeof import("./api")>("./api");
@@ -199,6 +205,10 @@ describe("FinanceWorkspace (Portal 16)", () => {
       rejected_by_id: "usr-finance-1",
       rejected_by_name: "Demo Accountant",
       rejection_reason: "Invalid claim",
+    });
+    mockExpenseApi.request.mockResolvedValue({
+      data: [],
+      meta: { pagination: { next: null, previous: null } },
     });
   });
 
@@ -401,13 +411,9 @@ describe("FinanceWorkspace (Portal 16)", () => {
     });
   });
 
-  it("applies Ledger filters, Reports range with net breakdown, and keeps Expenses inactive", async () => {
-    const { rerender } = render(
-      <FinanceWorkspace portal={financePortal} activeTab="Ledger" />,
-    );
-    expect(
-      await screen.findByText(/Payments & Receipts Ledger/i),
-    ).toBeInTheDocument();
+  it("applies Ledger filters and Reports range, then routes Expenses to the draft workspace", async () => {
+    const { rerender } = render(<FinanceWorkspace portal={financePortal} activeTab="Ledger" />);
+    expect(await screen.findByText(/Payments & Receipts Ledger/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Method"), {
       target: { value: "card" },
@@ -445,12 +451,32 @@ describe("FinanceWorkspace (Portal 16)", () => {
     });
 
     rerender(<FinanceWorkspace portal={financePortal} activeTab="Expenses" />);
-    expect(
-      await screen.findByText("Expenses API unavailable"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Add expense unavailable" }),
-    ).toBeDisabled();
+    expect(await screen.findByRole("heading", { name: "Expense Drafts" })).toBeInTheDocument();
+    expect(screen.getByText("Your Finance role does not have permission to view or manage expense drafts.")).toBeInTheDocument();
+    expect(screen.queryByText("Expenses API unavailable")).not.toBeInTheDocument();
+  });
+
+  it("loads the expense draft list for a Finance role with journal view permission", async () => {
+    const authValue = makeAuthValue("usr-finance-view");
+    authValue.user = {
+      ...authValue.user!,
+      effective_permissions: [{
+        module_code: "FR-FIN",
+        resource_code: "journal_entry",
+        action: "view",
+        scope_type: "hospital",
+      }],
+    };
+    render(
+      <AuthContext.Provider value={authValue}>
+        <FinanceWorkspace portal={financePortal} activeTab="Expenses" />
+      </AuthContext.Provider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "Expense Drafts" })).toBeInTheDocument();
+    expect(await screen.findByText("No expense drafts match these filters.")).toBeInTheDocument();
+    expect(mockExpenseApi.request).toHaveBeenCalledWith("/finance/expenses/?status=draft&page=1");
+    expect(screen.queryByRole("button", { name: "Save expense draft" })).not.toBeInTheDocument();
   });
 
   it.each([

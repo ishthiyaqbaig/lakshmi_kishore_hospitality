@@ -10074,7 +10074,7 @@ paths:
   /api/v1/finance/petty-cash-funds/:
     get:
       operationId: api_v1_finance_petty_cash_funds_list
-      description: Requires `petty_cash_fund:view`. Lists hospital-scoped fund registers only; balances and transactions are not included.
+      description: Requires `petty_cash_fund:view`. Lists hospital-scoped fund setup with optional cash-account and cost-centre associations. Balances and cash transactions are not included.
       parameters:
       - {in: query, name: search, schema: {type: string}}
       - {in: query, name: is_active, schema: {type: boolean}}
@@ -10087,7 +10087,7 @@ paths:
         '403': {description: Petty cash fund view permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     post:
       operationId: api_v1_finance_petty_cash_funds_create
-      description: Requires `petty_cash_fund:configure`. Creates an audited fund register without assigning cash or accounting treatment.
+      description: Requires `petty_cash_fund:configure`. Creates an audited fund setup. Optional account association must be an active, postable asset account in the active hospital.
       tags: [Finance]
       security: [{cookieAuth: []}]
       requestBody:
@@ -10112,7 +10112,7 @@ paths:
         '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
     patch:
       operationId: api_v1_finance_petty_cash_fund_update
-      description: Requires `petty_cash_fund:configure`. Updates code, name or active state and records an audit event.
+      description: Requires `petty_cash_fund:configure`. Updates fund identity, account/cost-centre associations or active state and records an audit event.
       tags: [Finance]
       security: [{cookieAuth: []}]
       requestBody:
@@ -10125,6 +10125,60 @@ paths:
         '400': {description: Invalid or duplicate fund code., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '403': {description: Petty cash fund configure permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '404': {description: Fund not found in active hospital., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/petty-cash-funds/{fund_id}/custodians/:
+    parameters:
+    - {in: path, name: fund_id, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: api_v1_finance_petty_cash_custodians_list
+      description: Requires `petty_cash_custodian:view`. Lists current and revoked assignment history for a fund in the active hospital.
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Custodian assignment history., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianPage'}}}}
+        '403': {description: Custodian view permission required.}
+        '404': {description: Fund not found in active hospital.}
+    post:
+      operationId: api_v1_finance_petty_cash_custodian_assign
+      description: Requires `petty_cash_custodian:configure`. Assigns one active staff user with an active Finance workspace grant in the same hospital. A current assignment must be revoked first.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [custodian_id]
+              properties:
+                custodian_id: {type: string, format: uuid}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '201': {description: Custodian assignment recorded., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianEnvelope'}}}}
+        '400': {description: Inactive, out-of-scope or already-assigned custodian.}
+        '403': {description: Custodian configure permission required.}
+        '404': {description: Active fund not found in active hospital.}
+  /api/v1/finance/petty-cash-funds/{fund_id}/custodians/{assignment_id}/revoke/:
+    post:
+      operationId: api_v1_finance_petty_cash_custodian_revoke
+      description: Requires `petty_cash_custodian:configure`. Revocation is recorded with the acting user, timestamp and mandatory reason. Assignment history cannot be deleted.
+      parameters:
+      - {in: path, name: fund_id, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: assignment_id, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, minLength: 1, maxLength: 300}
+      tags: [Finance]
+      security: [{cookieAuth: []}]
+      responses:
+        '200': {description: Custodian assignment revoked., content: {application/json: {schema: {$ref: '#/components/schemas/FinancePettyCashCustodianEnvelope'}}}}
+        '400': {description: Assignment already revoked or reason missing.}
+        '403': {description: Custodian configure permission required.}
+        '404': {description: Assignment not found in active hospital.}
   /api/v1/finance/expense-categories/:
     get:
       operationId: api_v1_finance_expense_categories_list
@@ -11190,6 +11244,289 @@ paths:
                 $ref: '#/components/schemas/FinanceAuditListEnvelope'
         '401': {description: Authentication required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
         '403': {description: Finance report permission required., content: {application/json: {schema: {$ref: '#/components/schemas/FinanceErrorEnvelope'}}}}
+  /api/v1/finance/expense-approval-authorities/:
+    get:
+      operationId: v1_finance_expense_approval_authorities_list
+      description: Requires expense_approval_authority:view or configure. Named approvers and maximum amounts are hospital-configured; no monetary limits are hardcoded.
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseApprovalAuthorityListEnvelope'
+          description: ''
+    post:
+      operationId: v1_finance_expense_approval_authorities_create
+      tags:
+      - Finance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseApprovalAuthorityRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseApprovalAuthorityRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseApprovalAuthorityRequest'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseApprovalAuthorityEnvelope'
+          description: ''
+  /api/v1/finance/expense-approval-authorities/{authority_id}/:
+    patch:
+      operationId: v1_finance_expense_approval_authorities_partial_update
+      parameters:
+      - in: path
+        name: authority_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      description: Requires expense_approval_authority:configure. Update the maximum amount or deactivate the assignment; changes are audited.
+      tags:
+      - Finance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedFinanceExpenseApprovalAuthorityPatchRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedFinanceExpenseApprovalAuthorityPatchRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedFinanceExpenseApprovalAuthorityPatchRequest'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseApprovalAuthorityEnvelope'
+          description: ''
+  /api/v1/finance/expense-approvals/:
+    get:
+      operationId: v1_finance_expense_approvals_retrieve
+      description: Requires expense_approval:view. Returns only expenses assigned to the caller at the current stage and within the caller's configured limit.
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseDraftPage'
+          description: ''
+  /api/v1/finance/expense-evidence-policies/:
+    get:
+      operationId: v1_finance_expense_evidence_policies_list
+      description: Requires expense_evidence_policy:view or configure. Configure required evidence types per hospital category; missing policy configuration blocks submission.
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseEvidencePolicyListEnvelope'
+          description: ''
+    post:
+      operationId: v1_finance_expense_evidence_policies_create
+      tags:
+      - Finance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseEvidencePolicyRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseEvidencePolicyRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseEvidencePolicyRequest'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseEvidencePolicyEnvelope'
+          description: ''
+  /api/v1/finance/expense-evidence-policies/{policy_id}/:
+    patch:
+      operationId: v1_finance_expense_evidence_policies_partial_update
+      parameters:
+      - in: path
+        name: policy_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      description: Requires expense_evidence_policy:configure. Only activation state can be changed; changes are audited.
+      tags:
+      - Finance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedFinanceActiveStateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedFinanceActiveStateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedFinanceActiveStateRequest'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseEvidencePolicyEnvelope'
+          description: ''
+  /api/v1/finance/expenses/{expense_id}/approve/:
+    post:
+      operationId: v1_finance_expenses_approve_create
+      parameters:
+      - in: path
+        name: expense_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      description: Requires the dedicated expense workflow permission. Department approval precedes Finance approval. Approval does not pay or post the expense.
+      tags:
+      - Finance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseDecisionRequestRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseDecisionRequestRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseDecisionRequestRequest'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseDraftEnvelope'
+          description: ''
+  /api/v1/finance/expenses/{expense_id}/reject/:
+    post:
+      operationId: v1_finance_expenses_reject_create
+      parameters:
+      - in: path
+        name: expense_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      description: Requires the dedicated expense workflow permission. Department approval precedes Finance approval. Approval does not pay or post the expense.
+      tags:
+      - Finance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseDecisionRequestRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseDecisionRequestRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FinanceExpenseDecisionRequestRequest'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseDraftEnvelope'
+          description: ''
+  /api/v1/finance/expenses/{expense_id}/submit-with-evidence-exception/:
+    post:
+      operationId: v1_finance_expenses_submit_with_evidence_exception_create
+      parameters:
+      - in: path
+        name: expense_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      description: Requires the dedicated expense workflow permission. Department approval precedes Finance approval. Approval does not pay or post the expense.
+      tags:
+      - Finance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FinanceEvidenceExceptionRequestRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/FinanceEvidenceExceptionRequestRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FinanceEvidenceExceptionRequestRequest'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseDraftEnvelope'
+          description: ''
+  /api/v1/finance/expenses/{expense_id}/submit/:
+    post:
+      operationId: v1_finance_expenses_submit_create
+      parameters:
+      - in: path
+        name: expense_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      description: Requires the dedicated expense workflow permission. Department approval precedes Finance approval. Approval does not pay or post the expense.
+      tags:
+      - Finance
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceExpenseDraftEnvelope'
+          description: ''
   /api/v1/finance/fiscal-years/:
     get:
       operationId: api_v1_finance_fiscal_years_list
@@ -11591,6 +11928,71 @@ paths:
         '401': {description: Authentication required.}
         '403': {description: Resource-specific Finance action permission required.}
         '404': {description: Subledger resource not found in active hospital.}
+  /api/v1/finance/reports/cash-flow/:
+    get:
+      operationId: api_v1_finance_cash_flow_retrieve
+      description: Requires `report:view`; reports posted movement for configured bank-linked Finance accounts. Cash accounts and opening balances are excluded, and the response remains incomplete until approved mappings and balances are configured.
+      parameters:
+      - in: query
+        name: from
+        schema: {type: string, format: date}
+      - in: query
+        name: to
+        schema: {type: string, format: date}
+      - in: query
+        name: period_id
+        schema: {type: string, format: uuid}
+      - in: query
+        name: fiscal_year_id
+        schema: {type: string, format: uuid}
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Partial bank-linked cash movement report. Response includes completeness reasons.}
+        '400': {description: Invalid or conflicting date, period, or fiscal-year filter.}
+        '403': {description: Finance report permission required.}
+        '404': {description: Period or fiscal year not found in active hospital.}
+  /api/v1/finance/adjustments/:
+    get:
+      operationId: api_v1_finance_adjustments_list
+      description: List hospital-scoped adjustment journals. Standard journal submit, independent approve, reject, and post endpoints govern the lifecycle.
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      responses:
+        '200': {description: Paginated adjustment journal records.}
+        '403': {description: Finance journal view permission required.}
+    post:
+      operationId: api_v1_finance_adjustments_create
+      description: Create a balanced-draft candidate with a required reason and unique reference. The selected posting period must be open. Corrections to a closed-period journal are recorded in an open period and never reopen the original period.
+      tags: [Finance]
+      security:
+      - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entry_number, period_id, entry_date, description, source_reference, adjustment_reason, lines]
+              properties:
+                entry_number: {type: string, maxLength: 80}
+                period_id: {type: string, format: uuid}
+                entry_date: {type: string, format: date}
+                description: {type: string, maxLength: 150}
+                source_reference: {type: string, maxLength: 80}
+                adjustment_reason: {type: string, maxLength: 200}
+                original_entry_id: {type: string, format: uuid, nullable: true}
+                lines:
+                  type: array
+                  minItems: 2
+                  items: {$ref: '#/components/schemas/JournalLineInputRequest'}
+      responses:
+        '201': {description: Created draft adjustment journal.}
+        '400': {description: Invalid reason, source reference, journal lines, or period.}
+        '403': {description: Finance journal create permission required.}
+        '404': {description: Original posted journal not found in active hospital.}
   /api/v1/government-schemes/authorizations/:
     get:
       operationId: api_v1_government_schemes_authorizations_list
@@ -92635,22 +93037,58 @@ components:
         id: {type: string, format: uuid, readOnly: true}
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        cash_account: {type: string, format: uuid, nullable: true}
+        cash_account_code: {type: string, nullable: true, readOnly: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
+        cost_centre_code: {type: string, nullable: true, readOnly: true}
         is_active: {type: boolean}
         created_at: {type: string, format: date-time, readOnly: true}
         updated_at: {type: string, format: date-time, readOnly: true}
-      required: [id, code, name, is_active, created_at, updated_at]
+      required: [id, code, name, cash_account, cash_account_code, cost_centre, cost_centre_code, is_active, created_at, updated_at]
     FinancePettyCashFundRequest:
       type: object
       properties:
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        cash_account: {type: string, format: uuid, nullable: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
       required: [code, name]
     PatchedFinancePettyCashFundRequest:
       type: object
       properties:
         code: {type: string, minLength: 1, maxLength: 40}
         name: {type: string, minLength: 1, maxLength: 120}
+        cash_account: {type: string, format: uuid, nullable: true}
+        cost_centre: {type: string, format: uuid, nullable: true}
         is_active: {type: boolean}
+    FinancePettyCashCustodianAssignment:
+      type: object
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        fund: {type: string, format: uuid, readOnly: true}
+        custodian: {type: string, format: uuid, readOnly: true}
+        custodian_name: {type: string, readOnly: true}
+        custodian_username: {type: string, readOnly: true}
+        assigned_at: {type: string, format: date-time, readOnly: true}
+        assigned_by_id: {type: string, format: uuid, readOnly: true}
+        revoked_at: {type: string, format: date-time, nullable: true, readOnly: true}
+        revoked_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
+        revoke_reason: {type: string, readOnly: true}
+      required: [id, fund, custodian, custodian_name, custodian_username, assigned_at, assigned_by_id, revoked_at, revoked_by_id, revoke_reason]
+    FinancePettyCashCustodianEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinancePettyCashCustodianAssignment'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinancePettyCashCustodianPage:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinancePettyCashCustodianAssignment'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
     FinancePettyCashFundEnvelope:
       type: object
       properties:
@@ -92705,55 +93143,185 @@ components:
     FinanceExpenseDraft:
       type: object
       properties:
-        id: {type: string, format: uuid, readOnly: true}
-        expense_date: {type: string, format: date}
-        payee_name: {type: string, minLength: 1, maxLength: 200}
-        description: {type: string, minLength: 1, maxLength: 500}
-        expense_type: {type: string, enum: [vendor_expense, employee_reimbursement, petty_cash_expense, recurring_expense, advance_expense, emergency_operational_expense], nullable: true}
-        employee_claim_details: {type: string, maxLength: 1000}
-        emergency_justification: {type: string, maxLength: 1000}
-        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\\d{1,16}(\\.\\d{1,2})?$'}
-        currency_code: {type: string, enum: [INR], readOnly: true}
-        reference_number: {type: string, maxLength: 120}
-        cost_centre_id: {type: string, format: uuid, nullable: true}
-        category_id: {type: string, format: uuid, nullable: true, description: Null only for legacy drafts created before category integration.}
-        subcategory_id: {type: string, format: uuid, nullable: true, description: Null only for legacy drafts created before category integration.}
-        status: {type: string, enum: [draft], readOnly: true}
-        created_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
-        created_at: {type: string, format: date-time, readOnly: true}
-        updated_by_id: {type: string, format: uuid, nullable: true, readOnly: true}
-        updated_at: {type: string, format: date-time, readOnly: true}
-      required: [id, expense_date, payee_name, description, expense_type, employee_claim_details, emergency_justification, amount, currency_code, reference_number, cost_centre_id, status, created_by_id, created_at, updated_by_id, updated_at]
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        expense_date:
+          type: string
+          format: date
+        payee_name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 500
+        expense_type:
+          nullable: true
+          oneOf:
+          - $ref: '#/components/schemas/FinanceExpenseDraftExpenseTypeEnum'
+          - $ref: '#/components/schemas/NullEnum'
+        employee_claim_details:
+          type: string
+          maxLength: 1000
+        emergency_justification:
+          type: string
+          maxLength: 1000
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        currency_code:
+          type: string
+          readOnly: true
+        settlement_method:
+          oneOf:
+          - $ref: '#/components/schemas/SettlementMethodEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        reference_number:
+          type: string
+          maxLength: 120
+        cost_centre_id:
+          type: string
+          format: uuid
+          nullable: true
+        category_id:
+          type: string
+          format: uuid
+        subcategory_id:
+          type: string
+          format: uuid
+        status:
+          allOf:
+          - $ref: '#/components/schemas/FinanceExpenseDraftStatusEnum'
+          readOnly: true
+        created_by_id:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_by_id:
+          type: string
+          format: uuid
+          readOnly: true
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - amount
+      - created_at
+      - created_by_id
+      - currency_code
+      - description
+      - expense_date
+      - id
+      - payee_name
+      - status
+      - updated_at
+      - updated_by_id
     FinanceExpenseDraftRequest:
       type: object
       properties:
-        expense_date: {type: string, format: date}
-        payee_name: {type: string, minLength: 1, maxLength: 200}
-        description: {type: string, minLength: 1, maxLength: 500}
-        expense_type: {type: string, enum: [vendor_expense, employee_reimbursement, petty_cash_expense, recurring_expense, advance_expense, emergency_operational_expense]}
-        employee_claim_details: {type: string, maxLength: 1000}
-        emergency_justification: {type: string, maxLength: 1000}
-        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\\d{1,16}(\\.\\d{1,2})?$'}
-        reference_number: {type: string, maxLength: 120}
-        cost_centre_id: {type: string, format: uuid, nullable: true}
-        category_id: {type: string, format: uuid}
-        subcategory_id: {type: string, format: uuid}
-      required: [expense_date, payee_name, description, expense_type, amount, category_id, subcategory_id]
+        expense_date:
+          type: string
+          format: date
+        payee_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+        expense_type:
+          nullable: true
+          oneOf:
+          - $ref: '#/components/schemas/FinanceExpenseDraftExpenseTypeEnum'
+          - $ref: '#/components/schemas/NullEnum'
+        employee_claim_details:
+          type: string
+          maxLength: 1000
+        emergency_justification:
+          type: string
+          maxLength: 1000
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        settlement_method:
+          oneOf:
+          - $ref: '#/components/schemas/SettlementMethodEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        reference_number:
+          type: string
+          maxLength: 120
+        cost_centre_id:
+          type: string
+          format: uuid
+          nullable: true
+        category_id:
+          type: string
+          format: uuid
+        subcategory_id:
+          type: string
+          format: uuid
+      required:
+      - amount
+      - description
+      - expense_date
+      - payee_name
     PatchedFinanceExpenseDraftRequest:
       type: object
-      description: Writable expense capture fields are optional for PATCH; hospital, currency, status, approval and journal fields are server controlled or unavailable.
       properties:
-        expense_date: {type: string, format: date}
-        payee_name: {type: string, minLength: 1, maxLength: 200}
-        description: {type: string, minLength: 1, maxLength: 500}
-        expense_type: {type: string, enum: [vendor_expense, employee_reimbursement, petty_cash_expense, recurring_expense, advance_expense, emergency_operational_expense], nullable: true}
-        employee_claim_details: {type: string, maxLength: 1000}
-        emergency_justification: {type: string, maxLength: 1000}
-        amount: {type: string, format: decimal, exclusiveMinimum: 0, pattern: '^\\d{1,16}(\\.\\d{1,2})?$'}
-        reference_number: {type: string, maxLength: 120}
-        cost_centre_id: {type: string, format: uuid, nullable: true}
-        category_id: {type: string, format: uuid}
-        subcategory_id: {type: string, format: uuid}
+        expense_date:
+          type: string
+          format: date
+        payee_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          minLength: 1
+          maxLength: 500
+        expense_type:
+          nullable: true
+          oneOf:
+          - $ref: '#/components/schemas/FinanceExpenseDraftExpenseTypeEnum'
+          - $ref: '#/components/schemas/NullEnum'
+        employee_claim_details:
+          type: string
+          maxLength: 1000
+        emergency_justification:
+          type: string
+          maxLength: 1000
+        amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        settlement_method:
+          oneOf:
+          - $ref: '#/components/schemas/SettlementMethodEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        reference_number:
+          type: string
+          maxLength: 120
+        cost_centre_id:
+          type: string
+          format: uuid
+          nullable: true
+        category_id:
+          type: string
+          format: uuid
+        subcategory_id:
+          type: string
+          format: uuid
     FinanceExpenseDraftEnvelope:
       type: object
       properties:
@@ -92772,6 +93340,9 @@ components:
               audit_history:
                 type: array
                 items: {$ref: '#/components/schemas/FinanceVoucherAuditEvent'}
+              approval_attempts:
+                type: array
+                items: {$ref: '#/components/schemas/FinanceExpenseApprovalAttempt'}
         meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
@@ -92782,6 +93353,241 @@ components:
         meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
         links: {type: object, nullable: true}
       required: [data, meta, links]
+    FinanceExpenseApprovalAttempt:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        attempt_number: {type: integer, minimum: 1}
+        submitted_by_id: {type: string, format: uuid}
+        submitted_at: {type: string, format: date-time}
+        evidence_exception_reason: {type: string, maxLength: 1000}
+        decisions:
+          type: array
+          items: {$ref: '#/components/schemas/FinanceExpenseApprovalDecision'}
+      required: [id, attempt_number, submitted_by_id, submitted_at, evidence_exception_reason, decisions]
+    FinanceExpenseApprovalDecision:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        attempt_id: {type: string, format: uuid}
+        stage: {$ref: '#/components/schemas/StageEnum'}
+        decision: {$ref: '#/components/schemas/FinanceExpenseDecisionEnum'}
+        decided_by_id: {type: string, format: uuid}
+        decided_at: {type: string, format: date-time}
+        reason: {type: string, maxLength: 1000}
+      required: [id, attempt_id, stage, decision, decided_by_id, decided_at, reason]
+    FinanceExpenseDecisionEnum:
+      type: string
+      enum: [approved, rejected]
+    FinanceExpenseEvidencePolicyEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceExpenseEvidencePolicy'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseEvidencePolicyListEnvelope:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceExpenseEvidencePolicy'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseApprovalAuthorityEnvelope:
+      type: object
+      properties:
+        data: {$ref: '#/components/schemas/FinanceExpenseApprovalAuthority'}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceExpenseApprovalAuthorityListEnvelope:
+      type: object
+      properties:
+        data: {type: array, items: {$ref: '#/components/schemas/FinanceExpenseApprovalAuthority'}}
+        meta: {$ref: '#/components/schemas/FinanceResponseMeta'}
+        links: {type: object, nullable: true}
+      required: [data, meta, links]
+    FinanceEvidenceExceptionRequestRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+      required:
+      - reason
+    FinanceExpenseApprovalAuthority:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        approver_id:
+          type: string
+          format: uuid
+        stage:
+          $ref: '#/components/schemas/StageEnum'
+        department_id:
+          type: string
+          format: uuid
+          nullable: true
+        maximum_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - approver_id
+      - created_at
+      - id
+      - maximum_amount
+      - stage
+      - updated_at
+    FinanceExpenseApprovalAuthorityRequest:
+      type: object
+      properties:
+        approver_id:
+          type: string
+          format: uuid
+        stage:
+          $ref: '#/components/schemas/StageEnum'
+        department_id:
+          type: string
+          format: uuid
+          nullable: true
+        maximum_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        is_active:
+          type: boolean
+      required:
+      - approver_id
+      - maximum_amount
+      - stage
+    FinanceExpenseDecisionRequestRequest:
+      type: object
+      properties:
+        stage:
+          $ref: '#/components/schemas/StageEnum'
+        reason:
+          type: string
+          maxLength: 1000
+      required:
+      - stage
+    FinanceExpenseDraftExpenseTypeEnum:
+      enum:
+      - vendor_expense
+      - employee_reimbursement
+      - petty_cash_expense
+      - recurring_expense
+      - advance_expense
+      - emergency_operational_expense
+      type: string
+      description: |-
+        * `vendor_expense` - Vendor expense
+        * `employee_reimbursement` - Employee reimbursement
+        * `petty_cash_expense` - Petty cash expense
+        * `recurring_expense` - Recurring expense
+        * `advance_expense` - Advance expense
+        * `emergency_operational_expense` - Emergency operational expense
+    FinanceExpenseDraftStatusEnum:
+      enum:
+      - draft
+      - submitted
+      - department_approved
+      - approved
+      - rejected
+      type: string
+      description: |-
+        * `draft` - Draft
+        * `submitted` - Submitted for department approval
+        * `department_approved` - Department approved
+        * `approved` - Finance approved
+        * `rejected` - Rejected
+    FinanceExpenseEvidencePolicy:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        category_id:
+          type: string
+          format: uuid
+        evidence_type:
+          $ref: '#/components/schemas/EvidenceTypeEnum'
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - category_id
+      - created_at
+      - evidence_type
+      - id
+      - updated_at
+    FinanceExpenseEvidencePolicyRequest:
+      type: object
+      properties:
+        category_id:
+          type: string
+          format: uuid
+        evidence_type:
+          $ref: '#/components/schemas/EvidenceTypeEnum'
+        is_active:
+          type: boolean
+      required:
+      - category_id
+      - evidence_type
+    PatchedFinanceActiveStateRequest:
+      type: object
+      properties:
+        is_active:
+          type: boolean
+    PatchedFinanceExpenseApprovalAuthorityPatchRequest:
+      type: object
+      properties:
+        maximum_amount:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,16}(?:\.\d{0,2})?$
+        is_active:
+          type: boolean
+    SettlementMethodEnum:
+      enum:
+      - bank_transfer
+      - cheque
+      - cash
+      type: string
+      description: |-
+        * `bank_transfer` - Bank transfer
+        * `cheque` - Cheque
+        * `cash` - Cash
+    StageEnum:
+      enum:
+      - department
+      - finance
+      type: string
+      description: |-
+        * `department` - Department
+        * `finance` - Finance
   securitySchemes:
     cookieAuth:
       type: apiKey

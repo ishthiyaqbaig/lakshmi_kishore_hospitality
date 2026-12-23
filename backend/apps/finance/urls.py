@@ -2,9 +2,11 @@ from django.urls import path
 
 from .views import (
     BalanceSheetView,
+    CashFlowMovementView,
     DepartmentRevenueExpenseView,
     FinanceAccountDetailView,
     FinanceAccountListCreateView,
+    FinanceAdjustmentListCreateView,
     FinanceAuditHistoryView,
     FinanceBankAccountDetailView,
     FinanceBankAccountListCreateView,
@@ -21,8 +23,21 @@ from .views import (
     FinanceExpenseCategoryListCreateView,
     FinanceExpenseDraftDetailView,
     FinanceExpenseDraftListCreateView,
+    FinanceExpenseEvidencePolicyDetailView,
+    FinanceExpenseEvidencePolicyListCreateView,
+    FinanceExpenseApprovalAuthorityDetailView,
+    FinanceExpenseApprovalAuthorityListCreateView,
+    FinanceExpenseApprovalQueueView,
+    FinanceExpenseDecisionView,
+    FinanceExpenseRejectionView,
+    FinanceExpenseSubmitView,
+    FinanceExpenseSubmitWithEvidenceExceptionView,
     FinanceExpenseEvidenceDownloadView,
     FinanceExpenseEvidenceListCreateView,
+    FinancePettyCashFundDetailView,
+    FinancePettyCashFundListCreateView,
+    FinancePettyCashCustodianView,
+    FinancePettyCashCustodianRevokeView,
     FinanceJournalAttachmentDownloadView,
     FinancePaymentVoucherDetailView,
     FinancePaymentVoucherListCreateView,
@@ -56,6 +71,15 @@ from .views import (
 )
 
 urlpatterns = [
+    path("expense-evidence-policies/", FinanceExpenseEvidencePolicyListCreateView.as_view(), name="fin-expense-evidence-policies"),
+    path("expense-evidence-policies/<uuid:policy_id>/", FinanceExpenseEvidencePolicyDetailView.as_view(), name="fin-expense-evidence-policy-detail"),
+    path("expense-approval-authorities/", FinanceExpenseApprovalAuthorityListCreateView.as_view(), name="fin-expense-approval-authorities"),
+    path("expense-approval-authorities/<uuid:authority_id>/", FinanceExpenseApprovalAuthorityDetailView.as_view(), name="fin-expense-approval-authority-detail"),
+    path("expense-approvals/", FinanceExpenseApprovalQueueView.as_view(), name="fin-expense-approval-queue"),
+    path("expenses/<uuid:expense_id>/submit/", FinanceExpenseSubmitView.as_view(), name="fin-expense-submit"),
+    path("expenses/<uuid:expense_id>/submit-with-evidence-exception/", FinanceExpenseSubmitWithEvidenceExceptionView.as_view(), name="fin-expense-submit-evidence-exception"),
+    path("expenses/<uuid:expense_id>/approve/", FinanceExpenseDecisionView.as_view(), name="fin-expense-approve"),
+    path("expenses/<uuid:expense_id>/reject/", FinanceExpenseRejectionView.as_view(), name="fin-expense-reject"),
     path(
         "expenses/<uuid:expense_id>/evidence/",
         FinanceExpenseEvidenceListCreateView.as_view(),
@@ -85,6 +109,16 @@ urlpatterns = [
         "petty-cash-funds/<uuid:fund_id>/",
         FinancePettyCashFundDetailView.as_view(),
         name="fin-petty-cash-fund-detail",
+    ),
+    path(
+        "petty-cash-funds/<uuid:fund_id>/custodians/",
+        FinancePettyCashCustodianView.as_view(),
+        name="fin-petty-cash-custodians",
+    ),
+    path(
+        "petty-cash-funds/<uuid:fund_id>/custodians/<uuid:assignment_id>/revoke/",
+        FinancePettyCashCustodianRevokeView.as_view(),
+        name="fin-petty-cash-custodian-revoke",
     ),
     path(
         "payment-vouchers/",
@@ -183,6 +217,11 @@ urlpatterns = [
         "reports/balance-sheet/", BalanceSheetView.as_view(), name="fin-balance-sheet"
     ),
     path(
+        "reports/cash-flow/",
+        CashFlowMovementView.as_view(),
+        name="fin-cash-flow",
+    ),
+    path(
         "posting-mappings/",
         FinancePostingMappingView.as_view(),
         name="fin-posting-mappings",
@@ -219,6 +258,11 @@ urlpatterns = [
         "journal-entries/",
         JournalEntryListCreateView.as_view(),
         name="fin-journal-entries",
+    ),
+    path(
+        "adjustments/",
+        FinanceAdjustmentListCreateView.as_view(),
+        name="fin-adjustments",
     ),
     path(
         "journal-entries/<uuid:entry_id>/attachments/",

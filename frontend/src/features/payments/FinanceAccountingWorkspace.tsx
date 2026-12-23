@@ -11,10 +11,21 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { AuthContext } from "@/features/iam/authContextHelpers";
 import { apiRequest, apiUrl } from "@/lib/api/client";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 import { FinanceReceiptVoucherDraftWorkspace } from "./FinanceReceiptVoucherDraftWorkspace";
 import { FinancePaymentVoucherDraftWorkspace } from "./FinancePaymentVoucherDraftWorkspace";
 import { FinanceContraVoucherDraftWorkspace } from "./FinanceContraVoucherDraftWorkspace";
+import { FinanceAdjustmentWorkspace } from "./FinanceAdjustmentWorkspace";
 import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
 import { FinanceExpenseCategoryWorkspace } from "./FinanceExpenseCategoryWorkspace";
 import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
@@ -35,6 +46,14 @@ type Account = {
   parent: string | null;
   is_active: boolean;
   is_postable: boolean;
+};
+type PostingMapping = {
+  id: string;
+  source_system: string;
+  component: string;
+  debit_account: string;
+  credit_account: string;
+  is_active: boolean;
 };
 type FiscalYear = {
   id: string;
@@ -199,6 +218,7 @@ type StatementData = {
   liabilities?: string;
   equity?: string;
   difference?: string;
+  net_movement?: string;
   complete: boolean;
   includes_opening_balances?: boolean;
   opening_balances_complete?: boolean;
@@ -282,6 +302,7 @@ export function FinanceAccountingWorkspace({
   const sections = [
     ["Dashboard", allowed(permissions, "report", "view")],
     ["Chart of Accounts", allowed(permissions, "account", "view")],
+    ["Posting Mappings", allowed(permissions, "account", "view")],
     ["Fiscal Years & Periods", allowed(permissions, "period", "view")],
     ["Cost Centres", allowed(permissions, "cost_centre", "view")],
     ["Expense Categories", allowed(permissions, "expense_category", "view")],
@@ -297,6 +318,12 @@ export function FinanceAccountingWorkspace({
     ["Trial Balance", allowed(permissions, "report", "view")],
     ["Profit and Loss", allowed(permissions, "report", "view")],
     ["Balance Sheet", allowed(permissions, "report", "view")],
+    ["Cash Flow", allowed(permissions, "report", "view")],
+    [
+      "Financial Adjustments",
+      allowed(permissions, "journal_entry", "view") ||
+        allowed(permissions, "journal_entry", "create"),
+    ],
     ["Finance Audit History", allowed(permissions, "report", "view")],
     [
       "Receipt Vouchers",
@@ -316,7 +343,11 @@ export function FinanceAccountingWorkspace({
     [
       "Expense Drafts",
       allowed(permissions, "journal_entry", "view") ||
-        allowed(permissions, "journal_entry", "create"),
+        allowed(permissions, "journal_entry", "create") ||
+        allowed(permissions, "expense_approval", "view") ||
+        allowed(permissions, "expense_approval", "submit") ||
+        allowed(permissions, "expense_approval", "approve") ||
+        allowed(permissions, "expense_approval", "reject"),
     ],
     ["Other Finance Workflows", allowed(permissions, "report", "view")],
   ]
@@ -327,6 +358,9 @@ export function FinanceAccountingWorkspace({
     ? section
     : (sections[0] ?? "");
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [postingMappings, setPostingMappings] = useState<PostingMapping[]>([]);
+  const [editingPostingMapping, setEditingPostingMapping] =
+    useState<PostingMapping | null>(null);
   const [accountSearch, setAccountSearch] = useState("");
   const [accountTypeFilter, setAccountTypeFilter] = useState("");
   const [accountStatusFilter, setAccountStatusFilter] = useState("");
@@ -415,7 +449,7 @@ export function FinanceAccountingWorkspace({
   const refresh = useCallback(async () => {
     setError("");
     try {
-      const [a, y, p, j, c, b, sl] = await Promise.all([
+      const [a, y, p, j, c, b, sl, pm] = await Promise.all([
         allowed(permissions, "account", "view")
           ? list<Account>("/finance/accounts/?page_size=100")
           : Promise.resolve([] as Account[]),
@@ -442,6 +476,9 @@ export function FinanceAccountingWorkspace({
               "/finance/bank-statement-lines/?page_size=100",
             )
           : Promise.resolve([] as BankStatementLine[]),
+        allowed(permissions, "account", "view")
+          ? list<PostingMapping>("/finance/posting-mappings/")
+          : Promise.resolve([] as PostingMapping[]),
       ]);
       setAccounts(a);
       setYears(y);
@@ -450,6 +487,7 @@ export function FinanceAccountingWorkspace({
       setCostCentres(c);
       setBankAccounts(b);
       setBankStatementLines(sl);
+      setPostingMappings(pm);
       if (!ledgerAccount && a.length) setLedgerAccount(a[0].id);
       if (!selectedBankAccount && b.length) setSelectedBankAccount(b[0].id);
     } catch {
@@ -481,6 +519,12 @@ export function FinanceAccountingWorkspace({
       void apiRequest<StatementData>("/finance/reports/balance-sheet/" + qs)
         .then((response) => setStatement(response.data))
         .catch(() => setError("Balance Sheet report could not be loaded."));
+    } else if (activeSection === "Cash Flow") {
+      void apiRequest<StatementData>("/finance/reports/cash-flow/" + qs)
+        .then((response) => setStatement(response.data))
+        .catch(() =>
+          setError("Cash flow movement report could not be loaded."),
+        );
     } else if (activeSection === "Department Revenue & Expense") {
       setDepartmentReportLoading(true);
       void apiRequest<DepartmentReportData>(
@@ -556,6 +600,39 @@ export function FinanceAccountingWorkspace({
     } catch {
       setError(
         "The Finance API rejected the request. Check fields, period and role permissions.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePostingMapping(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = Object.fromEntries(
+      new FormData(event.currentTarget).entries(),
+    );
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest<PostingMapping>("/finance/posting-mappings/", {
+        method: "PUT",
+        body: JSON.stringify({
+          source_system: values.source_system,
+          component: String(values.component ?? "").trim(),
+          debit_account: values.debit_account,
+          credit_account: values.credit_account,
+          is_active: values.is_active === "on",
+        }),
+      });
+      setEditingPostingMapping(null);
+      setNotice(
+        "Posting mapping saved. It applies only to future posting attempts.",
+      );
+      await refresh();
+    } catch {
+      setError(
+        "Mapping save failed. Check account ownership, postability, and Finance permission.",
       );
     } finally {
       setBusy(false);
@@ -1073,28 +1150,69 @@ export function FinanceAccountingWorkspace({
               <p className="mb-2 text-xs text-muted">
                 Posted journal movement only; opening balances are excluded.
               </p>
-              {dashboard?.revenue_expense_trends.length ? (
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr>
-                      <th className="p-2">Month</th>
-                      <th className="p-2">Revenue</th>
-                      <th className="p-2">Expenses</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {dashboard.revenue_expense_trends.map((row) => (
-                      <tr key={row.month} className="border-t">
-                        <td className="p-2">{row.month}</td>
-                        <td className="p-2">{row.income}</td>
-                        <td className="p-2">{row.expenses}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              {dashboard ? (
+                <>
+                  <div
+                    aria-label="Monthly posted income and expenses bar chart"
+                    className="h-72 w-full"
+                    role="img"
+                  >
+                    <ResponsiveContainer height="100%" width="100%">
+                      <BarChart
+                        data={dashboard.revenue_expense_trends.map((row) => ({
+                          month: row.month,
+                          income: Number(row.income),
+                          expenses: Number(row.expenses),
+                        }))}
+                        margin={{ top: 8, right: 12, left: 8, bottom: 8 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="month" />
+                        <YAxis />
+                        <Tooltip
+                          formatter={(value, name) => [
+                            Number(value).toFixed(2),
+                            String(name),
+                          ]}
+                        />
+                        <Legend />
+                        <Bar dataKey="income" fill="#0f766e" name="Income" />
+                        <Bar
+                          dataKey="expenses"
+                          fill="#d97706"
+                          name="Expenses"
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                  {dashboard.revenue_expense_trends.length ? (
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr>
+                          <th className="p-2">Month</th>
+                          <th className="p-2">Revenue</th>
+                          <th className="p-2">Expenses</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {dashboard.revenue_expense_trends.map((row) => (
+                          <tr key={row.month} className="border-t">
+                            <td className="p-2">{row.month}</td>
+                            <td className="p-2">{row.income}</td>
+                            <td className="p-2">{row.expenses}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p className="text-sm text-muted">
+                      No posted revenue or expense activity for these filters.
+                    </p>
+                  )}
+                </>
               ) : (
                 <p className="text-sm text-muted">
-                  No posted revenue or expense activity for these filters.
+                  Dashboard data could not be loaded.
                 </p>
               )}
             </div>
@@ -1217,7 +1335,8 @@ export function FinanceAccountingWorkspace({
       )}
 
       {(activeSection === "Profit and Loss" ||
-        activeSection === "Balance Sheet") &&
+        activeSection === "Balance Sheet" ||
+        activeSection === "Cash Flow") &&
         !loading && (
           <div className="space-y-4">
             <Card>
@@ -1254,16 +1373,18 @@ export function FinanceAccountingWorkspace({
             <Card className="space-y-3">
               <h3 className="font-semibold">{activeSection}</h3>
               <p role="status" className="text-sm text-amber-800">
-                Provisional report from posted journal movements. Opening
-                balances are not configured, so this is not a complete financial
-                statement.
+                {activeSection === "Cash Flow"
+                  ? "Partial bank-ledger movement report from posted journals. Cash accounts and opening balances are not included, so this is not a complete cash-flow statement."
+                  : "Provisional report from posted journal movements. Opening balances are not configured, so this is not a complete financial statement."}
               </p>
               {statement && (
                 <>
                   <p className="text-sm">
                     {activeSection === "Profit and Loss"
                       ? `Revenue ${statement.revenue} · Expenses ${statement.expenses} · Net result ${statement.net_result}`
-                      : `Assets ${statement.assets} · Liabilities ${statement.liabilities} · Equity ${statement.equity} · Difference ${statement.difference}`}
+                      : activeSection === "Balance Sheet"
+                        ? `Assets ${statement.assets} · Liabilities ${statement.liabilities} · Equity ${statement.equity} · Difference ${statement.difference}`
+                        : `Net movement in configured bank accounts ${statement.net_movement}`}
                   </p>
                   {statement.accounts.length ? (
                     <div className="overflow-x-auto">
@@ -2001,7 +2122,7 @@ export function FinanceAccountingWorkspace({
               {
                 name: "Expense classification, approval and reporting",
                 blocker:
-                  "Expense draft capture is available; categories, account mappings, supporting evidence, approval and reporting rules need Finance approval.",
+                  "Expense drafts, evidence, and independent Department then Finance decisions are available. Approved expenses do not automatically trigger payout. Expense-to-ledger posting, account mappings, and complete expense reporting remain to be configured and verified.",
               },
               {
                 name: "Petty cash register and reconciliation",
@@ -2021,7 +2142,7 @@ export function FinanceAccountingWorkspace({
               {
                 name: "Cash flow report",
                 blocker:
-                  "Operating, investing and financing classifications need Finance approval.",
+                  "A partial bank-ledger movement report is available. Cash-account coverage, approved cash-flow classifications, and opening balances are still required for a complete statement.",
               },
               {
                 name: "Tax and statutory reports",
@@ -2036,21 +2157,25 @@ export function FinanceAccountingWorkspace({
               {
                 name: "Voucher approval and posting",
                 blocker:
-                  "Draft capture is available; approval roles and posting mappings are pending.",
+                  "Receipt, payment, and contra draft capture is available. Specialized voucher approval, posting, and reconciliation with the generic journal lifecycle remain incomplete pending approved roles and mappings.",
               },
               {
-                name: "Financial adjustments and reopening",
+                name: "Financial adjustments and closed-period corrections",
                 blocker:
-                  "Adjustment approval and period-reopening rules need Finance approval.",
+                  "A reasoned adjustment workflow with separate approval and posting controls is available. Corrections use an open period and do not reopen closed periods. Runtime and role-grant verification remain pending.",
               },
             ].map(({ name, blocker }) => (
               <li key={name} className="rounded border p-3 text-sm">
                 <strong>{name}</strong>
-                <p className="mt-1 text-muted">Unavailable — {blocker}</p>
+                <p className="mt-1 text-muted">Remaining gap — {blocker}</p>
               </li>
             ))}
           </ul>
         </Card>
+      )}
+
+      {activeSection === "Financial Adjustments" && !loading && (
+        <FinanceAdjustmentWorkspace permissions={permissions} userId={userId} />
       )}
 
       {activeSection === "Receipt Vouchers" && !loading && (
@@ -2086,6 +2211,17 @@ export function FinanceAccountingWorkspace({
           canViewCategories={allowed(permissions, "expense_category", "view")}
           canViewEvidence={allowed(permissions, "expense_evidence", "view")}
           canUploadEvidence={allowed(permissions, "expense_evidence", "create")}
+          canViewCostCentres={allowed(permissions, "cost_centre", "view")}
+          canViewEvidencePolicy={allowed(
+            permissions,
+            "expense_evidence_policy",
+            "view",
+          )}
+          canSubmit={allowed(permissions, "expense_approval", "submit")}
+          canViewApprovals={allowed(permissions, "expense_approval", "view")}
+          canApprove={allowed(permissions, "expense_approval", "approve")}
+          canReject={allowed(permissions, "expense_approval", "reject")}
+          currentUserId={userId}
         />
       )}
 
@@ -2100,7 +2236,186 @@ export function FinanceAccountingWorkspace({
         <FinancePettyCashFundWorkspace
           canView={allowed(permissions, "petty_cash_fund", "view")}
           canConfigure={allowed(permissions, "petty_cash_fund", "configure")}
+          canViewCustodian={allowed(permissions, "petty_cash_custodian", "view")}
+          canConfigureCustodian={allowed(permissions, "petty_cash_custodian", "configure")}
         />
+      )}
+
+      {activeSection === "Posting Mappings" && !loading && (
+        <div className="space-y-4">
+          <Card className="space-y-3">
+            <h3 className="font-semibold">Finance posting mappings</h3>
+            <p className="text-sm text-muted">
+              Configure mappings only from Finance-approved account values and
+              the exact component keys published by each source workflow.
+              Mappings are hospital-scoped and audited.
+            </p>
+            {allowed(permissions, "account", "configure") ? (
+              <form
+                key={editingPostingMapping?.id ?? "new-posting-mapping"}
+                className="grid gap-3 md:grid-cols-3"
+                onSubmit={(event) => void savePostingMapping(event)}
+              >
+                <label className="text-sm">
+                  Source system
+                  <select
+                    name="source_system"
+                    className="mt-1 w-full rounded border p-2"
+                    defaultValue={
+                      editingPostingMapping?.source_system ?? "FR-BIL"
+                    }
+                  >
+                    {[
+                      "FR-BIL",
+                      "FR-PAY",
+                      "FR-PRO",
+                      "FR-PRL",
+                      "FR-INS",
+                      "FR-GOV",
+                    ].map((source) => (
+                      <option key={source}>{source}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="text-sm">
+                  Exact component key
+                  <input
+                    name="component"
+                    className="mt-1 w-full rounded border p-2"
+                    maxLength={80}
+                    required
+                    defaultValue={editingPostingMapping?.component ?? ""}
+                  />
+                </label>
+                <label className="text-sm">
+                  Debit account
+                  <select
+                    name="debit_account"
+                    className="mt-1 w-full rounded border p-2"
+                    defaultValue={editingPostingMapping?.debit_account ?? ""}
+                    required
+                  >
+                    <option value="">Select account</option>
+                    {accounts
+                      .filter(
+                        (account) => account.is_active && account.is_postable,
+                      )
+                      .map((account) => (
+                        <option key={account.id} value={account.id}>
+                          {account.code} · {account.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label className="text-sm">
+                  Credit account
+                  <select
+                    name="credit_account"
+                    className="mt-1 w-full rounded border p-2"
+                    defaultValue={editingPostingMapping?.credit_account ?? ""}
+                    required
+                  >
+                    <option value="">Select account</option>
+                    {accounts
+                      .filter(
+                        (account) => account.is_active && account.is_postable,
+                      )
+                      .map((account) => (
+                        <option key={account.id} value={account.id}>
+                          {account.code} · {account.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    name="is_active"
+                    defaultChecked={editingPostingMapping?.is_active ?? true}
+                  />{" "}
+                  Active
+                </label>
+                <div className="flex gap-2">
+                  <Button disabled={busy}>
+                    {editingPostingMapping ? "Update mapping" : "Save mapping"}
+                  </Button>
+                  {editingPostingMapping && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setEditingPostingMapping(null)}
+                    >
+                      Cancel edit
+                    </Button>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <p className="text-sm text-muted">
+                Your role can view mappings but cannot configure them.
+              </p>
+            )}
+          </Card>
+          <Card className="overflow-x-auto">
+            <h3 className="mb-3 font-semibold">Configured mappings</h3>
+            {postingMappings.length ? (
+              <table className="w-full min-w-[700px] text-left text-sm">
+                <thead>
+                  <tr>
+                    {[
+                      "Source",
+                      "Component",
+                      "Debit account",
+                      "Credit account",
+                      "Status",
+                      "Action",
+                    ].map((label) => (
+                      <th className="p-2" key={label}>
+                        {label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {postingMappings.map((mapping) => (
+                    <tr className="border-t" key={mapping.id}>
+                      <td className="p-2">{mapping.source_system}</td>
+                      <td className="p-2">{mapping.component}</td>
+                      <td className="p-2">
+                        {accounts.find(
+                          (account) => account.id === mapping.debit_account,
+                        )?.code ?? mapping.debit_account}
+                      </td>
+                      <td className="p-2">
+                        {accounts.find(
+                          (account) => account.id === mapping.credit_account,
+                        )?.code ?? mapping.credit_account}
+                      </td>
+                      <td className="p-2">
+                        {mapping.is_active ? "Active" : "Inactive"}
+                      </td>
+                      <td className="p-2">
+                        {allowed(permissions, "account", "configure") && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={() => setEditingPostingMapping(mapping)}
+                          >
+                            Edit
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="text-sm text-muted">
+                No posting mappings are configured.
+              </p>
+            )}
+          </Card>
+        </div>
       )}
 
       {activeSection === "Chart of Accounts" && !loading && (

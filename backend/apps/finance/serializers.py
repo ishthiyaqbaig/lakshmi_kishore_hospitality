@@ -15,9 +15,16 @@ from .models import (
     FinanceCostCentre,
     FinanceExpenseCategory,
     FinanceExpenseDraft,
+    FinanceExpenseApprovalStage,
+    FinanceExpenseEvidencePolicy,
+    FinanceExpenseApprovalAuthority,
+    FinanceExpenseApprovalAttempt,
+    FinanceExpenseApprovalDecision,
     FinanceExpenseEvidence,
     FinanceExpenseEvidenceType,
     FinanceExpenseType,
+    FinancePettyCashCustodianAssignment,
+    FinancePettyCashFund,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
     FinancePettyCashFund,
@@ -391,6 +398,7 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
             "emergency_justification",
             "amount",
             "currency_code",
+            "settlement_method",
             "reference_number",
             "cost_centre_id",
             "category_id",
@@ -428,6 +436,9 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Amount must be greater than zero.")
         return value
 
+    def validate_reference_number(self, value):
+        return value.strip()
+
     def validate(self, attrs):
         writable_fields = {
             "expense_date",
@@ -437,6 +448,7 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
             "employee_claim_details",
             "emergency_justification",
             "amount",
+            "settlement_method",
             "reference_number",
             "cost_centre_id",
             "category_id",
@@ -527,6 +539,89 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class FinanceExpenseEvidencePolicySerializer(serializers.ModelSerializer):
+    category_id = serializers.UUIDField()
+
+    class Meta:
+        model = FinanceExpenseEvidencePolicy
+        fields = ["id", "category_id", "evidence_type", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class FinanceExpenseApprovalAuthoritySerializer(serializers.ModelSerializer):
+    approver_id = serializers.UUIDField()
+    department_id = serializers.UUIDField(required=False, allow_null=True)
+
+    class Meta:
+        model = FinanceExpenseApprovalAuthority
+        fields = [
+            "id", "approver_id", "stage", "department_id", "maximum_amount",
+            "is_active", "created_at", "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        stage = attrs.get("stage")
+        department_id = attrs.get("department_id")
+        if stage == "department" and department_id is None:
+            raise serializers.ValidationError({"department_id": "Department-stage authority requires a department."})
+        if stage == "finance" and department_id is not None:
+            raise serializers.ValidationError({"department_id": "Finance-stage authority is hospital-wide and cannot be department scoped."})
+        return attrs
+
+
+class FinanceExpenseDecisionRequestSerializer(serializers.Serializer):
+    stage = serializers.ChoiceField(choices=FinanceExpenseApprovalStage.choices)
+    reason = serializers.CharField(max_length=1000, trim_whitespace=True, required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if self.context.get("decision") == "rejected" and not attrs.get("reason", "").strip():
+            raise serializers.ValidationError({"reason": "A rejection reason is required."})
+        return attrs
+
+
+class FinanceEvidenceExceptionRequestSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=1000, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if not value:
+            raise serializers.ValidationError("An evidence exception reason is required.")
+        return value
+
+
+class FinanceActiveStateSerializer(serializers.Serializer):
+    is_active = serializers.BooleanField()
+
+
+class FinanceExpenseApprovalAuthorityPatchSerializer(serializers.Serializer):
+    maximum_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    is_active = serializers.BooleanField(required=False)
+
+    def validate(self, attrs):
+        if not attrs:
+            raise serializers.ValidationError("Provide a new maximum amount or activation state.")
+        return attrs
+
+
+class FinanceExpenseApprovalDecisionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = FinanceExpenseApprovalDecision
+        fields = ["id", "attempt_id", "stage", "decision", "decided_by_id", "decided_at", "reason"]
+        read_only_fields = fields
+
+
+class FinanceExpenseApprovalAttemptSerializer(serializers.ModelSerializer):
+    decisions = FinanceExpenseApprovalDecisionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = FinanceExpenseApprovalAttempt
+        fields = [
+            "id", "attempt_number", "submitted_by_id", "submitted_at",
+            "evidence_exception_reason", "decisions",
+        ]
+        read_only_fields = fields
+
+
 class FinanceExpenseCategorySerializer(serializers.ModelSerializer):
     parent_id = serializers.UUIDField(required=False, allow_null=True)
 
@@ -584,11 +679,36 @@ class FinanceExpenseCategorySerializer(serializers.ModelSerializer):
 
 
 class FinancePettyCashFundSerializer(serializers.ModelSerializer):
+    cash_account_code = serializers.CharField(source="cash_account.code", read_only=True, allow_null=True)
+    cost_centre_code = serializers.CharField(source="cost_centre.code", read_only=True, allow_null=True)
+
     class Meta:
         model = FinancePettyCashFund
-        fields = ["id", "code", "name", "is_active", "created_at", "updated_at"]
+        fields = [
+            "id", "code", "name", "cash_account", "cash_account_code",
+            "cost_centre", "cost_centre_code", "is_active", "created_at", "updated_at",
+        ]
         read_only_fields = ["id", "created_at", "updated_at"]
         validators = []
+
+    cash_account = serializers.PrimaryKeyRelatedField(
+        queryset=FinanceAccount.objects.none(), required=False, allow_null=True
+    )
+    cost_centre = serializers.PrimaryKeyRelatedField(
+        queryset=FinanceCostCentre.objects.none(), required=False, allow_null=True
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        hospital_id = self.context.get("hospital_id")
+        if hospital_id:
+            self.fields["cash_account"].queryset = FinanceAccount.objects.filter(
+                hospital_id=hospital_id, is_active=True, is_postable=True,
+                account_type="asset",
+            )
+            self.fields["cost_centre"].queryset = FinanceCostCentre.objects.filter(
+                hospital_id=hospital_id, is_active=True
+            )
 
     def validate_code(self, value):
         value = value.strip().upper()
@@ -610,9 +730,44 @@ class FinancePettyCashFundSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        if set(self.initial_data) - {"code", "name", "is_active"}:
+        if set(self.initial_data) - {"code", "name", "cash_account", "cost_centre", "is_active"}:
             raise serializers.ValidationError("Unsupported petty cash fund field.")
+        account = attrs.get("cash_account", getattr(self.instance, "cash_account", None))
+        centre = attrs.get("cost_centre", getattr(self.instance, "cost_centre", None))
+        if account is not None and account.hospital_id != self.context["hospital_id"]:
+            raise serializers.ValidationError({"cash_account": "Account must belong to this hospital."})
+        if centre is not None and centre.hospital_id != self.context["hospital_id"]:
+            raise serializers.ValidationError({"cost_centre": "Cost centre must belong to this hospital."})
+        if centre is not None and centre.department_id:
+            if centre.department.hospital_id != self.context["hospital_id"]:
+                raise serializers.ValidationError({"cost_centre": "Cost centre department is outside this hospital."})
         return attrs
+
+
+class FinancePettyCashCustodianAssignmentSerializer(serializers.ModelSerializer):
+    custodian_name = serializers.CharField(source="custodian.full_name", read_only=True)
+    custodian_username = serializers.CharField(source="custodian.username", read_only=True)
+
+    class Meta:
+        model = FinancePettyCashCustodianAssignment
+        fields = [
+            "id", "fund", "custodian", "custodian_name", "custodian_username",
+            "assigned_at", "assigned_by_id", "revoked_at", "revoked_by_id", "revoke_reason",
+        ]
+        read_only_fields = fields
+
+
+class FinancePettyCashCustodianAssignRequestSerializer(serializers.Serializer):
+    custodian_id = serializers.UUIDField()
+
+
+class FinancePettyCashCustodianRevokeRequestSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=300, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if not value:
+            raise serializers.ValidationError("A revocation reason is required.")
+        return value
 
 
 class FinanceAccountSerializer(serializers.ModelSerializer):
@@ -1076,6 +1231,25 @@ class JournalEntryCreateSerializer(serializers.Serializer):
         max_length=160, required=False, allow_blank=True, default=""
     )
     lines = JournalLineInputSerializer(many=True, min_length=2)
+
+
+class FinanceAdjustmentCreateSerializer(JournalEntryCreateSerializer):
+    """Financial adjustment journals require an explicit reason and reference."""
+
+    description = serializers.CharField(max_length=150)
+    source_reference = serializers.CharField(max_length=80, trim_whitespace=True)
+    adjustment_reason = serializers.CharField(max_length=200, trim_whitespace=True)
+    original_entry_id = serializers.UUIDField(required=False, allow_null=True)
+
+    def validate_adjustment_reason(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("An adjustment reason is required.")
+        return value.strip()
+
+    def validate_source_reference(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("An adjustment reference is required.")
+        return value.strip()
 
 
 class JournalEntryUpdateSerializer(serializers.Serializer):

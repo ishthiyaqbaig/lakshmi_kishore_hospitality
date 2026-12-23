@@ -31,13 +31,14 @@ from rest_framework.views import APIView
 
 from apps.administration.models import Department, HospitalProfile
 from apps.audit.models import AuditEvent
-from apps.billing.access import request_hospital_id
+from apps.billing.access import hospital_id_for_grant, request_hospital_id
 from apps.common.audit import record_audit_event
 from apps.common.idempotency import execute_idempotent_operation
 from apps.common.pagination import NextCarePageNumberPagination
 from apps.common.responses import api_success
-from apps.iam.models import PermissionAction
+from apps.iam.models import PermissionAction, User
 from apps.iam.permissions import PortalPermission
+from apps.iam.services import active_grants_for_user
 
 from .attachment_services import upload_expense_evidence, upload_journal_attachment
 from .models import (
@@ -53,7 +54,14 @@ from .models import (
     FinanceExpenseCategory,
     FinanceExpenseDraft,
     FinanceExpenseDraftStatus,
+    FinanceExpenseApprovalAuthority,
+    FinanceExpenseApprovalAttempt,
+    FinanceExpenseApprovalStage,
+    FinanceExpenseDecision,
+    FinanceExpenseEvidencePolicy,
     FinanceExpenseEvidence,
+    FinancePettyCashFund,
+    FinancePettyCashCustodianAssignment,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
@@ -86,8 +94,19 @@ from .serializers import (
     FinanceCostCentreSerializer,
     FinanceExpenseCategorySerializer,
     FinanceExpenseDraftSerializer,
+    FinanceExpenseApprovalAuthoritySerializer,
+    FinanceExpenseApprovalAttemptSerializer,
+    FinanceExpenseDecisionRequestSerializer,
+    FinanceEvidenceExceptionRequestSerializer,
+    FinanceActiveStateSerializer,
+    FinanceExpenseApprovalAuthorityPatchSerializer,
+    FinanceExpenseEvidencePolicySerializer,
     FinanceExpenseEvidenceSerializer,
     FinanceExpenseEvidenceUploadSerializer,
+    FinancePettyCashFundSerializer,
+    FinancePettyCashCustodianAssignmentSerializer,
+    FinancePettyCashCustodianAssignRequestSerializer,
+    FinancePettyCashCustodianRevokeRequestSerializer,
     FinanceJournalAttachmentSerializer,
     FinanceJournalAttachmentUploadSerializer,
     FinancePaymentVoucherSerializer,
@@ -100,6 +119,7 @@ from .serializers import (
     FinancialPeriodSerializer,
     FiscalYearSerializer,
     JournalEntryCreateSerializer,
+    FinanceAdjustmentCreateSerializer,
     JournalEntrySerializer,
     JournalEntryUpdateSerializer,
     JournalRejectionSerializer,
@@ -126,6 +146,8 @@ from .services import (
     reject_journal_entry,
     reverse_journal_entry,
     submit_journal_entry,
+    decide_expense,
+    submit_expense,
     update_contra_voucher_draft,
     update_draft_journal_entry,
     update_expense_draft,
@@ -243,6 +265,18 @@ class FinanceScopedView(APIView):
 
     def hospital_id(self, request):
         return request_hospital_id(request)
+
+    def permission_hospital_id(self, request):
+        grant_id = getattr(getattr(request, "auth", None), "active_grant_id", None)
+        if grant_id is None or not request.user.is_authenticated:
+            return None
+        grant = (
+            active_grants_for_user(request.user)
+            .select_related("user_role__department")
+            .filter(id=grant_id)
+            .first()
+        )
+        return hospital_id_for_grant(grant) if grant is not None else None
 
 
 def _get_date_filters(request):
@@ -793,6 +827,79 @@ class ProfitAndLossView(FinanceScopedView):
             },
             request=request,
         )
+
+
+class CashFlowMovementView(FinanceScopedView):
+    """Report posted movement for explicitly configured bank-linked ledger accounts."""
+
+    required_permissions = [("FR-FIN", "report", PermissionAction.VIEW)]
+
+    @extend_schema(responses={200: dict})
+    def get(self, request):
+        hospital_id = self.hospital_id(request)
+        bank_accounts = list(
+            FinanceBankAccount.objects.filter(
+                hospital_id=hospital_id, is_active=True
+            ).select_related("finance_account").order_by("code", "id")
+        )
+        account_ids = {bank.finance_account_id for bank in bank_accounts}
+        lines = _posted_lines_for_request(request, hospital_id).filter(
+            account_id__in=account_ids
+        )
+        rows = {
+            row["account_id"]: row
+            for row in lines.values(
+                "account_id", "account__code", "account__name"
+            ).annotate(
+                debit=Coalesce(
+                    Sum("debit"), Value(Decimal("0.00")),
+                    output_field=DecimalField(max_digits=18, decimal_places=2),
+                ),
+                credit=Coalesce(
+                    Sum("credit"), Value(Decimal("0.00")),
+                    output_field=DecimalField(max_digits=18, decimal_places=2),
+                ),
+            )
+        }
+        accounts = []
+        total_movement = Decimal("0.00")
+        account_groups = {}
+        for bank in bank_accounts:
+            account_groups.setdefault(bank.finance_account_id, {"account": bank.finance_account, "banks": []})["banks"].append(bank)
+        for account_id, group in account_groups.items():
+            account = group["account"]
+            row = rows.get(account_id)
+            movement = (row["debit"] - row["credit"]) if row else Decimal("0.00")
+            total_movement += movement
+            accounts.append({
+                "bank_account_ids": [str(bank.id) for bank in group["banks"]],
+                "bank_codes": [bank.code for bank in group["banks"]],
+                "bank_names": [bank.name for bank in group["banks"]],
+                "account_code": account.code,
+                "account_name": account.name,
+                "code": account.code,
+                "name": account.name,
+                "type": "configured_bank_account",
+                "amount": f"{movement:.2f}",
+                "debit_movement": f"{row['debit'] if row else Decimal('0.00'):.2f}",
+                "credit_movement": f"{row['credit'] if row else Decimal('0.00'):.2f}",
+                "net_movement": f"{movement:.2f}",
+            })
+        return api_success({
+            "from": request.query_params.get("from"),
+            "to": request.query_params.get("to"),
+            "source": "posted_journal_lines_for_configured_bank_accounts",
+            "cash_accounts_included": False,
+            "opening_balances_included": False,
+            "complete": False,
+            "completeness_reasons": [
+                "Only explicitly configured bank-linked ledger accounts are included.",
+                "Cash and petty-cash accounts require approved classifications and mappings.",
+                "Opening balances are not configured, so this is period movement rather than a complete cash-flow statement.",
+            ],
+            "net_movement": f"{total_movement:.2f}",
+            "accounts": accounts,
+        }, request=request)
 
 
 class DepartmentRevenueExpenseView(FinanceScopedView):
@@ -1492,6 +1599,10 @@ class FinanceExpenseDraftDetailView(FinanceScopedView):
             resource_type="FinanceExpenseDraft",
             voucher_id=expense.id,
         )
+        data["approval_attempts"] = FinanceExpenseApprovalAttemptSerializer(
+            expense.approval_attempts.prefetch_related("decisions").order_by("attempt_number"),
+            many=True,
+        ).data
         return api_success(data, request=request)
 
     @extend_schema(
@@ -1519,6 +1630,267 @@ class FinanceExpenseDraftDetailView(FinanceScopedView):
                 FinanceExpenseDraftSerializer(updated).data,
                 request=request,
             )
+
+
+class FinanceExpenseEvidencePolicyListCreateView(FinanceScopedView):
+    permission_map = {
+        "GET": [("FR-FIN", "expense_evidence_policy", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "expense_evidence_policy", PermissionAction.CONFIGURE)],
+    }
+
+    @extend_schema(responses={200: FinanceExpenseEvidencePolicySerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        policies = FinanceExpenseEvidencePolicy.objects.filter(
+            hospital_id=self.hospital_id(request)
+        ).select_related("category")
+        category_id = request.query_params.get("category_id")
+        if category_id:
+            policies = policies.filter(category_id=category_id)
+        return api_success(FinanceExpenseEvidencePolicySerializer(policies, many=True).data, request=request)
+
+    @transaction.atomic
+    @extend_schema(request=FinanceExpenseEvidencePolicySerializer, responses={201: FinanceExpenseEvidencePolicySerializer}, tags=["Finance"])
+    def post(self, request):
+        hospital_id = self.hospital_id(request)
+        serializer = FinanceExpenseEvidencePolicySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        category = FinanceExpenseCategory.objects.filter(
+            id=serializer.validated_data["category_id"], hospital_id=hospital_id, is_active=True
+        ).first()
+        if category is None:
+            raise ValidationError({"category_id": "Category must be active and belong to this hospital."})
+        try:
+            policy = FinanceExpenseEvidencePolicy.objects.create(
+                hospital_id=hospital_id, category=category,
+                evidence_type=serializer.validated_data["evidence_type"],
+                is_active=serializer.validated_data.get("is_active", True),
+                created_by_id=request.user.id, updated_by_id=request.user.id,
+            )
+        except IntegrityError as exc:
+            raise ValidationError({"evidence_type": "This required evidence rule already exists for the category."}) from exc
+        record_audit_event(
+            request=request, actor_user=request.user, action="finance.expense_evidence_policy.created",
+            module_code="FR-FIN", resource_type="FinanceExpenseEvidencePolicy", resource_id=policy.id,
+            after_snapshot={"category_id": str(category.id), "evidence_type": policy.evidence_type, "is_active": policy.is_active},
+        )
+        return api_success(FinanceExpenseEvidencePolicySerializer(policy).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceExpenseEvidencePolicyDetailView(FinanceScopedView):
+    permission_map = {"PATCH": [("FR-FIN", "expense_evidence_policy", PermissionAction.CONFIGURE)]}
+
+    @transaction.atomic
+    @extend_schema(request=FinanceActiveStateSerializer, responses={200: FinanceExpenseEvidencePolicySerializer}, tags=["Finance"])
+    def patch(self, request, policy_id):
+        policy = FinanceExpenseEvidencePolicy.objects.filter(
+            id=policy_id, hospital_id=self.hospital_id(request)
+        ).first()
+        if policy is None:
+            raise NotFound("Expense evidence policy was not found.")
+        if set(request.data) != {"is_active"} or not isinstance(request.data.get("is_active"), bool):
+            raise ValidationError({"is_active": "Only activation state can be changed; add a new policy to replace a rule."})
+        before = {"is_active": policy.is_active}
+        policy.is_active = request.data["is_active"]
+        policy.updated_by_id = request.user.id
+        policy.save(update_fields=["is_active", "updated_by_id", "updated_at"])
+        record_audit_event(
+            request=request, actor_user=request.user, action="finance.expense_evidence_policy.updated",
+            module_code="FR-FIN", resource_type="FinanceExpenseEvidencePolicy", resource_id=policy.id,
+            before_snapshot=before, after_snapshot={"is_active": policy.is_active},
+        )
+        return api_success(FinanceExpenseEvidencePolicySerializer(policy).data, request=request)
+
+
+class FinanceExpenseApprovalAuthorityListCreateView(FinanceScopedView):
+    permission_map = {
+        "GET": [("FR-FIN", "expense_approval_authority", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "expense_approval_authority", PermissionAction.CONFIGURE)],
+    }
+
+    @extend_schema(responses={200: FinanceExpenseApprovalAuthoritySerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        rows = FinanceExpenseApprovalAuthority.objects.filter(
+            hospital_id=self.hospital_id(request)
+        ).select_related("approver", "department")
+        return api_success(FinanceExpenseApprovalAuthoritySerializer(rows, many=True).data, request=request)
+
+    @transaction.atomic
+    @extend_schema(request=FinanceExpenseApprovalAuthoritySerializer, responses={201: FinanceExpenseApprovalAuthoritySerializer}, tags=["Finance"])
+    def post(self, request):
+        hospital_id = self.hospital_id(request)
+        serializer = FinanceExpenseApprovalAuthoritySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        approver = User.objects.filter(
+            id=data["approver_id"], is_active=True, account_state="active", identity_type="staff"
+        ).first()
+        if approver is None:
+            raise ValidationError({"approver_id": "Approver must be an active staff identity."})
+        department = data.get("department_id")
+        if data["stage"] == FinanceExpenseApprovalStage.DEPARTMENT:
+            department = Department.objects.filter(id=department, hospital_id=hospital_id, is_active=True).first()
+            if department is None:
+                raise ValidationError({"department_id": "Department approver assignment must use an active department in this hospital."})
+        else:
+            department = None
+        try:
+            authority = FinanceExpenseApprovalAuthority.objects.create(
+                hospital_id=hospital_id, approver=approver, stage=data["stage"],
+                department=department, maximum_amount=data["maximum_amount"],
+                is_active=data.get("is_active", True), created_by_id=request.user.id,
+                updated_by_id=request.user.id,
+            )
+        except IntegrityError as exc:
+            raise ValidationError({"approver_id": "An active authority assignment for this approver and stage already exists."}) from exc
+        record_audit_event(
+            request=request, actor_user=request.user, action="finance.expense_approval_authority.created",
+            module_code="FR-FIN", resource_type="FinanceExpenseApprovalAuthority", resource_id=authority.id,
+            after_snapshot={"approver_id": str(approver.id), "stage": authority.stage,
+                "department_id": str(department.id) if department else None,
+                "maximum_amount": str(authority.maximum_amount), "is_active": authority.is_active},
+        )
+        return api_success(FinanceExpenseApprovalAuthoritySerializer(authority).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceExpenseApprovalAuthorityDetailView(FinanceScopedView):
+    permission_map = {"PATCH": [("FR-FIN", "expense_approval_authority", PermissionAction.CONFIGURE)]}
+
+    @transaction.atomic
+    @extend_schema(request=FinanceExpenseApprovalAuthorityPatchSerializer, responses={200: FinanceExpenseApprovalAuthoritySerializer}, tags=["Finance"])
+    def patch(self, request, authority_id):
+        authority = FinanceExpenseApprovalAuthority.objects.filter(
+            id=authority_id, hospital_id=self.hospital_id(request)
+        ).first()
+        if authority is None:
+            raise NotFound("Expense approval authority was not found.")
+        serializer = FinanceExpenseApprovalAuthorityPatchSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        changes = serializer.validated_data
+        before = {"maximum_amount": str(authority.maximum_amount), "is_active": authority.is_active}
+        if "maximum_amount" in changes:
+            authority.maximum_amount = changes["maximum_amount"]
+        if "is_active" in changes:
+            authority.is_active = changes["is_active"]
+        authority.updated_by_id = request.user.id
+        authority.save(update_fields=["maximum_amount", "is_active", "updated_by_id", "updated_at"])
+        record_audit_event(
+            request=request, actor_user=request.user, action="finance.expense_approval_authority.updated",
+            module_code="FR-FIN", resource_type="FinanceExpenseApprovalAuthority", resource_id=authority.id,
+            before_snapshot=before, after_snapshot={"maximum_amount": str(authority.maximum_amount), "is_active": authority.is_active},
+        )
+        return api_success(FinanceExpenseApprovalAuthoritySerializer(authority).data, request=request)
+
+
+class FinanceExpenseApprovalQueueView(FinanceScopedView):
+    permission_map = {"GET": [("FR-FIN", "expense_approval", PermissionAction.VIEW)]}
+
+    @extend_schema(responses={200: dict}, tags=["Finance"])
+    def get(self, request):
+        hospital_id = self.hospital_id(request)
+        authorities = FinanceExpenseApprovalAuthority.objects.filter(
+            hospital_id=hospital_id, approver_id=request.user.id, is_active=True
+        )
+        department_authorities = list(authorities.filter(stage=FinanceExpenseApprovalStage.DEPARTMENT).values("department_id", "maximum_amount"))
+        finance_limits = list(authorities.filter(stage=FinanceExpenseApprovalStage.FINANCE, department__isnull=True).values_list("maximum_amount", flat=True))
+        rows = FinanceExpenseDraft.objects.filter(hospital_id=hospital_id).select_related("cost_centre__department")
+        department_rows = Q(pk__in=[])
+        for authority in department_authorities:
+            department_rows |= Q(
+                status=FinanceExpenseDraftStatus.SUBMITTED,
+                cost_centre__department_id=authority["department_id"],
+                amount__lte=authority["maximum_amount"],
+            )
+        finance_rows = Q(pk__in=[])
+        for limit in finance_limits:
+            finance_rows |= Q(status=FinanceExpenseDraftStatus.DEPARTMENT_APPROVED, amount__lte=limit)
+        rows = rows.filter(department_rows | finance_rows).order_by("expense_date", "created_at")
+        page = NextCarePageNumberPagination()
+        page_rows = page.paginate_queryset(rows, request, view=self)
+        return page.get_paginated_response(FinanceExpenseDraftSerializer(page_rows, many=True).data)
+
+
+class FinanceExpenseSubmitView(FinanceScopedView):
+    permission_map = {"POST": [("FR-FIN", "expense_approval", PermissionAction.SUBMIT)]}
+
+    @extend_schema(request=None, responses={200: FinanceExpenseDraftSerializer}, tags=["Finance"])
+    def post(self, request, expense_id):
+        expense = submit_expense(
+            hospital_id=self.hospital_id(request), expense_id=expense_id,
+            actor=request.user, request=request,
+        )
+        return api_success(FinanceExpenseDraftSerializer(expense).data, request=request)
+
+
+class FinanceExpenseSubmitWithEvidenceExceptionView(FinanceScopedView):
+    permission_map = {"POST": [
+        ("FR-FIN", "expense_approval", PermissionAction.SUBMIT),
+        ("FR-FIN", "expense_evidence_exception", PermissionAction.APPROVE),
+    ]}
+
+    @extend_schema(request=FinanceEvidenceExceptionRequestSerializer, responses={200: FinanceExpenseDraftSerializer}, tags=["Finance"])
+    def post(self, request, expense_id):
+        serializer = FinanceEvidenceExceptionRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reason = serializer.validated_data.get("reason", "").strip()
+        expense = submit_expense(
+            hospital_id=self.hospital_id(request), expense_id=expense_id,
+            actor=request.user, request=request, evidence_exception_reason=reason,
+        )
+        return api_success(FinanceExpenseDraftSerializer(expense).data, request=request)
+
+
+class FinanceExpenseDecisionView(FinanceScopedView):
+    permission_map = {"POST": [("FR-FIN", "expense_approval", PermissionAction.APPROVE)]}
+
+    def get_permission_department_id(self, request):
+        expense_id = self.kwargs.get("expense_id")
+        hospital_id = self.permission_hospital_id(request)
+        if not expense_id or not hospital_id:
+            return None
+        expense = FinanceExpenseDraft.objects.filter(id=expense_id, hospital_id=hospital_id).select_related("cost_centre").first()
+        if expense and expense.status == FinanceExpenseDraftStatus.SUBMITTED and expense.cost_centre_id:
+            return expense.cost_centre.department_id
+        return None
+
+    @extend_schema(request=FinanceExpenseDecisionRequestSerializer, responses={200: FinanceExpenseDraftSerializer}, tags=["Finance"])
+    def post(self, request, expense_id):
+        serializer = FinanceExpenseDecisionRequestSerializer(data=request.data, context={"decision": "approved"})
+        serializer.is_valid(raise_exception=True)
+        expense = decide_expense(
+            hospital_id=self.hospital_id(request), expense_id=expense_id,
+            actor=request.user, stage=serializer.validated_data["stage"],
+            decision=FinanceExpenseDecision.APPROVED,
+            reason=serializer.validated_data.get("reason", ""), request=request,
+        )
+        return api_success(FinanceExpenseDraftSerializer(expense).data, request=request)
+
+
+class FinanceExpenseRejectionView(FinanceScopedView):
+    permission_map = {"POST": [("FR-FIN", "expense_approval", PermissionAction.REJECT)]}
+
+    def get_permission_department_id(self, request):
+        expense_id = self.kwargs.get("expense_id")
+        hospital_id = self.permission_hospital_id(request)
+        if not expense_id or not hospital_id:
+            return None
+        expense = FinanceExpenseDraft.objects.filter(
+            id=expense_id, hospital_id=hospital_id
+        ).select_related("cost_centre").first()
+        if expense and expense.status == FinanceExpenseDraftStatus.SUBMITTED and expense.cost_centre_id:
+            return expense.cost_centre.department_id
+        return None
+
+    @extend_schema(request=FinanceExpenseDecisionRequestSerializer, responses={200: FinanceExpenseDraftSerializer}, tags=["Finance"])
+    def post(self, request, expense_id):
+        serializer = FinanceExpenseDecisionRequestSerializer(data=request.data, context={"decision": "rejected"})
+        serializer.is_valid(raise_exception=True)
+        expense = decide_expense(
+            hospital_id=self.hospital_id(request), expense_id=expense_id,
+            actor=request.user, stage=serializer.validated_data["stage"],
+            decision=FinanceExpenseDecision.REJECTED,
+            reason=serializer.validated_data["reason"], request=request,
+        )
+        return api_success(FinanceExpenseDraftSerializer(expense).data, request=request)
 
 
 class FinanceReceiptVoucherListCreateView(FinanceScopedView):
@@ -2124,11 +2496,75 @@ class JournalEntryListCreateView(FinanceScopedView):
     def post(self, request):
         serializer = JournalEntryCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if serializer.validated_data.get("source_system") == "FR-FIN-ADJUSTMENT":
+            raise ValidationError(
+                {"source_system": "Use the dedicated adjustment workflow."}
+            )
         entry = create_journal_entry(
             hospital_id=self.hospital_id(request),
             actor=request.user,
             request=request,
             data=serializer.validated_data,
+        )
+        return api_success(
+            JournalEntrySerializer(entry).data,
+            request=request,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class FinanceAdjustmentListCreateView(FinanceScopedView):
+    """Create adjustment drafts that use the journal approval and posting gates."""
+
+    audit_resource_type = "FinanceAdjustment"
+    permission_map = {
+        "GET": [("FR-FIN", "journal_entry", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "journal_entry", PermissionAction.CREATE)],
+    }
+
+    @extend_schema(responses={200: JournalEntrySerializer(many=True)})
+    def get(self, request):
+        rows = JournalEntry.objects.filter(
+            hospital_id=self.hospital_id(request),
+            source_system="FR-FIN-ADJUSTMENT",
+        ).prefetch_related("lines__account")
+        page = NextCarePageNumberPagination()
+        page_rows = page.paginate_queryset(rows, request, view=self)
+        return page.get_paginated_response(
+            JournalEntrySerializer(page_rows, many=True).data
+        )
+
+    @extend_schema(
+        request=FinanceAdjustmentCreateSerializer,
+        responses={201: JournalEntrySerializer, 400: dict, 403: dict, 404: dict},
+    )
+    def post(self, request):
+        serializer = FinanceAdjustmentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = dict(serializer.validated_data)
+        reason = values.pop("adjustment_reason")
+        original_id = values.pop("original_entry_id", None)
+        hospital_id = self.hospital_id(request)
+        original_reference = ""
+        if original_id is not None:
+            original = JournalEntry.objects.filter(
+                id=original_id,
+                hospital_id=hospital_id,
+                status=JournalEntryStatus.POSTED,
+            ).first()
+            if original is None:
+                raise NotFound("Original posted journal was not found in this hospital.")
+            original_reference = f" Original posted journal {original.entry_number}."
+        values["source_system"] = "FR-FIN-ADJUSTMENT"
+        values["description"] = (
+            f"Adjustment {values['source_reference']}: {reason}.{original_reference} "
+            f"{values['description']}"
+        )[:500]
+        entry = create_journal_entry(
+            hospital_id=hospital_id,
+            actor=request.user,
+            request=request,
+            data=values,
         )
         return api_success(
             JournalEntrySerializer(entry).data,
@@ -2450,6 +2886,21 @@ class JournalEntryDetailView(FinanceScopedView):
         request=JournalEntryUpdateSerializer, responses={200: JournalEntrySerializer}
     )
     def patch(self, request, entry_id):
+        adjustment = JournalEntry.objects.filter(
+            id=entry_id,
+            hospital_id=self.hospital_id(request),
+            source_system="FR-FIN-ADJUSTMENT",
+        ).exists()
+        if request.data.get("source_system") == "FR-FIN-ADJUSTMENT":
+            raise ValidationError(
+                {"source_system": "Use the dedicated adjustment workflow."}
+            )
+        if adjustment and {"source_system", "source_reference"}.intersection(
+            request.data
+        ):
+            raise ValidationError(
+                {"adjustment": "Adjustment source and reference cannot be changed."}
+            )
         serializer = JournalEntryUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         entry = update_draft_journal_entry(
@@ -2863,7 +3314,9 @@ class FinancePettyCashFundListCreateView(FinanceScopedView):
 
     @extend_schema(responses={200: FinancePettyCashFundSerializer(many=True)}, tags=["Finance"])
     def get(self, request):
-        qs = FinancePettyCashFund.objects.filter(hospital_id=self.hospital_id(request))
+        qs = FinancePettyCashFund.objects.filter(hospital_id=self.hospital_id(request)).select_related(
+            "cash_account", "cost_centre"
+        )
         active = request.query_params.get("is_active")
         if active in {"true", "false"}:
             qs = qs.filter(is_active=active == "true")
@@ -2897,7 +3350,13 @@ class FinancePettyCashFundListCreateView(FinanceScopedView):
                     module_code="FR-FIN",
                     resource_type="FinancePettyCashFund",
                     resource_id=fund.id,
-                    after_snapshot={"code": fund.code, "name": fund.name, "is_active": fund.is_active},
+                    after_snapshot={
+                        "code": fund.code,
+                        "name": fund.name,
+                        "cash_account_id": str(fund.cash_account_id) if fund.cash_account_id else None,
+                        "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
+                        "is_active": fund.is_active,
+                    },
                 )
         except IntegrityError as exc:
             raise ValidationError({"code": "Fund code already exists."}) from exc
@@ -2917,7 +3376,7 @@ class FinancePettyCashFundDetailView(FinanceScopedView):
 
     @extend_schema(responses={200: FinancePettyCashFundSerializer}, tags=["Finance"])
     def get(self, request, fund_id):
-        fund = FinancePettyCashFund.objects.filter(
+        fund = FinancePettyCashFund.objects.select_related("cash_account", "cost_centre").filter(
             id=fund_id, hospital_id=self.hospital_id(request)
         ).first()
         if fund is None:
@@ -2933,7 +3392,13 @@ class FinancePettyCashFundDetailView(FinanceScopedView):
                 ).first()
                 if fund is None:
                     raise NotFound("Petty cash fund was not found.")
-                before = {"code": fund.code, "name": fund.name, "is_active": fund.is_active}
+                before = {
+                    "code": fund.code,
+                    "name": fund.name,
+                    "cash_account_id": str(fund.cash_account_id) if fund.cash_account_id else None,
+                    "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
+                    "is_active": fund.is_active,
+                }
                 serializer = FinancePettyCashFundSerializer(
                     fund,
                     data=request.data,
@@ -2950,11 +3415,117 @@ class FinancePettyCashFundDetailView(FinanceScopedView):
                     resource_type="FinancePettyCashFund",
                     resource_id=fund.id,
                     before_snapshot=before,
-                    after_snapshot={"code": fund.code, "name": fund.name, "is_active": fund.is_active},
+                    after_snapshot={
+                        "code": fund.code,
+                        "name": fund.name,
+                        "cash_account_id": str(fund.cash_account_id) if fund.cash_account_id else None,
+                        "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
+                        "is_active": fund.is_active,
+                    },
                 )
         except IntegrityError as exc:
             raise ValidationError({"code": "Fund code already exists."}) from exc
         return api_success(FinancePettyCashFundSerializer(fund).data, request=request)
+
+
+class FinancePettyCashCustodianView(FinanceScopedView):
+    audit_resource_type = "FinancePettyCashCustodianAssignment"
+    permission_map = {
+        "GET": [("FR-FIN", "petty_cash_custodian", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "petty_cash_custodian", PermissionAction.CONFIGURE)],
+    }
+
+    @extend_schema(responses={200: FinancePettyCashCustodianAssignmentSerializer(many=True)}, tags=["Finance"])
+    def get(self, request, fund_id):
+        hospital_id = self.hospital_id(request)
+        if not FinancePettyCashFund.objects.filter(id=fund_id, hospital_id=hospital_id).exists():
+            raise NotFound("Petty cash fund was not found.")
+        assignments = FinancePettyCashCustodianAssignment.objects.filter(
+            fund_id=fund_id, fund__hospital_id=hospital_id
+        ).select_related("custodian")
+        return api_success(FinancePettyCashCustodianAssignmentSerializer(assignments, many=True).data, request=request)
+
+    @extend_schema(request=FinancePettyCashCustodianAssignRequestSerializer, responses={201: FinancePettyCashCustodianAssignmentSerializer}, tags=["Finance"])
+    def post(self, request, fund_id):
+        hospital_id = self.hospital_id(request)
+        payload = FinancePettyCashCustodianAssignRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        custodian_id = payload.validated_data["custodian_id"]
+        from apps.iam.services import active_grants_for_user
+
+        with transaction.atomic():
+            fund = FinancePettyCashFund.objects.select_for_update().filter(
+                id=fund_id, hospital_id=hospital_id, is_active=True
+            ).first()
+            if fund is None:
+                raise NotFound("Active petty cash fund was not found.")
+            custodian = User.objects.filter(id=custodian_id, is_active=True).first()
+            if custodian is None:
+                raise ValidationError({"custodian_id": "An active staff user is required."})
+            same_hospital_finance_grant = False
+            for grant in active_grants_for_user(custodian).filter(workspace__slug="finance"):
+                try:
+                    if hospital_id_for_grant(grant) == hospital_id:
+                        same_hospital_finance_grant = True
+                        break
+                except Exception:
+                    continue
+            if not same_hospital_finance_grant:
+                raise ValidationError({"custodian_id": "Custodian must have active Finance workspace access in this hospital."})
+            if FinancePettyCashCustodianAssignment.objects.filter(fund=fund, revoked_at__isnull=True).exists():
+                raise ValidationError({"fund_id": "Revoke the current custodian before assigning another."})
+            assignment = FinancePettyCashCustodianAssignment.objects.create(
+                fund=fund,
+                custodian=custodian,
+                assigned_by_id=request.user.id,
+                created_by_id=request.user.id,
+                updated_by_id=request.user.id,
+            )
+            record_audit_event(
+                request=request,
+                actor_user=request.user,
+                action="finance.petty_cash_custodian.assigned",
+                module_code="FR-FIN",
+                resource_type=self.audit_resource_type,
+                resource_id=assignment.id,
+                after_snapshot={"fund_id": str(fund.id), "custodian_id": str(custodian.id)},
+            )
+        return api_success(FinancePettyCashCustodianAssignmentSerializer(assignment).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinancePettyCashCustodianRevokeView(FinanceScopedView):
+    permission_map = {"POST": [("FR-FIN", "petty_cash_custodian", PermissionAction.CONFIGURE)]}
+
+    @extend_schema(request=FinancePettyCashCustodianRevokeRequestSerializer, responses={200: FinancePettyCashCustodianAssignmentSerializer}, tags=["Finance"])
+    def post(self, request, fund_id, assignment_id):
+        hospital_id = self.hospital_id(request)
+        payload = FinancePettyCashCustodianRevokeRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        with transaction.atomic():
+            assignment = FinancePettyCashCustodianAssignment.objects.select_for_update().select_related("custodian").filter(
+                id=assignment_id, fund_id=fund_id, fund__hospital_id=hospital_id
+            ).first()
+            if assignment is None:
+                raise NotFound("Custodian assignment was not found.")
+            if assignment.revoked_at is not None:
+                raise ValidationError({"assignment_id": "Custodian assignment was already revoked."})
+            assignment.revoked_at = timezone.now()
+            assignment.revoked_by_id = request.user.id
+            assignment.revoke_reason = payload.validated_data["reason"]
+            assignment.is_active = False
+            assignment.updated_by_id = request.user.id
+            assignment.save(update_fields=["revoked_at", "revoked_by_id", "revoke_reason", "is_active", "updated_by_id", "updated_at"])
+            record_audit_event(
+                request=request,
+                actor_user=request.user,
+                action="finance.petty_cash_custodian.revoked",
+                module_code="FR-FIN",
+                resource_type="FinancePettyCashCustodianAssignment",
+                resource_id=assignment.id,
+                before_snapshot={"revoked_at": None},
+                after_snapshot={"revoked_at": assignment.revoked_at.isoformat(), "reason": assignment.revoke_reason},
+            )
+        return api_success(FinancePettyCashCustodianAssignmentSerializer(assignment).data, request=request)
 
 
 class FinanceCostCentreListCreateView(FinanceScopedView):

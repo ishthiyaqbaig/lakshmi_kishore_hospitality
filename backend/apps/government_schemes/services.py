@@ -17,6 +17,7 @@ from apps.administration.models import HospitalProfile, ServiceCatalog
 from apps.administration.services import allocate_sequence_number
 from apps.audit.models import AuditOutcome
 from apps.billing.models import Invoice, InvoiceStatus
+from apps.billing.access import hospital_id_for_grant
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import (
@@ -97,14 +98,19 @@ def parse_uuid_or_404(raw_id: Any, label: str = "Resource") -> uuid.UUID:
 
 def resolve_hospital(request=None, *, required_status: int = 409) -> HospitalProfile:
     grant = getattr(request, "active_grant", None) if request is not None else None
-    dept = getattr(getattr(grant, "user_role", None), "department", None)
-    if dept is not None and dept.hospital_id is not None and dept.hospital.is_active:
-        return dept.hospital
-    hospital = HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
+    try:
+        hospital_id = hospital_id_for_grant(grant)
+    except NextCareApiError as exc:
+        raise NextCareApiError(
+            code="HOSPITAL_SCOPE_UNRESOLVED",
+            message="The active hospital scope could not be resolved safely.",
+            status_code=required_status,
+        ) from exc
+    hospital = HospitalProfile.objects.filter(id=hospital_id, is_active=True).first()
     if hospital is None:
         raise NextCareApiError(
-            code="HOSPITAL_NOT_CONFIGURED",
-            message="No active HospitalProfile is configured.",
+            code="HOSPITAL_SCOPE_UNRESOLVED",
+            message="The active grant does not resolve to an active hospital.",
             status_code=required_status,
         )
     return hospital
@@ -1063,7 +1069,9 @@ def create_scheme_authorization(
             message="Beneficiary enrollment was not found for this patient.",
             status_code=404,
         )
-    rule = GovSchemeRuleConfig.objects.filter(scheme_info=beneficiary.scheme_info).first()
+    rule = GovSchemeRuleConfig.objects.filter(
+        hospital=actor.hospital, scheme_info=beneficiary.scheme_info
+    ).first()
     _assert_beneficiary_and_scheme_valid(beneficiary=beneficiary, rule_config=rule)
 
     if data["is_cashless_requested"] and rule is not None and not rule.supports_cashless:
@@ -1193,7 +1201,9 @@ def submit_scheme_authorization(request, auth_id_raw: str) -> GovSchemeAuthoriza
                 message="Only draft or query-raised scheme authorizations can be submitted.",
                 status_code=409,
             )
-        rule = GovSchemeRuleConfig.objects.filter(scheme_info=locked.scheme_info).first()
+        rule = GovSchemeRuleConfig.objects.filter(
+            hospital=actor.hospital, scheme_info=locked.scheme_info
+        ).first()
         _assert_beneficiary_and_scheme_valid(beneficiary=locked.beneficiary, rule_config=rule)
 
         now = timezone.now()
@@ -1257,7 +1267,9 @@ def decide_scheme_authorization(
                 message="Authorization must be submitted or query-raised before decision.",
                 status_code=409,
             )
-        rule = GovSchemeRuleConfig.objects.filter(scheme_info=locked.scheme_info).first()
+        rule = GovSchemeRuleConfig.objects.filter(
+            hospital=actor.hospital, scheme_info=locked.scheme_info
+        ).first()
         if decision in (GovAuthStatus.APPROVED, GovAuthStatus.PARTIALLY_APPROVED):
             if approved_amt <= Decimal("0.00") or approved_amt > locked.requested_amount:
                 raise NextCareApiError(
@@ -1421,10 +1433,16 @@ def create_gov_claim(request, data: dict[str, Any]) -> tuple[GovSchemeClaim, boo
             message="Beneficiary enrollment was not found for this patient.",
             status_code=404,
         )
-    rule = GovSchemeRuleConfig.objects.filter(scheme_info=beneficiary.scheme_info).first()
+    rule = GovSchemeRuleConfig.objects.filter(
+        hospital=actor.hospital, scheme_info=beneficiary.scheme_info
+    ).first()
     _assert_beneficiary_and_scheme_valid(beneficiary=beneficiary, rule_config=rule)
 
-    invoice = Invoice.objects.filter(id=data["invoice_id"]).first()
+    invoice = (
+        Invoice.objects.filter(id=data["invoice_id"], patient_id=patient.id)
+        .filter(Q(hospital=actor.hospital) | Q(hospital__isnull=True))
+        .first()
+    )
     if invoice is None:
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="Invoice was not found.", status_code=404
@@ -1747,7 +1765,9 @@ def submit_gov_claim(
                 message="Only draft claims can be submitted.",
                 status_code=409,
             )
-        rule = GovSchemeRuleConfig.objects.filter(scheme_info=locked.scheme_info).first()
+        rule = GovSchemeRuleConfig.objects.filter(
+            hospital=actor.hospital, scheme_info=locked.scheme_info
+        ).first()
         _assert_beneficiary_and_scheme_valid(beneficiary=locked.beneficiary, rule_config=rule)
         if not GovClaimDocument.objects.filter(claim=locked).exists():
             raise NextCareApiError(
@@ -1854,7 +1874,9 @@ def review_gov_claim(
                 status_code=409,
             )
         invoice = Invoice.objects.get(id=locked.invoice_id)
-        rule = GovSchemeRuleConfig.objects.filter(scheme_info=locked.scheme_info).first()
+        rule = GovSchemeRuleConfig.objects.filter(
+            hospital=actor.hospital, scheme_info=locked.scheme_info
+        ).first()
         prev_status = locked.status
         now = timezone.now()
         corr_id = getattr(request, "request_id", None) or uuid.uuid4()
@@ -1983,7 +2005,9 @@ def resubmit_gov_claim(
                 message="Only rejected or query-raised claims can be resubmitted.",
                 status_code=409,
             )
-        rule = GovSchemeRuleConfig.objects.filter(scheme_info=locked.scheme_info).first()
+        rule = GovSchemeRuleConfig.objects.filter(
+            hospital=actor.hospital, scheme_info=locked.scheme_info
+        ).first()
         _assert_beneficiary_and_scheme_valid(beneficiary=locked.beneficiary, rule_config=rule)
         invoice = Invoice.objects.get(id=locked.invoice_id)
         if "claimed_amount" in data:
@@ -2184,7 +2208,9 @@ def settle_gov_claim(
                 message="This scheme claim has already been settled.",
                 status_code=409,
             )
-        rule = GovSchemeRuleConfig.objects.filter(scheme_info=locked.scheme_info).first()
+        rule = GovSchemeRuleConfig.objects.filter(
+            hospital=actor.hospital, scheme_info=locked.scheme_info
+        ).first()
         settled_amt = data["settled_amount"]
         tds_amt = data.get("tds_or_deduction_amount", Decimal("0.00"))
         dis_amt = data.get("disallowed_amount", Decimal("0.00"))

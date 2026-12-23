@@ -374,6 +374,36 @@ def test_unified_login_resolves_phone_and_returns_effective_permissions(iam_fixt
 
 
 @pytest.mark.db
+def test_login_endpoints_allow_reauthentication_with_untracked_session(iam_fixture):
+    user = iam_fixture["rec_user"]
+    credentials = {"username": user.username, "password": "TestStaff!Password1"}
+
+    portal_client = APIClient()
+    assert portal_client.login(**credentials)
+    portal_response = portal_client.post(
+        "/api/v1/auth/login/",
+        {**credentials, "workspace_slug": "reception"},
+        format="json",
+    )
+    assert portal_response.status_code == 200
+    assert portal_client.get("/api/v1/auth/me/").status_code == 200
+
+    unified_client = APIClient()
+    assert unified_client.login(**credentials)
+    unified_response = unified_client.post(
+        "/api/v1/auth/unified-login/",
+        {
+            "identifier": user.username,
+            "password": credentials["password"],
+            "audience": "staff",
+        },
+        format="json",
+    )
+    assert unified_response.status_code == 200
+    assert unified_client.get("/api/v1/auth/me/").status_code == 200
+
+
+@pytest.mark.db
 def test_invalid_inactive_suspended_and_locked_rejections(iam_fixture):
     client = APIClient()
 
@@ -533,6 +563,15 @@ def test_workspace_switching_cross_department_and_nullable_department_scope(iam_
         resource_code="patient",
         action=PermissionAction.CREATE,
         department_id=iam_fixture["dept_opd"].id,
+    )
+    # A department grant must not satisfy a hospital-scope check.
+    assert not has_scoped_permission(
+        iam_fixture["rec_user"],
+        scoped_grant,
+        module_code="FR-PAT",
+        resource_code="patient",
+        action=PermissionAction.CREATE,
+        department_id=None,
     )
 
     # Nullable department MUST NOT accidentally grant department-scoped access

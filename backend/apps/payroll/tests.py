@@ -1,5 +1,7 @@
 from datetime import date, time
 from decimal import Decimal
+import uuid
+from types import SimpleNamespace
 
 import pytest
 from django.utils import timezone
@@ -49,6 +51,7 @@ from .models import (
     PayrollEmployeeRecord,
     PayrollPayment,
     PayrollPeriod,
+    PayrollPeriodStatus,
     PayrollRun,
     PayrollRunStatus,
     SalaryComponent,
@@ -57,6 +60,121 @@ from .models import (
     StatutoryConfiguration,
     StatutoryType,
 )
+from .services import _payroll_accounting_totals_by_hospital, approve_payroll_run
+
+
+def test_payroll_accounting_totals_are_partitioned_by_hospital():
+    first_hospital_id, second_hospital_id = uuid.uuid4(), uuid.uuid4()
+
+    def record(hospital_id, gross, deductions, net_pay, employer):
+        return SimpleNamespace(
+            employee=SimpleNamespace(
+                department=SimpleNamespace(hospital_id=hospital_id)
+            ),
+            gross_earnings=Decimal(gross),
+            total_deductions=Decimal(deductions),
+            net_pay=Decimal(net_pay),
+            employer_contributions=Decimal(employer),
+        )
+
+    batches = _payroll_accounting_totals_by_hospital(
+        [
+            record(first_hospital_id, "100.00", "10.00", "90.00", "0.00"),
+            record(second_hospital_id, "200.00", "20.00", "180.00", "0.00"),
+        ]
+    )
+
+    assert {batch["hospital_id"] for batch in batches} == {
+        first_hospital_id,
+        second_hospital_id,
+    }
+    assert all(batch["total_debit"] == batch["total_credit"] for batch in batches)
+    assert all(
+        all(line["debit"] != line["credit"] for line in batch["journal_lines"])
+        for batch in batches
+    )
+
+
+@pytest.mark.django_db
+def test_payroll_approval_creates_one_accounting_batch_per_hospital():
+    ctx = _create_prl_context()
+    second_hospital = HospitalProfile.objects.create(
+        hospital_code="LKSH-PRL-SECOND",
+        hospital_name="Second payroll hospital",
+    )
+    second_department = Department.objects.create(
+        hospital=second_hospital,
+        code="MED-PRL-SECOND",
+        name="Second hospital medicine",
+    )
+    second_designation = Designation.objects.create(
+        code="CON-PRL-SECOND",
+        name="Second hospital consultant",
+        department=second_department,
+        category=DesignationCategory.MEDICAL,
+    )
+    second_employee = Employee.objects.create(
+        employee_code="EMP-PRL-SECOND",
+        first_name="Leena",
+        last_name="Das",
+        phone="9876543212",
+        department=second_department,
+        designation=second_designation,
+        employment_type=ctx["emp_type_ft"],
+        joining_date=date(2025, 1, 1),
+    )
+    period = PayrollPeriod.objects.create(
+        code="2026-04-MULTI",
+        name="April 2026 multi-hospital",
+        period_year=2026,
+        period_month=4,
+        start_date=date(2026, 4, 1),
+        end_date=date(2026, 4, 30),
+        status=PayrollPeriodStatus.UNDER_REVIEW,
+    )
+    run = PayrollRun.objects.create(
+        run_number="PRL-MULTI-HOSPITAL",
+        period=period,
+        status=PayrollRunStatus.UNDER_REVIEW,
+        prepared_by_id=ctx["maker"].id,
+        submitted_by_id=ctx["maker"].id,
+        employee_count=2,
+        total_gross=Decimal("300.00"),
+        total_deductions=Decimal("30.00"),
+        total_net_pay=Decimal("270.00"),
+        total_employer_contributions=Decimal("0.00"),
+    )
+    PayrollEmployeeRecord.objects.create(
+        payroll_run=run,
+        period=period,
+        employee=ctx["emp1"],
+        payslip_number="PS-PRL-MULTI-1",
+        gross_earnings=Decimal("100.00"),
+        total_deductions=Decimal("10.00"),
+        net_pay=Decimal("90.00"),
+    )
+    PayrollEmployeeRecord.objects.create(
+        payroll_run=run,
+        period=period,
+        employee=second_employee,
+        payslip_number="PS-PRL-MULTI-2",
+        gross_earnings=Decimal("200.00"),
+        total_deductions=Decimal("20.00"),
+        net_pay=Decimal("180.00"),
+    )
+
+    approve_payroll_run(payroll_run=run, actor_user=ctx["checker"])
+
+    batches = list(
+        PayrollAccountingBatch.objects.filter(payroll_run=run).order_by("hospital_id")
+    )
+    assert len(batches) == 2
+    assert {batch.hospital_id for batch in batches} == {
+        ctx["dept_med"].hospital_id,
+        second_hospital.id,
+    }
+    assert all(batch.total_debit == batch.total_credit for batch in batches)
+    assert all(len(batch.journal_lines) == 2 for batch in batches)
 
 
 def _create_prl_context():
@@ -439,6 +557,7 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
     assert adv.status == DeductionAdvanceStatus.ACTIVE
 
     batch = PayrollAccountingBatch.objects.get(payroll_run_id=run_id)
+    assert batch.hospital_id == ctx["dept_med"].hospital_id
     assert batch.status == AccountingBatchStatus.READY_FOR_POSTING
     assert batch.total_debit == batch.total_credit
     assert {line["mapping_key"] for line in batch.journal_lines} == {

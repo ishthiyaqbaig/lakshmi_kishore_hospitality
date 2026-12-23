@@ -18,6 +18,7 @@ from apps.integration.models import (
     IntegrationOutbox,
     OutboxStatus,
 )
+from apps.iam.models import AccountState, IdentityType, User
 from apps.payroll.models import AccountingBatchStatus, PayrollAccountingBatch
 
 from .models import (
@@ -30,8 +31,18 @@ from .models import (
     FinanceContraVoucher,
     FinanceContraVoucherStatus,
     FinanceCostCentre,
+    FinanceAttachmentStatus,
     FinanceExpenseDraft,
     FinanceExpenseDraftStatus,
+    FinanceExpenseApprovalAttempt,
+    FinanceExpenseApprovalAuthority,
+    FinanceExpenseApprovalDecision,
+    FinanceExpenseApprovalStage,
+    FinanceExpenseCategory,
+    FinanceExpenseDecision,
+    FinanceExpenseEvidence,
+    FinanceExpenseEvidencePolicy,
+    FinanceExpenseSettlementMethod,
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
     FinancePostingMapping,
@@ -746,6 +757,7 @@ def _expense_draft_snapshot(expense):
         "expense_date": expense.expense_date.isoformat(),
         "amount": f"{expense.amount:.2f}",
         "currency_code": expense.currency_code,
+        "settlement_method": expense.settlement_method,
         "reference_number": expense.reference_number,
         "expense_type": expense.expense_type,
         "employee_claim_details": expense.employee_claim_details,
@@ -793,8 +805,11 @@ def update_expense_draft(*, expense, actor, request, data):
     )
     if locked is None:
         raise ValidationError({"expense_id": "Expense draft was not found."})
-    if locked.status != FinanceExpenseDraftStatus.DRAFT:
-        raise ValidationError({"status": "Only draft expenses can be edited."})
+    if locked.status not in {
+        FinanceExpenseDraftStatus.DRAFT,
+        FinanceExpenseDraftStatus.REJECTED,
+    }:
+        raise ValidationError({"status": "Only draft or rejected expenses can be edited."})
 
     before = _expense_draft_snapshot(locked)
     update_fields = []
@@ -814,6 +829,230 @@ def update_expense_draft(*, expense, actor, request, data):
         after_snapshot=_expense_draft_snapshot(locked),
     )
     return locked
+
+
+def _expense_attempt_snapshot(attempt):
+    return {
+        "attempt_number": attempt.attempt_number,
+        "submitted_by_id": str(attempt.submitted_by_id),
+        "submitted_at": attempt.submitted_at.isoformat(),
+        "evidence_exception_reason": attempt.evidence_exception_reason,
+    }
+
+
+def _expense_authority(*, hospital_id, actor, stage, amount, department_id=None):
+    authority = FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+        hospital_id=hospital_id,
+        approver_id=actor.id,
+        stage=stage,
+        department_id=department_id,
+        is_active=True,
+    ).first()
+    if authority is None:
+        raise ValidationError({"approver": "No active authority is configured for this approver and approval stage."})
+    if amount > authority.maximum_amount:
+        raise ValidationError({"amount": "This expense exceeds your configured approval limit and must be escalated."})
+    return authority
+
+
+def _validate_expense_for_submission(*, expense, hospital_id, exception_reason):
+    errors = {}
+    if not expense.description.strip():
+        errors["description"] = "Expense description is required."
+    if expense.amount <= 0:
+        errors["amount"] = "Amount must be greater than zero."
+    if not expense.payee_name.strip():
+        errors["payee_name"] = "Payee or vendor details are required."
+    if not expense.reference_number.strip():
+        errors["reference_number"] = "A source reference is required before submission."
+    elif FinanceExpenseDraft.objects.filter(
+        hospital_id=hospital_id, reference_number=expense.reference_number
+    ).exclude(id=expense.id).exists():
+        errors["reference_number"] = "Source reference must be unique within this hospital."
+    if expense.expense_type != "petty_cash_expense" and expense.settlement_method not in FinanceExpenseSettlementMethod.values:
+        errors["settlement_method"] = "Select bank transfer, cheque, or cash as the requested settlement method."
+    if not expense.expense_type:
+        errors["expense_type"] = "Select an expense type before submission."
+    if expense.expense_type == "employee_reimbursement" and not expense.employee_claim_details.strip():
+        errors["employee_claim_details"] = "Employee claim details are required."
+    if expense.expense_type == "emergency_operational_expense" and not expense.emergency_justification.strip():
+        errors["emergency_justification"] = "Emergency expense justification is required."
+    if expense.category_id is None or expense.subcategory_id is None:
+        errors["category_id"] = "An active category and subcategory are required before submission."
+    else:
+        category = FinanceExpenseCategory.objects.filter(
+            id=expense.category_id, hospital_id=hospital_id, parent__isnull=True, is_active=True
+        ).first()
+        subcategory = FinanceExpenseCategory.objects.filter(
+            id=expense.subcategory_id, hospital_id=hospital_id,
+            parent_id=expense.category_id, is_active=True,
+        ).first()
+        if category is None or subcategory is None:
+            errors["category_id"] = "Category and subcategory must be active and belong to this hospital."
+    cost_centre = (
+        FinanceCostCentre.objects.select_related("department")
+        .filter(id=expense.cost_centre_id, hospital_id=hospital_id, is_active=True)
+        .first()
+        if expense.cost_centre_id else None
+    )
+    if cost_centre is None or cost_centre.department_id is None:
+        errors["cost_centre_id"] = "Submission requires an active cost centre linked to a department."
+    elif cost_centre.department.hospital_id != hospital_id:
+        errors["cost_centre_id"] = "Cost centre department must belong to this hospital."
+
+    creator = User.objects.filter(id=expense.created_by_id).first()
+    if creator is None or not creator.is_active or creator.account_state != AccountState.ACTIVE or creator.identity_type != IdentityType.STAFF:
+        errors["created_by_id"] = "Expense creator must be an active staff identity."
+
+    category_ids = [expense.category_id, expense.subcategory_id]
+    policies = list(FinanceExpenseEvidencePolicy.objects.select_for_update().filter(
+        hospital_id=hospital_id, category_id__in=category_ids, is_active=True
+    ).values_list("evidence_type", flat=True))
+    if not policies:
+        errors["evidence"] = "Configure required evidence for this category before submission."
+    else:
+        allowed_evidence_by_type = {
+            "vendor_expense": {"supplier_invoice_bill"},
+            "employee_reimbursement": {"employee_receipt", "employee_claim_details"},
+            "petty_cash_expense": {"petty_cash_receipt", "petty_cash_exception_justification"},
+            "recurring_expense": {"recurring_period_invoice"},
+            "advance_expense": {"approved_advance_request", "advance_settlement"},
+            "emergency_operational_expense": {"emergency_expense_evidence"},
+        }
+        unsupported_types = set(policies) - allowed_evidence_by_type.get(expense.expense_type, set())
+        if unsupported_types:
+            errors["evidence_policy"] = "Configured evidence types are incompatible with this expense type; update the category policy."
+        safe_types = set(FinanceExpenseEvidence.objects.filter(
+            expense_id=expense.id, status=FinanceAttachmentStatus.SAFE
+        ).values_list("evidence_type", flat=True))
+        missing_types = sorted(set(policies) - safe_types)
+        if missing_types and not exception_reason:
+            errors["evidence"] = "Required evidence is missing or has not passed scanning. An authorized exception and reason are required to continue."
+    if errors:
+        raise ValidationError(errors)
+    return cost_centre.department_id
+
+
+@transaction.atomic
+def submit_expense(*, hospital_id, expense_id, actor, request, evidence_exception_reason=""):
+    expense = FinanceExpenseDraft.objects.select_for_update().filter(
+        id=expense_id, hospital_id=hospital_id
+    ).first()
+    if expense is None:
+        raise ValidationError({"expense_id": "Expense was not found."})
+    if expense.status not in {FinanceExpenseDraftStatus.DRAFT, FinanceExpenseDraftStatus.REJECTED}:
+        raise ValidationError({"status": "Only a draft or rejected expense can be submitted."})
+    if evidence_exception_reason and not evidence_exception_reason.strip():
+        raise ValidationError({"evidence_exception_reason": "Exception reason cannot be blank."})
+    department_id = _validate_expense_for_submission(
+        expense=expense, hospital_id=hospital_id, exception_reason=evidence_exception_reason
+    )
+    department_authorities = list(FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+        hospital_id=hospital_id, stage=FinanceExpenseApprovalStage.DEPARTMENT,
+        department_id=department_id, is_active=True, maximum_amount__gte=expense.amount,
+    ).values_list("id", flat=True))
+    if not department_authorities:
+        raise ValidationError({"approver": "No configured department approver has sufficient authority for this expense."})
+    finance_authorities = list(FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+        hospital_id=hospital_id, stage=FinanceExpenseApprovalStage.FINANCE,
+        department__isnull=True, is_active=True, maximum_amount__gte=expense.amount,
+    ).values_list("id", flat=True))
+    if not finance_authorities:
+        raise ValidationError({"approver": "No configured Finance approver has sufficient authority for this expense."})
+    attempt_number = (expense.approval_attempts.aggregate(max_number=models.Max("attempt_number"))["max_number"] or 0) + 1
+    now = timezone.now()
+    attempt = FinanceExpenseApprovalAttempt.objects.create(
+        expense=expense, attempt_number=attempt_number, submitted_by_id=actor.id,
+        submitted_at=now, evidence_exception_reason=evidence_exception_reason.strip(),
+        created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    before = _expense_draft_snapshot(expense)
+    expense.status = FinanceExpenseDraftStatus.SUBMITTED
+    expense.updated_by_id = actor.id
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_transition', %s, true)",
+            [f"{expense.id}:{expense.status}"],
+        )
+    expense.save(update_fields=["status", "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request, actor_user=actor, action="finance.expense.submitted",
+        module_code="FR-FIN", resource_type="FinanceExpenseDraft", resource_id=expense.id,
+        before_snapshot=before,
+        after_snapshot={**_expense_draft_snapshot(expense), "approval_attempt": _expense_attempt_snapshot(attempt)},
+    )
+    return expense
+
+
+@transaction.atomic
+def decide_expense(*, hospital_id, expense_id, actor, stage, decision, reason, request):
+    expense = (
+        FinanceExpenseDraft.objects.select_for_update(of=("self",))
+        .select_related("cost_centre__department")
+        .filter(id=expense_id, hospital_id=hospital_id)
+        .first()
+    )
+    if expense is None:
+        raise ValidationError({"expense_id": "Expense was not found."})
+    if actor.id == expense.created_by_id:
+        raise ValidationError({"approver": "The expense creator cannot approve or reject their own expense."})
+    if not reason.strip() and decision == FinanceExpenseDecision.REJECTED:
+        raise ValidationError({"reason": "A rejection reason is required."})
+    if expense.status == FinanceExpenseDraftStatus.SUBMITTED:
+        expected_stage = FinanceExpenseApprovalStage.DEPARTMENT
+        department_id = expense.cost_centre.department_id if expense.cost_centre_id else None
+    elif expense.status == FinanceExpenseDraftStatus.DEPARTMENT_APPROVED:
+        expected_stage = FinanceExpenseApprovalStage.FINANCE
+        department_id = None
+    else:
+        raise ValidationError({"status": "Expense is not awaiting an approval decision."})
+    if stage != expected_stage:
+        raise ValidationError({"stage": f"Expense is awaiting {expected_stage} approval."})
+    _expense_authority(
+        hospital_id=hospital_id, actor=actor, stage=stage, amount=expense.amount,
+        department_id=department_id,
+    )
+    attempt = expense.approval_attempts.order_by("-attempt_number").first()
+    if attempt is None:
+        raise ValidationError({"approval_attempt": "Submitted expense has no approval attempt."})
+    existing = attempt.decisions.filter(stage=stage).first()
+    if existing:
+        if existing.decision == decision and existing.decided_by_id == actor.id and existing.reason == reason.strip():
+            return expense
+        raise ValidationError({"status": "This approval stage already has a recorded decision."})
+    now = timezone.now()
+    decision_record = FinanceExpenseApprovalDecision.objects.create(
+        attempt=attempt, stage=stage, decision=decision, decided_by_id=actor.id,
+        decided_at=now, reason=reason.strip(), created_by_id=actor.id, updated_by_id=actor.id,
+    )
+    before = _expense_draft_snapshot(expense)
+    expense.status = (
+        FinanceExpenseDraftStatus.REJECTED
+        if decision == FinanceExpenseDecision.REJECTED
+        else FinanceExpenseDraftStatus.DEPARTMENT_APPROVED
+        if stage == FinanceExpenseApprovalStage.DEPARTMENT
+        else FinanceExpenseDraftStatus.APPROVED
+    )
+    expense.updated_by_id = actor.id
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_transition', %s, true)",
+            [f"{expense.id}:{expense.status}"],
+        )
+    expense.save(update_fields=["status", "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request, actor_user=actor,
+        action=f"finance.expense.{stage}.{decision}", module_code="FR-FIN",
+        resource_type="FinanceExpenseDraft", resource_id=expense.id,
+        before_snapshot=before,
+        after_snapshot={**_expense_draft_snapshot(expense), "decision": {
+            "stage": decision_record.stage, "decision": decision_record.decision,
+            "decided_by_id": str(decision_record.decided_by_id),
+            "decided_at": decision_record.decided_at.isoformat(),
+            "reason": decision_record.reason,
+        }},
+    )
+    return expense
 
 
 @transaction.atomic
@@ -1187,6 +1426,14 @@ def post_journal_entry(
     elif entry.status != JournalEntryStatus.APPROVED:
         raise ValidationError(
             {"status": "Only approved journal entries can be posted."}
+        )
+    if entry.source_system == "FR-FIN-ADJUSTMENT" and actor.id in {
+        entry.created_by_id,
+        entry.submitted_by_id,
+        entry.approved_by_id,
+    }:
+        raise ValidationError(
+            {"poster": "Adjustment preparer, submitter, and approver cannot post the adjustment."}
         )
     period = (
         FinancialPeriod.objects.select_for_update()
