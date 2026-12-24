@@ -91,7 +91,71 @@ describe("ReceptionEmergencyHandoff", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Test Patient.*UH-1/i }));
     fireEvent.change(screen.getByLabelText(/reason for emergency handoff/i), { target: { value: "Urgent assessment requested." } });
     fireEvent.click(screen.getByRole("button", { name: /send to Emergency worklist/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be recorded/i);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be reached/i);
+  });
+
+  it.each([
+    ["AUTHENTICATION_REQUIRED", "Your session expired"],
+    ["AUTH_PERMISSION_DENIED", "not authorized to create an Emergency intake"],
+    ["INVALID_DEPARTMENT", "No active clinical Emergency department"],
+    ["RESOURCE_NOT_FOUND", "selected patient record is unavailable"],
+    ["DUPLICATE_ACTIVE_ER_VISIT", "already has an active Emergency visit"],
+    ["IDEMPOTENCY_REQUEST_IN_PROGRESS", "already processing or conflicts"],
+    ["IDEMPOTENCY_PAYLOAD_CONFLICT", "already processing or conflicts"],
+    ["CONFLICTING_ACTIVE_ER_VISIT", "already has an active Emergency visit"],
+    ["IDEMPOTENCY_KEY_INVALID", "handoff details were not accepted"],
+    ["VALIDATION_ERROR", "handoff details were not accepted"],
+    ["INTERNAL_ERROR", "Emergency service could not complete the handoff"],
+  ])("shows a safe localized explanation for %s without exposing the server message", async (code, expected) => {
+    apiRequestLiveMock.mockImplementation((path: string) => {
+      if (path.startsWith("/patients/")) return Promise.resolve({ data: [
+        { id: "patient-1", uhid: "UH-1", full_name: "Test Patient", merged_into_patient_id: null },
+      ] });
+      return Promise.reject({ error: {
+        code,
+        message: "Internal detail containing restricted information",
+        details: null,
+        request_id: "req-synthetic",
+        retryable: false,
+        field_errors: null,
+      } });
+    });
+    render(<ReceptionEmergencyHandoff />);
+    fireEvent.change(screen.getByLabelText(/search patient by name or UHID/i), { target: { value: "Test" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Test Patient.*UH-1/i }));
+    fireEvent.change(screen.getByLabelText(/reason for emergency handoff/i), { target: { value: "Urgent assessment requested." } });
+    fireEvent.click(screen.getByRole("button", { name: /send to Emergency worklist/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(expected);
+    expect(alert).toHaveTextContent(code);
+    expect(alert).not.toHaveTextContent("Internal detail containing restricted information");
+  });
+
+  it("distinguishes department-scoped denial from a missing Emergency intake permission", async () => {
+    apiRequestLiveMock.mockImplementation((path: string) => {
+      if (path.startsWith("/patients/")) return Promise.resolve({ data: [
+        { id: "patient-1", uhid: "UH-1", full_name: "Test Patient", merged_into_patient_id: null },
+      ] });
+      return Promise.reject({ error: {
+        code: "AUTH_PERMISSION_DENIED",
+        message: "Cannot register emergency visit outside assigned department.",
+        details: null,
+        request_id: "req-synthetic",
+        retryable: false,
+        field_errors: null,
+      } });
+    });
+    render(<ReceptionEmergencyHandoff />);
+    fireEvent.change(screen.getByLabelText(/search patient by name or UHID/i), { target: { value: "Test" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Test Patient.*UH-1/i }));
+    fireEvent.change(screen.getByLabelText(/reason for emergency handoff/i), { target: { value: "Urgent assessment requested." } });
+    fireEvent.click(screen.getByRole("button", { name: /send to Emergency worklist/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/restricted from the Emergency department/i);
+    expect(alert).toHaveTextContent("AUTH_PERMISSION_DENIED");
+    expect(alert).not.toHaveTextContent("Cannot register emergency visit outside assigned department");
   });
 
   it("reuses an idempotency key for an identical retry and rotates it when the payload changes", async () => {

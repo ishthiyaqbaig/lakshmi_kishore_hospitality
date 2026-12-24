@@ -12,6 +12,7 @@ import { BreakGlassPage } from "@/features/iam/BreakGlassPage";
 import { PhoneBooking } from "@/app/PhoneBooking";
 import { PublicCare } from "@/app/PublicCare";
 import { PublicQueueDisplay } from "@/features/queue/PublicQueueDisplay";
+import { DemoPatientPortal } from "@/features/patients/DemoPatientPortal";
 import { PreferencesProvider } from "@/app/preferences";
 import { usePreferences } from "@/app/usePreferences";
 import type { PreferredLanguage } from "@/features/patients/types";
@@ -32,7 +33,7 @@ function RoutedApplication() {
   const { preference, setPreference } = useTheme();
   const location = useLocation();
   const preferredLanguage: PreferredLanguage = lang === 1 ? "te" : "en";
-  const isPublicRoute = location.pathname === "/" || location.pathname === "/public" || location.pathname === "/queue-display";
+  const isPublicRoute = location.pathname === "/" || location.pathname === "/public" || location.pathname === "/queue-display" || location.pathname === "/demo/patient-portal";
   const isWorkspaceRoute = (
     location.pathname === "/portal" ||
     location.pathname.startsWith("/portal/") ||
@@ -62,6 +63,7 @@ function RoutedApplication() {
         <Route path="/" element={<PublicCare />} />
         <Route path="/public" element={<PublicCare />} />
         <Route path="/queue-display" element={<PublicQueueDisplay language={preferredLanguage} />} />
+        <Route path="/demo/patient-portal" element={<DemoPatientPortal />} />
         <Route path="/login" element={<PortalLogin />} />
         <Route path="/login/:slug" element={<PortalLogin />} />
         <Route path="/staff-login" element={<PortalLogin />} />

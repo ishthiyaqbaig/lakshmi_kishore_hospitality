@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { apiRequestLive } from "@/lib/api/client";
+import { apiRequestLive, type ApiErrorEnvelope } from "@/lib/api/client";
 import { usePreferences } from "@/app/usePreferences";
 import { createIdempotencyKey } from "./api";
 import type { PatientSummary } from "./types";
@@ -40,6 +40,97 @@ const statusCopy = {
   hi: { view: "आपात स्थिति देखें", title: "आपात स्थिति", refresh: "स्थिति फिर से लोड करें", loading: "अनुमत इमरजेंसी विज़िट लोड हो रही है…", error: "आपात स्थिति नहीं मिली। सर्वर ने आपके Reception अधिकार और विज़िट का दायरा जाँचा।", patient: "मरीज़", identifier: "मरीज़ पहचान", registered: "पंजीकरण समय", status: "केस स्थिति", triage: "ट्रायेज स्थिति", notTriaged: "ट्रायेज नहीं हुआ", close: "स्थिति बंद करें" },
   ur: { view: "ہنگامی حالت دیکھیں", title: "ہنگامی حالت", refresh: "حالت دوبارہ لوڈ کریں", loading: "مجاز ہنگامی وزٹ لوڈ ہو رہا ہے…", error: "ہنگامی حالت دستیاب نہیں۔ سرور نے Reception کی اجازت اور وزٹ کا دائرہ چیک کیا۔", patient: "مریض", identifier: "مریض کی شناخت", registered: "اندراج کا وقت", status: "کیس کی حالت", triage: "ٹرائیج کی حالت", notTriaged: "ٹرائیج نہیں ہوا", close: "حالت بند کریں" },
 } as const;
+
+const handoffFailureCopy = {
+  en: {
+    session: "Your session expired. Sign in again and retry.",
+    permission: "Your account is not authorized to create an Emergency intake. Contact your administrator.",
+    department: "Your Reception account is restricted from the Emergency department. Ask an ER/IAM administrator to review the approved intake scope.",
+    departmentUnavailable: "No active clinical Emergency department is configured. Contact the hospital administrator.",
+    patient: "The selected patient record is unavailable in this hospital. Search again and confirm the authorized record.",
+    duplicate: "This patient already has an active Emergency visit. Open Emergency Status; do not submit another intake.",
+    idempotency: "This request is already processing or conflicts with a previous attempt. Refresh Emergency Status before retrying.",
+    validation: "The handoff details were not accepted. Check the patient and reason, then retry.",
+    service: "The Emergency service could not complete the handoff. Contact support with the error code below.",
+    network: "The Emergency service could not be reached. Check your connection and retry.",
+  },
+  te: {
+    session: "మీ సెషన్ గడువు ముగిసింది. మళ్లీ సైన్ ఇన్ చేసి ప్రయత్నించండి.",
+    permission: "మీ ఖాతాకు అత్యవసర నమోదు అనుమతి లేదు. నిర్వాహకుడిని సంప్రదించండి.",
+    department: "మీ రిసెప్షన్ ఖాతాకు ఎమర్జెన్సీ విభాగం అనుమతి లేదు. ER/IAM నిర్వాహకుడిని సంప్రదించండి.",
+    departmentUnavailable: "సక్రియ క్లినికల్ ఎమర్జెన్సీ విభాగం కాన్ఫిగర్ కాలేదు. ఆసుపత్రి నిర్వాహకుడిని సంప్రదించండి.",
+    patient: "ఎంచుకున్న రోగి రికార్డు ఈ ఆసుపత్రిలో అందుబాటులో లేదు. మళ్లీ వెతికి అధీకృత రికార్డును నిర్ధారించండి.",
+    duplicate: "ఈ రోగికి ఇప్పటికే క్రియాశీల అత్యవసర సందర్శన ఉంది. మరో నమోదు చేయకుండా Emergency Status ను తెరవండి.",
+    idempotency: "ఈ అభ్యర్థన ఇప్పటికే ప్రాసెస్ అవుతోంది లేదా మునుపటి ప్రయత్నంతో విభేదిస్తోంది. మళ్లీ ప్రయత్నించే ముందు Emergency Status ను రిఫ్రెష్ చేయండి.",
+    validation: "హ్యాండాఫ్ వివరాలు ఆమోదించబడలేదు. రోగి ఎంపిక, కారణం తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
+    service: "ఎమర్జెన్సీ సేవ హ్యాండాఫ్ పూర్తి చేయలేకపోయింది. క్రింది కోడ్‌తో సహాయాన్ని సంప్రదించండి.",
+    network: "ఎమర్జెన్సీ సేవను చేరుకోలేకపోయాం. కనెక్షన్ తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.",
+  },
+  hi: {
+    session: "आपका सत्र समाप्त हो गया है। फिर से साइन इन करके प्रयास करें।",
+    permission: "आपके खाते को Emergency intake बनाने की अनुमति नहीं है। व्यवस्थापक से संपर्क करें।",
+    department: "आपका Reception खाता Emergency विभाग तक सीमित है। ER/IAM व्यवस्थापक से संपर्क करें।",
+    departmentUnavailable: "सक्रिय क्लिनिकल Emergency विभाग कॉन्फ़िगर नहीं है। अस्पताल व्यवस्थापक से संपर्क करें।",
+    patient: "चुना गया रोगी रिकॉर्ड इस अस्पताल में उपलब्ध नहीं है। फिर खोजकर अधिकृत रिकॉर्ड की पुष्टि करें।",
+    duplicate: "इस रोगी की Emergency visit पहले से सक्रिय है। दूसरी intake न भेजें; Emergency Status खोलें।",
+    idempotency: "यह अनुरोध पहले से चल रहा है या पिछले प्रयास से टकरा रहा है। फिर कोशिश से पहले Emergency Status रीफ़्रेश करें।",
+    validation: "हैंडऑफ़ विवरण स्वीकार नहीं हुए। रोगी और कारण जाँचकर फिर प्रयास करें।",
+    service: "Emergency सेवा हैंडऑफ़ पूरा नहीं कर सकी। नीचे दिए कोड के साथ सहायता से संपर्क करें।",
+    network: "Emergency सेवा तक पहुँचा नहीं जा सका। कनेक्शन जाँचकर फिर प्रयास करें।",
+  },
+  ur: {
+    session: "آپ کا سیشن ختم ہو گیا ہے۔ دوبارہ سائن اِن کرکے کوشش کریں۔",
+    permission: "آپ کے اکاؤنٹ کو ایمرجنسی ان ٹیک بنانے کی اجازت نہیں۔ منتظم سے رابطہ کریں۔",
+    department: "آپ کا Reception اکاؤنٹ ایمرجنسی شعبے تک محدود ہے۔ ER/IAM منتظم سے رابطہ کریں۔",
+    departmentUnavailable: "فعال کلینیکل ایمرجنسی شعبہ ترتیب نہیں دیا گیا۔ ہسپتال منتظم سے رابطہ کریں۔",
+    patient: "منتخب مریض کا ریکارڈ اس ہسپتال میں دستیاب نہیں۔ دوبارہ تلاش کرکے مجاز ریکارڈ کی تصدیق کریں۔",
+    duplicate: "اس مریض کی ایمرجنسی وزٹ پہلے سے فعال ہے۔ دوسری حوالگی نہ بھیجیں؛ Emergency Status کھولیں۔",
+    idempotency: "یہ درخواست پہلے سے جاری ہے یا پچھلی کوشش سے متصادم ہے۔ دوبارہ کوشش سے پہلے Emergency Status تازہ کریں۔",
+    validation: "حوالگی کی تفصیل قبول نہیں ہوئی۔ مریض اور وجہ جانچ کر دوبارہ کوشش کریں۔",
+    service: "ایمرجنسی سروس حوالگی مکمل نہیں کر سکی۔ نیچے دیے گئے کوڈ کے ساتھ معاونت سے رابطہ کریں۔",
+    network: "ایمرجنسی سروس تک رسائی نہیں ہو سکی۔ کنکشن جانچ کر دوبارہ کوشش کریں۔",
+  },
+} as const;
+
+function handoffFailureMessage(error: unknown, language: keyof typeof handoffFailureCopy): string {
+  const text = handoffFailureCopy[language];
+  const apiError = (error as Partial<ApiErrorEnvelope> | null)?.error;
+  const code = typeof apiError?.code === "string" ? apiError.code : "";
+  let message: string;
+
+  switch (code) {
+    case "AUTHENTICATION_REQUIRED":
+      message = text.session;
+      break;
+    case "AUTH_PERMISSION_DENIED":
+      message = /department/i.test(apiError?.message ?? "") ? text.department : text.permission;
+      break;
+    case "INVALID_DEPARTMENT":
+      message = text.departmentUnavailable;
+      break;
+    case "RESOURCE_NOT_FOUND":
+    case "NOT_FOUND":
+      message = text.patient;
+      break;
+    case "DUPLICATE_ACTIVE_ER_VISIT":
+    case "CONFLICTING_ACTIVE_ER_VISIT":
+      message = text.duplicate;
+      break;
+    case "IDEMPOTENCY_PAYLOAD_CONFLICT":
+    case "IDEMPOTENCY_REQUEST_IN_PROGRESS":
+      message = text.idempotency;
+      break;
+    case "IDEMPOTENCY_KEY_REQUIRED":
+    case "IDEMPOTENCY_KEY_INVALID":
+    case "VALIDATION_ERROR":
+      message = text.validation;
+      break;
+    default:
+      message = code ? text.service : text.network;
+  }
+
+  return code ? `${message} (${code})` : message;
+}
 
 export function ReceptionEmergencyHandoff({ onRegisterPatient, view = "intake", storageKey = "nextcare:reception-emergency-visit:default" }: { onRegisterPatient?: () => void; view?: "intake" | "status"; storageKey?: string }) {
   const { lang } = usePreferences();
@@ -120,8 +211,8 @@ export function ReceptionEmergencyHandoff({ onRegisterPatient, view = "intake", 
       setStatusError(false);
       setNotice(`${t.success.replace("{visit}", result.data.visit_number)} (ID: ${result.data.id})`);
       setSelected(null); setQuery(""); setComplaint(""); idempotencyAttempt.current = null;
-    } catch {
-      setError(t.error);
+    } catch (error) {
+      setError(handoffFailureMessage(error, language));
     } finally { setBusy(false); }
   };
 

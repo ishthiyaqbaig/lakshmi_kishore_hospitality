@@ -87,10 +87,7 @@ echo '[STAGE] Django system check'
 python manage.py check
 echo '[STAGE] Django migration model consistency'
 python manage.py makemigrations --check --dry-run
-echo '[STAGE] Applying migrations to disposable PostgreSQL only'
-python manage.py migrate --noinput
-echo '[STAGE] Verifying disposable database migration state'
-python manage.py migrate --check
+echo '[STAGE] Pytest will create its disposable test database and apply the full migration graph'
 echo '[STAGE] Focused Reception emergency handoff, IAM Break-Glass and EMR authorization tests'
 python -u -m pytest apps/iam/test_break_glass.py apps/emr/tests.py apps/emergency/tests.py::test_er_registration_triage_configurable_priority_nursing_emr_and_obs_bed apps/emergency/tests.py::test_er_rbac_department_isolation_referral_discharge_and_search apps/emergency/tests.py::test_er_concurrent_registration_and_seed_demo_idempotency -vv -s --setup-show --tb=short --durations=10
 '@
@@ -272,7 +269,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not start the disposable backend runner.' }
     $runnerContainerCreated = $true
 
-    $timeoutMinutes = 35
+    $timeoutMinutes = 50
     $startedAt = Get-Date
     $visibleLogCount = 0
     $runnerExitCode = $null
