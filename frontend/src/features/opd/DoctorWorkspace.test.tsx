@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as emrApi from "@/features/emr/api";
 import * as nursingApi from "@/features/nursing/api";
 import * as appointmentApi from "@/features/appointments/api";
 import * as prescriptionApi from "@/features/prescriptions/api";
+import * as apiClient from "@/lib/api/client";
 import type { AppointmentItem } from "@/features/appointments/types";
 import { V4_PORTALS } from "@/features/iam/portals";
 import { PreferencesContext } from "@/app/preferencesContext";
@@ -12,6 +14,7 @@ import type { NursingAssessment } from "@/features/nursing/types";
 import type { MedicineRecord } from "@/features/prescriptions/types";
 import * as opdApi from "./api";
 import { DoctorWorkspace } from "./DoctorWorkspace";
+import { DoctorEmergencyCasesPanel } from "./DoctorEmergencyCasesPanel";
 import type { OpdEncounterItem } from "./types";
 
 const sampleDraftEncounter: OpdEncounterItem = {
@@ -233,15 +236,29 @@ describe("DoctorWorkspace (FR-OPD)", () => {
     vi.spyOn(prescriptionApi, "listPrescriptionsApi").mockResolvedValue({ items: [], totalCount: 0 });
   });
 
-  it("shows emergency access only for the active R-03 Doctor workspace", () => {
+  it("does not duplicate Emergency navigation controls inside the Doctor workspace", () => {
     const doctorPortal = V4_PORTALS.find((item) => item.slug === "doctor");
     expect(doctorPortal).toBeDefined();
-    const { rerender } = render(
-      <DoctorWorkspace language="en" portal={doctorPortal} roleCode="R-04" />,
-    );
+    render(<DoctorWorkspace language="en" portal={doctorPortal} />);
     expect(screen.queryByRole("button", { name: "Emergency Access" })).not.toBeInTheDocument();
-    rerender(<DoctorWorkspace language="en" portal={doctorPortal} roleCode="R-03" />);
-    expect(screen.getByRole("button", { name: "Emergency Access" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Emergency Cases" })).not.toBeInTheDocument();
+  });
+
+  it("shows scoped Emergency Cases for a Doctor with FR-ER view permission and hands off the verified visit ID", async () => {
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
+      data: path.includes("/visit-1/")
+        ? { id: "visit-1", visit_number: "ER-SYN-1", patient_id: "patient-1", patient_name: "Synthetic Patient", patient_uhid: "UH-SYN-1", identity_status: "verified", is_temporary_identity: false, chief_complaint: "Synthetic review", arrived_at: "2026-12-23T00:00:00Z", status: "registered", current_triage_category: "yellow", attending_doctor_name: "Dr Synthetic" }
+        : [{ id: "visit-1", visit_number: "ER-SYN-1", patient_id: "patient-1", patient_name: "Synthetic Patient", patient_uhid: "UH-SYN-1", identity_status: "verified", is_temporary_identity: false, chief_complaint: "Synthetic review", arrived_at: "2026-12-23T00:00:00Z", status: "registered", current_triage_category: "yellow", attending_doctor_name: "Dr Synthetic" }],
+      meta: { request_id: null, timestamp: "", pagination: { page: 1, total_pages: 1, count: 1 } },
+      links: null,
+    } as never));
+    function CurrentLocation() { const location = useLocation(); return <output data-testid="current-location">{location.pathname}{location.search}</output>; }
+    render(<MemoryRouter><DoctorEmergencyCasesPanel language="en" /><CurrentLocation /></MemoryRouter>);
+    expect(await screen.findByText("ER-SYN-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View details" }));
+    expect(await screen.findByText("Synthetic review")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open Emergency Access" }));
+    expect(screen.getByTestId("current-location")).toHaveTextContent("/portal/doctor/emergency-access?visit_id=visit-1");
   });
 
   it("uses the selected Hindi and Urdu preference without losing the active encounter or unsaved notes", async () => {

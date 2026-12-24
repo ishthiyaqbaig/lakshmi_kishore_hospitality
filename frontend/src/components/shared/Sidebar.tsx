@@ -15,6 +15,7 @@ export interface SidebarProps {
   roleCode: string;
   activeTab: string;
   onSelectTab: (tab: string) => void;
+  additionalTabs?: string[];
   grants: WorkspaceGrantSummary[];
   activeGrantId: string;
   onSwitchGrant: (grantId: string) => void;
@@ -29,6 +30,7 @@ export function Sidebar({
   roleCode,
   activeTab,
   onSelectTab,
+  additionalTabs = [],
   grants,
   activeGrantId,
   onSwitchGrant,
@@ -80,7 +82,7 @@ export function Sidebar({
       </p>
 
       {!collapsed && <nav aria-label={`${portalName} navigation`} className="flex md:flex-col gap-1 overflow-x-auto">
-        {portal.tabs.map((tab) => {
+        {[...portal.tabs, ...additionalTabs].map((tab) => {
           const active = tab === activeTab;
           return (
             <button

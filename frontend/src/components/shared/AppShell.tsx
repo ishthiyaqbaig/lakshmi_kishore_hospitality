@@ -24,9 +24,13 @@ export interface AppShellProps {
   onNavigatePath?: (path: string) => void;
   activeTab: string;
   onSelectTab: (tab: string) => void;
+  additionalTabs?: string[];
   grants: WorkspaceGrantSummary[];
   activeGrantId: string;
   onSwitchGrant: (grantId: string) => void;
+  demoMode?: boolean;
+  onExitDemo?: () => void;
+  demoExitLabel?: string;
   children: ReactNode;
 }
 
@@ -38,9 +42,13 @@ export function AppShell({
   onNavigatePath,
   activeTab,
   onSelectTab,
+  additionalTabs,
   grants,
   activeGrantId,
   onSwitchGrant,
+  demoMode = false,
+  onExitDemo,
+  demoExitLabel = "Exit Demo",
   children,
 }: AppShellProps) {
   const { logout } = useAuth();
@@ -62,6 +70,7 @@ export function AppShell({
         roleCode={roleCode}
         activeTab={activeTab}
         onSelectTab={onSelectTab}
+        additionalTabs={additionalTabs}
         grants={grants}
         activeGrantId={activeGrantId}
         onSwitchGrant={onSwitchGrant}
@@ -92,12 +101,12 @@ export function AppShell({
             <button type="button" aria-label={getCoreText(dashboardLanguage, dark ? "lightMode" : "darkMode")} title={getCoreText(dashboardLanguage, dark ? "lightMode" : "darkMode")} onClick={() => setDark((value) => !value)} className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-surface text-ink hover:bg-canvas">
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
-            <NotificationBell
+            {!demoMode && <NotificationBell
               workspaceSlug={portal.slug}
               departmentId={departmentId}
               onNavigatePath={onNavigatePath}
               language={dashboardLanguage}
-            />
+            />}
             <div className="relative">
               <button type="button" aria-expanded={profileOpen} aria-haspopup="menu" onClick={() => setProfileOpen((value) => !value)} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-xs font-medium text-ink hover:bg-canvas">
                 <span className="h-2 w-2 rounded-full bg-success" aria-hidden="true" />
@@ -105,7 +114,11 @@ export function AppShell({
               </button>
               {profileOpen && <div role="menu" className="absolute right-0 z-[100] mt-2 w-56 rounded-xl border border-line bg-surface p-2 shadow-xl" style={{ backgroundColor: "var(--nc-card)" }}>
                 <div className="border-b border-line px-3 py-2"><p className="text-sm font-semibold text-ink">{userName}</p><p className="text-xs text-muted">{portalDisplayName}</p></div>
-                <button type="button" role="menuitem" onClick={() => { void logout(); window.location.assign("/login"); }} className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-canvas"><LogOut className="h-4 w-4" />{getCoreText(dashboardLanguage, "signOut")}</button>
+                {demoMode ? (
+                  <button type="button" role="menuitem" onClick={onExitDemo} className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-canvas"><LogOut className="h-4 w-4" />{demoExitLabel}</button>
+                ) : (
+                  <button type="button" role="menuitem" onClick={() => { void logout(); window.location.assign("/login"); }} className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-canvas"><LogOut className="h-4 w-4" />{getCoreText(dashboardLanguage, "signOut")}</button>
+                )}
               </div>}
             </div>
           </div>

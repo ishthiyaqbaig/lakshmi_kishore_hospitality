@@ -16,6 +16,10 @@ describe("ReceptionEmergencyHandoff", () => {
       if (path === "/emergency/visits/") return Promise.resolve({ data: {
         id: "visit-1", visit_number: "ER-1", patient_id: "patient-1", status: "registered", attending_doctor_id: null,
       } });
+      if (path === "/emergency/visits/visit-1/") return Promise.resolve({ data: {
+        id: "visit-1", visit_number: "ER-1", patient_id: "patient-1", patient_name: "Test Patient", patient_uhid: "UH-1",
+        status: "triaged", arrived_at: "2026-12-23T04:00:00Z", current_triage_category: "yellow", triage_completed_at: "2026-12-23T04:05:00Z",
+      } });
       return Promise.resolve({ data: [] });
     });
   });
@@ -44,6 +48,35 @@ describe("ReceptionEmergencyHandoff", () => {
     render(<ReceptionEmergencyHandoff />);
     expect(screen.getByRole("button", { name: /send to Emergency worklist/i })).toBeDisabled();
     expect(apiRequestLiveMock).not.toHaveBeenCalledWith("/emergency/visits/", expect.anything());
+  });
+
+  it("opens Reception Emergency Status from the persisted visit ID and refreshes through the existing detail API", async () => {
+    window.sessionStorage.setItem("nextcare:reception-emergency-visit:reception", JSON.stringify({ id: "visit-1", visitNumber: "ER-1" }));
+    render(<ReceptionEmergencyHandoff view="status" storageKey="nextcare:reception-emergency-visit:reception" />);
+
+    expect(await screen.findByText("triaged")).toBeInTheDocument();
+    expect(screen.getByText("yellow")).toBeInTheDocument();
+    expect(apiRequestLiveMock).toHaveBeenCalledWith("/emergency/visits/visit-1/");
+    fireEvent.click(screen.getByRole("button", { name: /refresh status/i }));
+    await waitFor(() => expect(apiRequestLiveMock).toHaveBeenCalledTimes(2));
+    expect(apiRequestLiveMock).toHaveBeenNthCalledWith(1, "/emergency/visits/visit-1/");
+    expect(apiRequestLiveMock).toHaveBeenNthCalledWith(2, "/emergency/visits/visit-1/");
+  });
+
+  it("restores only the saved visit reference after navigation and reloads authorized details", async () => {
+    window.sessionStorage.setItem("nextcare:reception-emergency-visit:reception", JSON.stringify({ id: "visit-1", visitNumber: "ER-1" }));
+    render(<ReceptionEmergencyHandoff view="status" storageKey="nextcare:reception-emergency-visit:reception" />);
+    expect(await screen.findByText("triaged")).toBeInTheDocument();
+    expect(apiRequestLiveMock).toHaveBeenCalledWith("/emergency/visits/visit-1/");
+    expect(screen.getByText(/Emergency status: ER-1/)).toBeInTheDocument();
+    expect(screen.getByText(/Test Patient.*UH-1/)).toBeInTheDocument();
+  });
+
+  it("shows an empty status state when no visit reference is saved", () => {
+    window.sessionStorage.removeItem("nextcare:reception-emergency-visit:reception");
+    render(<ReceptionEmergencyHandoff view="status" storageKey="nextcare:reception-emergency-visit:reception" />);
+    expect(screen.getByRole("status")).toHaveTextContent("No Emergency visit has been recorded in this session.");
+    expect(apiRequestLiveMock).not.toHaveBeenCalled();
   });
 
   it("shows a bounded error when the existing Emergency contract denies the request", async () => {
