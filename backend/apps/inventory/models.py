@@ -895,13 +895,14 @@ class PhysicalVerificationLine(NonDeletableInventoryModel):
     )
     system_quantity = models.DecimalField(max_digits=12, decimal_places=3)
     counted_quantity = models.DecimalField(max_digits=12, decimal_places=3)
-    expected_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
+    expected_quantity = models.DecimalField(
+        max_digits=12, decimal_places=3, default=Decimal("0.000")
+    )
     variance_quantity = models.DecimalField(max_digits=12, decimal_places=3)
     remarks = models.CharField(max_length=255, blank=True, default="")
     recount_quantity = models.DecimalField(max_digits=12, decimal_places=3, null=True, blank=True)
     recount_remarks = models.CharField(max_length=255, blank=True, default="")
     intervening_movement_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
-    expected_quantity = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0.000"))
 
     class Meta:
         db_table = "inventory_physical_verification_lines"

@@ -693,7 +693,7 @@ class PhysicalVerificationCountSerializer(serializers.ModelSerializer):
             "store_id",
             "status",
             "counted_by_id",
-            "verification_type", "scheduled_for", "baseline_captured_at", "assigned_to_id", "reviewed_by_id", "reviewed_at", "recount_requested_at", "recount_reason",
+            "verification_type", "scheduled_for", "baseline_at", "assigned_to_id", "reviewed_by_id", "reviewed_at", "recount_requested_at", "recount_reason",
             "submitted_at",
             "completed_at",
             "notes",
