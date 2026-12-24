@@ -26,6 +26,7 @@ import { PharmacyQueue, type PharmacySubView } from "@/features/pharmacy/Pharmac
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import { DoctorWorkspace } from "@/features/opd/DoctorWorkspace";
+import { TelemedicineWorkspace } from "@/features/telemedicine/TelemedicineWorkspace";
 import { QueueWorkspace } from "@/features/queue/QueueWorkspace";
 import { NursingWorkspace } from "@/features/nursing/NursingWorkspace";
 import { IcuWorkspace } from "@/features/icu/IcuWorkspace";
@@ -227,6 +228,15 @@ export function ModuleDashboard({
         />
       );
       break;
+    case "TEL":
+      content = (
+        <TelemedicineWorkspace
+          language={language}
+          roleCode={roleCode}
+          effectivePermissions={effectivePermissions}
+        />
+      );
+      break;
     case "RX":
       content = <PrescriptionPanel language={language} roleCode={roleCode} />;
       break;
@@ -425,7 +435,6 @@ export function ModuleDashboard({
     case "GOV":
     case "PRO":
     case "INV":
-    case "TEL":
     case "RUR":
     case "MRD":
     case "QLT":

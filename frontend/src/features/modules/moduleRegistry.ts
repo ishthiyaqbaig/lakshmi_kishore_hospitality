@@ -377,11 +377,11 @@ export const FUNCTIONAL_MODULES: readonly FunctionalModule[] = [
   {
     code: "TEL",
     name: "Telemedicine Management",
-    description: "Teleconsultation schedule and visit requests",
+    description: "Teleconsultation availability, consent, booking, clinical documentation and history",
     portalSlug: "doctor",
-    screens: ["Teleconsultation schedule", "Visit requests"],
+    screens: ["Availability & booking", "Consultations", "Clinical documentation", "Telemedicine history"],
     integration: "partial",
-    sourceNote: "Availability, consent, booking, session and history use canonical APIs with consent capture, booking requests and permission-gated booking approval; provider session remains fail-closed and is not simulated",
+    sourceNote: "Uses existing FR-TEL, APT, PAT and clinical APIs. Vendor session access remains fail-closed until an approved provider adapter is configured.",
   },
   {
     code: "COM",
