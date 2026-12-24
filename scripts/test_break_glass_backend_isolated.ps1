@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $expectedBranch = 'feature/intern5-fr-iam12-break-glass-clinical'
-$expectedHead = 'eb98f3566bcc6e0fd2cae3fbe8dcd4c924c4b2f1'
+$requiredBase = 'fd3c63551014aa579a55925ded33d40ab5ec82f0'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $gitRootOutput = & git -C $repoRoot rev-parse --show-toplevel
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the repository root.' }
@@ -20,9 +20,11 @@ if ($branch -ne $expectedBranch) {
 $headOutput = & git -C $repoRoot rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the current Git HEAD.' }
 $head = ($headOutput -join '').Trim()
-if ($head -ne $expectedHead) {
-    throw "Refusing to run at HEAD '$head'; expected '$expectedHead'."
+$baseIsAncestor = & git -C $repoRoot merge-base --is-ancestor $requiredBase HEAD
+if ($LASTEXITCODE -ne 0) {
+    throw "Refusing to run: required verified baseline '$requiredBase' is not an ancestor of HEAD '$head'."
 }
+Write-Host "Verified branch baseline: $requiredBase; current HEAD: $head"
 
 $suffix = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $networkName = "nextcare-break-glass-test-net-$suffix"
@@ -41,6 +43,7 @@ $dbContainerCreated = $false
 $runnerContainerCreated = $false
 $imageBuilt = $false
 $cleanupFailed = $false
+$preserveResourcesForDiagnostics = $false
 $exitCode = 1
 $failedStage = 'preflight'
 
@@ -84,12 +87,9 @@ echo '[STAGE] Django system check'
 python manage.py check
 echo '[STAGE] Django migration model consistency'
 python manage.py makemigrations --check --dry-run
-echo '[STAGE] Applying migrations to disposable PostgreSQL only'
-python manage.py migrate --noinput
-echo '[STAGE] Verifying disposable database migration state'
-python manage.py migrate --check
-echo '[STAGE] Focused IAM Break-Glass and EMR backend tests'
-python -u -m pytest apps/iam/test_break_glass.py apps/emr/tests.py -vv -s --setup-show --tb=short --durations=10
+echo '[STAGE] Pytest will create its disposable test database and apply the full migration graph'
+echo '[STAGE] Focused Reception emergency handoff, IAM Break-Glass and EMR authorization tests'
+python -u -m pytest apps/iam/test_break_glass.py apps/emr/tests.py apps/emergency/tests.py::test_er_registration_triage_configurable_priority_nursing_emr_and_obs_bed apps/emergency/tests.py::test_er_rbac_department_isolation_referral_discharge_and_search apps/emergency/tests.py::test_er_concurrent_registration_and_seed_demo_idempotency -vv -s --setup-show --tb=short --durations=10
 '@
 $runnerScript = $runnerScript.Replace("`r`n", "`n")
 
@@ -269,7 +269,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not start the disposable backend runner.' }
     $runnerContainerCreated = $true
 
-    $timeoutMinutes = 35
+    $timeoutMinutes = 50
     $startedAt = Get-Date
     $visibleLogCount = 0
     $runnerExitCode = $null
@@ -278,9 +278,9 @@ try {
     Write-Host '[STAGE] Monitor Django checks, migration checks and focused pytest execution.'
     while ($null -eq $runnerExitCode) {
         Write-Host '[DOCKER] Inspect disposable runner state.'
-        $stateOutput = & docker inspect --format '{{.State.Status}}|{{.State.ExitCode}}' $runnerContainer
+        $stateOutput = & docker inspect --format '{{json .State}}' $runnerContainer
         if ($LASTEXITCODE -ne 0) { throw 'Could not inspect disposable backend runner state.' }
-        $state = ($stateOutput -join '').Trim().Split('|')
+        $state = ConvertFrom-Json -InputObject (($stateOutput -join '').Trim())
         Write-Host '[DOCKER] Read disposable runner progress logs.'
         $logResult = Get-DockerContainerLogsSafely -ContainerName $runnerContainer
         $logs = @($logResult.Lines)
@@ -296,8 +296,8 @@ try {
             $visibleLogCount = $logs.Count
             $logAccessWarningShown = $false
         }
-        if ($state[0] -in @('exited', 'dead')) {
-            $runnerExitCode = [int]$state[1]
+        if ($state.Status -in @('exited', 'dead')) {
+            $runnerExitCode = [int]$state.ExitCode
             if ($runnerExitCode -ne 0) {
                 $lastStage = ($logs | Where-Object { $_ -match '^\[STAGE\]' } | Select-Object -Last 1)
                 if ($lastStage) { $failedStage = $lastStage.Trim() }
@@ -327,6 +327,47 @@ try {
         Start-Sleep -Seconds 5
     }
 
+    $finalStateOutput = & docker inspect --format '{{json .State}}' $runnerContainer
+    $finalStateExitCode = $LASTEXITCODE
+    if ($finalStateExitCode -eq 0) {
+        $finalState = ConvertFrom-Json -InputObject (($finalStateOutput -join '').Trim())
+        Write-Host "Runner final state: status=$($finalState.Status); exit_code=$($finalState.ExitCode); oom_killed=$($finalState.OOMKilled); started_at=$($finalState.StartedAt); finished_at=$($finalState.FinishedAt)"
+        if (-not [string]::IsNullOrWhiteSpace([string]$finalState.Error)) {
+            [Console]::Error.WriteLine("Docker runner state error: $($finalState.Error)")
+        }
+    }
+    else {
+        [Console]::Error.WriteLine("Could not retrieve final Docker runner state (exit code $finalStateExitCode).")
+        $preserveResourcesForDiagnostics = $true
+    }
+
+    $finalLogsCaptured = $false
+    for ($logAttempt = 1; $logAttempt -le 3; $logAttempt++) {
+        Write-Host "[DOCKER] Capture complete final runner logs before cleanup (attempt $logAttempt of 3)."
+        $finalLogResult = Get-DockerContainerLogsSafely -ContainerName $runnerContainer
+        if ($finalLogResult.ExitCode -eq 0) {
+            $finalLogs = @($finalLogResult.Lines)
+            Write-Host '----- BEGIN COMPLETE DISPOSABLE RUNNER LOG -----'
+            $finalLogs | ForEach-Object { Write-Host $_ }
+            Write-Host '----- END COMPLETE DISPOSABLE RUNNER LOG -----'
+            $finalLogsCaptured = $true
+            break
+        }
+        [Console]::Error.WriteLine("Could not capture complete runner logs (Docker exit code $($finalLogResult.ExitCode)).")
+        $finalLogResult.Lines | ForEach-Object { [Console]::Error.WriteLine($_) }
+        if ($logAttempt -lt 3) { Start-Sleep -Seconds 1 }
+    }
+    if (-not $finalLogsCaptured) {
+        $preserveResourcesForDiagnostics = $true
+        [Console]::Error.WriteLine('Runner logs were not captured. Disposable runner, PostgreSQL, network and image will be preserved for manual inspection instead of being removed.')
+        [Console]::Error.WriteLine("Runner container: $runnerContainer")
+        [Console]::Error.WriteLine("Database container: $dbContainer")
+        [Console]::Error.WriteLine("Internal network: $networkName")
+        [Console]::Error.WriteLine("Temporary image: $imageTag")
+        [Console]::Error.WriteLine("Inspect with: docker inspect $runnerContainer")
+        [Console]::Error.WriteLine("Read logs with: docker logs $runnerContainer")
+    }
+
     Write-Host "Isolated backend verification exit code: $runnerExitCode"
     if ($runnerExitCode -ne 0) {
         [Console]::Error.WriteLine("Disposable backend runner failed with actual container exit code $runnerExitCode.")
@@ -339,22 +380,25 @@ catch {
     $exitCode = 1
 }
 finally {
-    if ($runnerContainerCreated) {
+    if ($preserveResourcesForDiagnostics) {
+        [Console]::Error.WriteLine('Disposable resources were intentionally retained because complete runner diagnostics are unavailable.')
+    }
+    elseif ($runnerContainerCreated) {
         Write-Host '[CLEANUP] Remove this invocation disposable backend runner.'
         & docker rm --force $runnerContainer *> $null
         if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('Could not remove this run’s disposable backend runner.'); $cleanupFailed = $true }
     }
-    if ($dbContainerCreated) {
+    if (-not $preserveResourcesForDiagnostics -and $dbContainerCreated) {
         Write-Host '[CLEANUP] Remove this invocation disposable PostgreSQL container.'
         & docker rm --force $dbContainer *> $null
         if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('Could not remove this run’s disposable PostgreSQL container.'); $cleanupFailed = $true }
     }
-    if ($networkCreated) {
+    if (-not $preserveResourcesForDiagnostics -and $networkCreated) {
         Write-Host '[CLEANUP] Remove this invocation internal-only network.'
         & docker network rm $networkName *> $null
         if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('Could not remove this run’s disposable internal network.'); $cleanupFailed = $true }
     }
-    if ($imageBuilt) {
+    if (-not $preserveResourcesForDiagnostics -and $imageBuilt) {
         Write-Host "[CLEANUP] Verify temporary image tag before removal: $imageTag"
         $cleanupImageOutput = @(& docker image inspect --format '{{.Id}}' $imageTag 2>&1)
         $cleanupImageInspectExitCode = $LASTEXITCODE
@@ -372,7 +416,7 @@ finally {
             }
         }
     }
-    if ($imageBuilt) {
+    if (-not $preserveResourcesForDiagnostics -and $imageBuilt) {
         Write-Host "[CLEANUP] Remove verified temporary image $imageTag."
         & docker image rm $imageTag *> $null
         if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('Could not remove this run’s temporary image tag.'); $cleanupFailed = $true }

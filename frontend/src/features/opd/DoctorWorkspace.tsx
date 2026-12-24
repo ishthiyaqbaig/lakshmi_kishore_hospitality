@@ -370,7 +370,6 @@ export function DoctorWorkspace({
   language = "en",
   defaultMode = "worklist",
   portal,
-  roleCode,
   onOpenOrders,
   consultationId,
   onOpenConsultation,
@@ -399,7 +398,6 @@ export function DoctorWorkspace({
         : { patient: "Patient", clinician: "Clinician & Department", encounter: "Encounter & service", fallbackService: "Default service unconfigured", appointment: "Appointment" };
   const dateLocale = activeLanguage === "te" ? "te-IN" : activeLanguage === "hi" ? "hi-IN" : activeLanguage === "ur" ? "ur-IN" : "en-IN";
   const isConsultationOnly = Boolean(consultationId);
-
   const [listMode, setListMode] = useState<"worklist" | "all">(defaultMode);
   const [statusFilter, setStatusFilter] = useState<OpdEncounterStatus | "">("");
   const [visitTypeFilter, setVisitTypeFilter] = useState<OpdVisitType | "">("");
@@ -746,11 +744,6 @@ export function DoctorWorkspace({
             <h2 className="text-lg font-bold text-ink">{t.heading}</h2>
           </div>
           <div className="flex items-center gap-3">
-            {portal?.slug === "doctor" && roleCode === "R-03" && !isConsultationOnly && (
-              <Button type="button" variant="secondary" onClick={() => { window.location.href = "/portal/doctor/emergency-access"; }}>
-                {activeLanguage === "hi" ? "आपातकालीन पहुँच" : activeLanguage === "ur" ? "ہنگامی رسائی" : activeLanguage === "te" ? "అత్యవసర యాక్సెస్" : "Emergency Access"}
-              </Button>
-            )}
             <StatusBadge label="Sync" tone={wsConnected ? "ok" : "neutral"} />
           </div>
         </div>

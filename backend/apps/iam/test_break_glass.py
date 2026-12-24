@@ -290,6 +290,59 @@ def test_activation_rejects_wrong_role_missing_grant_and_inactive_session(break_
 
 @pytest.mark.django_db
 @override_settings(NEXTCARE_ENABLE_BREAK_GLASS=True)
+def test_reception_r05_cannot_activate_doctor_break_glass_grant(break_glass_context):
+    fx = break_glass_context
+    reception_role, _ = Role.objects.get_or_create(code="R-05", defaults={"name": "Reception"})
+    reception_workspace, _ = Workspace.objects.get_or_create(
+        slug="reception",
+        defaults={"portal_index": 5, "name": "Reception", "audience": "staff", "requires_grant": True},
+    )
+    receptionist = User.objects.create_user(
+        username=f"bg.reception.{uuid.uuid4().hex[:10]}",
+        password="TestReception!Password1",
+        first_name="Reception",
+        identity_type="staff",
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    assignment = UserRole.objects.create(
+        user=receptionist,
+        role=reception_role,
+        department=fx["department"],
+        valid_from=timezone.now() - timedelta(hours=1),
+        assigned_by=receptionist,
+        is_active=True,
+    )
+    WorkspaceGrant.objects.create(
+        user_role=assignment,
+        workspace=reception_workspace,
+        valid_from=timezone.now() - timedelta(hours=1),
+        approved_by=receptionist,
+    )
+    client = APIClient()
+    login = client.post(
+        "/api/v1/auth/login/",
+        {"username": receptionist.username, "password": "TestReception!Password1", "workspace_slug": "reception"},
+        format="json",
+    )
+    assert login.status_code == 200
+    response = client.post(
+        "/api/v1/iam/break-glass/grants/",
+        {
+            "patient_id": str(fx["patient"].id),
+            "reason_code": "life_threatening_emergency",
+            "reason_text": "Patient cannot provide their current allergy history.",
+            "step_up_password": "TestReception!Password1",
+            "confirm_emergency_need": True,
+        },
+        format="json",
+    )
+    assert response.status_code == 403
+    assert not BreakGlassEvent.objects.filter(user=receptionist).exists()
+
+
+@pytest.mark.django_db
+@override_settings(NEXTCARE_ENABLE_BREAK_GLASS=True)
 def test_activation_rejects_policy_without_r03_supported_reauth_or_same_hospital_patient(break_glass_context):
     fx = break_glass_context
     payload = {

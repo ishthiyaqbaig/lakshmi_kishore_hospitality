@@ -49,9 +49,41 @@ describe("module dashboard access", () => {
       />,
     );
     expect(await screen.findByRole("heading", { name: "Emergency visits" })).toBeInTheDocument();
-    expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/?page_size=50");
+    expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/?page=1&page_size=50");
     expect(screen.getByText(/does not replace them with demo rows/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Submit to live API" })).not.toBeInTheDocument();
+  });
+
+  it("searches and paginates ER cases through the scoped server worklist and opens authorized details", async () => {
+    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
+      data: path.includes("/visit-1/")
+        ? { id: "visit-1", visit_number: "ER-CASE-1", patient_id: "patient-1", patient_name: "Synthetic Patient", patient_uhid: "UH-SYN-1", chief_complaint: "Emergency review", status: "registered" }
+        : [{ id: "visit-1", visit_number: "ER-CASE-1", patient_name: "Synthetic Patient", patient_uhid: "UH-SYN-1", chief_complaint: "Emergency review", status: "registered" }],
+      meta: { request_id: null, timestamp: "", pagination: { page: path.includes("page=2") ? 2 : 1, total_pages: 2, count: 51 } },
+      links: null,
+    } as never));
+    render(
+      <ModuleDashboard
+        module={emergencyModule}
+        portal={emergency}
+        roleCode="R-03"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[{ module_code: "FR-ER", resource_code: "visit", action: "view", scope_type: "department" }]}
+        onNavigatePath={() => {}}
+      />,
+    );
+    await screen.findByText("ER-CASE-1");
+    expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/?page=1&page_size=50");
+
+    fireEvent.change(screen.getByLabelText(/Search emergency cases/i), { target: { value: "UH-SYN-1" } });
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/?page=1&page_size=50&search=UH-SYN-1"));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/?page=2&page_size=50&search=UH-SYN-1"));
+    fireEvent.click(screen.getByRole("button", { name: "View details" }));
+    expect(await screen.findByText("Emergency review")).toBeInTheDocument();
+    expect(apiRequest).toHaveBeenCalledWith("/emergency/visits/visit-1/");
   });
 
   it("submits an ER visit through the live API only when its effective create permission exists", async () => {
@@ -92,7 +124,7 @@ describe("module dashboard access", () => {
 
   it("records emergency triage with the required idempotency header after explicit confirmation", async () => {
     const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/emergency/visits/?page_size=50" ? [{ id: "visit-uuid", visit_number: "ER-001", status: "active" }] : { id: "triage-uuid" },
+      data: path.startsWith("/emergency/visits/?page=") ? [{ id: "visit-uuid", visit_number: "ER-001", status: "active" }] : { id: "triage-uuid" },
       meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
       links: null,
     } as never));
@@ -129,7 +161,7 @@ describe("module dashboard access", () => {
 
   it("records clinician assessment to the canonical ER assessment endpoint", async () => {
     const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/emergency/visits/?page_size=50" ? [{ id: "visit-uuid", visit_number: "ER-002", status: "under_observation" }] : { id: "assessment-uuid" },
+      data: path.startsWith("/emergency/visits/?page=") ? [{ id: "visit-uuid", visit_number: "ER-002", status: "under_observation" }] : { id: "assessment-uuid" },
       meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
       links: null,
     } as never));

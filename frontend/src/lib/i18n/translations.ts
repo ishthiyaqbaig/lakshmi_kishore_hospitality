@@ -209,6 +209,10 @@ export const PORTAL_TRANSLATIONS: Record<string, PortalTranslation> = {
 };
 
 const TAB_TRANSLATIONS: Record<string, { en: string; te: string; hi?: string; ur?: string }> = {
+  "Emergency Intake": { en: "Emergency Intake", te: "అత్యవసర నమోదు", hi: "आपातकालीन पंजीकरण", ur: "ہنگامی اندراج" },
+  "Emergency Status": { en: "Emergency Status", te: "అత్యవసర స్థితి", hi: "आपातकालीन स्थिति", ur: "ہنگامی حیثیت" },
+  "Emergency Cases": { en: "Emergency Cases", te: "అత్యవసర కేసులు", hi: "आपातकालीन मामले", ur: "ہنگامی کیسز" },
+  "Emergency Access": { en: "Emergency Access", te: "అత్యవసర యాక్సెస్", hi: "आपातकालीन पहुँच", ur: "ہنگامی رسائی" },
   Overview: { en: "Overview", te: "అవలోకనం (Overview)", hi: "अवलोकन", ur: "جائزہ" },
   "Laboratory Reports": { en: "Laboratory Reports", te: "ప్రయోగశాల నివేదికలు", hi: "प्रयोगशाला रिपोर्ट", ur: "لیبارٹری رپورٹس" },
   "Radiology Reports": { en: "Radiology Reports", te: "రేడియాలజీ నివేదికలు", hi: "रेडियोलॉजी रिपोर्ट", ur: "ریڈیولوجی رپورٹس" },
