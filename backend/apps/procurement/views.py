@@ -38,6 +38,7 @@ from .serializers import (
     GoodsReceiptInspectionSerializer,
     GoodsReceiptSerializer,
     ProcurementApprovalPolicyCreateSerializer,
+    ProcurementApprovalPolicyUpdateSerializer,
     ProcurementApprovalPolicySerializer,
     PurchaseOrderCreateSerializer,
     PurchaseOrderSerializer,
@@ -267,6 +268,8 @@ class ApprovalPolicyListCreateView(APIView):
     permission_map = {
         "GET": [("FR-PRO", "approval_policies", PermissionAction.VIEW)],
         "POST": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
+        "PATCH": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
+        "DELETE": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
     }
     audit_module_code = "FR-PRO"
     audit_resource_type = "ProcurementApprovalPolicy"
@@ -311,6 +314,30 @@ class ApprovalPolicyListCreateView(APIView):
             ),
         )
         return api_success(data, request=request, status=code)
+
+    def patch(self, request, policy_id=None):
+        _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
+        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        serializer = ProcurementApprovalPolicyUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        for field, value in serializer.validated_data.items():
+            setattr(policy, field, value)
+        policy.is_approved = False
+        policy.approved_by = None
+        policy.approved_at = None
+        policy.configured_by = request.user
+        policy.save()
+        return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
+
+    def delete(self, request, policy_id=None):
+        _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
+        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy.is_active = False
+        policy.is_approved = False
+        policy.approved_by = None
+        policy.approved_at = None
+        policy.save(update_fields=["is_active", "is_approved", "approved_by", "approved_at", "updated_at"])
+        return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
 
 
 class ApprovalPolicyApproveView(APIView):
@@ -357,6 +384,8 @@ class ApprovalPolicyRequestApprovalView(APIView):
     allowed_workspaces = ("supply-chain", "administration", "management")
     allowed_role_codes = ("R-01", "R-02", "R-13", "R-15", "R-16")
     permission_map = {"POST": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)]}
+    audit_module_code = "FR-PRO"
+    audit_resource_type = "ProcurementApprovalPolicy"
 
     def post(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
@@ -364,12 +393,15 @@ class ApprovalPolicyRequestApprovalView(APIView):
         if policy.is_approved:
             return api_error(code="POLICY_ALREADY_APPROVED", message="This policy is already approved.", status_code=409, request=request)
         created = try_notify_scoped_recipients(
-            workspace_slug="supply-chain", event_type="procurement.policy.approval_requested",
+            workspace_slug="supply-chain",
+            event_type="procurement.policy.approval_requested",
             event_key=f"procurement-policy-approval:{policy.id}",
             title="Procurement policy approval requested",
             message=f"{policy.policy_code} requires administrator approval.",
-            resource_type="ProcurementApprovalPolicy", resource_id=policy.id,
-            module_code="FR-PRO", role_codes=("R-01", "R-02"),
+            resource_type="ProcurementApprovalPolicy",
+            resource_id=policy.id,
+            module_code="FR-PRO",
+            role_codes=("R-01", "R-02"),
             priority=NotificationPriority.HIGH,
             action_path="/portal/supply-chain?section=purchase-orders&view=policy",
             created_by=request.user,

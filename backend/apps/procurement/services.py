@@ -59,8 +59,9 @@ class ProcurementPolicyPending(Exception):
     """Raised when a transition requires an approved procurement policy that is missing."""
 
 
-def admin_self_approval_allowed(request) -> bool:
-    if getattr(request.user, "is_superuser", False):
+def _admin_self_approval_allowed(request) -> bool:
+    """Allow explicitly scoped administrators to self-approve operational policy records."""
+    if bool(getattr(request.user, "is_superuser", False)):
         return True
     grant = getattr(request, "active_grant", None)
     role_code = getattr(getattr(getattr(grant, "user_role", None), "role", None), "code", "")
@@ -253,7 +254,7 @@ def approve_policy(
 ) -> ProcurementApprovalPolicy:
     with transaction.atomic():
         locked = ProcurementApprovalPolicy.objects.select_for_update().get(pk=policy.pk)
-        if locked.configured_by_id == request.user.id and not admin_self_approval_allowed(request):
+        if locked.configured_by_id == request.user.id and not _admin_self_approval_allowed(request):
             raise PermissionDenied(
                 "Maker-checker enforcement: policy configurator cannot approve their own policy."
             )
@@ -649,7 +650,7 @@ def approve_record(*, request, record, record_type, decision_notes: str = ""):
                     message=f"Requisition cannot be approved from status '{locked.status}'.",
                     status_code=409,
                 )
-            if policy.require_maker_checker and locked.requested_by_id == request.user.id and not admin_self_approval_allowed(request):
+            if policy.require_maker_checker and locked.requested_by_id == request.user.id and not _admin_self_approval_allowed(request):
                 raise PermissionDenied(
                     "Maker-checker enforcement: requester cannot approve their own requisition."
                 )
@@ -696,7 +697,7 @@ def approve_record(*, request, record, record_type, decision_notes: str = ""):
                     message=f"Purchase order cannot be approved from status '{locked.status}'.",
                     status_code=409,
                 )
-            if policy.require_maker_checker and locked.created_by_id == request.user.id and not admin_self_approval_allowed(request):
+            if policy.require_maker_checker and locked.created_by_id == request.user.id and not _admin_self_approval_allowed(request):
                 raise PermissionDenied(
                     "Maker-checker enforcement: creator cannot approve their own purchase order."
                 )

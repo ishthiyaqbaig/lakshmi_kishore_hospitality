@@ -49,7 +49,16 @@ urlpatterns = [
         ApprovalPolicyApproveView.as_view(),
         name="procurement-approval-policy-approve",
     ),
-    path("approval-policies/<uuid:policy_id>/request-approval/", ApprovalPolicyRequestApprovalView.as_view(), name="procurement-approval-policy-request-approval"),
+    path(
+        "approval-policies/<uuid:policy_id>/request-approval/",
+        ApprovalPolicyRequestApprovalView.as_view(),
+        name="procurement-approval-policy-request-approval",
+    ),
+    path(
+        "approval-policies/<uuid:policy_id>/",
+        ApprovalPolicyListCreateView.as_view(),
+        name="procurement-approval-policy-detail",
+    ),
     path("suppliers/", SupplierListCreateView.as_view(), name="procurement-suppliers"),
     path(
         "suppliers/<uuid:supplier_id>/",

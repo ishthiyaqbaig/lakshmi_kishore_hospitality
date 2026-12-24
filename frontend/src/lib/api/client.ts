@@ -23,10 +23,6 @@ export interface ApiErrorEnvelope {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
-export function apiUrl(path: string): string {
-  return path.startsWith("/api/") ? path : `${API_BASE}${path}`;
-}
-
 function getCookie(name: string): string | null {
   const match = document.cookie.match(new RegExp(`(^| )${name}=([^;]+)`));
   return match ? decodeURIComponent(match[2]) : null;
@@ -55,16 +51,12 @@ async function requestJson<T>(
   if (allowConfiguredMock && isMockMode) {
     return mockApiRequest<T>(path, options);
   }
-  const url = apiUrl(path);
+  const url = path.startsWith("/api/") ? path : `${API_BASE}${path}`;
   const method = (options.method || "GET").toUpperCase();
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
 
-  if (
-    options.body &&
-    !(options.body instanceof FormData) &&
-    !headers.has("Content-Type")
-  ) {
+  if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
@@ -80,8 +72,17 @@ async function requestJson<T>(
     credentials: "include",
   });
 
-  const payload = await response.json();
+  const contentType = response.headers.get("content-type") || "";
+  const payload = contentType.includes("application/json")
+    ? await response.json()
+    : { error: { code: `HTTP_${response.status}`, message: response.statusText || "The server returned an unexpected response.", details: null, request_id: null, retryable: response.status >= 500, field_errors: null } };
   if (!response.ok) {
+    if (response.status === 401) {
+      throw { ...(payload as ApiErrorEnvelope), error: { ...(payload as ApiErrorEnvelope).error, message: "Your session has expired or is not authenticated. Sign in again, then retry." } } as ApiErrorEnvelope;
+    }
+    if (response.status === 403) {
+      throw { ...(payload as ApiErrorEnvelope), error: { ...(payload as ApiErrorEnvelope).error, message: "You are signed in but are not authorized for this scope. An administrator must assign your account to the Supply Chain workspace and store." } } as ApiErrorEnvelope;
+    }
     throw payload as ApiErrorEnvelope;
   }
   return payload as ApiSuccessEnvelope<T>;
