@@ -19,7 +19,6 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from apps.administration.models import Department, HospitalProfile
-from apps.billing.access import hospital_id_for_grant
 from apps.administration.services import allocate_sequence_number
 from apps.appointments.models import (
     Appointment,
@@ -35,6 +34,7 @@ from apps.beds.models import (
     BedStatus,
     BedTransferHistory,
 )
+from apps.billing.access import hospital_id_for_grant
 from apps.billing.models import (
     BillingChargeRequest,
     BillingChargeStatus,

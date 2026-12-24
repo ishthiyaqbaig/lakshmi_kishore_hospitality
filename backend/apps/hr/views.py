@@ -7,9 +7,9 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.views import APIView
 
-from apps.administration.models import Department
-from apps.billing.access import hospital_id_for_grant
+from apps.administration.models import Department, HospitalProfile
 from apps.audit.models import AuditOutcome
+from apps.billing.access import hospital_id_for_grant
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.queries import paginate_queryset, parse_bool_param

@@ -13,20 +13,19 @@ from .models import (
     FinanceBankStatementLine,
     FinanceContraVoucher,
     FinanceCostCentre,
+    FinanceExpenseApprovalAttempt,
+    FinanceExpenseApprovalAuthority,
+    FinanceExpenseApprovalDecision,
+    FinanceExpenseApprovalStage,
     FinanceExpenseCategory,
     FinanceExpenseDraft,
-    FinanceExpenseApprovalStage,
-    FinanceExpenseEvidencePolicy,
-    FinanceExpenseApprovalAuthority,
-    FinanceExpenseApprovalAttempt,
-    FinanceExpenseApprovalDecision,
     FinanceExpenseEvidence,
+    FinanceExpenseEvidencePolicy,
     FinanceExpenseEvidenceType,
     FinanceExpenseType,
-    FinancePettyCashCustodianAssignment,
-    FinancePettyCashFund,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
+    FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
     FinancePostingMapping,
     FinanceReceiptVoucher,
@@ -738,9 +737,12 @@ class FinancePettyCashFundSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"cash_account": "Account must belong to this hospital."})
         if centre is not None and centre.hospital_id != self.context["hospital_id"]:
             raise serializers.ValidationError({"cost_centre": "Cost centre must belong to this hospital."})
-        if centre is not None and centre.department_id:
-            if centre.department.hospital_id != self.context["hospital_id"]:
-                raise serializers.ValidationError({"cost_centre": "Cost centre department is outside this hospital."})
+        if (
+            centre is not None
+            and centre.department_id
+            and centre.department.hospital_id != self.context["hospital_id"]
+        ):
+            raise serializers.ValidationError({"cost_centre": "Cost centre department is outside this hospital."})
         return attrs
 
 

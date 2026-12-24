@@ -13,7 +13,11 @@ from django.db import IntegrityError, connections, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.administration.models import Department, DocumentNumberSequence, HospitalProfile
+from apps.administration.models import (
+    Department,
+    DocumentNumberSequence,
+    HospitalProfile,
+)
 from apps.appointments.tests import _attach_session, seed_appointment_fixtures
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.billing.models import Invoice, InvoiceStatus, InvoiceType

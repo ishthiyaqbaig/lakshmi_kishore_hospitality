@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import uuid
-from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -13,7 +13,12 @@ from django.db import IntegrityError, connections, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.administration.models import Department, DocumentNumberSequence, HospitalProfile, ServiceCatalog
+from apps.administration.models import (
+    Department,
+    DocumentNumberSequence,
+    HospitalProfile,
+    ServiceCatalog,
+)
 from apps.appointments.tests import _attach_session, seed_appointment_fixtures
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.billing.models import Invoice, InvoiceStatus, InvoiceType
@@ -69,7 +74,6 @@ from apps.rural_healthcare.models import (
     GovernmentSchemeInfo,
     RuralConcessionTag,
 )
-from .services import resolve_hospital
 
 from .models import (
     GovAuthStatus,
@@ -111,6 +115,7 @@ from .serializers import (
     GovTreatmentPackageSerializer,
     GovTreatmentPackageUpsertSerializer,
 )
+from .services import resolve_hospital
 
 PASSWORD = "synthetic-dev-password-only"
 

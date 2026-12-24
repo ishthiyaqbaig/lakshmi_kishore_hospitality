@@ -1,6 +1,6 @@
+import uuid
 from datetime import date, time
 from decimal import Decimal
-import uuid
 from types import SimpleNamespace
 
 import pytest
