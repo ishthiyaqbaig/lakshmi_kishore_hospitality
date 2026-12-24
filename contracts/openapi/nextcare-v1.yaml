@@ -12303,6 +12303,62 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/v1/government-schemes/beneficiaries/{beneficiary_id}/review/:
+    post:
+      operationId: api_v1_government_schemes_beneficiaries_review_create
+      description: Record a local hospital evidence review only. This never asserts government-confirmed eligibility.
+      summary: Record local beneficiary evidence review (FR-GOV)
+      parameters:
+      - in: path
+        name: beneficiary_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Government Schemes
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GovBeneficiaryReviewRequest'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GovBeneficiary'
+          description: Local review recorded.
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: Invalid local review.
+        '403':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: Reviewer permission denied.
+        '404':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: Beneficiary not found in hospital scope.
+        '409':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: Status can only be set by approved portal integration.
   /api/v1/government-schemes/beneficiaries/{beneficiary_id}/verify-external/:
     post:
       operationId: api_v1_government_schemes_beneficiaries_verify_external_create
@@ -13117,6 +13173,26 @@ paths:
           description: ''
   /api/v1/government-schemes/utilization/:
     get:
+      description: Hospital-scoped persisted scheme counts and amounts. Settlement advice is not bank-receipt evidence; local approvals are not government decisions.
+      parameters:
+      - in: query
+        name: scheme_info_id
+        schema:
+          type: string
+          format: uuid
+        required: false
+      - in: query
+        name: created_from
+        schema:
+          type: string
+          format: date
+        required: false
+      - in: query
+        name: created_to
+        schema:
+          type: string
+          format: date
+        required: false
       operationId: api_v1_government_schemes_utilization_retrieve
       summary: Get government scheme utilization & receivables summary report (FR-GOV)
       tags:
@@ -60671,6 +60747,17 @@ components:
       - valid_to
       - verification_status
       - version
+    GovBeneficiaryReviewRequest:
+      type: object
+      properties:
+        verification_status:
+          type: string
+          enum: [documented_unverified, manual_card_sighted, rejected]
+        review_notes:
+          type: string
+          minLength: 3
+          maxLength: 2000
+      required: [verification_status, review_notes]
     GovBeneficiaryCreateRequest:
       type: object
       properties:
@@ -60707,9 +60794,10 @@ components:
           type: string
           format: date
         verification_status:
-          allOf:
-          - $ref: '#/components/schemas/GovBeneficiaryVerificationStatusEnum'
+          type: string
+          enum: [documented_unverified]
           default: documented_unverified
+          description: Beneficiary creation is always unverified; local review uses the reviewer-only action.
         external_reference:
           type: string
           default: ''
@@ -61036,6 +61124,10 @@ components:
         decision_notes:
           type: string
           readOnly: true
+        decision_origin:
+          type: string
+          enum: [local_hospital_review_only]
+          readOnly: true
         version:
           type: integer
           readOnly: true
@@ -61298,6 +61390,14 @@ components:
           allOf:
           - $ref: '#/components/schemas/GovSchemeSettlement'
           nullable: true
+          readOnly: true
+        submission_origin:
+          type: string
+          enum: [local_hospital_record_only]
+          readOnly: true
+        review_origin:
+          type: string
+          enum: [local_hospital_review_only]
           readOnly: true
         created_at:
           type: string
@@ -61780,6 +61880,10 @@ components:
         created_at:
           type: string
           format: date-time
+          readOnly: true
+        settlement_origin:
+          type: string
+          enum: [recorded_settlement_advice_only]
           readOnly: true
       required:
       - approved_amount_snapshot

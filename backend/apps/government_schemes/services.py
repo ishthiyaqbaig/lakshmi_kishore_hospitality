@@ -10,6 +10,7 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import Q, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 from redis.exceptions import RedisError
 from rest_framework.exceptions import PermissionDenied
 
@@ -1006,6 +1007,76 @@ def create_beneficiary_enrollment(
     )
 
 
+def review_beneficiary_eligibility(
+    request, beneficiary_id_raw: str, data: dict[str, Any]
+) -> GovBeneficiaryEnrollment:
+    bid = parse_uuid_or_404(beneficiary_id_raw, "GovBeneficiaryEnrollment")
+    actor = resolve_gov_actor_context(
+        request,
+        required_permissions=[("FR-GOV", "beneficiary", PermissionAction.APPROVE)],
+        audit_resource_type="GovBeneficiaryEnrollment",
+        audit_resource_id=bid,
+    )
+    beneficiary = GovBeneficiaryEnrollment.objects.filter(
+        id=bid, hospital=actor.hospital
+    ).first()
+    if beneficiary is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message="Government scheme beneficiary was not found.",
+            status_code=404,
+        )
+    with transaction.atomic():
+        locked = GovBeneficiaryEnrollment.objects.select_for_update().get(id=bid)
+        if locked.verification_status == GovBeneficiaryVerificationStatus.VERIFIED_EXTERNAL_PORTAL:
+            raise NextCareApiError(
+                code="EXTERNAL_VERIFICATION_IMMUTABLE",
+                message="Externally verified status can only be recorded by an approved portal integration.",
+                status_code=409,
+            )
+        if data["verification_status"] == GovBeneficiaryVerificationStatus.REJECTED:
+            locked.is_active = False
+        elif data["verification_status"] == GovBeneficiaryVerificationStatus.DOCUMENTED_UNVERIFIED:
+            locked.is_active = locked.valid_to >= timezone.localdate()
+        else:
+            locked.is_active = locked.valid_to >= timezone.localdate()
+        locked.verification_status = data["verification_status"]
+        locked.is_eligibility_verified = False
+        locked.remarks = data["review_notes"].strip()
+        locked.checked_at = timezone.now()
+        locked.checked_by = actor.user
+        locked.version += 1
+        locked.save(
+            update_fields=[
+                "verification_status",
+                "is_eligibility_verified",
+                "is_active",
+                "remarks",
+                "checked_at",
+                "checked_by",
+                "version",
+                "updated_at",
+            ]
+        )
+        record_audit_event(
+            request=request,
+            actor_user=actor.user,
+            actor_role_code=actor.role_code,
+            action="gov.beneficiary.locally_reviewed",
+            module_code="FR-GOV",
+            resource_type="GovBeneficiaryEnrollment",
+            resource_id=locked.id,
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={
+                "verification_status": locked.verification_status,
+                "is_eligibility_verified": False,
+                "review_notes": locked.remarks,
+                "origin": "local_hospital_review_only",
+            },
+        )
+    return GovBeneficiaryEnrollment.objects.select_related("patient", "scheme_info").get(id=bid)
+
+
 def verify_beneficiary_external_fail_closed(request, beneficiary_id_raw: str) -> None:
     bid = parse_uuid_or_404(beneficiary_id_raw, "GovBeneficiaryEnrollment")
     actor = resolve_gov_actor_context(
@@ -1289,12 +1360,6 @@ def decide_scheme_authorization(
                 amount=approved_amt,
                 exclude_auth_id=locked.id,
             )
-            if not auth_ref:
-                raise NextCareApiError(
-                    code="VALIDATION_ERROR",
-                    message="Official scheme authorization reference is required for approval.",
-                    status_code=400,
-                )
             locked.approved_amount = approved_amt
             locked.govt_auth_reference = auth_ref
         elif decision == GovAuthStatus.REJECTED:
@@ -1318,18 +1383,9 @@ def decide_scheme_authorization(
         locked.updated_by = actor.user
         locked.save()
 
-        ipd_status = InsurancePreauthStatus.PENDING
-        if decision in (GovAuthStatus.APPROVED, GovAuthStatus.PARTIALLY_APPROVED):
-            ipd_status = InsurancePreauthStatus.APPROVED
-        elif decision in (GovAuthStatus.REJECTED, GovAuthStatus.CANCELLED):
-            ipd_status = InsurancePreauthStatus.REJECTED
-
-        sync_ipd_admission_preauth(
-            admission_id=locked.admission_id,
-            payer_category=rule.payer_category if rule else "GOVT_SCHEME",
-            preauth_reference=locked.govt_auth_reference or locked.authorization_number,
-            preauth_status=ipd_status,
-        )
+        # This endpoint records a hospital-local review only. Keep the generic IPD
+        # insurance preauthorization state pending until an approved external GOV
+        # adapter supplies an authoritative response.
         _emit_gov_outbox(
             event_type="gov.authorization.decided.v1",
             aggregate_type="GovSchemeAuthorization",
@@ -1341,6 +1397,7 @@ def decide_scheme_authorization(
                 "scheme_code": locked.scheme_info.scheme_code,
                 "status": locked.status,
                 "approved_amount": str(locked.approved_amount),
+                "decision_origin": "local_hospital_review_only",
             },
             correlation_id=corr_id,
             occurred_at=now,
@@ -1354,7 +1411,12 @@ def decide_scheme_authorization(
             resource_type="GovSchemeAuthorization",
             resource_id=locked.id,
             outcome=AuditOutcome.SUCCESS,
-            after_snapshot={"status": locked.status, "approved_amount": str(locked.approved_amount)},
+            after_snapshot={
+                "status": locked.status,
+                "approved_amount": str(locked.approved_amount),
+                "decision_origin": "local_hospital_review_only",
+                "external_authorization_confirmed": False,
+            },
         )
         transaction.on_commit(
             lambda aid_val=locked.id, ver=locked.version, st=locked.status, crid=corr_id, ts=now: _safe_emit_gov_realtime(
@@ -2489,50 +2551,144 @@ def list_scheme_utilization_report(request) -> list[dict[str, Any]]:
     if actor.role_code == "R-14":
         raise PermissionDenied("Scheme utilization reporting is restricted to staff roles.")
 
-    claims = (
-        GovSchemeClaim.objects.select_related("scheme_info")
-        .filter(hospital=actor.hospital)
-        .filter(Q(receivable_amount__gt=Decimal("0.00")) | Q(status=GovClaimStatus.SETTLED))
-        .order_by("scheme_info__scheme_code")
-    )
-    summary: dict[uuid.UUID, dict[str, Any]] = {}
-    for clm in claims:
-        row = summary.setdefault(
-            clm.scheme_info_id,
+    def date_filter(queryset, field_name: str):
+        from_raw = (request.query_params.get("created_from") or "").strip()
+        to_raw = (request.query_params.get("created_to") or "").strip()
+        if from_raw:
+            parsed_from = parse_date(from_raw)
+            if parsed_from is None:
+                raise NextCareApiError(
+                    code="VALIDATION_ERROR", message="created_from must be an ISO date.", status_code=400
+                )
+            queryset = queryset.filter(**{f"{field_name}__date__gte": parsed_from})
+        if to_raw:
+            parsed_to = parse_date(to_raw)
+            if parsed_to is None:
+                raise NextCareApiError(
+                    code="VALIDATION_ERROR", message="created_to must be an ISO date.", status_code=400
+                )
+            queryset = queryset.filter(**{f"{field_name}__date__lte": parsed_to})
+        if from_raw and to_raw and parsed_from > parsed_to:
+            raise NextCareApiError(
+                code="VALIDATION_ERROR", message="created_from must be on or before created_to.", status_code=400
+            )
+        return queryset
+
+    scheme_id = (request.query_params.get("scheme_info_id") or "").strip()
+    rules = GovSchemeRuleConfig.objects.select_related("scheme_info").filter(hospital=actor.hospital)
+    if scheme_id:
+        parsed_scheme_id = parse_uuid_or_404(scheme_id, "GovernmentSchemeInfo")
+        rules = rules.filter(scheme_info_id=parsed_scheme_id)
+    claims = GovSchemeClaim.objects.select_related("scheme_info").filter(hospital=actor.hospital)
+    beneficiaries = GovBeneficiaryEnrollment.objects.filter(hospital=actor.hospital)
+    authorizations = GovSchemeAuthorization.objects.filter(hospital=actor.hospital)
+    packages = GovTreatmentPackage.objects.filter(hospital=actor.hospital)
+    if scheme_id:
+        claims = claims.filter(scheme_info_id=parsed_scheme_id)
+        beneficiaries = beneficiaries.filter(scheme_info_id=parsed_scheme_id)
+        authorizations = authorizations.filter(scheme_info_id=parsed_scheme_id)
+        packages = packages.filter(scheme_info_id=parsed_scheme_id)
+    claims = date_filter(claims, "created_at")
+    beneficiaries = date_filter(beneficiaries, "created_at")
+    authorizations = date_filter(authorizations, "created_at")
+    packages = date_filter(packages, "created_at")
+
+    zero = Decimal("0.00")
+    rows: dict[uuid.UUID, dict[str, Any]] = {}
+
+    def ensure_row(scheme_info_id, scheme_code, scheme_name_en):
+        return rows.setdefault(
+            scheme_info_id,
             {
-                "scheme_info_id": str(clm.scheme_info_id),
-                "scheme_code": clm.scheme_info.scheme_code,
-                "scheme_name_en": clm.scheme_info.name_en,
-                "total_claims": 0,
-                "total_claimed_amount": Decimal("0.00"),
-                "total_approved_amount": Decimal("0.00"),
-                "total_settled_amount": Decimal("0.00"),
-                "total_receivable_outstanding": Decimal("0.00"),
-                "total_patient_contribution": Decimal("0.00"),
+                "scheme_info_id": str(scheme_info_id),
+                "scheme_code": scheme_code,
+                "scheme_name_en": scheme_name_en,
+                "is_active": None,
+                "beneficiary_count": 0,
+                "beneficiary_status_counts": {},
+                "package_count": 0,
+                "authorization_count": 0,
+                "authorization_status_counts": {},
+                "claim_count": 0,
+                "claim_status_counts": {},
+                "total_claimed_amount": zero,
+                "total_approved_amount": zero,
+                "total_settled_amount": zero,
+                "total_receivable_outstanding": zero,
+                "total_patient_contribution_assessed": zero,
+                "total_patient_contribution_collected": zero,
             },
         )
-        row["total_claims"] += 1
-        row["total_claimed_amount"] += clm.claimed_amount
-        row["total_approved_amount"] += clm.approved_amount
-        row["total_settled_amount"] += clm.settled_amount
-        row["total_receivable_outstanding"] += clm.receivable_amount
-        row["total_patient_contribution"] += clm.patient_contribution_amount
 
-    return [
-        {
-            "scheme_info_id": r["scheme_info_id"],
-            "scheme_code": r["scheme_code"],
-            "scheme_name_en": r["scheme_name_en"],
-            "total_claims": r["total_claims"],
-            "total_claimed_amount": str(r["total_claimed_amount"].quantize(Decimal("0.01"))),
-            "total_approved_amount": str(r["total_approved_amount"].quantize(Decimal("0.01"))),
-            "total_settled_amount": str(r["total_settled_amount"].quantize(Decimal("0.01"))),
-            "total_receivable_outstanding": str(
-                r["total_receivable_outstanding"].quantize(Decimal("0.01"))
-            ),
-            "total_patient_contribution": str(
-                r["total_patient_contribution"].quantize(Decimal("0.01"))
-            ),
+    for rule in rules.order_by("scheme_info__scheme_code"):
+        scheme = rule.scheme_info
+        rows[scheme.id] = {
+            "scheme_info_id": str(scheme.id),
+            "scheme_code": scheme.scheme_code,
+            "scheme_name_en": scheme.name_en,
+            "is_active": rule.is_active,
+            "beneficiary_count": 0,
+            "beneficiary_status_counts": {},
+            "package_count": 0,
+            "authorization_count": 0,
+            "authorization_status_counts": {},
+            "claim_count": 0,
+            "claim_status_counts": {},
+            "total_claimed_amount": zero,
+            "total_approved_amount": zero,
+            "total_settled_amount": zero,
+            "total_receivable_outstanding": zero,
+            "total_patient_contribution_assessed": zero,
+            "total_patient_contribution_collected": zero,
         }
-        for r in summary.values()
-    ]
+
+    for beneficiary in beneficiaries.select_related("scheme_info"):
+        row = ensure_row(beneficiary.scheme_info_id, beneficiary.scheme_info.scheme_code, beneficiary.scheme_info.name_en)
+        row["beneficiary_count"] += 1
+        status = beneficiary.verification_status
+        row["beneficiary_status_counts"][status] = row["beneficiary_status_counts"].get(status, 0) + 1
+
+    for package in packages.select_related("scheme_info").only("scheme_info_id", "scheme_info__scheme_code", "scheme_info__name_en"):
+        row = ensure_row(package.scheme_info_id, package.scheme_info.scheme_code, package.scheme_info.name_en)
+        row["package_count"] += 1
+
+    for authorization in authorizations.select_related("scheme_info"):
+        row = ensure_row(authorization.scheme_info_id, authorization.scheme_info.scheme_code, authorization.scheme_info.name_en)
+        row["authorization_count"] += 1
+        status = authorization.status
+        row["authorization_status_counts"][status] = row["authorization_status_counts"].get(status, 0) + 1
+
+    for claim in claims.select_related("scheme_info"):
+        row = ensure_row(claim.scheme_info_id, claim.scheme_info.scheme_code, claim.scheme_info.name_en)
+        row["claim_count"] += 1
+        status = claim.status
+        row["claim_status_counts"][status] = row["claim_status_counts"].get(status, 0) + 1
+        row["total_claimed_amount"] += claim.claimed_amount
+        row["total_approved_amount"] += claim.approved_amount
+        row["total_settled_amount"] += claim.settled_amount
+        row["total_receivable_outstanding"] += claim.receivable_amount
+        row["total_patient_contribution_assessed"] += claim.patient_contribution_amount
+        row["total_patient_contribution_collected"] += claim.contribution_collected_amount
+
+    amount_fields = (
+        "total_claimed_amount",
+        "total_approved_amount",
+        "total_settled_amount",
+        "total_receivable_outstanding",
+        "total_patient_contribution_assessed",
+        "total_patient_contribution_collected",
+    )
+    result = []
+    for row in rows.values():
+        row["total_claims"] = row["claim_count"]
+        # Retain the previous response key as the assessed contribution amount.
+        row["total_patient_contribution"] = row["total_patient_contribution_assessed"]
+        for field_name in amount_fields:
+            row[field_name] = str(row[field_name].quantize(Decimal("0.01")))
+        row["total_patient_contribution"] = str(
+            row["total_patient_contribution_assessed"]
+        )
+        row["settlement_amount_semantics"] = "recorded_settlement_advice_not_bank_receipt"
+        row["eligibility_semantics"] = "status_counts_include_local_and_external_states_without_inference"
+        result.append(row)
+    return sorted(result, key=lambda row: row["scheme_code"])

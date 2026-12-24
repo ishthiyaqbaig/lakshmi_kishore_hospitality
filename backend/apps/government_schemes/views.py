@@ -18,6 +18,7 @@ from .permissions import (
 )
 from .serializers import (
     GovBeneficiaryCreateSerializer,
+    GovBeneficiaryReviewSerializer,
     GovBeneficiarySerializer,
     GovClaimDocumentCreateSerializer,
     GovClaimDocumentSerializer,
@@ -52,6 +53,7 @@ from .services import (
     list_packages_queryset,
     list_scheme_rules_queryset,
     list_scheme_utilization_report,
+    review_beneficiary_eligibility,
     reconcile_gov_claim_against_invoice,
     resubmit_gov_claim,
     review_gov_claim,
@@ -217,6 +219,28 @@ class GovBeneficiaryExternalVerifyView(APIView):
     def post(self, request, beneficiary_id: str):
         verify_beneficiary_external_fail_closed(request, beneficiary_id)
         return api_success({"verified": True}, request=request)
+
+
+class GovBeneficiaryReviewView(APIView):
+    """Record an auditable local document review without asserting external eligibility."""
+
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovBeneficiaryEnrollment"
+    required_permissions = [("FR-GOV", "beneficiary", PermissionAction.APPROVE)]
+    allowed_workspaces = GOV_FINANCE_REVIEW_WORKSPACES
+    allowed_role_codes = GOV_FINANCE_ROLES
+
+    @extend_schema(
+        summary="Record local government scheme beneficiary evidence review (FR-GOV)",
+        request=GovBeneficiaryReviewSerializer,
+        responses={200: GovBeneficiarySerializer, 400: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Government Schemes"],
+    )
+    def post(self, request, beneficiary_id: str):
+        serializer = GovBeneficiaryReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        obj = review_beneficiary_eligibility(request, beneficiary_id, serializer.validated_data)
+        return api_success(GovBeneficiarySerializer(obj).data, request=request)
 
 
 class GovAuthorizationCollectionView(APIView):

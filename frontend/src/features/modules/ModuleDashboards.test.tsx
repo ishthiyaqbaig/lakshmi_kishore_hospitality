@@ -294,8 +294,8 @@ describe("module dashboard access", () => {
 
   it("records a permission-gated government authorization decision through its canonical API", async () => {
     const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/government-schemes/authorizations/?page_size=50" ? [{ id: "authorization-uuid", authorization_number: "GOV-001", status: "submitted" }] : { authorization_number: "GOV-001" },
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
+      data: path === "/government-schemes/authorizations/?page_size=50&page=1" || path === "/government-schemes/authorizations/?page_size=50&page=2" ? [{ id: "authorization-uuid", authorization_number: "GOV-001", status: "submitted", decision_origin: "local_hospital_review_only" }] : { authorization_number: "GOV-001", decision_origin: "local_hospital_review_only" },
+      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: { page: 1, page_size: 50, total_pages: 2, total_records: 51 } },
       links: null,
     } as never));
     render(
@@ -316,17 +316,56 @@ describe("module dashboard access", () => {
         onNavigatePath={() => {}}
       />,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Authorizations" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Authorization requests and local decisions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Filter authorizations" }));
     await screen.findByText("GOV-001");
-    fireEvent.click(screen.getByRole("button", { name: "Record decision" }));
-    fireEvent.change(screen.getByLabelText("Decision *"), { target: { value: "partially_approved" } });
-    fireEvent.change(screen.getByLabelText("Approved amount"), { target: { value: "1234.56" } });
-    fireEvent.change(screen.getByLabelText("Decision notes"), { target: { value: "Approved within policy." } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Record decision" }));
-    await screen.findByText("Record decision completed (GOV-001).");
+    fireEvent.click(screen.getByRole("button", { name: "Record local decision" }));
+    fireEvent.change(screen.getByLabelText("Local decision *"), { target: { value: "partially_approved" } });
+    fireEvent.change(screen.getByLabelText("Amount supported by approved package"), { target: { value: "1234.56" } });
+    fireEvent.change(screen.getByLabelText("Decision notes"), { target: { value: "Approved within local policy." } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Record local decision" }));
+    await screen.findByText("Record local decision completed (GOV-001).");
     await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/government-schemes/authorizations/authorization-uuid/decide/", {
       method: "POST",
       body: JSON.stringify({ decision: "partially_approved", approved_amount: 1234.56, decision_notes: "Approved within policy." }),
+    }));
+  });
+
+  it("keeps beneficiary registration unverified and exposes a permission-gated local review", async () => {
+    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
+      data: path === "/government-schemes/beneficiaries/?page_size=50&page=1"
+        ? [{ id: "beneficiary-uuid", beneficiary_record_number: "GOVBEN-001", patient_uhid: "NC-001", verification_status: "documented_unverified", is_eligibility_verified: false }]
+        : { id: "beneficiary-uuid", beneficiary_record_number: "GOVBEN-001", verification_status: "manual_card_sighted", is_eligibility_verified: false },
+      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: { page: 1, page_size: 50, total_pages: 2, total_records: 51 } },
+      links: null,
+    } as never));
+    render(
+      <ModuleDashboard
+        module={governmentModule}
+        portal={insurancePortal}
+        roleCode="R-03"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[
+          { module_code: "FR-GOV", resource_code: "beneficiary", action: "view", scope_type: "hospital" },
+          { module_code: "FR-GOV", resource_code: "beneficiary", action: "approve", scope_type: "hospital" },
+        ]}
+        onNavigatePath={() => {}}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Beneficiary registrations and local evidence review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Filter beneficiaries" }));
+    await screen.findByText("GOVBEN-001");
+    fireEvent.click(screen.getByRole("button", { name: "Record local eligibility evidence review" }));
+    fireEvent.change(screen.getByLabelText("Local evidence status *"), { target: { value: "manual_card_sighted" } });
+    fireEvent.change(screen.getByLabelText("Reviewer notes *"), { target: { value: "Observed card and recorded identifiers." } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Record local eligibility evidence review" }));
+    await screen.findByText("Record local eligibility evidence review completed (GOVBEN-001).");
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/government-schemes/beneficiaries/beneficiary-uuid/review/", {
+      method: "POST",
+      body: JSON.stringify({ verification_status: "manual_card_sighted", review_notes: "Observed card and recorded identifiers." }),
+      headers: expect.any(Headers),
     }));
   });
 
