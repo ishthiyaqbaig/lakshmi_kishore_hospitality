@@ -3,6 +3,8 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
+from apps.notifications.models import NotificationPriority
+from apps.notifications.services import try_notify_scoped_recipients
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.views import APIView
 
@@ -348,6 +350,31 @@ class ApprovalPolicyApproveView(APIView):
             ),
         )
         return api_success(data, request=request, status=code)
+
+
+class ApprovalPolicyRequestApprovalView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain", "administration", "management")
+    allowed_role_codes = ("R-01", "R-02", "R-13", "R-15", "R-16")
+    permission_map = {"POST": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)]}
+
+    def post(self, request, policy_id):
+        _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
+        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        if policy.is_approved:
+            return api_error(code="POLICY_ALREADY_APPROVED", message="This policy is already approved.", status_code=409, request=request)
+        created = try_notify_scoped_recipients(
+            workspace_slug="supply-chain", event_type="procurement.policy.approval_requested",
+            event_key=f"procurement-policy-approval:{policy.id}",
+            title="Procurement policy approval requested",
+            message=f"{policy.policy_code} requires administrator approval.",
+            resource_type="ProcurementApprovalPolicy", resource_id=policy.id,
+            module_code="FR-PRO", role_codes=("R-01", "R-02"),
+            priority=NotificationPriority.HIGH,
+            action_path="/portal/supply-chain?section=purchase-orders&view=policy",
+            created_by=request.user,
+        )
+        return api_success({"requested": True, "notifications_created": len(created)}, request=request, status=202)
 
 
 class SupplierListCreateView(APIView):
