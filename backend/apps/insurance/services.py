@@ -16,6 +16,7 @@ from rest_framework.exceptions import PermissionDenied
 from apps.administration.models import HospitalProfile
 from apps.administration.services import allocate_sequence_number
 from apps.audit.models import AuditOutcome
+from apps.billing.access import hospital_id_for_grant
 from apps.billing.models import Invoice, InvoiceStatus
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
@@ -97,14 +98,19 @@ def parse_uuid_or_404(raw_id: Any, label: str = "Resource") -> uuid.UUID:
 
 def resolve_hospital(request=None, *, required_status: int = 409) -> HospitalProfile:
     grant = getattr(request, "active_grant", None) if request is not None else None
-    dept = getattr(getattr(grant, "user_role", None), "department", None)
-    if dept is not None and dept.hospital_id is not None and dept.hospital.is_active:
-        return dept.hospital
-    hospital = HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
+    try:
+        hospital_id = hospital_id_for_grant(grant)
+    except NextCareApiError as exc:
+        raise NextCareApiError(
+            code="HOSPITAL_SCOPE_UNRESOLVED",
+            message="The active hospital scope could not be resolved safely.",
+            status_code=required_status,
+        ) from exc
+    hospital = HospitalProfile.objects.filter(id=hospital_id, is_active=True).first()
     if hospital is None:
         raise NextCareApiError(
-            code="HOSPITAL_NOT_CONFIGURED",
-            message="No active HospitalProfile is configured.",
+            code="HOSPITAL_SCOPE_UNRESOLVED",
+            message="The active grant does not resolve to an active hospital.",
             status_code=required_status,
         )
     return hospital
@@ -1317,6 +1323,24 @@ def get_claim_detail(request, claim_id_raw: str) -> InsuranceClaim:
     return claim
 
 
+def _invoice_for_claim(
+    actor: InsActorContext, claim: InsuranceClaim, *, for_update: bool = False
+) -> Invoice:
+    queryset = Invoice.objects.filter(id=claim.invoice_id, patient_id=claim.patient_id).filter(
+        Q(hospital=actor.hospital) | Q(hospital__isnull=True)
+    )
+    if for_update:
+        queryset = queryset.select_for_update()
+    invoice = queryset.first()
+    if invoice is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message="Invoice was not found for this hospital and patient.",
+            status_code=404,
+        )
+    return invoice
+
+
 def create_insurance_claim(request, data: dict[str, Any]) -> tuple[InsuranceClaim, bool]:
     actor = resolve_ins_actor_context(
         request,
@@ -1335,7 +1359,11 @@ def create_insurance_claim(request, data: dict[str, Any]) -> tuple[InsuranceClai
         )
     _assert_policy_valid(policy)
 
-    invoice = Invoice.objects.filter(id=data["invoice_id"]).first()
+    invoice = (
+        Invoice.objects.filter(id=data["invoice_id"], patient_id=patient.id)
+        .filter(Q(hospital=actor.hospital) | Q(hospital__isnull=True))
+        .first()
+    )
     if invoice is None:
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="Invoice was not found.", status_code=404
@@ -1707,7 +1735,7 @@ def review_insurance_claim(
                 message="Claim cannot be reviewed in its current status.",
                 status_code=409,
             )
-        invoice = Invoice.objects.get(id=locked.invoice_id)
+        invoice = _invoice_for_claim(actor, locked)
         prev_status = locked.status
         now = timezone.now()
         corr_id = getattr(request, "request_id", None) or uuid.uuid4()
@@ -1833,7 +1861,7 @@ def resubmit_insurance_claim(
                 status_code=409,
             )
         _assert_policy_valid(locked.policy)
-        invoice = Invoice.objects.get(id=locked.invoice_id)
+        invoice = _invoice_for_claim(actor, locked)
         if "claimed_amount" in data:
             if data["claimed_amount"] > invoice.net_amount:
                 raise NextCareApiError(
@@ -1921,7 +1949,7 @@ def collect_claim_copay(
                 ),
                 status_code=422,
             )
-        invoice = Invoice.objects.select_for_update().get(pk=locked.invoice_id)
+        invoice = _invoice_for_claim(actor, locked, for_update=True)
         if data["amount"] > remaining_invoice_balance(invoice=invoice):
             raise NextCareApiError(
                 code="PAYMENT_EXCEEDS_INVOICE_BALANCE",
@@ -2035,7 +2063,7 @@ def settle_insurance_claim(
                 message="Settled + TDS amounts cannot exceed approved claim amount.",
                 status_code=422,
             )
-        invoice = Invoice.objects.select_for_update(of=("self",)).get(id=locked.invoice_id)
+        invoice = _invoice_for_claim(actor, locked, for_update=True)
         if invoice.status not in (InvoiceStatus.FINAL, InvoiceStatus.PART_PAID):
             raise NextCareApiError(
                 code="INVOICE_NOT_ELIGIBLE_FOR_SETTLEMENT",

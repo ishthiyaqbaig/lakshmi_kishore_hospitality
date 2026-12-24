@@ -4,6 +4,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -12,10 +13,15 @@ from django.db import IntegrityError, connections, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.administration.models import DocumentNumberSequence
+from apps.administration.models import (
+    Department,
+    DocumentNumberSequence,
+    HospitalProfile,
+)
 from apps.appointments.tests import _attach_session, seed_appointment_fixtures
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.billing.models import Invoice, InvoiceStatus, InvoiceType
+from apps.common.exceptions import NextCareApiError
 from apps.emr.models import ClinicalNote, NoteStatus, NoteType
 from apps.iam.constants import V4_PORTALS
 from apps.iam.models import (
@@ -91,6 +97,7 @@ from .serializers import (
     TpaMasterSerializer,
     TpaUpsertSerializer,
 )
+from .services import resolve_hospital
 
 PASSWORD = "synthetic-dev-password-only"
 
@@ -1661,3 +1668,37 @@ def test_concurrent_full_settlement_and_patient_collection():
     settlements = InsuranceSettlement.objects.filter(invoice=invoice).count()
     payments = Payment.objects.filter(invoice=invoice).count()
     assert (settlements, payments) in {(0, 1), (1, 0)}
+
+
+@pytest.mark.django_db
+def test_ins_hospital_resolution_fails_closed_for_ambiguous_unscoped_grant():
+    first = HospitalProfile.objects.create(
+        hospital_code="INS-SCOPE-1",
+        hospital_name="First Scope Hospital",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+    )
+    second = HospitalProfile.objects.create(
+        hospital_code="INS-SCOPE-2",
+        hospital_name="Second Scope Hospital",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+    )
+
+    request = SimpleNamespace(active_grant=None)
+    with pytest.raises(NextCareApiError) as error:
+        resolve_hospital(request)
+    assert error.value.code == "HOSPITAL_SCOPE_UNRESOLVED"
+    assert error.value.status_code == 409
+
+    department = Department.objects.create(
+        hospital=second,
+        code="INS-SCOPE-DEPT",
+        name="Second Hospital Department",
+        is_clinical=False,
+    )
+    request.active_grant = SimpleNamespace(
+        user_role=SimpleNamespace(department=department)
+    )
+    assert resolve_hospital(request).id == second.id
+    assert resolve_hospital(request).id != first.id

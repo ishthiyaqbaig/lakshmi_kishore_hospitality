@@ -52,6 +52,7 @@ import {
   PaymentHistoryTable,
   RefundHistoryTable,
 } from "./PaymentShared";
+import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
 import {
   PAYMENT_INPUT_CLASS,
   PAYMENT_SELECT_CLASS,
@@ -117,6 +118,13 @@ export function FinanceWorkspace({
   const ft = FINANCE_TEXT[lang];
   const authCtx = useContext(AuthContext);
   const currentUserId = authCtx?.user?.id ?? null;
+  const hasFinancePermission = (resource: string, action: string) =>
+    authCtx?.user?.effective_permissions?.some(
+      (permission) =>
+        permission.module_code === "FR-FIN" &&
+        permission.resource_code === resource &&
+        permission.action === action,
+    ) ?? false;
 
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -977,22 +985,24 @@ export function FinanceWorkspace({
       )}
 
       {activeTab === "Expenses" && (
-        <div className="space-y-4">
-          <Card className="space-y-2" role="status">
-            <h2 className="text-lg font-semibold">Expenses API unavailable</h2>
-            <p className="text-sm text-muted">
-              This backend does not expose an expense workflow. No sample totals
-              or actions are shown in the live workspace.
-            </p>
-            <Button
-              type="button"
-              disabled
-              title="No supported expense API is available"
-            >
-              Add expense unavailable
-            </Button>
-          </Card>
-        </div>
+        <FinanceExpenseDraftWorkspace
+          canView={hasFinancePermission("journal_entry", "view")}
+          canCreate={hasFinancePermission("journal_entry", "create")}
+          canEdit={hasFinancePermission("journal_entry", "update")}
+          canViewCategories={hasFinancePermission("expense_category", "view")}
+          canViewEvidence={hasFinancePermission("expense_evidence", "view")}
+          canUploadEvidence={hasFinancePermission("expense_evidence", "create")}
+          canViewCostCentres={hasFinancePermission("cost_centre", "view")}
+          canViewEvidencePolicy={hasFinancePermission(
+            "expense_evidence_policy",
+            "view",
+          )}
+          canSubmit={hasFinancePermission("expense_approval", "submit")}
+          canViewApprovals={hasFinancePermission("expense_approval", "view")}
+          canApprove={hasFinancePermission("expense_approval", "approve")}
+          canReject={hasFinancePermission("expense_approval", "reject")}
+          currentUserId={currentUserId}
+        />
       )}
       <ConfirmDialog
         open={pendingApproveRefund !== null}

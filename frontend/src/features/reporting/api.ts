@@ -1,4 +1,4 @@
-import { apiRequest } from "@/lib/api/client";
+import { apiRequest, apiUrl } from "@/lib/api/client";
 
 export interface ReportingSection {
   report_key?: string;
@@ -25,10 +25,61 @@ export interface ReportingDashboardPayload {
     privacy_note: string;
   };
   sections: Record<string, ReportingSection>;
-  unavailable_dependencies: Array<{ module_code: string; app_label: string; status: string }>;
+  unavailable_dependencies: Array<{
+    module_code: string;
+    app_label: string;
+    status: string;
+  }>;
 }
 
-export async function getReportingDashboard(): Promise<ReportingDashboardPayload> {
-  const response = await apiRequest<ReportingDashboardPayload>("/reports/dashboard/");
+export interface ReportingFilters {
+  date_from?: string;
+  date_to?: string;
+  department_id?: string;
+}
+
+function filterQuery(filters: ReportingFilters): string {
+  const query = new URLSearchParams();
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value) query.set(key, value);
+  });
+  const encoded = query.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+export async function getReportingDashboard(
+  filters: ReportingFilters = {},
+): Promise<ReportingDashboardPayload> {
+  const response = await apiRequest<ReportingDashboardPayload>(
+    `/reports/dashboard/${filterQuery(filters)}`,
+  );
   return response.data;
+}
+
+export async function downloadReportingExport(
+  filters: ReportingFilters,
+  exportFormat: "pdf" | "xlsx",
+): Promise<Blob> {
+  const query = new URLSearchParams({
+    report_key: "dashboard",
+    export_format: exportFormat,
+    download: "true",
+  });
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value) query.set(key, value);
+  });
+  const response = await fetch(apiUrl(`/reports/export/?${query.toString()}`), {
+    credentials: "include",
+    headers: {
+      Accept:
+        exportFormat === "pdf"
+          ? "application/pdf"
+          : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    },
+  });
+  if (!response.ok)
+    throw new Error(
+      "The report export was not authorized or could not be generated.",
+    );
+  return response.blob();
 }

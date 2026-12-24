@@ -53,8 +53,14 @@ from .models import (
     StockReservation,
     StockReturn,
     StockTransfer,
+    StockTransferDiscrepancy,
+    StockTransferReceipt,
     Store,
     StoreUserAssignment,
+    TransferDiscrepancyKind,
+    TransferDiscrepancyResolution,
+    TransferDiscrepancyStatus,
+    TransferStatus,
     VerificationStatus,
 )
 
@@ -412,6 +418,27 @@ def create_category(*, request, actor: InventoryActorContext, data: dict[str, An
     except IntegrityError as exc:
         raise ValidationError({"code": "An inventory category with this code already exists."}) from exc
     return cat
+
+
+def update_category(*, request, category: InventoryCategory, data: dict[str, Any]) -> InventoryCategory:
+    before = {
+        "name": category.name,
+        "description": category.description,
+        "default_is_batch_tracked": category.default_is_batch_tracked,
+        "default_is_expiry_tracked": category.default_is_expiry_tracked,
+        "is_active": category.is_active,
+    }
+    for field, value in data.items():
+        setattr(category, field, value)
+    category.save(update_fields=[*data.keys(), "updated_at"])
+    _record_change(
+        request,
+        action="inventory.category.updated",
+        resource_type="InventoryCategory",
+        obj=category,
+        snapshot={"before": before, "after": {field: getattr(category, field) for field in data}},
+    )
+    return category
 
 
 def create_store(*, request, data: dict) -> Store:
@@ -1077,10 +1104,8 @@ def create_stock_reservation_op(*, request, data: dict[str, Any]) -> tuple[int, 
     store = Store.objects.filter(id=data["store_id"], is_active=True).first()
     if store is None:
         raise NextCareApiError(code="STORE_NOT_FOUND", message="Active store was not found.", status_code=404)
-    if actor.role_code == "R-13":
-        assert_store_operator_access(
-            request=request, actor=actor, store=store, require_transact=True
-        )
+    if actor.hospital and store.hospital_id and store.hospital_id != actor.hospital.id:
+        raise PermissionDenied("Requests may only target an active store in the actor's hospital.")
     assert_store_operator_access(
         request=request, actor=actor, store=store, require_transact=True
     )
@@ -1777,38 +1802,6 @@ def transfer_stock_op(*, request, data: dict[str, Any]) -> tuple[int, dict[str, 
             src_batch.quantity_on_hand = src_batch.quantity_on_hand - take
             src_batch.save(update_fields=["quantity_on_hand"])
 
-            dst_batch = None
-            if src_batch.batch_number is not None:
-                dst_batch = (
-                    StockBatch.objects.select_for_update()
-                    .filter(
-                        store=dst_store,
-                        inventory_item=item,
-                        batch_number=src_batch.batch_number,
-                        expiry_date=src_batch.expiry_date,
-                        unit_cost=src_batch.unit_cost,
-                        status=StockBatchStatus.AVAILABLE,
-                    )
-                    .first()
-                )
-            if dst_batch is not None:
-                dst_batch.quantity_on_hand = dst_batch.quantity_on_hand + take
-                dst_batch.save(update_fields=["quantity_on_hand"])
-            else:
-                dst_batch = StockBatch.objects.create(
-                    inventory_item=item,
-                    store=dst_store,
-                    batch_number=src_batch.batch_number,
-                    received_at=now,
-                    expiry_date=src_batch.expiry_date,
-                    unit_cost=src_batch.unit_cost,
-                    quantity_on_hand=take,
-                    reserved_quantity=QTY_ZERO,
-                    status=StockBatchStatus.AVAILABLE,
-                    vendor_reference=src_batch.vendor_reference,
-                    grn_reference=src_batch.grn_reference,
-                )
-
             trf_num, _, _ = allocate_sequence_number("INV_TRF", default_prefix="INVTRF")
             trf = StockTransfer.objects.create(
                 transfer_number=trf_num,
@@ -1817,8 +1810,9 @@ def transfer_stock_op(*, request, data: dict[str, Any]) -> tuple[int, dict[str, 
                 destination_store=dst_store,
                 inventory_item=item,
                 source_batch=src_batch,
-                destination_batch=dst_batch,
+                destination_batch=None,
                 quantity=take,
+                status=TransferStatus.DISPATCHED,
                 unit_cost=src_batch.unit_cost,
                 performed_by=actor.user,
                 notes=data.get("notes", ""),
@@ -1839,24 +1833,8 @@ def transfer_stock_op(*, request, data: dict[str, Any]) -> tuple[int, dict[str, 
                 reason=trf.notes or f"Transfer to {dst_store.store_code}",
                 occurred_at=now,
             )
-            mov_in = _record_batch_movement(
-                batch=dst_batch,
-                store=dst_store,
-                counterparty_store=src_store,
-                item=item,
-                movement_type=StockMovementType.TRANSFER_IN,
-                quantity_delta=take,
-                actor_user=actor.user,
-                correlation_id=correlation_id,
-                source_module="FR-INV",
-                reference_type="StockTransfer",
-                reference_id=trf.id,
-                reference_number=trf.transfer_number,
-                reason=trf.notes or f"Transfer from {src_store.store_code}",
-                occurred_at=now,
-            )
             transfers.append(trf)
-            movements.extend([mov_out, mov_in])
+            movements.append(mov_out)
 
         _record_change(
             request,
@@ -1917,6 +1895,94 @@ def transfer_stock_op(*, request, data: dict[str, Any]) -> tuple[int, dict[str, 
         extra_replay_check=_replay_guard,
     )
     return status_code, body
+
+
+def receive_stock_transfer_op(*, request, transfer_id: uuid.UUID, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Receive a dispatched transfer. Destination stock does not exist before this point."""
+    actor = resolve_inventory_actor(request, required_permissions=[("FR-INV", "stock", PermissionAction.UPDATE)], allowed_role_codes=("R-01", "R-13", "R-16"), audit_resource_type="StockTransfer", audit_resource_id=transfer_id)
+    transfer = StockTransfer.objects.select_related("destination_store").filter(id=transfer_id).first()
+    if transfer is None:
+        raise NextCareApiError(code="TRANSFER_NOT_FOUND", message="Stock transfer was not found.", status_code=404)
+    assert_store_operator_access(request=request, actor=actor, store=transfer.destination_store, require_transact=True)
+
+    def _work():
+        _lock_store_pair([transfer.source_store_id, transfer.destination_store_id])
+        trf = StockTransfer.objects.select_for_update().select_related("source_batch", "destination_store", "source_store", "inventory_item").get(id=transfer_id)
+        if trf.status not in (TransferStatus.DISPATCHED, TransferStatus.PARTIALLY_RECEIVED):
+            raise NextCareApiError(code="TRANSFER_NOT_RECEIVABLE", message="Transfer is already completed.", status_code=409)
+        qty = data["accepted_quantity"]
+        damaged = data.get("damaged_quantity", QTY_ZERO)
+        missing = data.get("missing_quantity", QTY_ZERO)
+        accounted = trf.received_quantity + (StockTransferDiscrepancy.objects.filter(transfer=trf).aggregate(total=Sum("quantity"))["total"] or QTY_ZERO)
+        if qty + damaged + missing > trf.quantity - accounted:
+            raise NextCareApiError(code="TRANSFER_OVER_RECEIPT", message="Receipt quantities exceed the outstanding dispatched quantity.", status_code=409)
+        source = trf.source_batch
+        batch = StockBatch.objects.select_for_update().filter(store=trf.destination_store, inventory_item=trf.inventory_item, batch_number=source.batch_number, expiry_date=source.expiry_date, unit_cost=source.unit_cost, status=StockBatchStatus.AVAILABLE).first()
+        if batch is None:
+            batch = StockBatch.objects.create(inventory_item=trf.inventory_item, store=trf.destination_store, batch_number=source.batch_number, received_at=timezone.now(), expiry_date=source.expiry_date, unit_cost=source.unit_cost, quantity_on_hand=QTY_ZERO, reserved_quantity=QTY_ZERO, status=StockBatchStatus.AVAILABLE, vendor_reference=source.vendor_reference, grn_reference=source.grn_reference)
+        batch.quantity_on_hand += qty
+        batch.save(update_fields=["quantity_on_hand"])
+        now = timezone.now()
+        receipt = StockTransferReceipt.objects.create(transfer=trf, accepted_quantity=qty, damaged_quantity=damaged, missing_quantity=missing, received_by=actor.user, notes=data.get("notes", ""), idempotency_key=request.headers.get("Idempotency-Key", ""))
+        for kind, amount in ((TransferDiscrepancyKind.DAMAGED, damaged), (TransferDiscrepancyKind.MISSING, missing)):
+            if amount > QTY_ZERO:
+                StockTransferDiscrepancy.objects.create(transfer=trf, receipt=receipt, kind=kind, quantity=amount)
+        trf.received_quantity += qty
+        trf.destination_batch = batch
+        trf.received_by = actor.user
+        trf.received_at = now
+        trf.status = TransferStatus.PARTIALLY_RECEIVED
+        trf.save(update_fields=["received_quantity", "destination_batch", "received_by", "received_at", "status"])
+        movement = _record_batch_movement(batch=batch, store=trf.destination_store, counterparty_store=trf.source_store, item=trf.inventory_item, movement_type=StockMovementType.TRANSFER_IN, quantity_delta=qty, actor_user=actor.user, correlation_id=getattr(request, "request_id", None) or uuid.uuid4(), source_module="FR-INV", reference_type="StockTransfer", reference_id=trf.id, reference_number=trf.transfer_number, reason=data.get("notes", "") or "Transfer receipt", occurred_at=now)
+        _record_change(request, action="inventory.transfer.received", resource_type="StockTransfer", obj=trf, snapshot={"transfer_number": trf.transfer_number, "receipt_id": str(receipt.id), "accepted_quantity": str(qty)})
+        from .serializers import (
+            StockMovementSerializer,
+            StockTransferReceiptSerializer,
+            StockTransferSerializer,
+        )
+        return 201, {"receipt": StockTransferReceiptSerializer(receipt).data, "transfer": StockTransferSerializer(trf).data, "movement": StockMovementSerializer(movement).data, "idempotent_replay": False}
+    return _execute_serialized_idempotent(scope="inventory.transfer.receive", actor=actor, raw_idempotency_key=request.headers.get("Idempotency-Key"), payload=request.data, work_fn=_work, extra_replay_check=lambda: assert_store_operator_access(request=request, actor=actor, store=transfer.destination_store, require_transact=True))[:2]
+
+
+def resolve_stock_transfer_discrepancy_op(*, request, discrepancy_id: uuid.UUID, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    actor = resolve_inventory_actor(request, required_permissions=[("FR-INV", "stock", PermissionAction.UPDATE)], allowed_role_codes=("R-01", "R-13", "R-16"), audit_resource_type="StockTransferDiscrepancy", audit_resource_id=discrepancy_id)
+    lookup = StockTransferDiscrepancy.objects.select_related("transfer__destination_store").filter(id=discrepancy_id).first()
+    if lookup is None:
+        raise NextCareApiError(code="TRANSFER_DISCREPANCY_NOT_FOUND", message="Transfer discrepancy was not found.", status_code=404)
+    assert_store_operator_access(request=request, actor=actor, store=lookup.transfer.destination_store, require_transact=True)
+    def _work():
+        discrepancy = StockTransferDiscrepancy.objects.select_for_update().select_related("transfer__source_batch", "transfer__source_store", "transfer__destination_store", "transfer__inventory_item").get(id=discrepancy_id)
+        if discrepancy.status != TransferDiscrepancyStatus.OPEN:
+            raise NextCareApiError(code="TRANSFER_DISCREPANCY_RESOLVED", message="This discrepancy is already resolved.", status_code=409)
+        trf, now = discrepancy.transfer, timezone.now()
+        _lock_store_pair([trf.source_store_id, trf.destination_store_id])
+        correlation = getattr(request, "request_id", None) or uuid.uuid4()
+        resolution = data["resolution"]
+        if resolution == TransferDiscrepancyResolution.RETURN_TO_SOURCE:
+            batch = StockBatch.objects.select_for_update().get(id=trf.source_batch_id)
+            batch.quantity_on_hand += discrepancy.quantity
+            batch.save(update_fields=["quantity_on_hand"])
+            _record_batch_movement(batch=batch, store=trf.source_store, item=trf.inventory_item, movement_type=StockMovementType.RETURN_IN, quantity_delta=discrepancy.quantity, actor_user=actor.user, correlation_id=correlation, source_module="FR-INV", counterparty_store=trf.destination_store, reference_type="StockTransferDiscrepancy", reference_id=discrepancy.id, reference_number=trf.transfer_number, reason=data["investigation_reference"], occurred_at=now)
+        else:
+            source = trf.source_batch
+            status = StockBatchStatus.QUARANTINED if resolution == TransferDiscrepancyResolution.QUARANTINE else StockBatchStatus.DISPOSED
+            batch = StockBatch.objects.create(inventory_item=trf.inventory_item, store=trf.destination_store, batch_number=source.batch_number, received_at=now, expiry_date=source.expiry_date, unit_cost=source.unit_cost, quantity_on_hand=discrepancy.quantity, reserved_quantity=QTY_ZERO, status=status, vendor_reference=source.vendor_reference, grn_reference=source.grn_reference)
+            _record_batch_movement(batch=batch, store=trf.destination_store, counterparty_store=trf.source_store, item=trf.inventory_item, movement_type=StockMovementType.TRANSFER_IN, quantity_delta=discrepancy.quantity, actor_user=actor.user, correlation_id=correlation, source_module="FR-INV", reference_type="StockTransferDiscrepancy", reference_id=discrepancy.id, reference_number=trf.transfer_number, reason="Discrepancy disposition", occurred_at=now)
+            if resolution != TransferDiscrepancyResolution.QUARANTINE:
+                batch.quantity_on_hand = QTY_ZERO
+                batch.disposed_at, batch.disposed_by, batch.disposed_reason = now, actor.user, data["investigation_reference"]
+                batch.save(update_fields=["quantity_on_hand", "disposed_at", "disposed_by", "disposed_reason"])
+                _record_batch_movement(batch=batch, store=trf.destination_store, item=trf.inventory_item, movement_type=StockMovementType.DISPOSAL if resolution == TransferDiscrepancyResolution.DISPOSAL else StockMovementType.ADJUSTMENT_LOSS, quantity_delta=-discrepancy.quantity, actor_user=actor.user, correlation_id=correlation, source_module="FR-INV", reference_type="StockTransferDiscrepancy", reference_id=discrepancy.id, reference_number=trf.transfer_number, reason=data["investigation_reference"], occurred_at=now)
+        discrepancy.status, discrepancy.resolution, discrepancy.investigation_reference, discrepancy.resolved_by, discrepancy.resolved_at = TransferDiscrepancyStatus.RESOLVED, resolution, data["investigation_reference"], actor.user, now
+        discrepancy.save(update_fields=["status", "resolution", "investigation_reference", "resolved_by", "resolved_at"])
+        accounted = trf.received_quantity + (StockTransferDiscrepancy.objects.filter(transfer=trf).aggregate(total=Sum("quantity"))["total"] or QTY_ZERO)
+        if accounted == trf.quantity and not StockTransferDiscrepancy.objects.filter(transfer=trf, status=TransferDiscrepancyStatus.OPEN).exists():
+            trf.status = TransferStatus.COMPLETED
+            trf.save(update_fields=["status"])
+        _record_change(request, action="inventory.transfer.discrepancy_resolved", resource_type="StockTransferDiscrepancy", obj=discrepancy, snapshot={"resolution": resolution, "quantity": str(discrepancy.quantity), "transfer_number": trf.transfer_number})
+        from .serializers import StockTransferDiscrepancySerializer
+        return 200, StockTransferDiscrepancySerializer(discrepancy).data
+    return _execute_serialized_idempotent(scope="inventory.transfer.discrepancy.resolve", actor=actor, raw_idempotency_key=request.headers.get("Idempotency-Key"), payload=request.data, work_fn=_work, extra_replay_check=lambda: assert_store_operator_access(request=request, actor=actor, store=lookup.transfer.destination_store, require_transact=True))[:2]
 
 
 def return_stock_op(*, request, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -2313,8 +2379,12 @@ def create_physical_verification_op(*, request, data: dict[str, Any]) -> tuple[i
             verification_number=ver_num,
             hospital=store.hospital or actor.hospital,
             store=store,
-            status=VerificationStatus.IN_PROGRESS,
-            counted_by=actor.user,
+            status=VerificationStatus.SCHEDULED if data.get("verification_type") == "scheduled" else VerificationStatus.IN_PROGRESS,
+            counted_by=User.objects.filter(id=data.get("counted_by_id")).first() if data.get("counted_by_id") else actor.user,
+            assigned_by=actor.user,
+            verification_type=data.get("verification_type", "ad_hoc"),
+            scheduled_for=data.get("scheduled_for"),
+            baseline_at=now,
             notes=data.get("notes", ""),
         )
         lines_payload = data.get("lines") or []
@@ -2341,6 +2411,7 @@ def create_physical_verification_op(*, request, data: dict[str, Any]) -> tuple[i
                 inventory_item=batch.inventory_item,
                 stock_batch=batch,
                 system_quantity=batch.quantity_on_hand,
+                expected_quantity=batch.quantity_on_hand,
                 counted_quantity=counted_qty,
                 variance_quantity=counted_qty - batch.quantity_on_hand,
                 remarks=entry.get("remarks", ""),
@@ -2377,6 +2448,128 @@ def create_physical_verification_op(*, request, data: dict[str, Any]) -> tuple[i
         ),
     )
     return status_code, body
+
+
+def activate_scheduled_verification_op(*, request, verification_id: uuid.UUID) -> tuple[int, dict[str, Any]]:
+    actor = resolve_inventory_actor(request, required_permissions=[("FR-INV", "verification", PermissionAction.UPDATE)], allowed_role_codes=("R-01", "R-13", "R-16"), audit_resource_type="PhysicalVerificationCount", audit_resource_id=verification_id)
+    def _work():
+        ver = PhysicalVerificationCount.objects.select_for_update().select_related("store").get(id=verification_id)
+        assert_store_operator_access(request=request, actor=actor, store=ver.store, require_transact=True)
+        if ver.status != VerificationStatus.SCHEDULED or ver.verification_type != "scheduled":
+            raise NextCareApiError(code="VERIFICATION_NOT_SCHEDULED", message="Only a scheduled verification may be activated.", status_code=409)
+        if ver.scheduled_for and timezone.now() < ver.scheduled_for:
+            raise NextCareApiError(code="VERIFICATION_NOT_DUE", message="The scheduled verification cannot be activated before its scheduled time.", status_code=409)
+        ver.status, ver.baseline_at = VerificationStatus.IN_PROGRESS, timezone.now()
+        ver.save(update_fields=["status", "baseline_at", "updated_at"])
+        _record_change(request, action="inventory.verification.activated", resource_type="PhysicalVerificationCount", obj=ver, snapshot={"scheduled_for": ver.scheduled_for.isoformat() if ver.scheduled_for else None})
+        from .serializers import PhysicalVerificationCountSerializer
+        return 200, PhysicalVerificationCountSerializer(ver).data
+    return _execute_serialized_idempotent(scope="inventory.verification.activate", actor=actor, raw_idempotency_key=request.headers.get("Idempotency-Key"), payload=request.data or {}, work_fn=_work)[:2]
+
+
+def request_verification_recount_op(*, request, verification_id: uuid.UUID, reason: str) -> tuple[int, dict[str, Any]]:
+    actor = resolve_inventory_actor(request, required_permissions=[("FR-INV", "verification", PermissionAction.APPROVE)], allowed_role_codes=("R-01", "R-02", "R-13", "R-16"), audit_resource_type="PhysicalVerificationCount", audit_resource_id=verification_id)
+    def _work():
+        ver = PhysicalVerificationCount.objects.select_for_update().select_related("store").get(id=verification_id)
+        assert_store_operator_access(request=request, actor=actor, store=ver.store, require_transact=True)
+        if ver.counted_by_id == actor.user.id:
+            raise PermissionDenied("Assigned counter cannot request their own recount.")
+        if ver.status not in (VerificationStatus.SUBMITTED, VerificationStatus.UNDER_REVIEW):
+            raise NextCareApiError(code="VERIFICATION_NOT_RECOUNTABLE", message="Only submitted verification sheets can be returned for recount.", status_code=409)
+        ver.status, ver.recount_requested_at, ver.recount_reason = VerificationStatus.RECOUNT_REQUIRED, timezone.now(), reason
+        ver.save(update_fields=["status", "recount_requested_at", "recount_reason", "updated_at"])
+        _record_change(request, action="inventory.verification.recount_requested", resource_type="PhysicalVerificationCount", obj=ver, snapshot={"reason": reason})
+        from .serializers import PhysicalVerificationCountSerializer
+        return 200, PhysicalVerificationCountSerializer(ver).data
+    return _execute_serialized_idempotent(scope="inventory.verification.recount.request", actor=actor, raw_idempotency_key=request.headers.get("Idempotency-Key"), payload=request.data or {}, work_fn=_work)[:2]
+
+
+def submit_physical_verification_op(*, request, verification_id: uuid.UUID, lines: list[dict[str, Any]], recount: bool = False) -> tuple[int, dict[str, Any]]:
+    actor = resolve_inventory_actor(request, required_permissions=[("FR-INV", "verification", PermissionAction.UPDATE)], allowed_role_codes=("R-01", "R-13", "R-16"), audit_resource_type="PhysicalVerificationCount", audit_resource_id=verification_id)
+    def _work():
+        ver = PhysicalVerificationCount.objects.select_for_update().select_related("store").get(id=verification_id)
+        assert_store_operator_access(request=request, actor=actor, store=ver.store, require_transact=True)
+        if ver.counted_by_id != actor.user.id:
+            raise PermissionDenied("Only the assigned counter may submit this verification.")
+        permitted = VerificationStatus.RECOUNT_REQUIRED if recount else VerificationStatus.IN_PROGRESS
+        if ver.status != permitted:
+            raise NextCareApiError(code="VERIFICATION_NOT_SUBMITTABLE", message="Verification is not in the required counting state.", status_code=409)
+        by_batch = {str(x["stock_batch_id"]): x for x in lines}
+        for line in PhysicalVerificationLine.objects.select_for_update().filter(verification=ver):
+            if str(line.stock_batch_id) not in by_batch:
+                continue
+            payload = by_batch[str(line.stock_batch_id)]
+            actual = payload["counted_quantity"]
+            if recount:
+                line.recount_quantity, line.recount_remarks = actual, payload.get("remarks", "")
+            else:
+                line.counted_quantity, line.remarks = actual, payload.get("remarks", "")
+            delta = StockMovement.objects.filter(stock_batch_id=line.stock_batch_id, occurred_at__gt=ver.baseline_at, occurred_at__lte=timezone.now()).aggregate(total=Sum("quantity_delta"))["total"] or QTY_ZERO
+            line.intervening_movement_quantity = delta
+            line.expected_quantity = line.system_quantity + delta
+            line.variance_quantity = actual - line.expected_quantity
+            line.save()
+        ver.status, ver.submitted_at = VerificationStatus.SUBMITTED, timezone.now()
+        ver.save(update_fields=["status", "submitted_at", "updated_at"])
+        _record_change(request, action="inventory.verification.recount_submitted" if recount else "inventory.verification.submitted", resource_type="PhysicalVerificationCount", obj=ver, snapshot={"baseline_at": ver.baseline_at.isoformat() if ver.baseline_at else None})
+        from .serializers import PhysicalVerificationCountSerializer
+        return 200, PhysicalVerificationCountSerializer(ver).data
+    return _execute_serialized_idempotent(scope="inventory.verification.recount" if recount else "inventory.verification.submit", actor=actor, raw_idempotency_key=request.headers.get("Idempotency-Key"), payload=request.data, work_fn=_work)[:2]
+
+
+def review_physical_verification_op(*, request, verification_id: uuid.UUID, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    actor = resolve_inventory_actor(request, required_permissions=[("FR-INV", "verification", PermissionAction.APPROVE)], allowed_role_codes=("R-01", "R-02", "R-13", "R-16"), audit_resource_type="PhysicalVerificationCount", audit_resource_id=verification_id)
+    def _work():
+        ver = PhysicalVerificationCount.objects.select_for_update().prefetch_related("lines").select_related("store").get(id=verification_id)
+        assert_store_operator_access(request=request, actor=actor, store=ver.store, require_transact=True)
+        if ver.counted_by_id == actor.user.id:
+            raise PermissionDenied("An assigned counter cannot independently review the same verification.")
+        if ver.status not in (VerificationStatus.SUBMITTED, VerificationStatus.UNDER_REVIEW):
+            raise NextCareApiError(code="VERIFICATION_NOT_REVIEWABLE", message="Verification is not ready for review.", status_code=409)
+        now = timezone.now()
+        if not data["approve"]:
+            ver.status, ver.recount_requested_at, ver.recount_reason = VerificationStatus.RECOUNT_REQUIRED, now, data.get("notes", "")
+        else:
+            ver.reviewed_by, ver.reviewed_at = actor.user, now
+            deltas = [
+                (line, (line.recount_quantity if line.recount_quantity is not None else line.counted_quantity) - line.expected_quantity)
+                for line in ver.lines.all()
+            ]
+            non_zero = [(line, delta) for line, delta in deltas if delta]
+            pending_exists = StockAdjustmentRequest.objects.filter(
+                verification=ver, status=AdjustmentStatus.PENDING_APPROVAL
+            ).exists()
+            if not non_zero and not pending_exists:
+                ver.status, ver.completed_at = VerificationStatus.COMPLETED, now
+            else:
+                ver.status = VerificationStatus.ADJUSTMENTS_PENDING
+                for line, delta in non_zero:
+                    if StockAdjustmentRequest.objects.filter(
+                        verification=ver,
+                        stock_batch_id=line.stock_batch_id,
+                        status=AdjustmentStatus.PENDING_APPROVAL,
+                    ).exists():
+                        continue
+                    adj_num, _, _ = allocate_sequence_number("INV_ADJ", default_prefix="INVADJ")
+                    adj = StockAdjustmentRequest.objects.create(
+                        adjustment_number=adj_num,
+                        hospital=ver.store.hospital or actor.hospital,
+                        store=ver.store,
+                        inventory_item=line.inventory_item,
+                        stock_batch=line.stock_batch,
+                        verification=ver,
+                        adjustment_type=AdjustmentType.GAIN if delta > QTY_ZERO else AdjustmentType.LOSS,
+                        quantity_delta=delta,
+                        reason=f"{ver.verification_number}: {data.get('notes', '')}"[:255],
+                        status=AdjustmentStatus.PENDING_APPROVAL,
+                        requested_by=actor.user,
+                    )
+                    _record_change(request, action="inventory.adjustment.requested", resource_type="StockAdjustmentRequest", obj=adj, snapshot={"verification_id": str(ver.id), "batch_id": str(line.stock_batch_id), "quantity_delta": str(delta)})
+        ver.save()
+        _record_change(request, action="inventory.verification.reviewed", resource_type="PhysicalVerificationCount", obj=ver, snapshot={"status": ver.status})
+        from .serializers import PhysicalVerificationCountSerializer
+        return 200, PhysicalVerificationCountSerializer(ver).data
+    return _execute_serialized_idempotent(scope="inventory.verification.review", actor=actor, raw_idempotency_key=request.headers.get("Idempotency-Key"), payload=request.data, work_fn=_work)[:2]
 
 
 def request_stock_adjustment_op(*, request, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -2526,6 +2719,15 @@ def decide_stock_adjustment_op(
             adj.decided_at = now
             adj.decision_notes = decision_notes
             adj.save(update_fields=["status", "approved_by", "decided_at", "decision_notes", "updated_at"])
+            if adj.verification_id is not None:
+                PhysicalVerificationCount.objects.filter(
+                    id=adj.verification_id,
+                    status=VerificationStatus.ADJUSTMENTS_PENDING,
+                ).update(
+                    status=VerificationStatus.RECOUNT_REQUIRED,
+                    recount_requested_at=now,
+                    recount_reason=(decision_notes or "Adjustment rejected; recount and resubmission required.")[:255],
+                )
             _record_change(
                 request,
                 action="inventory.adjustment.rejected",
@@ -2587,9 +2789,13 @@ def decide_stock_adjustment_op(
             ]
         )
         if adj.verification_id is not None:
-            PhysicalVerificationCount.objects.filter(
-                id=adj.verification_id, status=VerificationStatus.SUBMITTED
-            ).update(status=VerificationStatus.COMPLETED, completed_at=now)
+            remaining = StockAdjustmentRequest.objects.filter(
+                verification_id=adj.verification_id, status=AdjustmentStatus.PENDING_APPROVAL
+            ).exclude(id=adj.id).exists()
+            if not remaining:
+                PhysicalVerificationCount.objects.filter(
+                    id=adj.verification_id, status=VerificationStatus.ADJUSTMENTS_PENDING
+                ).update(status=VerificationStatus.COMPLETED, completed_at=now)
 
         _record_change(
             request,
@@ -2919,3 +3125,82 @@ def reconcile_stock_ledger(*, actor: InventoryActorContext, store_id: uuid.UUID 
         "untracked_legacy_batches": untracked_legacy,
         "is_reconciled": (len(mismatched) == 0 and len(untracked_legacy) == 0),
     }
+
+
+def build_transfer_reconciliation(*, actor: InventoryActorContext, store_id: uuid.UUID | None = None) -> dict[str, Any]:
+    qs = StockTransfer.objects.select_related("source_store", "destination_store", "inventory_item")
+    if actor.role_code == "R-13":
+        assigned = StoreUserAssignment.objects.filter(user=actor.user, is_active=True, revoked_at__isnull=True, can_view=True).values_list("store_id", flat=True)
+        qs = qs.filter(Q(source_store_id__in=assigned) | Q(destination_store_id__in=assigned))
+    if store_id:
+        store = Store.objects.get(id=store_id)
+        assert_store_operator_access(actor=actor, store=store)
+        qs = qs.filter(Q(source_store=store) | Q(destination_store=store))
+    rows, transit_value, unresolved = [], Decimal("0.00"), Decimal("0.000")
+    for transfer in qs:
+        discrepancies = transfer.discrepancies.aggregate(open_qty=Sum("quantity", filter=Q(status=TransferDiscrepancyStatus.OPEN)))
+        open_qty = discrepancies["open_qty"] or QTY_ZERO
+        transit_qty = transfer.quantity - transfer.received_quantity - (transfer.discrepancies.aggregate(total=Sum("quantity"))["total"] or QTY_ZERO)
+        transit_value += transit_qty * transfer.unit_cost
+        unresolved += open_qty
+        rows.append({"transfer_id": str(transfer.id), "transfer_number": transfer.transfer_number, "status": transfer.status, "dispatched_quantity": format(transfer.quantity, "f"), "received_quantity": format(transfer.received_quantity, "f"), "in_transit_quantity": format(transit_qty, "f"), "unresolved_discrepancy_quantity": format(open_qty, "f"), "unit_cost": format(transfer.unit_cost, "f")})
+    return {"currency": "INR", "in_transit_value_inr": format(_quantize_money(transit_value), "f"), "unresolved_discrepancy_quantity": format(unresolved, "f"), "transfers": rows}
+
+
+def build_inventory_overview(*, actor: InventoryActorContext, store_id: uuid.UUID | None, category: str | None, period_days: int) -> dict[str, Any]:
+    """Authorized current-state inventory snapshot plus hospital-local period movement series."""
+    batches = scope_store_queryset_for_actor(StockBatch.objects.select_related("store", "inventory_item").all(), actor=actor, store_field="store")
+    if store_id:
+        store = Store.objects.get(id=store_id)
+        assert_store_operator_access(actor=actor, store=store)
+        batches = batches.filter(store_id=store_id)
+    if category:
+        batches = batches.filter(inventory_item__category=category)
+    rows = list(batches)
+    item_store: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {}
+    valuation, incomplete_cost = Decimal("0.00"), 0
+    expiry = {"expired": 0, "0_30_days": 0, "31_60_days": 0, "61_90_days": 0}
+    today = _today_ist()
+    for batch in rows:
+        available = batch.available_quantity if batch.status == StockBatchStatus.AVAILABLE else QTY_ZERO
+        item_store[(batch.store_id, batch.inventory_item_id)] = item_store.get((batch.store_id, batch.inventory_item_id), QTY_ZERO) + available
+        if batch.unit_cost is None:
+            incomplete_cost += 1
+        else:
+            valuation += batch.quantity_on_hand * batch.unit_cost
+        if batch.quantity_on_hand > QTY_ZERO and batch.expiry_date:
+            days = (batch.expiry_date - today).days
+            if days < 0:
+                expiry["expired"] += 1
+            elif days <= 30:
+                expiry["0_30_days"] += 1
+            elif days <= 60:
+                expiry["31_60_days"] += 1
+            elif days <= 90:
+                expiry["61_90_days"] += 1
+    active_items = {b.inventory_item_id for b in rows if b.inventory_item.is_active}
+    health = {"healthy": 0, "low_stock": 0, "out_of_stock": 0, "unclassified": 0}
+    for (sid, iid), available in item_store.items():
+        item = next(b.inventory_item for b in rows if b.store_id == sid and b.inventory_item_id == iid)
+        if available <= QTY_ZERO:
+            health["out_of_stock"] += 1
+        elif item.reorder_level is None:
+            health["unclassified"] += 1
+        elif available <= item.reorder_level:
+            health["low_stock"] += 1
+        else:
+            health["healthy"] += 1
+    since = timezone.now() - timedelta(days=period_days - 1)
+    movement_qs = StockMovement.objects.filter(stock_batch__in=rows, occurred_at__gte=since)
+    trend = {}
+    for movement in movement_qs:
+        day = movement.occurred_at.astimezone(IST_ZONE).date().isoformat()
+        trend[day] = trend.get(day, 0) + 1
+    day_rows = []
+    for offset in range(period_days):
+        d = (today - timedelta(days=period_days - 1 - offset)).isoformat()
+        day_rows.append({"date": d, "movement_count": trend.get(d, 0)})
+    category_values: dict[str, Decimal] = {}
+    for batch in rows:
+        category_values[batch.inventory_item.category] = category_values.get(batch.inventory_item.category, Decimal("0.00")) + batch.quantity_on_hand * batch.unit_cost
+    return {"as_of": timezone.now().isoformat(), "period": f"{period_days}d", "currency": "INR", "kpis": {"stock_valuation_inr": format(_quantize_money(valuation), "f"), "active_items": len(active_items), "low_stock_items": health["low_stock"], "expiring_batches": expiry["0_30_days"], "incomplete_cost_batches": incomplete_cost}, "stock_movement_trend": day_rows, "category_valuation": [{"category": k, "value_inr": format(_quantize_money(v), "f")} for k, v in sorted(category_values.items())], "stock_health": health, "expiry_distribution": expiry, "action_queue": {"pending_stock_requests": DepartmentIssueRequest.objects.filter(store_id__in=[b.store_id for b in rows], status=IssueRequestStatus.SUBMITTED).count(), "transfers_awaiting_receipt": StockTransfer.objects.filter(destination_store_id__in=[b.store_id for b in rows], status__in=[TransferStatus.DISPATCHED, TransferStatus.PARTIALLY_RECEIVED]).count(), "adjustments_awaiting_approval": StockAdjustmentRequest.objects.filter(store_id__in=[b.store_id for b in rows], status=AdjustmentStatus.PENDING_APPROVAL).count(), "quarantined_batches": StockBatch.objects.filter(id__in=[b.id for b in rows], status=StockBatchStatus.QUARANTINED).count()}}

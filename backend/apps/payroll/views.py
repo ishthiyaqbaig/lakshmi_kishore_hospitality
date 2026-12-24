@@ -8,6 +8,7 @@ from rest_framework.views import APIView
 
 from apps.administration.services import allocate_sequence_number
 from apps.audit.models import AuditOutcome
+from apps.billing.access import request_hospital_id
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.pdf import PdfBinaryRenderer
@@ -737,7 +738,9 @@ class PayrollAccountingBatchListView(APIView):
         tags=["Payroll (FR-PRL)"],
     )
     def get(self, request):
-        qs = PayrollAccountingBatch.objects.select_related("payroll_run").all()
+        qs = PayrollAccountingBatch.objects.select_related("payroll_run").filter(
+            hospital_id=request_hospital_id(request)
+        )
         return paginate_queryset(
             qs, request=request, serializer_class=PayrollAccountingBatchSerializer
         )

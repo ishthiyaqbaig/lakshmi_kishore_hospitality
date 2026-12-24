@@ -662,7 +662,8 @@ def test_inv_r13_assigned_store_isolation_transfers_and_immutability():
         == 403
     )
 
-    # Assign Keeper 1 to Store B -> transfer now succeeds atomically
+    # Assign Keeper 1 to Store B -> dispatch succeeds, then destination receipt
+    # completes the second side of the transfer ledger.
     assign_b = admin_c.post(
         f"/api/v1/inventory/stores/{store_b['id']}/assignments/",
         {"user_id": str(env["keeper1"].id), "can_view": True, "can_transact": True},
@@ -683,7 +684,20 @@ def test_inv_r13_assigned_store_isolation_transfers_and_immutability():
         HTTP_IDEMPOTENCY_KEY="trf-ok-1",
     )
     assert trf_ok.status_code == 201, _err_ctx(trf_ok)
-    assert len(_data(trf_ok)["movements"]) == 2
+    transfer = _data(trf_ok)["transfers"][0]
+    assert len(_data(trf_ok)["movements"]) == 1
+    assert _data(trf_ok)["movements"][0]["movement_type"] == "transfer_out"
+    assert _data(trf_ok)["movements"][0]["quantity_delta"] == "-10.000"
+
+    receive = k1_c.post(
+        f"/api/v1/inventory/transfers/{transfer['id']}/receive/",
+        {"accepted_quantity": "10.000", "damaged_quantity": "0.000", "missing_quantity": "0.000", "notes": "Received at pharmacy"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="trf-receive-1",
+    )
+    assert receive.status_code == 201, _err_ctx(receive)
+    assert _data(receive)["movement"]["movement_type"] == "transfer_in"
+    assert _data(receive)["movement"]["quantity_delta"] == "10.000"
 
     # Auditor R-15 can view movements but cannot mutate stock
     assert aud_c.get("/api/v1/inventory/movements/").status_code == 200

@@ -34,6 +34,7 @@ from apps.beds.models import (
     BedStatus,
     BedTransferHistory,
 )
+from apps.billing.access import hospital_id_for_grant
 from apps.billing.models import (
     BillingChargeRequest,
     BillingChargeStatus,
@@ -192,12 +193,22 @@ def _parse_uuid_or_404(raw_id: Any, label: str = "Resource") -> uuid.UUID:
 def resolve_hospital_for_grant(grant) -> HospitalProfile:
     dept = grant.user_role.department
     if dept is not None:
-        return dept.hospital
-    code = getattr(settings, "NEXTCARE_HOSPITAL_CODE", "LKSH")
-    hospital = (
-        HospitalProfile.objects.filter(hospital_code=code, is_active=True).first()
-        or HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
-    )
+        hospital = HospitalProfile.objects.filter(id=dept.hospital_id, is_active=True).first()
+    else:
+        code = getattr(settings, "NEXTCARE_HOSPITAL_CODE", "LKSH")
+        hospital = HospitalProfile.objects.filter(hospital_code=code, is_active=True).first()
+        if hospital is None:
+            # A hospital-level grant may resolve implicitly only in a single-hospital
+            # installation. Never silently route it to the first active tenant.
+            try:
+                hospital_id = hospital_id_for_grant(grant)
+            except Exception as exc:
+                raise NextCareApiError(
+                    code="HOSPITAL_SCOPE_UNRESOLVED",
+                    message="Reporting hospital scope is not configured for this grant.",
+                    status_code=403,
+                ) from exc
+            hospital = HospitalProfile.objects.filter(id=hospital_id, is_active=True).first()
     if hospital is None:
         raise NextCareApiError(
             code="CONFIGURATION_MISSING",
@@ -240,11 +251,19 @@ def resolve_reporting_actor_context(
         raise PermissionDenied("FR-RPT reporting endpoints are restricted to authorized staff.")
 
     hospital = resolve_hospital_for_grant(grant)
-    is_hospital_scoped = RolePermission.objects.filter(
-        role_id=role.id,
-        permission__module_code="FR-RPT",
-        scope_type=ScopeType.HOSPITAL,
-    ).exists()
+    # A role may have hospital scope for one report and department scope for
+    # another. The actor is hospital-wide only when every requested permission
+    # explicitly carries hospital scope.
+    is_hospital_scoped = bool(required_permissions) and all(
+        RolePermission.objects.filter(
+            role_id=role.id,
+            permission__module_code=module_code,
+            permission__resource_code=resource_code,
+            permission__action=action,
+            scope_type=ScopeType.HOSPITAL,
+        ).exists()
+        for module_code, resource_code, action in required_permissions
+    )
 
     checks = [
         has_scoped_permission(
@@ -253,6 +272,7 @@ def resolve_reporting_actor_context(
             module_code=mod,
             resource_code=res,
             action=act,
+            department_id=grant.user_role.department_id,
         )
         for mod, res, act in required_permissions
     ]
@@ -292,6 +312,7 @@ def _has_rpt_perm(actor: ReportingActorContext, perm: tuple[str, str, str]) -> b
         module_code=perm[0],
         resource_code=perm[1],
         action=perm[2],
+        department_id=actor.department_id,
     )
 
 
@@ -3016,9 +3037,7 @@ def list_export_records_queryset(request):
     if not actor.is_hospital_scoped:
         if actor.department_id is None:
             raise PermissionDenied("Department assignment required.")
-        qs = qs.filter(
-            Q(department_id=actor.department_id) | Q(requested_by=actor.user)
-        )
+        qs = qs.filter(department_id=actor.department_id)
     if raw_rk := (request.query_params.get("report_key") or "").strip():
         qs = qs.filter(report_key=raw_rk)
     return qs.order_by("-exported_at", "id")
