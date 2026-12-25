@@ -354,8 +354,19 @@
   border-radius: 50%;
   background: #27465a;
   color: #fff;
-  font-size: 24px;
+  font-size: 0;
   line-height: 1;
+  font-family: Arial, sans-serif;
+  padding: 0;
+}
+.auth-modal__close::before {
+  content: "×";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  font-size: 22px;
+  line-height: 1;
+  transform: translate(-50%, -50%);
 }
 .auth-modal__eyebrow {
   color: #86e4df;
@@ -423,6 +434,27 @@
   font-weight: 700;
   font-size: 13px;
 }
+.auth-modal__demo-otp {
+  border-radius: 8px;
+  background: #e6f7f7 !important;
+  padding: 10px !important;
+  color: #155e63 !important;
+  font-size: 13px;
+}
+.auth-modal__demo-otp strong {
+  color: #0f4448;
+  letter-spacing: 0.08em;
+}
+.auth-modal__success {
+  margin-top: 12px !important;
+  border-radius: 8px;
+  border: 1px solid #4ade80;
+  background: #dcfce7 !important;
+  padding: 10px !important;
+  color: #166534 !important;
+  font-weight: 700;
+  font-size: 13px;
+}
 .auth-login--light .auth-modal__content {
   background: #fff;
   border-color: #b7cfdb;
@@ -432,6 +464,11 @@
 }
 .auth-login--light .auth-modal p {
   color: #526c7d;
+}
+.auth-login--light .auth-modal .auth-modal__error {
+  background: #fee2e2 !important;
+  border-color: #ef4444;
+  color: #991b1b !important;
 }
 .auth-login--light .auth-modal__choices button,
 .auth-login--light .auth-modal__secondary {

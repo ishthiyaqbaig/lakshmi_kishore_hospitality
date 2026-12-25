@@ -81,15 +81,15 @@ export function AppShell({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="dashboard-language-control inline-flex h-9 items-center rounded-full border border-line bg-surface px-3 text-xs font-semibold text-ink">
-              <span className="sr-only">Language</span>
-              <select aria-label="Dashboard language" value={lang} onChange={(event) => setLang(Number(event.target.value))} className="dashboard-language cursor-pointer border-0 bg-transparent pr-5 text-xs font-semibold text-ink outline-none">
+              <span className="sr-only">{getCoreText(dashboardLanguage, "languageLabel")}</span>
+              <select aria-label={getCoreText(dashboardLanguage, "languageLabel")} value={lang} onChange={(event) => setLang(Number(event.target.value))} className="dashboard-language cursor-pointer border-0 bg-transparent pr-5 text-xs font-semibold text-ink outline-none">
                 <option value={0}>English</option>
                 <option value={1}>తెలుగు</option>
                 <option value={2}>हिन्दी</option>
                 <option value={3}>اردو</option>
               </select>
             </label>
-            <button type="button" aria-label={dark ? "Light mode" : "Dark mode"} title={dark ? "Light mode" : "Dark mode"} onClick={() => setDark((value) => !value)} className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-surface text-ink hover:bg-canvas">
+            <button type="button" aria-label={getCoreText(dashboardLanguage, dark ? "lightMode" : "darkMode")} title={getCoreText(dashboardLanguage, dark ? "lightMode" : "darkMode")} onClick={() => setDark((value) => !value)} className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-surface text-ink hover:bg-canvas">
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
             <NotificationBell
@@ -105,7 +105,7 @@ export function AppShell({
               </button>
               {profileOpen && <div role="menu" className="absolute right-0 z-[100] mt-2 w-56 rounded-xl border border-line bg-surface p-2 shadow-xl" style={{ backgroundColor: "var(--nc-card)" }}>
                 <div className="border-b border-line px-3 py-2"><p className="text-sm font-semibold text-ink">{userName}</p><p className="text-xs text-muted">{portalDisplayName}</p></div>
-                <button type="button" role="menuitem" onClick={() => { void logout(); window.location.assign("/login"); }} className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-canvas"><LogOut className="h-4 w-4" />Sign out</button>
+                <button type="button" role="menuitem" onClick={() => { void logout(); window.location.assign("/login"); }} className="mt-1 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-canvas"><LogOut className="h-4 w-4" />{getCoreText(dashboardLanguage, "signOut")}</button>
               </div>}
             </div>
           </div>

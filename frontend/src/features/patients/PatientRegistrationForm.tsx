@@ -8,11 +8,16 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { ApiErrorEnvelope } from "@/lib/api/client";
 
-import { createIdempotencyKey, registerPatientApi } from "./api";
+import {
+  createIdempotencyKey,
+  getDuplicateCandidatesApi,
+  registerPatientApi,
+} from "./api";
 import type {
   PatientRegistrationPayload,
   PatientRegistrationResult,
   PatientSex,
+  AdvisoryDuplicateCandidate,
   PreferredLanguage,
   ReferralSourceType,
   RegistrationSourceInput,
@@ -236,6 +241,10 @@ export function PatientRegistrationForm({
   const [submitting, setSubmitting] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [registered, setRegistered] = useState<PatientRegistrationResult | null>(null);
+  const [duplicateReview, setDuplicateReview] = useState<{
+    signature: string;
+    candidates: AdvisoryDuplicateCandidate[];
+  } | null>(null);
 
   // Preserve the same Idempotency-Key across unchanged retries; rotate only when payload changes.
   const idempotencyRef = useRef<{ key: string; payloadSignature: string | null }>({
@@ -246,6 +255,7 @@ export function PatientRegistrationForm({
   const updateField = <K extends keyof FormValues>(field: K, val: FormValues[K]) => {
     setValues((prev) => ({ ...prev, [field]: val }));
     setApiError(null);
+    setDuplicateReview(null);
   };
 
   const handleReset = () => {
@@ -253,25 +263,17 @@ export function PatientRegistrationForm({
     setFieldErrors({});
     setApiError(null);
     setRegistered(null);
+    setDuplicateReview(null);
     idempotencyRef.current = {
       key: createIdempotencyKey(),
       payloadSignature: null,
     };
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (submitting) return;
-
-    setApiError(null);
-    const localErrs = validateClientValues(values);
-    setFieldErrors(localErrs);
-    if (Object.keys(localErrs).length > 0) {
-      return;
-    }
-
-    const payload = buildPayload(values);
-    const signature = JSON.stringify(payload);
+  const submitRegistration = async (
+    payload: PatientRegistrationPayload,
+    signature: string,
+  ) => {
     if (
       idempotencyRef.current.payloadSignature !== null &&
       idempotencyRef.current.payloadSignature !== signature
@@ -288,6 +290,7 @@ export function PatientRegistrationForm({
     try {
       const response = await registerPatientApi(payload, idempotencyRef.current.key);
       setRegistered(response.data);
+      setDuplicateReview(null);
       onRegistered?.(response.data);
     } catch (err) {
       const env = err as ApiErrorEnvelope;
@@ -308,6 +311,63 @@ export function PatientRegistrationForm({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+
+    setApiError(null);
+    const localErrs = validateClientValues(values);
+    setFieldErrors(localErrs);
+    if (Object.keys(localErrs).length > 0) {
+      return;
+    }
+
+    const payload = buildPayload(values);
+    const signature = JSON.stringify(payload);
+    if (duplicateReview?.signature === signature) {
+      await submitRegistration(payload, signature);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const duplicateResponse = await getDuplicateCandidatesApi({
+        name: [values.firstName, values.middleName, values.lastName]
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .join(" "),
+        phone: values.phone,
+        date_of_birth: values.dateOfBirth,
+      });
+      if (duplicateResponse.data.length > 0) {
+        setDuplicateReview({ signature, candidates: duplicateResponse.data });
+        return;
+      }
+      await submitRegistration(payload, signature);
+    } catch (err) {
+      const env = err as ApiErrorEnvelope;
+      setApiError(
+        env?.error
+          ? `${env.error.code}: ${env.error.message}`
+          : "Could not check for possible duplicate patients. Retry before registering.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleContinueAfterDuplicateReview = async () => {
+    if (!duplicateReview || submitting) return;
+    const payload = buildPayload(values);
+    const signature = JSON.stringify(payload);
+    if (duplicateReview.signature !== signature) {
+      setDuplicateReview(null);
+      setApiError("Registration details changed. Check for possible duplicates again.");
+      return;
+    }
+    await submitRegistration(payload, signature);
   };
 
   if (registered) {
@@ -341,6 +401,19 @@ export function PatientRegistrationForm({
             <span>Emergency contacts recorded: {registered.emergency_contacts.length}</span>
             <span>•</span>
             <span>Explicit consents recorded: {registered.consents.length}</span>
+          </div>
+          <div
+            role="status"
+            aria-label="Patient Portal enrollment status"
+            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100"
+          >
+            <strong>Patient Portal enrollment is not active.</strong>
+            <p className="mt-1">
+              Reception registration creates the patient record only. It does not
+              create or link an IAM account. Portal access requires the hospital-approved
+              identity and account-ownership verification process; a UHID or contact
+              number alone is not proof.
+            </p>
           </div>
           <div className="pt-1 flex flex-wrap gap-2">
             {onOpenPatient && (
@@ -396,6 +469,55 @@ export function PatientRegistrationForm({
 
       {submitting && <LoadingState message={t.submitting} />}
       {apiError && <ErrorState title="Registration rejected" message={apiError} />}
+
+      {duplicateReview && (
+        <Card role="alert" className="space-y-3 border-amber-300 bg-amber-50/70 dark:bg-amber-950/30">
+          <div>
+            <h3 className="font-semibold text-amber-950 dark:text-amber-100">
+              Potential matching patient records found
+            </h3>
+            <p className="text-sm text-muted">
+              Review these records before continuing. This advisory check does not confirm identity or merge records.
+            </p>
+          </div>
+          <ul className="space-y-2 text-sm">
+            {duplicateReview.candidates.map((candidate) => (
+              <li key={candidate.patient_id} className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-semibold">{candidate.uhid}</span>
+                <span>{candidate.full_name}</span>
+                {candidate.phone_masked && <span className="text-muted">({candidate.phone_masked})</span>}
+                {onOpenPatient && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={submitting}
+                    onClick={() => onOpenPatient(candidate.patient_id)}
+                  >
+                    Inspect record
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleContinueAfterDuplicateReview()}
+            >
+              Continue registration after review
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setDuplicateReview(null)}
+            >
+              Cancel registration
+            </Button>
+          </div>
+        </Card>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-5" noValidate>
         <section className="space-y-3">
@@ -654,14 +776,15 @@ export function PatientRegistrationForm({
               />
             </FormField>
 
-            <div className="flex min-h-[42px] items-center rounded-lg border border-line bg-canvas px-3 md:col-span-2">
-              <label className="flex items-center gap-2 text-sm font-medium text-ink cursor-pointer">
+            <div className="md:col-span-3">
+              <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-medium text-ink">
                 <input
                   type="checkbox"
+                  className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
                   checked={values.isAssistedRegistration}
                   onChange={(e) => updateField("isAssistedRegistration", e.target.checked)}
                 />
-                <span>
+                <span className="min-w-0 break-words leading-6">
                   {language === "te"
                     ? "సహాయక నమోదు (స్మార్ట్‌ఫోన్ / ఇమెయిల్ లేదు)"
                     : "Assisted registration (patient has no mobile/smartphone/email)"}
@@ -736,16 +859,17 @@ export function PatientRegistrationForm({
         </section>
 
         <section className="space-y-3 border-t border-line pt-4">
-          <label className="grid w-full grid-cols-[20px_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold leading-5 text-ink cursor-pointer">
+          <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
               checked={values.includeGuardian}
               onChange={(e) => updateField("includeGuardian", e.target.checked)}
             />
             <span>Add guardian / attendant (optional — created only if supplied)</span>
           </label>
           {values.includeGuardian && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pl-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <FormField
                 id="pat-guardian-name"
                 label="Guardian full name"
@@ -784,9 +908,10 @@ export function PatientRegistrationForm({
                   className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
                 />
               </FormField>
-              <label className="flex items-center gap-2 text-xs text-ink md:col-span-3">
+              <label className="flex w-full cursor-pointer items-start gap-3 rounded-lg border border-line bg-canvas px-3 py-3 text-sm text-ink sm:col-span-2 xl:col-span-3">
                 <input
                   type="checkbox"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
                   checked={values.isLegalGuardian}
                   onChange={(e) => updateField("isLegalGuardian", e.target.checked)}
                 />
@@ -795,9 +920,10 @@ export function PatientRegistrationForm({
             </div>
           )}
 
-          <label className="grid w-full grid-cols-[20px_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold leading-5 text-ink cursor-pointer">
+          <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
               checked={values.includeEmergencyContact}
               onChange={(e) => updateField("includeEmergencyContact", e.target.checked)}
             />
@@ -806,7 +932,7 @@ export function PatientRegistrationForm({
             </span>
           </label>
           {values.includeEmergencyContact && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pl-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
               <FormField
                 id="pat-ec-name"
                 label="Emergency contact name"
@@ -845,9 +971,10 @@ export function PatientRegistrationForm({
             </div>
           )}
 
-          <label className="grid w-full grid-cols-[20px_minmax(0,1fr)] items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold leading-5 text-ink cursor-pointer">
+          <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold leading-6 text-ink">
             <input
               type="checkbox"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
               checked={values.includeConsent}
               onChange={(e) => updateField("includeConsent", e.target.checked)}
             />

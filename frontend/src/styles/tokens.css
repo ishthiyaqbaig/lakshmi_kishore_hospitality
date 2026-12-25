@@ -37,3 +37,10 @@ body { background: var(--nc-bg); color: var(--nc-ink); }
 .workspace-sidebar--collapsed nav { display: none; }
 .dashboard-language-control { display: inline-flex; margin: 0; line-height: 1; }
 .dashboard-language { display: inline-block; width: auto; min-width: 82px; margin: 0; padding: 0 18px 0 2px; line-height: 1.25; color: var(--nc-ink); }
+@media print {
+  body * { visibility: hidden !important; }
+  .pat-id-card-print, .pat-id-card-print * { visibility: visible !important; }
+  .pat-id-card-print { position: fixed !important; inset: 0 auto auto 0 !important; width: 3.5in !important; max-width: 3.5in !important; box-shadow: none !important; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .pat-card-print-action { display: none !important; }
+  @page { size: 4in 2.7in; margin: 0.2in; }
+}

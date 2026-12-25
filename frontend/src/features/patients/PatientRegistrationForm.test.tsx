@@ -37,6 +37,14 @@ describe("PatientRegistrationForm", () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: [],
+          meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null },
+          links: null,
+        }),
+      )
+      .mockResolvedValueOnce(
         jsonResponse(
           {
             success: true,
@@ -119,9 +127,17 @@ describe("PatientRegistrationForm", () => {
     expect(screen.getByText(/NC-2026-000000/)).toBeInTheDocument();
     expect(screen.getByText(/Guardians recorded: 0/i)).toBeInTheDocument();
     expect(screen.getByText(/Explicit consents recorded: 0/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("status", { name: "Patient Portal enrollment status" }),
+    ).toHaveTextContent(/does not create or link an IAM account/i);
+    expect(
+      screen.getByRole("status", { name: "Patient Portal enrollment status" }),
+    ).toHaveTextContent(/UHID or contact number alone is not proof/i);
 
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchSpy.mock.calls[0];
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const [duplicateUrl] = fetchSpy.mock.calls[0];
+    expect(String(duplicateUrl)).toContain("/api/v1/patients/duplicate-candidates/");
+    const [url, init] = fetchSpy.mock.calls[1];
     expect(url).toBe("/api/v1/patients/");
     const sentHeaders = new Headers(init?.headers);
     expect(sentHeaders.get("Idempotency-Key")).toBeTruthy();
@@ -134,10 +150,110 @@ describe("PatientRegistrationForm", () => {
     expect(parsedBody.consents).toEqual([]);
   });
 
-  it("reuses Idempotency-Key on unchanged network retry and rotates key on payload edit", async () => {
+  it("shows pre-registration duplicate candidates and waits for an explicit review decision", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        jsonResponse({
+          success: true,
+          data: [
+            {
+              patient_id: "22222222-2222-4222-8222-222222222222",
+              uhid: "NC-2026-000010",
+              full_name: "Sita Rao",
+              date_of_birth: null,
+              approximate_age: 36,
+              sex: "female",
+              phone_masked: null,
+              village: null,
+              district: null,
+              match_score: 40,
+              matched_on: ["name_partial"],
+              advisory_only: true,
+            },
+          ],
+          meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null },
+          links: null,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            success: true,
+            data: {
+              id: "11111111-1111-4111-8111-111111111111",
+              uhid: "NC-2026-000011",
+              full_name: "Sita Rao",
+              first_name: "Sita",
+              middle_name: null,
+              last_name: "Rao",
+              date_of_birth: null,
+              approximate_age: 36,
+              sex: null,
+              blood_group: null,
+              phone: null,
+              mobile_secondary: null,
+              email: null,
+              preferred_language: "en",
+              address_line: null,
+              address_line_2: null,
+              village: null,
+              mandal: null,
+              district: null,
+              state: null,
+              pin_code: null,
+              identity_status: "unverified",
+              merged_into_patient_id: null,
+              registration_source: "counter",
+              is_assisted_registration: false,
+              shared_phone_belongs_to: null,
+              referral_source_type: null,
+              referring_party_name: null,
+              referring_contact: null,
+              referral_notes: null,
+              registered_at: "2026-12-17T00:00:00Z",
+              guardians: [],
+              emergency_contacts: [],
+              consents: [],
+              identifiers: [],
+              duplicate_candidates: [],
+            },
+            meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null },
+            links: null,
+          },
+          201,
+        ),
+      );
+
+    render(<PatientRegistrationForm language="en" />);
+    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: "Sita" } });
+    fireEvent.change(screen.getByLabelText(/Last name/i), { target: { value: "Rao" } });
+    fireEvent.change(screen.getByLabelText(/Approximate age/i), { target: { value: "36" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Register patient$/i }));
+    expect(await screen.findByText(/Potential matching patient records found/i)).toBeInTheDocument();
+    expect(screen.getByText("NC-2026-000010")).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Continue registration after review/i }));
+    await waitFor(() => expect(screen.getByText(/Patient registered cleanly/i)).toBeInTheDocument());
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[1][0]).toBe("/api/v1/patients/");
+  });
+
+  it("reuses Idempotency-Key on unchanged network retry and rotates key on payload edit", async () => {
+    const emptyDuplicateResponse = () =>
+      jsonResponse({
+        success: true,
+        data: [],
+        meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null },
+        links: null,
+      });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(emptyDuplicateResponse())
       .mockRejectedValueOnce(new TypeError("Network error"))
+      .mockResolvedValueOnce(emptyDuplicateResponse())
       .mockResolvedValueOnce(
         jsonResponse(
           {
@@ -150,6 +266,7 @@ describe("PatientRegistrationForm", () => {
           503,
         ),
       )
+      .mockResolvedValueOnce(emptyDuplicateResponse())
       .mockResolvedValueOnce(
         jsonResponse(
           {
@@ -182,10 +299,10 @@ describe("PatientRegistrationForm", () => {
       await screen.findByText(/SHARED_DEPENDENCY_PENDING: Pending A-CP01/i),
     ).toBeInTheDocument();
 
-    const key1 = new Headers(fetchSpy.mock.calls[0][1]?.headers).get(
+    const key1 = new Headers(fetchSpy.mock.calls[1][1]?.headers).get(
       "Idempotency-Key",
     );
-    const key2 = new Headers(fetchSpy.mock.calls[1][1]?.headers).get(
+    const key2 = new Headers(fetchSpy.mock.calls[3][1]?.headers).get(
       "Idempotency-Key",
     );
     expect(key1).toBeTruthy();
@@ -200,7 +317,7 @@ describe("PatientRegistrationForm", () => {
       await screen.findByText(/PERMISSION_DENIED: Reception scope required/i),
     ).toBeInTheDocument();
 
-    const key3 = new Headers(fetchSpy.mock.calls[2][1]?.headers).get(
+    const key3 = new Headers(fetchSpy.mock.calls[5][1]?.headers).get(
       "Idempotency-Key",
     );
     expect(key3).toBeTruthy();

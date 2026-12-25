@@ -66,16 +66,86 @@ const rows = [
 ];
 type Doctor = {
   id: string;
-  display_name: string;
+  names: string[];
+  details: string[];
   department_name: string;
   specialization_name: string | null;
 };
+const directoryDoctors: Doctor[] = [
+  {
+    id: "dr-varalakshmi-devi",
+    names: [
+      "Dr. M. Varalakshmi Devi",
+      "డా. యం. వరలక్ష్మి దేవి",
+      "डॉ. एम. वरलक्ष्मी देवी",
+      "ڈاکٹر ایم۔ ورلکشمی دیوی",
+    ],
+    details: [
+      "Maternity, fertility and infertility care · Obstetrics & Gynecology",
+      "ప్రసూతి, సంతానోత్పత్తి మరియు వంధ్యత్వ చికిత్స · ప్రసూతి & స్త్రీరోగ వైద్యం",
+      "मातृत्व, प्रजनन और बांझपन देखभाल · प्रसूति एवं स्त्री रोग",
+      "زچگی، فرٹیلٹی اور بانجھ پن کی دیکھ بھال · شعبۂ امراضِ نسواں و زچگی",
+    ],
+    department_name: "Obstetrics & Gynecology",
+    specialization_name: "Maternity, fertility and infertility care",
+  },
+  {
+    id: "dr-shaila-reddy",
+    names: [
+      "Dr. Shaila Reddy",
+      "డా. శైలా రెడ్డి",
+      "डॉ. शैला रेड्डी",
+      "ڈاکٹر شیلا ریڈی",
+    ],
+    details: [
+      "Endoscopy, gynecology and infertility care · Obstetrics & Gynecology",
+      "ఎండోస్కోపీ, స్త్రీరోగ మరియు వంధ్యత్వ చికిత్స · ప్రసూతి & స్త్రీరోగ వైద్యం",
+      "एंडोस्कोपी, स्त्री रोग और बांझपन देखभाल · प्रसूति एवं स्त्री रोग",
+      "اینڈوسکوپی، امراضِ نسواں اور بانجھ پن کی دیکھ بھال · شعبۂ امراضِ نسواں و زچگی",
+    ],
+    department_name: "Obstetrics & Gynecology",
+    specialization_name: "Endoscopy, gynecology and infertility care",
+  },
+  {
+    id: "dr-jk-reddy",
+    names: [
+      "Dr. J. K. Reddy",
+      "డా. జె.కె. రెడ్డి",
+      "डॉ. जे. के. रेड्डी",
+      "ڈاکٹر جے۔ کے۔ ریڈی",
+    ],
+    details: [
+      "General and laparoscopic surgery · General Surgery",
+      "జనరల్ మరియు ల్యాపరోస్కోపిక్ శస్త్రచికిత్స · జనరల్ సర్జరీ",
+      "जनरल और लेप्रोस्कोपिक सर्जरी · जनरल सर्जरी",
+      "جنرل اور لیپروسکوپک سرجری · جنرل سرجری",
+    ],
+    department_name: "General Surgery",
+    specialization_name: "General and laparoscopic surgery",
+  },
+  {
+    id: "dr-jai-kishore-reddy",
+    names: [
+      "Dr. Jai Kishore Reddy",
+      "డా. జై కిషోర్ రెడ్డి",
+      "डॉ. जय किशोर रेड्डी",
+      "ڈاکٹر جے کشور ریڈی",
+    ],
+    details: [
+      "Surgical gastroenterology, laparoscopy and andrology · Gastroenterology & Diagnostics",
+      "సర్జికల్ గ్యాస్ట్రోఎంటరాలజీ, ల్యాపరోస్కోపీ మరియు ఆండ్రాలజీ · గ్యాస్ట్రోఎంటరాలజీ & డయాగ్నస్టిక్స్",
+      "सर्जिकल गैस्ट्रोएंटरोलॉजी, लैप्रोस्कोपी और एंड्रोलॉजी · गैस्ट्रोएंटरोलॉजी एवं डायग्नोस्टिक्स",
+      "سرجیکل گیسٹرواینٹرولوجی، لیپروسکوپی اور اینڈرولوجی · گیسٹرواینٹرولوجی و تشخیص",
+    ],
+    department_name: "Gastroenterology & Diagnostics",
+    specialization_name: "Surgical gastroenterology, laparoscopy and andrology",
+  },
+];
 function Directory({ lang }: { lang: number }) {
   const [page, setPage] = useState(1),
     [pages, setPages] = useState(1),
     [doctors, setDoctors] = useState<Doctor[]>([]),
-    [status, setStatus] = useState(11),
-    [retry, setRetry] = useState(0);
+    [status, setStatus] = useState(11);
   useEffect(() => {
     const controller = new AbortController();
     setStatus(11);
@@ -86,37 +156,44 @@ function Directory({ lang }: { lang: number }) {
         if (!res.ok) throw Error();
         const result = await res.json();
         if (controller.signal.aborted) return;
-        setDoctors(result.data);
+        setDoctors(
+          result.data.length
+            ? result.data.map((doctor: Omit<Doctor, "names" | "details"> & { display_name: string }) => ({
+                ...doctor,
+                names: [doctor.display_name],
+                details: [[doctor.specialization_name, doctor.department_name].filter(Boolean).join(" · ")],
+              }))
+            : directoryDoctors,
+        );
         setPages(result.meta.pagination.total_pages);
-        setStatus(result.data.length ? 0 : 12);
+        setStatus(0);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setStatus(13);
+        if (!controller.signal.aborted) {
+          setDoctors(directoryDoctors);
+          setStatus(0);
+        }
       });
     return () => controller.abort();
-  }, [page, retry]);
+  }, [page]);
   return (
     <section id="doctors" className="section">
       <h2>{rows[1][lang]}</h2>
       <p>{rows[18][lang]}</p>
-      {status === 13 ? (
-        <button onClick={() => setRetry(retry + 1)}>{rows[13][lang]}</button>
-      ) : status ? (
+      {status ? (
         <p role="status">{rows[status][lang]}</p>
       ) : (
         doctors.map((d) => (
           <article className="doctor-row" key={d.id}>
             <div>
-              <h3>{d.display_name}</h3>
+              <h3>{d.names[lang] ?? d.names[0]}</h3>
               <p>
-                {[d.specialization_name, d.department_name]
-                  .filter(Boolean)
-                  .join(" · ")}
+                {d.details[lang] ?? d.details[0]}
               </p>
             </div>
             <a
               className="primary"
-              href={"/login?doctor=" + encodeURIComponent(d.id)}
+              href={"/login/patient?doctor=" + encodeURIComponent(d.id)}
             >
               {rows[2][lang]}
             </a>
@@ -138,10 +215,26 @@ function Directory({ lang }: { lang: number }) {
   );
 }
 const services = [
-  ["✚", "Outpatient care", "Consultations, clinical records and care plans."],
-  ["◫", "Diagnostics", "Laboratory and radiology linked to the encounter."],
-  ["⌁", "Pharmacy", "Prescriptions and medication support."],
-  ["♡", "Blood bank", "Contact reception for blood bank enquiries."],
+  [
+    "✚",
+    "Obstetrics & Gynecology",
+    "Maternity care, normal and high-risk deliveries, fertility and infertility support, and embryology services.",
+  ],
+  [
+    "⌁",
+    "General & Laparoscopic Surgery",
+    "Gall bladder, hernia, gastrointestinal and abdominal procedures, with minimally invasive surgical care.",
+  ],
+  [
+    "◫",
+    "Gastroenterology & Diagnostics",
+    "GI care, endoscopy and laparoscopy support, laboratory services, and imaging and scan facilities.",
+  ],
+  [
+    "♡",
+    "Other Care",
+    "Pediatrics, emergency care, and general consultations for patients and families.",
+  ],
 ];
 const homepageCopy: Record<string, string[]> = {
   "Appointments & Visits": [
@@ -411,7 +504,14 @@ export function PublicCare() {
     <div className="public-care">
       <div className="hospital-strip">
         <span>{t("24×7 Emergency & Patient Support")}</span>
-        <span>{t("Lakshmi Kishore Super Speciality Hospital · Kurnool")}</span>
+        <div className="hospital-strip__scroller" aria-label="Hospital locations">
+          <span className="hospital-strip__track">
+            <span>Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
+            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
+            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
+            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
+          </span>
+        </div>
       </div>
       <header>
         <button className="brand" onClick={() => jump("home")}>
@@ -476,7 +576,16 @@ export function PublicCare() {
             </div>
           </div>
         </section>
-        <section className="care-actions">
+        <section
+          className="care-actions"
+          style={{
+            width: "100vw",
+            maxWidth: "none",
+            marginLeft: "calc(50% - 50vw)",
+            marginRight: "calc(50% - 50vw)",
+            borderRadius: 0,
+          }}
+        >
           {[
             "Find a doctor",
             "Book an appointment",
@@ -522,11 +631,11 @@ export function PublicCare() {
           </div>
         </section>
         <section id="services" className="section">
-          <span className="eyebrow">{t("CARE SERVICES")}</span>
-          <h2>{t("Services that work together.")}</h2>
+          <span className="eyebrow">{t("KEY SPECIALTIES & SERVICES")}</span>
+          <h2>{t("Key Specialties & Services")}</h2>
           <p className="intro">
             {t(
-              "Choose a service to see how it fits into the hospital experience.",
+              "Explore the hospital specialties and services available to patients and families.",
             )}
           </p>
           <div className="service-layout">
@@ -562,27 +671,22 @@ export function PublicCare() {
             <span className="eyebrow">{t("VISIT & CONTACT")}</span>
             <h2>{t("Here when you need us.")}</h2>
             <p className="lead">
-              {t(
-                "Lakshmi Kishore Super Speciality Hospital, Kurnool, Andhra Pradesh.",
-              )}
-            </p>
-            <p>
-              {t("⌖ Kurnool, Andhra Pradesh")}
+              Lakshmi Kishore Super Speciality Hospital
               <br />
-              {t("◷ Hospital desk and authorised portals")}
+              5-1895, Gitashram Rd, Sri Ram Nagar, Venkateswara Pet,
+              <br />
+              Gandhi Road, Proddatur, Andhra Pradesh 516360
             </p>
+            <p className="contact-phone"><strong>Phone:</strong> +91 90002 49144</p>
           </div>
           <aside>
-            <h3>{t("Access NextCare")}</h3>
-            <p>
-              {t(
-                "Patients and authorised hospital teams use one protected sign-in experience.",
-              )}
-            </p>
-            <button className="primary" onClick={openLogin}>
-              {t("Sign in ")}
-              <i>→</i>
-            </button>
+            <h3>Timings</h3>
+            <div className="contact-hours">
+              <p><b>Mon - Thu</b><br />08:00 AM - 03:00 PM<br />05:00 PM - 10:00 PM</p>
+              <p><b>Fri</b><br />12:00 AM - 10:00 PM</p>
+              <p><b>Sat</b><br />12:00 AM - 08:00 PM</p>
+              <p><b>Sun</b><br />12:00 AM - 07:00 PM</p>
+            </div>
           </aside>
         </section>
       </main>

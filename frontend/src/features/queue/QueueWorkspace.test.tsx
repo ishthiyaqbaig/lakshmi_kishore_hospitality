@@ -139,12 +139,48 @@ describe("QueueWorkspace (FR-QUE)", () => {
     expect(within(board).queryByText(/Kiran Rao/i)).not.toBeInTheDocument();
     expect(within(board).queryByText(/NC-2026-001001/i)).not.toBeInTheDocument();
 
+    const searchedPatient = {
+      id: "pat-walk-in-search-result",
+      uhid: "NC-2026-002002",
+      patient_type: "regular" as const,
+      first_name: "Searched",
+      last_name: "Walkin",
+      full_name: "Searched Walkin",
+      date_of_birth: null,
+      approximate_age: 29,
+      sex: "female",
+      phone: null,
+      email: null,
+      village: null,
+      district: null,
+      identity_status: "unverified" as const,
+      registered_at: "2026-12-06T10:00:00Z",
+    };
+    const patientSearchSpy = vi.spyOn(patientApi, "listPatientsApi").mockResolvedValueOnce({
+      data: [searchedPatient],
+      meta: { request_id: "patient-search", timestamp: "", pagination: { count: 1 } },
+      links: null,
+    });
+    fireEvent.change(screen.getByLabelText("Search patient (UHID / name / phone)"), {
+      target: { value: "Searched Walkin" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Find" }));
+    await waitFor(() => {
+      expect(patientSearchSpy).toHaveBeenLastCalledWith({
+        search: "Searched Walkin",
+        page_size: 20,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("combobox", { name: /Patient/ })).toHaveValue(searchedPatient.id);
+    });
+
     // Issue walk-in token
     fireEvent.click(screen.getByRole("button", { name: "Issue token" }));
     await waitFor(() => {
       expect(issueSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          patient_id: "pat-1",
+          patient_id: searchedPatient.id,
           department_id: "dept-opd",
           doctor_id: "doc-1",
         }),
@@ -197,6 +233,25 @@ describe("QueueWorkspace (FR-QUE)", () => {
     fireEvent.change(recallSelect, { target: { value: "recall" } });
     await waitFor(() => {
       expect(recallSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const prioritySpy = vi.spyOn(queueApi, "updateQueueTokenPriorityApi").mockResolvedValue({
+      data: { ...sampleToken, priority: 2, version: 2 },
+      meta: { request_id: "priority-1", timestamp: "", pagination: null },
+      links: null,
+    });
+    fireEvent.change(screen.getByLabelText("Actions for token Q-OPD-GEN-001"), {
+      target: { value: "priority" },
+    });
+    fireEvent.change(await screen.findByLabelText("New token priority"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save priority" }));
+    await waitFor(() => {
+      expect(prioritySpy).toHaveBeenCalledWith("tok-1", {
+        priority: 2,
+        expected_version: 1,
+      });
     });
 
     rerender(<QueueWorkspace language="te" />);

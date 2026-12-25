@@ -1,3 +1,7 @@
+html {
+  margin: 0 !important;
+}
+
 .preferences,
 .care-nav,
 .doctor-row {
@@ -27,9 +31,29 @@
   border-radius: 14px;
   padding: 1.5rem;
 }
+
 .doctor-row {
   justify-content: space-between;
   margin-block: 1rem;
+}
+
+.public-care > .care-actions {
+  width: 100vw !important;
+  max-width: none !important;
+  margin-left: calc(50% - 50vw);
+  margin-right: calc(50% - 50vw);
+  border-radius: 0;
+}
+
+.public-care > .care-actions button {
+  min-height: 120px;
+  padding: 21px 17px;
+}
+
+@media (max-width: 900px) {
+  .public-care > .care-actions {
+    width: 100%;
+  }
 }
 .service-grid {
   display: grid;
@@ -315,12 +339,42 @@ html[data-theme="dark"] .system .hub p {
 
 .public-care > .hospital-strip {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 9px max(24px, 5vw);
   background: var(--navy);
   color: #fff;
   font-size: 12px;
+  overflow: hidden;
+}
+
+.hospital-strip__scroller {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.hospital-strip__track {
+  display: inline-flex;
+  min-width: 100%;
+  justify-content: space-around;
+  gap: 48px;
+  animation: hospital-strip-scroll 24s linear infinite;
+}
+
+.hospital-strip__track > span {
+  flex: 0 0 auto;
+}
+
+@keyframes hospital-strip-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-25%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hospital-strip__track { animation: none; }
 }
 
 .public-care > header {
@@ -359,6 +413,21 @@ html[data-theme="dark"] .system .hub p {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
+}
+
+.contact-phone strong,
+.contact-hours > strong,
+.contact-hours b {
+  color: var(--navy);
+}
+
+.contact-hours {
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.contact-hours p {
+  margin: 10px 0 0;
 }
 
 @media (max-width: 900px) {
