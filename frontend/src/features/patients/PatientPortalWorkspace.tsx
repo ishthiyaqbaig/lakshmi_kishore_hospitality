@@ -24,6 +24,7 @@ import type { V4PortalMeta } from "@/features/iam/portals";
 import { triggerBlobDownload } from "@/features/payments/paymentUtils";
 import { getTabDisplayLabel, useI18n, type DashboardLanguage } from "@/lib/i18n/translations";
 import { PatientPortalDependencyPanel } from "./PatientPortalDependencyPanel";
+import { TelemedicinePortalBooking } from "@/features/telemedicine/TelemedicinePortalBooking";
 
 import {
   cancelPatientPortalAppointment,
@@ -698,6 +699,7 @@ export function PatientPortalWorkspace({
 
       {activeTab === "Appointments" && (
         <div className="space-y-4">
+          <TelemedicinePortalBooking audience="patient" language={lang === "te" ? "te" : "en"} />
           {actionNotice && (
             <div
               role="status"

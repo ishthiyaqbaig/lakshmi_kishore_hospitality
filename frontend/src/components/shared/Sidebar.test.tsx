@@ -40,4 +40,42 @@ describe("Sidebar emergency navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Emergency Access" }));
     expect(onSelectTab).toHaveBeenCalledWith("Emergency Access");
   });
+
+  it("shows the TEL route only for an authorized active Doctor workspace", () => {
+    const onNavigatePath = vi.fn();
+    render(
+      <Sidebar
+        {...baseProps}
+        effectivePermissions={[
+          { module_code: "FR-TEL", resource_code: "booking", action: "view", scope_type: "hospital" },
+        ]}
+        onNavigatePath={onNavigatePath}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Telemedicine" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Patients" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Telemedicine" }));
+    expect(onNavigatePath).toHaveBeenCalledWith("/portal/doctor/modules/TEL");
+  });
+
+  it("hides TEL navigation without permission or the active Doctor grant", () => {
+    const onNavigatePath = vi.fn();
+    const { rerender } = render(
+      <Sidebar {...baseProps} onNavigatePath={onNavigatePath} />,
+    );
+    expect(screen.queryByRole("button", { name: "Telemedicine" })).not.toBeInTheDocument();
+
+    rerender(
+      <Sidebar
+        {...baseProps}
+        roleCode="R-05"
+        onNavigatePath={onNavigatePath}
+        effectivePermissions={[
+          { module_code: "FR-TEL", resource_code: "booking", action: "view", scope_type: "hospital" },
+        ]}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Telemedicine" })).not.toBeInTheDocument();
+  });
 });

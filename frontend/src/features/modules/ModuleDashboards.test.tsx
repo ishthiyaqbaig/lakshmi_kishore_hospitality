@@ -7,6 +7,23 @@ import * as apiClient from "@/lib/api/client";
 import { ModuleDashboard, ModuleDirectory } from "./ModuleDashboards";
 import { MODULE_BY_CODE } from "./moduleRegistry";
 
+vi.mock("@/features/telemedicine/TelemedicineWorkspace", () => ({
+  TelemedicineWorkspace: ({
+    roleCode,
+    effectivePermissions,
+  }: {
+    roleCode: string;
+    effectivePermissions: readonly { module_code: string; action: string }[];
+  }) => (
+    <div
+      data-testid="doctor-telemedicine-workspace"
+      data-permission-count={effectivePermissions.length}
+    >
+      {roleCode}
+    </div>
+  ),
+}));
+
 const emergency = findPortalBySlug("emergency")!;
 const emergencyModule = MODULE_BY_CODE.get("ER")!;
 const doctor = findPortalBySlug("doctor")!;
@@ -29,6 +46,45 @@ const operationTheatreModule = MODULE_BY_CODE.get("OT")!;
 
 describe("module dashboard access", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("renders the dedicated workspace on the authorized Doctor TEL route", () => {
+    render(
+      <ModuleDashboard
+        module={telemedicineModule}
+        portal={doctor}
+        roleCode="R-03"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[
+          { module_code: "FR-TEL", resource_code: "session", action: "view", scope_type: "hospital" },
+        ]}
+        onNavigatePath={() => {}}
+      />,
+    );
+
+    expect(screen.getByTestId("doctor-telemedicine-workspace")).toHaveTextContent("R-03");
+  });
+
+  it("keeps the dedicated TEL workspace unavailable to non-Doctor roles", () => {
+    render(
+      <ModuleDashboard
+        module={telemedicineModule}
+        portal={doctor}
+        roleCode="R-05"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[
+          { module_code: "FR-TEL", resource_code: "session", action: "view", scope_type: "hospital" },
+        ]}
+        onNavigatePath={() => {}}
+      />,
+    );
+
+    expect(screen.queryByTestId("doctor-telemedicine-workspace")).not.toBeInTheDocument();
+    expect(screen.getByText("Doctor Telemedicine access is restricted.")).toBeInTheDocument();
+  });
 
   it("uses the canonical API for the ER workspace instead of local demo rows", async () => {
     const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockResolvedValue({
@@ -195,12 +251,7 @@ describe("module dashboard access", () => {
     expect(new Headers(call?.[1]?.headers).get("Idempotency-Key")).toBeTruthy();
   });
 
-  it("requires a backend booking approval grant and confirmation before approving telemedicine", async () => {
-    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockResolvedValue({
-      data: [{ id: "consultation-uuid", consultation_number: "TEL-001" }],
-      meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
-      links: null,
-    });
+  it("passes the Doctor TEL permission context into TelemedicineWorkspace", () => {
     render(
       <ModuleDashboard
         module={telemedicineModule}
@@ -216,12 +267,12 @@ describe("module dashboard access", () => {
         onNavigatePath={() => {}}
       />,
     );
-    expect(await screen.findByRole("heading", { name: "Sessions" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Approve booking" }));
-    expect(screen.getByRole("group", { name: "Confirm workflow action" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Approve booking" }));
-    await screen.findByText("Approve booking completed.");
-    await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/telemedicine/bookings/consultation-uuid/approve/", { method: "POST" }));
+
+    expect(screen.getByTestId("doctor-telemedicine-workspace")).toHaveTextContent("R-03");
+    expect(screen.getByTestId("doctor-telemedicine-workspace")).toHaveAttribute(
+      "data-permission-count",
+      "2",
+    );
   });
 
   it("requires both backend decision permissions before showing MRD review actions", async () => {
