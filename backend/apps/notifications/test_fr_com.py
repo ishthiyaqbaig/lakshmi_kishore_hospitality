@@ -1204,6 +1204,48 @@ def test_com_concurrency_idempotent_dispatch_and_retry_cap():
     assert Notification.objects.filter(event_key=event_key).count() == 1
 
 
+@pytest.mark.django_db
+def test_com_in_app_template_rejects_unsupported_and_missing_variables():
+    env = _setup_com_env()
+    admin = env["admin_client"]
+    rec = env["rec_client"]
+    patient = env["patient_1"]
+
+    unsupported = admin.post(
+        "/api/v1/notifications/templates/",
+        {
+            "template_code": "INAPP_UNSUPPORTED_VAR",
+            "event_type": "apt.confirmed",
+            "language": "en",
+            "channel": "in_app",
+            "subject_template": "Appointment {diagnosis}",
+            "body_template": "See {ref}.",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tpl-invalid-{uuid.uuid4()}",
+    )
+    assert unsupported.status_code == 400, _err_ctx(unsupported)
+    assert unsupported.data["error"]["code"] == "INVALID_TEMPLATE_VARIABLE"
+
+    missing = rec.post(
+        "/api/v1/notifications/dispatches/",
+        {
+            "event_type": "apt.confirmed",
+            "event_key": f"inapp-missing-{uuid.uuid4().hex[:8]}",
+            "source_module": "FR-APT",
+            "resource_type": "Appointment",
+            "recipient_patient_id": str(patient.id),
+            "channel": "in_app",
+            "template_code": "APT_CONFIRM_DEFAULT",
+            "context": {},
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"dsp-missing-{uuid.uuid4()}",
+    )
+    assert missing.status_code == 400, _err_ctx(missing)
+    assert missing.data["error"]["code"] == "TEMPLATE_CONTEXT_INCOMPLETE"
+
+
 @override_settings(DEBUG=True)
 @pytest.mark.django_db
 def test_com_seed_demo_idempotency():

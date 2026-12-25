@@ -472,6 +472,43 @@ def _validate_and_render_external_template(
     return validate_external_message_privacy(subject=subject, body=body_text)
 
 
+def _validate_and_render_in_app_template(
+    *, template: NotificationTemplate, context: dict[str, Any]
+) -> tuple[str, str]:
+    """Render in-app templates without silently leaking unresolved placeholders."""
+    required_keys = _extract_template_placeholders(template.subject_template) | _extract_template_placeholders(
+        template.body_template
+    )
+    disallowed = required_keys - SAFE_EXTERNAL_TEMPLATE_PLACEHOLDERS
+    if disallowed:
+        raise NextCareApiError(
+            code="INVALID_TEMPLATE_VARIABLE",
+            message=f"Unsupported in-app template variables: {', '.join(sorted(disallowed))}.",
+            status_code=400,
+        )
+    missing_keys = required_keys - {str(k) for k in context}
+    if missing_keys:
+        raise NextCareApiError(
+            code="TEMPLATE_CONTEXT_INCOMPLETE",
+            message=f"Missing required template variables: {', '.join(sorted(missing_keys))}.",
+            status_code=400,
+        )
+    subject = render_safe_template(template.subject_template, context)
+    body_text = render_safe_template(template.body_template, context)
+    return validate_safe_notification_copy(title=subject, message=body_text)
+
+
+def _validate_in_app_template_definition(*, subject_template: str, body_template: str) -> None:
+    placeholders = _extract_template_placeholders(subject_template) | _extract_template_placeholders(body_template)
+    disallowed = placeholders - SAFE_EXTERNAL_TEMPLATE_PLACEHOLDERS
+    if disallowed:
+        raise NextCareApiError(
+            code="INVALID_TEMPLATE_VARIABLE",
+            message=f"Unsupported in-app template variables: {', '.join(sorted(disallowed))}.",
+            status_code=400,
+        )
+
+
 def _assert_dispatch_event_allowed_for_actor(
     *, request, actor: ComActorContext, event_type: str
 ) -> None:
@@ -692,6 +729,11 @@ def upsert_notification_template(
         )
     if data["channel"] != CommunicationChannel.IN_APP:
         _validate_external_template_definition(
+            subject_template=data["subject_template"],
+            body_template=data["body_template"],
+        )
+    else:
+        _validate_in_app_template_definition(
             subject_template=data["subject_template"],
             body_template=data["body_template"],
         )
@@ -1020,8 +1062,9 @@ def create_communication_dispatch(
                 template=template, context=ctx
             )
         else:
-            subject = render_safe_template(template.subject_template, ctx)
-            body_text = render_safe_template(template.body_template, ctx)
+            subject, body_text = _validate_and_render_in_app_template(
+                template=template, context=ctx
+            )
     else:
         subject = (data.get("subject") or "").strip()
         body_text = (data.get("body") or "").strip()
