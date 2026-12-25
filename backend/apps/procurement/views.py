@@ -268,8 +268,6 @@ class ApprovalPolicyListCreateView(APIView):
     permission_map = {
         "GET": [("FR-PRO", "approval_policies", PermissionAction.VIEW)],
         "POST": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
-        "PATCH": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
-        "DELETE": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
     }
     audit_module_code = "FR-PRO"
     audit_resource_type = "ProcurementApprovalPolicy"
@@ -315,7 +313,37 @@ class ApprovalPolicyListCreateView(APIView):
         )
         return api_success(data, request=request, status=code)
 
-    def patch(self, request, policy_id=None):
+class ApprovalPolicyDetailView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain", "administration")
+    allowed_role_codes = ("R-01", "R-02", "R-13", "R-15", "R-16")
+    permission_map = {
+        "GET": [("FR-PRO", "approval_policies", PermissionAction.VIEW)],
+        "PATCH": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
+        "DELETE": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
+    }
+    audit_module_code = "FR-PRO"
+    audit_resource_type = "ProcurementApprovalPolicy"
+
+    @extend_schema(
+        operation_id="api_v1_procurement_approval_policy_retrieve",
+        summary="Retrieve a procurement approval policy",
+        responses={200: ProcurementApprovalPolicySerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Procurement"],
+    )
+    def get(self, request, policy_id):
+        _require_hospital_scope(request, "approval_policies", PermissionAction.VIEW)
+        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
+
+    @extend_schema(
+        operation_id="api_v1_procurement_approval_policy_update",
+        summary="Update a procurement approval policy and return it to pending approval",
+        request=ProcurementApprovalPolicyUpdateSerializer,
+        responses={200: ProcurementApprovalPolicySerializer, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Procurement"],
+    )
+    def patch(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
         policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
         serializer = ProcurementApprovalPolicyUpdateSerializer(data=request.data, partial=True)
@@ -329,7 +357,13 @@ class ApprovalPolicyListCreateView(APIView):
         policy.save()
         return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
 
-    def delete(self, request, policy_id=None):
+    @extend_schema(
+        operation_id="api_v1_procurement_approval_policy_deactivate",
+        summary="Deactivate a procurement approval policy",
+        responses={200: ProcurementApprovalPolicySerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Procurement"],
+    )
+    def delete(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
         policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
         policy.is_active = False
@@ -387,6 +421,13 @@ class ApprovalPolicyRequestApprovalView(APIView):
     audit_module_code = "FR-PRO"
     audit_resource_type = "ProcurementApprovalPolicy"
 
+    @extend_schema(
+        operation_id="api_v1_procurement_approval_policy_request_approval",
+        summary="Request approval for a pending procurement policy",
+        request=None,
+        responses={202: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Procurement"],
+    )
     def post(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
         policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
