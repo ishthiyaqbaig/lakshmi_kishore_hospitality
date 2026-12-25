@@ -23,6 +23,7 @@ type PaymentDraft = {
   narration: string;
   cost_centre_id: string | null;
   status: "draft";
+  workflow_status?: string;
   audit_history?: Array<{
     id: string;
     event_time: string;
@@ -396,7 +397,7 @@ export function FinancePaymentVoucherDraftWorkspace({
                         {draft.payment_mode || "Unspecified"}
                       </td>
                       <td className="p-2">
-                        {statusLabel(draft.status)} — NOT POSTED
+                        {statusLabel(draft.workflow_status ?? draft.status)}
                       </td>
                       <td className="p-2">
                         <Button
@@ -499,7 +500,7 @@ export function FinancePaymentVoucherDraftWorkspace({
                   <dd>{selected.narration || "—"}</dd>
                 </div>
               </dl>
-              {canEdit && selected.status === "draft" && (
+              {canEdit && ["draft", "rejected"].includes(selected.workflow_status ?? selected.status) && (
                 <Button type="button" onClick={() => setEditing(true)}>
                   Edit draft
                 </Button>

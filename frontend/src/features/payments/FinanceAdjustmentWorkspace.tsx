@@ -35,7 +35,12 @@ type Adjustment = {
   submitted_by_id: string | null;
   approved_by_id: string | null;
   posted_by_id: string | null;
+  period: string;
+  rejection_reason: string;
+  adjustment_original_entry: string | null;
+  lines: Array<{ account: string; cost_centre?: string | null; debit: string; credit: string; description: string }>;
 };
+type RevisionLine = { account: string; cost_centre: string | null; debit: string; credit: string; description: string };
 
 function allowed(
   permissions: readonly Permission[],
@@ -77,12 +82,15 @@ export function FinanceAdjustmentWorkspace({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [rejectReason, setRejectReason] = useState("");
-  const canView = allowed(permissions, "journal_entry", "view");
-  const canCreate = allowed(permissions, "journal_entry", "create");
-  const canSubmit = allowed(permissions, "journal_entry", "submit");
-  const canApprove = allowed(permissions, "journal_entry", "approve");
-  const canReject = allowed(permissions, "journal_entry", "reject");
-  const canPost = allowed(permissions, "journal_entry", "release");
+  const [revising, setRevising] = useState<Adjustment | null>(null);
+  const [revisionLines, setRevisionLines] = useState<RevisionLine[]>([]);
+  const canView = allowed(permissions, "adjustment", "view");
+  const canCreate = allowed(permissions, "adjustment", "create");
+  const canUpdate = allowed(permissions, "adjustment", "update");
+  const canSubmit = allowed(permissions, "adjustment", "submit");
+  const canApprove = allowed(permissions, "adjustment", "approve");
+  const canReject = allowed(permissions, "adjustment", "reject");
+  const canPost = allowed(permissions, "adjustment", "release");
   const canConfigureAccounts = allowed(permissions, "account", "view");
   const canConfigurePeriods = allowed(permissions, "period", "view");
 
@@ -181,7 +189,7 @@ export function FinanceAdjustmentWorkspace({
     setNotice("");
     try {
       await apiRequest<Adjustment>(
-        `/finance/journal-entries/${adjustment.id}/${action}/`,
+        `/finance/adjustments/${adjustment.id}/${action}/`,
         {
           method: "POST",
           ...(action === "reject"
@@ -198,6 +206,39 @@ export function FinanceAdjustmentWorkspace({
       setError(
         `Adjustment ${action} failed the server-side permission, separation, balance, or period checks.`,
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reviseAdjustment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!revising) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest<Adjustment>(`/finance/adjustments/${revising.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          entry_date: values.entry_date,
+          period_id: values.period_id,
+          description: values.description,
+          lines: revisionLines.map((line) => ({
+            account_id: line.account,
+            cost_centre_id: line.cost_centre,
+            description: line.description,
+            debit: line.debit || "0.00",
+            credit: line.credit || "0.00",
+          })),
+        }),
+      });
+      setRevising(null);
+      setRevisionLines([]);
+      setNotice("Rejected adjustment revised as a draft. Submit it again for independent review.");
+      await load();
+    } catch {
+      setError("Adjustment revision failed. Check the open period, accounts, balanced amount, and permissions.");
     } finally {
       setBusy(false);
     }
@@ -396,6 +437,7 @@ export function FinanceAdjustmentWorkspace({
                         <div className="max-w-sm text-xs text-muted">
                           {adjustment.description}
                         </div>
+                        {adjustment.adjustment_original_entry && <div className="text-xs text-muted">Original posted journal: {adjustment.adjustment_original_entry}</div>}
                       </td>
                       <td className="p-2">{adjustment.entry_date}</td>
                       <td className="p-2">{adjustment.status}</td>
@@ -412,6 +454,11 @@ export function FinanceAdjustmentWorkspace({
                               }
                             >
                               Submit
+                            </Button>
+                          )}
+                          {adjustment.status === "rejected" && canUpdate && (
+                            <Button type="button" disabled={busy} onClick={() => { setRevising(adjustment); setRevisionLines(adjustment.lines.map((line) => ({ account: line.account, cost_centre: line.cost_centre ?? null, debit: line.debit, credit: line.credit, description: line.description }))); }}>
+                              Revise rejected adjustment
                             </Button>
                           )}
                           {adjustment.status === "submitted" &&
@@ -480,6 +527,22 @@ export function FinanceAdjustmentWorkspace({
           </div>
         )}
       </Card>
+      {revising && (
+        <Card className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold">Revise adjustment · {revising.entry_number}</h3>
+            <Button type="button" onClick={() => setRevising(null)}>Cancel</Button>
+          </div>
+          <p className="text-sm text-muted">Rejection: {revising.rejection_reason || "See audit history"}</p>
+          <form onSubmit={reviseAdjustment} className="grid gap-3 sm:grid-cols-2">
+            <label>Open period<select name="period_id" required defaultValue={revising.period} className="mt-1 w-full rounded border p-2">{periods.map((period) => <option key={period.id} value={period.id}>{period.name} · {period.starts_on} to {period.ends_on}</option>)}</select></label>
+            <label>Adjustment date<input name="entry_date" type="date" required defaultValue={revising.entry_date} className="mt-1 w-full rounded border p-2" /></label>
+            <label className="sm:col-span-2">Description<input name="description" required maxLength={500} defaultValue={revising.description} className="mt-1 w-full rounded border p-2" /></label>
+            <div className="space-y-2 sm:col-span-2"><h4 className="font-semibold">Adjustment lines</h4>{revisionLines.map((line, index) => <div key={index} className="grid gap-2 border-t pt-2 sm:grid-cols-5"><label className="sm:col-span-2">Account<select required value={line.account} onChange={(event) => setRevisionLines((current) => current.map((item, row) => row === index ? { ...item, account: event.target.value } : item))} className="mt-1 w-full rounded border p-2">{accounts.map((account) => <option key={account.id} value={account.id}>{account.code} · {account.name}</option>)}</select></label><label>Debit<input type="number" min="0" step="0.01" value={line.debit} onChange={(event) => setRevisionLines((current) => current.map((item, row) => row === index ? { ...item, debit: event.target.value } : item))} className="mt-1 w-full rounded border p-2" /></label><label>Credit<input type="number" min="0" step="0.01" value={line.credit} onChange={(event) => setRevisionLines((current) => current.map((item, row) => row === index ? { ...item, credit: event.target.value } : item))} className="mt-1 w-full rounded border p-2" /></label><label>Description<input value={line.description} onChange={(event) => setRevisionLines((current) => current.map((item, row) => row === index ? { ...item, description: event.target.value } : item))} className="mt-1 w-full rounded border p-2" /></label><Button type="button" variant="danger" disabled={revisionLines.length <= 2} onClick={() => setRevisionLines((current) => current.filter((_, row) => row !== index))}>Remove line</Button></div>)}<Button type="button" onClick={() => setRevisionLines((current) => [...current, { account: accounts[0]?.id ?? "", cost_centre: null, debit: "0.00", credit: "0.00", description: "" }])}>Add line</Button></div>
+            <Button type="submit" disabled={busy}>Save revised draft</Button>
+          </form>
+        </Card>
+      )}
     </div>
   );
 }
