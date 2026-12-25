@@ -317,11 +317,19 @@ html[data-theme="dark"] .system .hub p {
   display: flex;
   justify-content: space-between;
   gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.55) transparent;
   padding: 9px max(24px, 5vw);
   background: var(--navy);
   color: #fff;
   font-size: 12px;
 }
+.public-care > .hospital-strip::-webkit-scrollbar { height: 5px; }
+.public-care > .hospital-strip::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.55); border-radius: 999px; }
+.public-care > .hospital-strip span { flex: 0 0 auto; }
 
 .public-care > header {
   position: sticky;
@@ -342,19 +350,11 @@ html[data-theme="dark"] .system .hub p {
 .public-care > header nav {
   display: flex;
   flex: 1 1 auto;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: clamp(10px, 2vw, 25px);
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
 }
-
-.public-care > header nav::-webkit-scrollbar { height: 6px; }
-.public-care > header nav::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
 
 .public-care > header nav button {
   min-height: 40px;
