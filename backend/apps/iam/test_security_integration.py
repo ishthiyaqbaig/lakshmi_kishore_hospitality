@@ -374,6 +374,28 @@ def test_unified_login_resolves_phone_and_returns_effective_permissions(iam_fixt
 
 
 @pytest.mark.db
+def test_unified_login_does_not_enumerate_valid_identifier_without_workspace(iam_fixture):
+    user = User.objects.create_user(
+        username=f"test.no-grant.{iam_fixture['suffix']}",
+        password="TestStaff!Password1",
+        first_name="No Grant",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    response = APIClient().post(
+        "/api/v1/auth/unified-login/",
+        {"identifier": user.username, "password": "TestStaff!Password1", "audience": "staff"},
+        format="json",
+    )
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_CREDENTIALS"
+    assert AuditEvent.objects.filter(
+        actor_user=user, action="auth.login_failed", reason="no_authorized_workspace"
+    ).exists()
+
+
+@pytest.mark.db
 def test_login_endpoints_allow_reauthentication_with_untracked_session(iam_fixture):
     user = iam_fixture["rec_user"]
     credentials = {"username": user.username, "password": "TestStaff!Password1"}

@@ -852,10 +852,20 @@ def authenticate_unified_login(
     ).select_related("workspace").order_by("workspace__portal_index")
     grant = grants.first()
     if grant is None:
+        # Do not disclose that an otherwise valid identifier exists without an
+        # authorized workspace. Unified login uses non-enumerating failures.
+        _record_audit(
+            request,
+            action="auth.login_failed",
+            resource_type="User",
+            resource_id=user.id,
+            outcome=AuditOutcome.DENIED,
+            reason="no_authorized_workspace",
+        )
         raise LoginError(
-            "WORKSPACE_ACCESS_DENIED",
-            "No authorised workspace is available for this sign-in.",
-            403,
+            "INVALID_CREDENTIALS",
+            "Invalid credentials.",
+            401,
         )
     return authenticate_portal_login(
         request,
