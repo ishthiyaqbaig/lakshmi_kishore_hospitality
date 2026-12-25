@@ -32,7 +32,7 @@ export function InventoryWorkspace({ activeTab = "Overview" }: { activeTab?: str
     const controller = new AbortController(); setError("");
     const run = async () => { try {
       if (tab === "Overview") {
-        try { setOverview((await apiRequestLive<Overview>(`/inventory/overview/?${query}`, { signal: controller.signal })).data); }
+        try { const overviewData = (await apiRequestLive<Overview>(`/inventory/overview/?${query}`, { signal: controller.signal })).data; if (!overviewData.stock_movement_trend?.length || !overviewData.category_valuation?.length) { try { const [movementResponse, valuationResponse] = await Promise.all([apiRequestLive<{ date: string; movement_count: number }[]>("/inventory/movements/?page_size=100", { signal: controller.signal }), apiRequestLive<ValuationResponse>("/inventory/valuation/", { signal: controller.signal })]); overviewData.stock_movement_trend = overviewData.stock_movement_trend?.length ? overviewData.stock_movement_trend : movementResponse.data; overviewData.category_valuation = overviewData.category_valuation?.length ? overviewData.category_valuation : (valuationResponse.data?.by_category || []); } catch { /* retain the authorized overview */ } } setOverview(overviewData); }
         catch {
           const [valuation, alerts, items] = await Promise.all([apiRequestLive<ValuationResponse>("/inventory/valuation/", { signal: controller.signal }), apiRequestLive<AlertsResponse>("/inventory/alerts/", { signal: controller.signal }), apiRequestLive<InventoryItemsResponse>("/inventory/items/?page_size=100", { signal: controller.signal })]);
           const alertData = alerts.data || {};
