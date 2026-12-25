@@ -1327,6 +1327,11 @@ class GoodsReceiptListCreateView(GoodsReceiptDepartmentScopeMixin, APIView):
             request=request,
             scope="procurement.grn.create",
             payload=request.data,
+            # A receipt creates an immutable GRN and contributes to the PO's
+            # cumulative received quantity.  It must therefore be retriable
+            # only with the caller's stable operation key; otherwise a network
+            # retry could create a second receipt before the client sees 201.
+            require_key=True,
             work_fn=lambda: (
                 status.HTTP_201_CREATED,
                 GoodsReceiptSerializer(

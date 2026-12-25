@@ -22,6 +22,11 @@ export interface Page<T> { data: T[] }
 
 const request = <T>(path: string, options?: RequestInit) => apiRequest<T>(`/procurement/${path}`, options);
 const body = (payload: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(payload) });
+const mutationBody = (payload: unknown, idempotencyKey?: string): RequestInit => ({
+  method: "POST",
+  headers: { "Idempotency-Key": idempotencyKey || crypto.randomUUID() },
+  body: JSON.stringify(payload),
+});
 export const procurementApi = {
   suppliers: () => request<Supplier[] | Page<Supplier>>("suppliers/"),
   createSupplier: (payload: unknown) => request<Supplier>("suppliers/", body(payload)),
@@ -36,7 +41,7 @@ export const procurementApi = {
   createOrder: (payload: unknown) => request<PurchaseOrder>("orders/", body(payload)),
   submitOrder: (id: string) => request<PurchaseOrder>(`orders/${id}/submit/`, body({})),
   receipts: () => request<GoodsReceipt[] | Page<GoodsReceipt>>("goods-receipts/"),
-  createReceipt: (payload: unknown) => request<GoodsReceipt>("goods-receipts/", body(payload)),
+  createReceipt: (payload: unknown, idempotencyKey?: string) => request<GoodsReceipt>("goods-receipts/", mutationBody(payload, idempotencyKey)),
   inspectReceipt: (id: string, payload: unknown) => request<GoodsReceipt>(`goods-receipts/${id}/inspect/`, body(payload)),
   invoices: () => request<SupplierInvoice[] | Page<SupplierInvoice>>("supplier-invoices/"),
   createInvoice: (payload: unknown) => request<SupplierInvoice>("supplier-invoices/", body(payload)),

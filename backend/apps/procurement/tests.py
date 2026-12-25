@@ -822,6 +822,7 @@ def test_explicit_hospital_scope_retains_cross_department_procurement_access(
             ],
         },
         format="json",
+        HTTP_IDEMPOTENCY_KEY="scope-receipt-1",
     )
     assert hospital_receipt.status_code == 201, hospital_receipt.content
     hospital_receipt_id = hospital_receipt.data["data"]["id"]
@@ -1305,6 +1306,7 @@ def test_pro_policy_maker_checker_rfq_grn_inv_posting_returns_and_ap_handoff():
             ],
         },
         format="json",
+        HTTP_IDEMPOTENCY_KEY="policy-grn-1",
     )
     assert grn_res.status_code == 201, grn_res.content
     grn_id = grn_res.json()["data"]["id"]
@@ -1509,6 +1511,7 @@ def test_pro_non_deletable_idempotency_rollback_concurrency_and_seed_demo(monkey
                     "lines": [{"purchase_order_line_id": str(po_line.id), "quantity_received": "3.000"}],
                 },
                 format="json",
+                HTTP_IDEMPOTENCY_KEY=f"concurrent-grn-{idx}",
             )
             return resp.status_code
         finally:
@@ -1728,6 +1731,7 @@ def test_pro_accepted_inventory_returns_cumulative_grn_and_credit_reconciliation
             ],
         },
         format="json",
+        HTTP_IDEMPOTENCY_KEY="accepted-grn-1",
     )
     assert grn1.status_code == 201, grn1.content
     grn1_id = grn1.json()["data"]["id"]
@@ -1749,6 +1753,7 @@ def test_pro_accepted_inventory_returns_cumulative_grn_and_credit_reconciliation
             ],
         },
         format="json",
+        HTTP_IDEMPOTENCY_KEY="accepted-grn-2",
     )
     assert grn2.status_code == 201, grn2.content
     po.refresh_from_db()
@@ -1770,6 +1775,7 @@ def test_pro_accepted_inventory_returns_cumulative_grn_and_credit_reconciliation
             ],
         },
         format="json",
+        HTTP_IDEMPOTENCY_KEY="accepted-grn-over",
     )
     assert grn3_over.status_code == 400, grn3_over.content
 
