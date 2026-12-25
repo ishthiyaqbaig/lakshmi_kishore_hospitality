@@ -23,6 +23,10 @@ export interface ApiErrorEnvelope {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
+export function apiUrl(path: string): string {
+  return path.startsWith("/api/") ? path : `${API_BASE}${path}`;
+}
+
 function getCookie(name: string): string | null {
   const match = document.cookie.match(new RegExp(`(^| )${name}=([^;]+)`));
   return match ? decodeURIComponent(match[2]) : null;
@@ -51,7 +55,7 @@ async function requestJson<T>(
   if (allowConfiguredMock && isMockMode) {
     return mockApiRequest<T>(path, options);
   }
-  const url = path.startsWith("/api/") ? path : `${API_BASE}${path}`;
+  const url = apiUrl(path);
   const method = (options.method || "GET").toUpperCase();
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
