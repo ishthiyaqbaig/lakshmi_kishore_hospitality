@@ -181,10 +181,10 @@ const homepageCopy: Record<string, string[]> = {
     "24×7 आपातकालीन और रोगी सहायता",
     "چوبیس گھنٹے ہنگامی اور مریضوں کی مدد",
   ],
-  "Lakshmi Kishore Super Speciality Hospital · Proddatur": [
-    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి · ప్రొద్దుటూరు",
-    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल · Proddatur",
-    "لکشمی کشور سپر اسپیشلٹی ہسپتال · Proddatur",
+  "Lakshmi Kishore Super Speciality Hospital · Kurnool": [
+    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి · కర్నూలు",
+    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल · कुरनूल",
+    "لکشمی کشور سپر اسپیشلٹی ہسپتال · کرنول",
   ],
   "Hospital Management": ["ఆసుపత్రి నిర్వహణ", "अस्पताल प्रबंधन", "ہسپتال کا انتظام"],
   Login: ["లాగిన్", "लॉगिन", "لاگ ان"],
@@ -288,15 +288,15 @@ const homepageCopy: Record<string, string[]> = {
     "आपकी ज़रूरत पर आपके साथ।",
     "ضرورت کے وقت آپ کے ساتھ۔",
   ],
-  "Lakshmi Kishore Super Speciality Hospital, Proddatur, Andhra Pradesh.": [
-    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి, ప్రొద్దుటూరు, ఆంధ్రప్రదేశ్.",
-    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल, Proddatur, आंध्र प्रदेश।",
-    "لکشمی کشور سپر اسپیشلٹی ہسپتال، Proddatur، آندھرا پردیش۔",
+  "Lakshmi Kishore Super Speciality Hospital, Kurnool, Andhra Pradesh.": [
+    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి, కర్నూలు, ఆంధ్రప్రదేశ్.",
+    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल, कुरनूल, आंध्र प्रदेश।",
+    "لکشمی کشور سپر اسپیشلٹی ہسپتال، کرنول، آندھرا پردیش۔",
   ],
-  "⌖ Proddatur, Andhra Pradesh": [
-    "⌖ ప్రొద్దుటూరు, ఆంధ్రప్రదేశ్",
-    "⌖ Proddatur, आंध्र प्रदेश",
-    "⌖ Proddatur، آندھرا پردیش",
+  "⌖ Kurnool, Andhra Pradesh": [
+    "⌖ కర్నూలు, ఆంధ్రప్రదేశ్",
+    "⌖ कुरनूल, आंध्र प्रदेश",
+    "⌖ کرنول، آندھرا پردیش",
   ],
   "◷ Hospital desk and authorised portals": [
     "◷ ఆసుపత్రి కౌంటర్ మరియు అధీకృత పోర్టళ్లు",
@@ -409,15 +409,9 @@ export function PublicCare() {
   const [selected, setSelected] = useState(0);
   return (
     <div className="public-care">
-      <div className="hospital-strip" role="region" aria-label="Hospital information" tabIndex={0}>
-        <div className="hospital-strip__track">
-          {Array.from({ length: 4 }, (_, copy) => (
-            <div className="hospital-strip__set" key={copy} aria-hidden={copy > 0}>
-              <span>{t("24×7 Emergency & Patient Support")}</span>
-              <span>{t("Lakshmi Kishore Super Speciality Hospital · Proddatur")}</span>
-            </div>
-          ))}
-        </div>
+      <div className="hospital-strip">
+        <span>{t("24×7 Emergency & Patient Support")}</span>
+        <span>{t("Lakshmi Kishore Super Speciality Hospital · Kurnool")}</span>
       </div>
       <header>
         <button className="brand" onClick={() => jump("home")}>
@@ -569,11 +563,11 @@ export function PublicCare() {
             <h2>{t("Here when you need us.")}</h2>
             <p className="lead">
               {t(
-                "Lakshmi Kishore Super Speciality Hospital, Proddatur, Andhra Pradesh.",
+                "Lakshmi Kishore Super Speciality Hospital, Kurnool, Andhra Pradesh.",
               )}
             </p>
             <p>
-              {t("⌖ Proddatur, Andhra Pradesh")}
+              {t("⌖ Kurnool, Andhra Pradesh")}
               <br />
               {t("◷ Hospital desk and authorised portals")}
             </p>
