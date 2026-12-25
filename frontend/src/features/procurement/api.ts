@@ -28,6 +28,7 @@ export const procurementApi = {
   requisitions: () => request<Requisition[] | Page<Requisition>>("requisitions/"),
   createRequisition: (payload: unknown) => request<Requisition>("requisitions/", body(payload)),
   submitRequisition: (id: string) => request<Requisition>(`requisitions/${id}/submit/`, body({})),
+  approveRequisition: (id: string) => request<Requisition>(`requisitions/${id}/approve/`, body({})),
   quotations: () => request<Quotation[] | Page<Quotation>>("quotations/"),
   createQuotation: (payload: unknown) => request<Quotation>("quotations/", body(payload)),
   compareQuotations: (id: string) => request<{ quotations: unknown[] }>(`quotations/compare/${id}/`),
