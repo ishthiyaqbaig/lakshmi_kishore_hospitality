@@ -757,7 +757,7 @@ describe("Finance expense draft capture", () => {
       name: "Approve",
     });
     fireEvent.click(financeApprove);
-    await screen.findByText(/Finance approved · Payout status not tracked/);
+    await screen.findByText(/Finance approved · Unpaid/);
 
     const approvalCalls = api.request.mock.calls.filter(
       ([path, options]) =>
@@ -777,7 +777,7 @@ describe("Finance expense draft capture", () => {
       screen.getByText(/Finance approved by reviewer-1/),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Payout status is not tracked and no accounting posting occurred/),
+      screen.getByText(/remains unpaid and no accounting posting occurred/),
     ).toBeInTheDocument();
   });
 

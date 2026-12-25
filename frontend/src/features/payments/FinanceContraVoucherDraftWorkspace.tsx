@@ -22,7 +22,6 @@ type ContraDraft = {
   reference_number: string;
   narration: string;
   status: "draft";
-  workflow_status?: string;
   audit_history?: Array<{
     id: string;
     event_time: string;
@@ -55,7 +54,6 @@ function idempotencyKey() {
 }
 
 function statusLabel(status: string) {
-  if (status === "draft") return "DRAFT — NOT POSTED";
   return status.replaceAll("_", " ").toUpperCase();
 }
 
@@ -478,7 +476,7 @@ export function FinanceContraVoucherDraftWorkspace({
                         {draft.amount} {draft.currency_code}
                       </td>
                       <td className="p-2">
-                        {statusLabel(draft.workflow_status ?? draft.status)}
+                        {statusLabel(draft.status)} — NOT POSTED
                       </td>
                       <td className="p-2">
                         <Button
@@ -580,7 +578,7 @@ export function FinanceContraVoucherDraftWorkspace({
                   <dd>{selected.narration || "—"}</dd>
                 </div>
               </dl>
-              {canEdit && ["draft", "rejected"].includes(selected.workflow_status ?? selected.status) && (
+              {canEdit && selected.status === "draft" && (
                 <Button type="button" onClick={() => setEditing(true)}>
                   Edit draft
                 </Button>

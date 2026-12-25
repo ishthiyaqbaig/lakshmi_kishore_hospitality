@@ -126,7 +126,7 @@ export const FUNCTIONAL_MODULES: readonly FunctionalModule[] = [
     portalSlug: "emergency",
     screens: ["Triage board", "Emergency census"],
     integration: "partial",
-    sourceNote: "Emergency visits, triage, assessments, supported STAT orders, disposition and reconciliation requests use scoped, permission-gated APIs with idempotency keys; reconciliation decisions are handled by the separate reviewer workflow.",
+    sourceNote: "Emergency visits read and register through scoped APIs; triage is now a confirmed permission-gated API action with an idempotency key; assessment, orders, disposition and reconciliation remain",
   },
   {
     code: "IPD",

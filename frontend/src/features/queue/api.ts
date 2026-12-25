@@ -3,7 +3,6 @@ import { apiRequest, type ApiSuccessEnvelope } from "@/lib/api/client";
 import type {
   EnsureWalkInEncounterResponse,
   QueueDisplayBoard,
-  PublicQueueDisplayBoard,
   QueueTokenItem,
 } from "./types";
 
@@ -94,19 +93,6 @@ export async function skipQueueTokenApi(
   );
 }
 
-export async function updateQueueTokenPriorityApi(
-  tokenId: string,
-  payload: { priority: number; expected_version: number },
-): Promise<ApiSuccessEnvelope<QueueTokenItem>> {
-  return apiRequest<QueueTokenItem>(
-    `/queue/tokens/${encodeURIComponent(tokenId)}/priority/`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
 export async function ensureWalkInEncounterApi(
   tokenId: string,
   payload: {
@@ -137,17 +123,6 @@ export async function getQueueDisplayApi(params: {
   const qs = query.toString();
   return apiRequest<QueueDisplayBoard>(
     qs ? `/queue/display/?${qs}` : "/queue/display/",
-  );
-}
-
-export async function getPublicQueueDisplayApi(params: {
-  department_id?: string;
-} = {}): Promise<ApiSuccessEnvelope<PublicQueueDisplayBoard>> {
-  const query = new URLSearchParams();
-  if (params.department_id) query.set("department_id", params.department_id);
-  const qs = query.toString();
-  return apiRequest<PublicQueueDisplayBoard>(
-    qs ? `/queue/public-display/?${qs}` : "/queue/public-display/",
   );
 }
 

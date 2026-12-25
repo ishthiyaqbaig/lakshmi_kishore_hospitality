@@ -29,7 +29,6 @@ import { FinanceAdjustmentWorkspace } from "./FinanceAdjustmentWorkspace";
 import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
 import { FinanceExpenseCategoryWorkspace } from "./FinanceExpenseCategoryWorkspace";
 import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
-import { FinanceVoucherWorkflowWorkspace } from "./FinanceVoucherWorkflowWorkspace";
 
 type Permission = {
   module_code: string;
@@ -220,49 +219,16 @@ type StatementData = {
   equity?: string;
   difference?: string;
   net_movement?: string;
-  gross_bank_debits?: string;
-  gross_bank_credits?: string;
-  opening_cash_balance?: string | null;
-  closing_cash_balance?: string | null;
-  operating_activities?: string | null;
-  investing_activities?: string | null;
-  financing_activities?: string | null;
-  completeness_reasons?: string[];
-  filter_options?: {
-    fiscal_years: Array<{ id: string; name: string }>;
-    periods: Array<{
-      id: string;
-      name: string;
-      fiscal_year_id: string | null;
-    }>;
-    cost_centres: Array<{ id: string; code: string; name: string }>;
-  };
-  other_posted_asset_accounts_not_classified_for_cash_flow?: Array<{
-    account_id: string;
-    code: string;
-    name: string;
-  }>;
   complete: boolean;
   includes_opening_balances?: boolean;
   opening_balances_complete?: boolean;
   accounts: Array<{
-    finance_account_id?: string;
     code: string;
     name: string;
     type: string;
     amount?: string;
     balance?: string;
   }>;
-};
-type TaxReadinessData = {
-  status: string;
-  tax_summary_available: boolean;
-  statutory_return_available: boolean;
-  tax_calculation_available: boolean;
-  configured_tax_rules: number;
-  capabilities: Record<string, boolean>;
-  required_owner_decisions: string[];
-  notice: string;
 };
 type DepartmentReportData = {
   from: string | null;
@@ -343,9 +309,7 @@ export function FinanceAccountingWorkspace({
     [
       "Petty Cash Funds",
       allowed(permissions, "petty_cash_fund", "view") ||
-        allowed(permissions, "petty_cash_fund", "configure") ||
-        allowed(permissions, "petty_cash_movement", "view") ||
-        allowed(permissions, "petty_cash_movement", "create"),
+        allowed(permissions, "petty_cash_fund", "configure"),
     ],
     ["Department Revenue & Expense", allowed(permissions, "report", "view")],
     ["Bank & Reconciliation", allowed(permissions, "bank_account", "view")],
@@ -355,7 +319,6 @@ export function FinanceAccountingWorkspace({
     ["Profit and Loss", allowed(permissions, "report", "view")],
     ["Balance Sheet", allowed(permissions, "report", "view")],
     ["Cash Flow", allowed(permissions, "report", "view")],
-    ["Tax Reporting Readiness", allowed(permissions, "report", "view")],
     [
       "Financial Adjustments",
       allowed(permissions, "journal_entry", "view") ||
@@ -364,18 +327,18 @@ export function FinanceAccountingWorkspace({
     ["Finance Audit History", allowed(permissions, "report", "view")],
     [
       "Receipt Vouchers",
-      allowed(permissions, "voucher", "view") ||
-        allowed(permissions, "voucher", "create"),
+      allowed(permissions, "journal_entry", "view") ||
+        allowed(permissions, "journal_entry", "create"),
     ],
     [
       "Payment Vouchers",
-      allowed(permissions, "voucher", "view") ||
-        allowed(permissions, "voucher", "create"),
+      allowed(permissions, "journal_entry", "view") ||
+        allowed(permissions, "journal_entry", "create"),
     ],
     [
       "Contra Vouchers",
-      allowed(permissions, "voucher", "view") ||
-        allowed(permissions, "voucher", "create"),
+      allowed(permissions, "journal_entry", "view") ||
+        allowed(permissions, "journal_entry", "create"),
     ],
     [
       "Expense Drafts",
@@ -452,18 +415,7 @@ export function FinanceAccountingWorkspace({
     department_id: "",
   });
   const [departmentReportLoading, setDepartmentReportLoading] = useState(false);
-  const [statementFilter, setStatementFilter] = useState({
-    from: "",
-    to: "",
-    period_id: "",
-    fiscal_year_id: "",
-    cost_centre_id: "",
-  });
-  const [taxReadiness, setTaxReadiness] = useState<TaxReadinessData | null>(
-    null,
-  );
-  const [statementLoading, setStatementLoading] = useState(false);
-  const [taxReadinessLoading, setTaxReadinessLoading] = useState(false);
+  const [statementFilter, setStatementFilter] = useState({ from: "", to: "" });
   const [dashboardScope, setDashboardScope] = useState({
     fiscal_year_id: "",
     period_id: "",
@@ -552,13 +504,6 @@ export function FinanceAccountingWorkspace({
   useEffect(() => {
     if (!allowed(permissions, "report", "view")) return;
     const qs = query(statementFilter);
-    const loadStatement = (path: string, errorMessage: string) => {
-      setStatementLoading(true);
-      void apiRequest<StatementData>(path + qs)
-        .then((response) => setStatement(response.data))
-        .catch(() => setError(errorMessage))
-        .finally(() => setStatementLoading(false));
-    };
     if (activeSection === "Dashboard") {
       void apiRequest<DashboardData>(
         "/finance/dashboard/" +
@@ -567,27 +512,19 @@ export function FinanceAccountingWorkspace({
         .then((response) => setDashboard(response.data))
         .catch(() => setError("Finance dashboard could not be loaded."));
     } else if (activeSection === "Profit and Loss") {
-      loadStatement(
-        "/finance/reports/profit-and-loss/",
-        "Profit and Loss report could not be loaded.",
-      );
+      void apiRequest<StatementData>("/finance/reports/profit-and-loss/" + qs)
+        .then((response) => setStatement(response.data))
+        .catch(() => setError("Profit and Loss report could not be loaded."));
     } else if (activeSection === "Balance Sheet") {
-      loadStatement(
-        "/finance/reports/balance-sheet/",
-        "Balance Sheet report could not be loaded.",
-      );
+      void apiRequest<StatementData>("/finance/reports/balance-sheet/" + qs)
+        .then((response) => setStatement(response.data))
+        .catch(() => setError("Balance Sheet report could not be loaded."));
     } else if (activeSection === "Cash Flow") {
-      loadStatement(
-        "/finance/reports/cash-flow/",
-        "Cash flow movement report could not be loaded.",
-      );
-    } else if (activeSection === "Tax Reporting Readiness") {
-      setTaxReadiness(null);
-      setTaxReadinessLoading(true);
-      void apiRequest<TaxReadinessData>("/finance/reports/tax-readiness/")
-        .then((response) => setTaxReadiness(response.data))
-        .catch(() => setError("Tax reporting readiness could not be loaded."))
-        .finally(() => setTaxReadinessLoading(false));
+      void apiRequest<StatementData>("/finance/reports/cash-flow/" + qs)
+        .then((response) => setStatement(response.data))
+        .catch(() =>
+          setError("Cash flow movement report could not be loaded."),
+        );
     } else if (activeSection === "Department Revenue & Expense") {
       setDepartmentReportLoading(true);
       void apiRequest<DepartmentReportData>(
@@ -1105,9 +1042,6 @@ export function FinanceAccountingWorkspace({
                 setStatementFilter({
                   from: String(values.get("from") ?? ""),
                   to: String(values.get("to") ?? ""),
-                  period_id: String(values.get("period_id") ?? ""),
-                  fiscal_year_id: String(values.get("fiscal_year_id") ?? ""),
-                  cost_centre_id: "",
                 });
                 setDashboardScope({
                   fiscal_year_id: String(values.get("fiscal_year_id") ?? ""),
@@ -1407,16 +1341,13 @@ export function FinanceAccountingWorkspace({
           <div className="space-y-4">
             <Card>
               <form
-                className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6"
+                className="grid gap-3 sm:grid-cols-3"
                 onSubmit={(event) => {
                   event.preventDefault();
                   const values = new FormData(event.currentTarget);
                   setStatementFilter({
                     from: String(values.get("from") ?? ""),
                     to: String(values.get("to") ?? ""),
-                    period_id: String(values.get("period_id") ?? ""),
-                    fiscal_year_id: String(values.get("fiscal_year_id") ?? ""),
-                    cost_centre_id: String(values.get("cost_centre_id") ?? ""),
                   });
                 }}
               >
@@ -1436,55 +1367,6 @@ export function FinanceAccountingWorkspace({
                     className="mt-1 w-full rounded border p-2"
                   />
                 </label>
-                {activeSection === "Cash Flow" && (
-                  <>
-                    <label className="text-sm">
-                      Fiscal year
-                      <select
-                        name="fiscal_year_id"
-                        defaultValue={statementFilter.fiscal_year_id}
-                        className="mt-1 w-full rounded border p-2"
-                      >
-                        <option value="">All fiscal years</option>
-                        {(statement?.filter_options?.fiscal_years ?? years).map((year) => (
-                          <option key={year.id} value={year.id}>
-                            {year.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="text-sm">
-                      Period
-                      <select
-                        name="period_id"
-                        defaultValue={statementFilter.period_id}
-                        className="mt-1 w-full rounded border p-2"
-                      >
-                        <option value="">All periods</option>
-                        {(statement?.filter_options?.periods ?? periods).map((period) => (
-                          <option key={period.id} value={period.id}>
-                            {period.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="text-sm">
-                      Cost centre
-                      <select
-                        name="cost_centre_id"
-                        defaultValue={statementFilter.cost_centre_id}
-                        className="mt-1 w-full rounded border p-2"
-                      >
-                        <option value="">All cost centres</option>
-                        {(statement?.filter_options?.cost_centres ?? costCentres).map((costCentre) => (
-                          <option key={costCentre.id} value={costCentre.id}>
-                            {costCentre.code} · {costCentre.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </>
-                )}
                 <Button>Generate report</Button>
               </form>
             </Card>
@@ -1492,51 +1374,18 @@ export function FinanceAccountingWorkspace({
               <h3 className="font-semibold">{activeSection}</h3>
               <p role="status" className="text-sm text-amber-800">
                 {activeSection === "Cash Flow"
-                  ? "Ledger movement for configured bank accounts only. It is not a complete cash-flow statement; opening balances and approved operating, investing and financing classifications are unavailable."
+                  ? "Partial bank-ledger movement report from posted journals. Cash accounts and opening balances are not included, so this is not a complete cash-flow statement."
                   : "Provisional report from posted journal movements. Opening balances are not configured, so this is not a complete financial statement."}
               </p>
-              {statementLoading && (
-                <p role="status" className="text-sm">
-                  Loading report…
-                </p>
-              )}
-              {statement && !statementLoading && (
+              {statement && (
                 <>
                   <p className="text-sm">
                     {activeSection === "Profit and Loss"
                       ? `Revenue ${statement.revenue} · Expenses ${statement.expenses} · Net result ${statement.net_result}`
                       : activeSection === "Balance Sheet"
                         ? `Assets ${statement.assets} · Liabilities ${statement.liabilities} · Equity ${statement.equity} · Difference ${statement.difference}`
-                        : `Gross bank debits ${statement.gross_bank_debits ?? "Unavailable"} · Gross bank credits ${statement.gross_bank_credits ?? "Unavailable"} · Net movement ${statement.net_movement}`}
+                        : `Net movement in configured bank accounts ${statement.net_movement}`}
                   </p>
-                  {activeSection === "Cash Flow" && (
-                    <>
-                      <p className="text-sm text-muted">
-                        Opening balance: {statement.opening_cash_balance ?? "Unavailable"} · Closing balance: {statement.closing_cash_balance ?? "Unavailable"} · Operating, investing and financing totals: unavailable. Gross bank movements include internal transfers and must not be read as external cash flows.
-                      </p>
-                      {statement.completeness_reasons?.map((reason) => (
-                        <p key={reason} className="text-sm text-amber-800">
-                          {reason}
-                        </p>
-                      ))}
-                      {statement.other_posted_asset_accounts_not_classified_for_cash_flow?.length ? (
-                        <div>
-                          <h4 className="font-medium">
-                            Other posted asset accounts excluded from this bank movement view
-                          </h4>
-                          <ul className="list-disc pl-5 text-sm">
-                            {statement.other_posted_asset_accounts_not_classified_for_cash_flow.map(
-                              (account) => (
-                                <li key={account.account_id}>
-                                  {account.code} · {account.name}
-                                </li>
-                              ),
-                            )}
-                          </ul>
-                        </div>
-                      ) : null}
-                    </>
-                  )}
                   {statement.accounts.length ? (
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-sm">
@@ -1554,25 +1403,7 @@ export function FinanceAccountingWorkspace({
                         <tbody>
                           {statement.accounts.map((row) => (
                             <tr key={row.code} className="border-t">
-                              <td className="p-2">
-                                {activeSection === "Cash Flow" &&
-                                row.finance_account_id ? (
-                                  <button
-                                    type="button"
-                                    className="underline"
-                                    onClick={() => {
-                                      setLedgerAccount(row.finance_account_id!);
-                                      setLedgerFrom(statementFilter.from);
-                                      setLedgerTo(statementFilter.to);
-                                      setSection("General Ledger");
-                                    }}
-                                  >
-                                    {row.code} · View ledger
-                                  </button>
-                                ) : (
-                                  row.code
-                                )}
-                              </td>
+                              <td className="p-2">{row.code}</td>
                               <td className="p-2">{row.name}</td>
                               <td className="p-2">{row.type}</td>
                               <td className="p-2">
@@ -1747,40 +1578,6 @@ export function FinanceAccountingWorkspace({
             </Card>
           )}
         </div>
-      )}
-
-      {activeSection === "Tax Reporting Readiness" && !loading && (
-        <Card className="space-y-3">
-          <h3 className="font-semibold">Tax reporting readiness</h3>
-          {taxReadinessLoading && (
-            <p role="status" className="text-sm">
-              Loading tax reporting readiness…
-            </p>
-          )}
-          {taxReadiness ? (
-            <>
-              <p role="status" className="text-amber-800">
-                {taxReadiness.notice}
-              </p>
-              <p>
-                Status: {taxReadiness.status} · Configured tax rules: {taxReadiness.configured_tax_rules}
-              </p>
-              <p>
-                Tax calculation: unavailable · Tax summary: unavailable · Statutory return: unavailable
-              </p>
-              <h4 className="font-medium">Owner decisions required</h4>
-              <ul className="list-disc space-y-1 pl-5 text-sm">
-                {taxReadiness.required_owner_decisions.map((decision) => (
-                  <li key={decision}>{decision}</li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p className="text-sm text-muted">
-              Tax reporting readiness is unavailable.
-            </p>
-          )}
-        </Card>
       )}
 
       {activeSection === "Finance Audit History" && !loading && (
@@ -2382,64 +2179,28 @@ export function FinanceAccountingWorkspace({
       )}
 
       {activeSection === "Receipt Vouchers" && !loading && (
-        <div className="space-y-4"><FinanceVoucherWorkflowWorkspace
-          canView={allowed(permissions, "voucher", "view")}
-          canSubmit={allowed(permissions, "voucher", "submit")}
-          canApprove={allowed(permissions, "voucher", "approve")}
-          canReject={allowed(permissions, "voucher", "reject")}
-          canPost={allowed(permissions, "voucher", "release")}
-          canReverse={allowed(permissions, "voucher", "reverse")}
-          canConfigureAuthority={allowed(permissions, "voucher_approval_authority", "configure")}
-          canViewAuthority={allowed(permissions, "voucher_approval_authority", "view")}
-          canEdit={allowed(permissions, "voucher", "update")}
-          canUploadAttachment={allowed(permissions, "voucher_attachment", "create")}
-          canViewAttachment={allowed(permissions, "voucher_attachment", "view") && allowed(permissions, "voucher_attachment", "download")}
-        /><FinanceReceiptVoucherDraftWorkspace
-          canView={allowed(permissions, "voucher", "view")}
-          canCreate={allowed(permissions, "voucher", "create")}
-          canEdit={allowed(permissions, "voucher", "update")}
-        /></div>
+        <FinanceReceiptVoucherDraftWorkspace
+          canView={allowed(permissions, "journal_entry", "view")}
+          canCreate={allowed(permissions, "journal_entry", "create")}
+          canEdit={allowed(permissions, "journal_entry", "update")}
+        />
       )}
 
       {activeSection === "Payment Vouchers" && !loading && (
-        <div className="space-y-4"><FinanceVoucherWorkflowWorkspace
-          canView={allowed(permissions, "voucher", "view")}
-          canSubmit={allowed(permissions, "voucher", "submit")}
-          canApprove={allowed(permissions, "voucher", "approve")}
-          canReject={allowed(permissions, "voucher", "reject")}
-          canPost={allowed(permissions, "voucher", "release")}
-          canReverse={allowed(permissions, "voucher", "reverse")}
-          canConfigureAuthority={allowed(permissions, "voucher_approval_authority", "configure")}
-          canViewAuthority={allowed(permissions, "voucher_approval_authority", "view")}
-          canEdit={allowed(permissions, "voucher", "update")}
-          canUploadAttachment={allowed(permissions, "voucher_attachment", "create")}
-          canViewAttachment={allowed(permissions, "voucher_attachment", "view") && allowed(permissions, "voucher_attachment", "download")}
-        /><FinancePaymentVoucherDraftWorkspace
-          canView={allowed(permissions, "voucher", "view")}
-          canCreate={allowed(permissions, "voucher", "create")}
-          canEdit={allowed(permissions, "voucher", "update")}
-        /></div>
+        <FinancePaymentVoucherDraftWorkspace
+          canView={allowed(permissions, "journal_entry", "view")}
+          canCreate={allowed(permissions, "journal_entry", "create")}
+          canEdit={allowed(permissions, "journal_entry", "update")}
+        />
       )}
 
       {activeSection === "Contra Vouchers" && !loading && (
-        <div className="space-y-4"><FinanceVoucherWorkflowWorkspace
-          canView={allowed(permissions, "voucher", "view")}
-          canSubmit={allowed(permissions, "voucher", "submit")}
-          canApprove={allowed(permissions, "voucher", "approve")}
-          canReject={allowed(permissions, "voucher", "reject")}
-          canPost={allowed(permissions, "voucher", "release")}
-          canReverse={allowed(permissions, "voucher", "reverse")}
-          canConfigureAuthority={allowed(permissions, "voucher_approval_authority", "configure")}
-          canViewAuthority={allowed(permissions, "voucher_approval_authority", "view")}
-          canEdit={allowed(permissions, "voucher", "update")}
-          canUploadAttachment={allowed(permissions, "voucher_attachment", "create")}
-          canViewAttachment={allowed(permissions, "voucher_attachment", "view") && allowed(permissions, "voucher_attachment", "download")}
-        /><FinanceContraVoucherDraftWorkspace
-          canView={allowed(permissions, "voucher", "view")}
-          canCreate={allowed(permissions, "voucher", "create")}
-          canEdit={allowed(permissions, "voucher", "update")}
+        <FinanceContraVoucherDraftWorkspace
+          canView={allowed(permissions, "journal_entry", "view")}
+          canCreate={allowed(permissions, "journal_entry", "create")}
+          canEdit={allowed(permissions, "journal_entry", "update")}
           canViewBankAccounts={allowed(permissions, "bank_account", "view")}
-        /></div>
+        />
       )}
 
       {activeSection === "Expense Drafts" && !loading && (
@@ -2477,12 +2238,6 @@ export function FinanceAccountingWorkspace({
           canConfigure={allowed(permissions, "petty_cash_fund", "configure")}
           canViewCustodian={allowed(permissions, "petty_cash_custodian", "view")}
           canConfigureCustodian={allowed(permissions, "petty_cash_custodian", "configure")}
-          canViewMovement={allowed(permissions, "petty_cash_movement", "view")}
-          canCreateMovement={allowed(permissions, "petty_cash_movement", "create")}
-          canSubmitMovement={allowed(permissions, "petty_cash_movement", "submit")}
-          canApproveMovement={allowed(permissions, "petty_cash_movement", "approve")}
-          canRejectMovement={allowed(permissions, "petty_cash_movement", "reject")}
-          canPostMovement={allowed(permissions, "petty_cash_movement", "release")}
         />
       )}
 

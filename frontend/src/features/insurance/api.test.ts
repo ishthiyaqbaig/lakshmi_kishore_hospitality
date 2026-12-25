@@ -5,7 +5,6 @@ import {
   createInsurancePolicy,
   createInsurer,
   createTpa,
-  getInsuranceClaimStatusReport,
 } from "./api";
 
 vi.mock("@/lib/api/client", () => ({ apiRequest: vi.fn() }));
@@ -38,22 +37,4 @@ describe("Insurance setup API idempotency headers", () => {
       );
     },
   );
-});
-
-describe("Insurance claim report API", () => {
-  beforeEach(() => {
-    requestMock.mockReset();
-    requestMock.mockResolvedValue({ data: { claim_count: 0 } } as never);
-  });
-
-  it("sends only selected report filters to the hospital-scoped endpoint", async () => {
-    await getInsuranceClaimStatusReport({
-      insurer_id: "insurer-1",
-      created_from: "2026-12-01",
-    });
-
-    expect(requestMock).toHaveBeenCalledWith(
-      "/insurance/reports/claims/?insurer_id=insurer-1&created_from=2026-12-01",
-    );
-  });
 });
