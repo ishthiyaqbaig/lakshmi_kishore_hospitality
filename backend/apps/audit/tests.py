@@ -122,6 +122,11 @@ class TestAuditEventViewerAPI:
         assert row["module_code"] == "FR-PAT"
         assert row["outcome"] == "success"
         assert row["event_time_ist"].endswith("IST")
+        scoped = admin_client.get(
+            "/api/v1/audit/events/?actor=audit.admin&resource_type=Patient&date_from=2020-01-01&date_to=2099-12-31"
+        )
+        assert scoped.status_code == 200
+        assert scoped.json()["meta"]["pagination"]["count"] == 1
         for sensitive_key in (
             "patient_id",
             "before_snapshot",

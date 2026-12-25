@@ -195,6 +195,10 @@ export function AdministrationWorkspace({
   const [auditSearch, setAuditSearch] = useState("");
   const [auditModuleFilter, setAuditModuleFilter] = useState("");
   const [auditOutcomeFilter, setAuditOutcomeFilter] = useState("");
+  const [auditActorFilter, setAuditActorFilter] = useState("");
+  const [auditResourceFilter, setAuditResourceFilter] = useState("");
+  const [auditDateFrom, setAuditDateFrom] = useState("");
+  const [auditDateTo, setAuditDateTo] = useState("");
   const [auditPage, setAuditPage] = useState(1);
 
   // Search filters
@@ -286,6 +290,10 @@ export function AdministrationWorkspace({
         search: auditSearch,
         module_code: auditModuleFilter,
         outcome: auditOutcomeFilter,
+        actor: auditActorFilter,
+        resource_type: auditResourceFilter,
+        date_from: auditDateFrom,
+        date_to: auditDateTo,
         page: auditPage,
         page_size: 20,
       });
@@ -296,7 +304,7 @@ export function AdministrationWorkspace({
     } finally {
       setAuditLoading(false);
     }
-  }, [auditModuleFilter, auditOutcomeFilter, auditPage, auditSearch]);
+  }, [auditActorFilter, auditDateFrom, auditDateTo, auditModuleFilter, auditOutcomeFilter, auditPage, auditResourceFilter, auditSearch]);
 
   useEffect(() => {
     void loadAll();
@@ -720,7 +728,7 @@ export function AdministrationWorkspace({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             <SearchInput
               id="audit-search"
               value={auditSearch}
@@ -745,6 +753,10 @@ export function AdministrationWorkspace({
                 <option key={area.value} value={area.value} className="bg-canvas text-ink">{area.label}</option>
               ))}
             </select>
+            <SearchInput id="audit-actor" value={auditActorFilter} onChange={(val) => { setAuditActorFilter(val); setAuditPage(1); }} placeholder="Filter actor or role" ariaLabel="Filter actor or role" />
+            <SearchInput id="audit-resource" value={auditResourceFilter} onChange={(val) => { setAuditResourceFilter(val); setAuditPage(1); }} placeholder="Filter record type" ariaLabel="Filter record type" />
+            <label className="text-xs text-muted">From<input type="date" value={auditDateFrom} onChange={(e) => { setAuditDateFrom(e.target.value); setAuditPage(1); }} className="mt-1 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink" /></label>
+            <label className="text-xs text-muted">To<input type="date" value={auditDateTo} onChange={(e) => { setAuditDateTo(e.target.value); setAuditPage(1); }} className="mt-1 w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink" /></label>
             <select
               aria-label="Filter audit outcome"
               value={auditOutcomeFilter}

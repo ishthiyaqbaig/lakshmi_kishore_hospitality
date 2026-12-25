@@ -345,6 +345,10 @@ export async function listIamPermissions(
 export async function listAuditEventsPage(filters?: {
   module_code?: string;
   outcome?: string;
+  actor?: string;
+  resource_type?: string;
+  date_from?: string;
+  date_to?: string;
   search?: string;
   page?: number;
   page_size?: number;
@@ -353,6 +357,10 @@ export async function listAuditEventsPage(filters?: {
     withQuery("/audit/events/", {
       module_code: filters?.module_code,
       outcome: filters?.outcome,
+      actor: filters?.actor,
+      resource_type: filters?.resource_type,
+      date_from: filters?.date_from,
+      date_to: filters?.date_to,
       search: filters?.search,
       page: filters?.page ? String(filters.page) : undefined,
       page_size: filters?.page_size ? String(filters.page_size) : "20",
