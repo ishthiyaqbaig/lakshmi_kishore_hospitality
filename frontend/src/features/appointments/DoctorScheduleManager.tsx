@@ -14,7 +14,7 @@ import {
   type AdminServiceCatalogItem,
   type AdminSpecialization,
 } from "@/features/administration/api";
-import type { DashboardLanguage } from "@/lib/i18n/translations";
+import type { PreferredLanguage } from "@/features/patients/types";
 import type { ApiErrorEnvelope } from "@/lib/api/client";
 
 import {
@@ -128,11 +128,11 @@ export function DoctorScheduleManager({
   language = "en",
   onChanged,
 }: {
-  language?: DashboardLanguage;
+  language?: PreferredLanguage;
   onChanged?: () => void;
 }) {
-  const t = TEXT[language === "te" ? "te" : "en"];
-  const dayNames = WEEKDAYS[language === "te" ? "te" : "en"];
+  const t = TEXT[language];
+  const dayNames = WEEKDAYS[language];
 
   const [doctors, setDoctors] = useState<DoctorProfileItem[]>([]);
   const [selectedDoctorId, setSelectedDoctorId] = useState("");

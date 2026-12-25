@@ -157,16 +157,14 @@ export interface EmployeeDeductionAdvance {
 export interface PayrollAccountingBatch {
   id: string;
   batch_reference: string;
-  hospital_id: string | null;
   payroll_run: string;
   run_number: string;
   status: string;
   total_debit: string;
   total_credit: string;
   journal_lines: Array<{
-    mapping_key?: string;
-    account_code?: string;
-    account_name?: string;
+    account_code: string;
+    account_name: string;
     debit: string;
     credit: string;
   }>;

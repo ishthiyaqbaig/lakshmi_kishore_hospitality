@@ -18,8 +18,7 @@ import { buildWebSocketUrl, type RealtimeEnvelope } from "@/lib/realtime/socket"
 import { listAppointmentDoctorsApi } from "@/features/appointments/api";
 import type { DoctorProfileItem } from "@/features/appointments/types";
 import { listPatientsApi } from "@/features/patients/api";
-import type { PatientSummary } from "@/features/patients/types";
-import type { DashboardLanguage } from "@/lib/i18n/translations";
+import type { PatientSummary, PreferredLanguage } from "@/features/patients/types";
 
 import {
   callQueueTokenApi,
@@ -30,7 +29,6 @@ import {
   listQueueTokensApi,
   recallQueueTokenApi,
   skipQueueTokenApi,
-  updateQueueTokenPriorityApi,
 } from "./api";
 import type { QueueDisplayBoard, QueueTokenItem, QueueTokenStatus } from "./types";
 
@@ -56,15 +54,6 @@ const LABELS = {
     linkEncounterAction: "Link Encounter",
     linkEncounterSubmit: "Confirm link encounter",
     linkingButton: "Linking...",
-    patientSearch: "Search patient (UHID / name / phone)", patientPlaceholder: "UHID or patient name", find: "Find",
-    noActivePatients: "No active patients found", liveSync: "Live WS Sync", restSync: "REST Sync Ready",
-    loadingMasters: "Loading department queue masters...", noPatientMatches: "No matching patients found.",
-    selectPatientDoctor: "Select patient and department/doctor to issue a queue token.",
-    searchLabel: "Search", refresh: "Refresh", allStatuses: "All statuses", waiting: "Waiting", called: "Called", recalled: "Recalled", skipped: "Skipped", inService: "In service", completed: "Completed",
-    noTokensTitle: "No queue tokens yet", noTokensDescription: "Check in a scheduled appointment or issue a walk-in token.",
-    boardEmpty: "No active tokens on display board.", generalQueue: "General Queue", token: "Token", counter: "Counter", status: "Status", actions: "Actions", patient: "Patient", chooseAction: "Choose action", adjustPriority: "Adjust priority", encounterLinked: "Encounter linked",
-    visitType: "Visit type", newConsultation: "New consultation", followUp: "Follow-up", urgent: "Urgent", operationalReason: "Operational reason (optional)", walkInSummary: "Walk-in chief complaint summary", skipReason: "Skip reason", skipReasonPlaceholder: "Reason token was skipped", confirmSkip: "Confirm skip", saving: "Saving...", savePriority: "Save priority", loadingQueue: "Refreshing queue tokens...",
-    emergency: "Emergency", urgentPriority: "Urgent", normal: "Normal", followUpPriority: "Follow-up", routine: "Routine", cancelled: "Cancelled",
   },
   te: {
     heading: "క్యూ మరియు టోకెన్ నిర్వహణ (Queue Management)",
@@ -87,56 +76,7 @@ const LABELS = {
     linkEncounterAction: "ఎన్కౌంటర్ లింక్",
     linkEncounterSubmit: "ఎన్కౌంటర్ లింక్ నిర్ధారించండి",
     linkingButton: "లింక్ అవుతోంది...",
-    patientSearch: "రోగిని వెతకండి (UHID / పేరు / ఫోన్)", patientPlaceholder: "UHID లేదా రోగి పేరు", find: "వెతకండి",
-    noActivePatients: "క్రియాశీల రోగులు లేరు", liveSync: "లైవ్ WS సింక్", restSync: "REST సింక్ సిద్ధంగా ఉంది",
-    loadingMasters: "విభాగ క్యూ వివరాలు లోడ్ అవుతున్నాయి...", noPatientMatches: "సరిపోలే రోగులు కనబడలేదు.",
-    selectPatientDoctor: "క్యూ టోకెన్ జారీ చేయడానికి రోగి మరియు విభాగం/వైద్యుడిని ఎంచుకోండి.",
-    searchLabel: "శోధన", refresh: "రిఫ్రెష్", allStatuses: "అన్ని స్థితులు", waiting: "వేచి ఉంది", called: "పిలిచారు", recalled: "మళ్లీ పిలిచారు", skipped: "దాటవేశారు", inService: "సేవలో ఉంది", completed: "పూర్తయింది",
-    noTokensTitle: "క్యూ టోకెన్లు ఇంకా లేవు", noTokensDescription: "నిర్ధారించిన అపాయింట్‌మెంట్‌ను చెక్-ఇన్ చేయండి లేదా వాక్-ఇన్ టోకెన్ జారీ చేయండి.",
-    boardEmpty: "డిస్‌ప్లే బోర్డులో క్రియాశీల టోకెన్లు లేవు.", generalQueue: "సాధారణ క్యూ", token: "టోకెన్", counter: "కౌంటర్", status: "స్థితి", actions: "చర్యలు", patient: "రోగి", chooseAction: "చర్య ఎంచుకోండి", adjustPriority: "ప్రాధాన్యత మార్చండి", encounterLinked: "ఎన్‌కౌంటర్ లింక్ చేయబడింది",
-    visitType: "సందర్శన రకం", newConsultation: "కొత్త సంప్రదింపు", followUp: "ఫాలో-అప్", urgent: "అత్యవసరం", operationalReason: "కార్యాచరణ కారణం (ఐచ్ఛికం)", walkInSummary: "వాక్-ఇన్ ప్రధాన ఫిర్యాదు సారాంశం", skipReason: "దాటవేయడానికి కారణం", skipReasonPlaceholder: "టోకెన్ దాటవేసిన కారణం", confirmSkip: "దాటవేత నిర్ధారించండి", saving: "సేవ్ అవుతోంది...", savePriority: "ప్రాధాన్యత సేవ్ చేయండి", loadingQueue: "క్యూ టోకెన్లు రిఫ్రెష్ అవుతున్నాయి...",
-    emergency: "అత్యవసరం", urgentPriority: "అత్యవసరం", normal: "సాధారణం", followUpPriority: "ఫాలో-అప్", routine: "సాధారణం", cancelled: "రద్దు చేయబడింది",
   },
-};
-
-type QueueLabels = { [Key in keyof typeof LABELS.en]: string };
-const HINDI_LABELS: QueueLabels = {
-  ...LABELS.en,
-  heading: "कतार और टोकन प्रबंधन",
-  subtitle: "विभाग की OPD कतार और वॉक-इन टोकन सँभालें, कॉल/रीकॉल/स्किप करें और गोपनीयता-सुरक्षित डिस्प्ले बोर्ड देखें।",
-  issueTitle: "वॉक-इन कतार टोकन जारी करें", patientLabel: "मरीज़", deptDoctorLabel: "डॉक्टर / विभाग",
-  counterLabel: "अनुमत काउंटर का नाम (वैकल्पिक)", priorityLabel: "प्राथमिकता (1 सबसे अधिक – 5 सबसे कम)",
-  issueButton: "टोकन जारी करें", issuingButton: "जारी हो रहा है...", tokensTitle: "विभाग की कतार सूची",
-  statusFilter: "स्थिति फ़िल्टर", boardTitle: "कतार डिस्प्ले बोर्ड", boardNote: "यहाँ केवल टोकन नंबर और काउंटर दिखते हैं। मरीज़ की जानकारी गोपनीय रहती है।",
-  callAction: "बुलाएँ", recallAction: "फिर बुलाएँ", skipAction: "छोड़ें", linkEncounterAction: "Encounter जोड़ें", linkEncounterSubmit: "Encounter जोड़ें", linkingButton: "जोड़ा जा रहा है...",
-  patientSearch: "मरीज़ खोजें (UHID / नाम / फ़ोन)", patientPlaceholder: "UHID या मरीज़ का नाम", find: "खोजें",
-  noActivePatients: "कोई सक्रिय मरीज़ नहीं मिला", liveSync: "लाइव WS सिंक", restSync: "REST सिंक तैयार",
-  loadingMasters: "विभाग की कतार जानकारी लोड हो रही है...", noPatientMatches: "कोई मेल खाता मरीज़ नहीं मिला.",
-  selectPatientDoctor: "कतार टोकन जारी करने के लिए मरीज़ और डॉक्टर/विभाग चुनें.",
-  searchLabel: "खोजें", refresh: "रीफ़्रेश करें", allStatuses: "सभी स्थितियाँ", waiting: "प्रतीक्षा में", called: "बुलाया गया", recalled: "फिर बुलाया गया", skipped: "छोड़ा गया", inService: "सेवा जारी", completed: "पूरा हुआ",
-  noTokensTitle: "अभी कोई कतार टोकन नहीं है", noTokensDescription: "किसी निर्धारित अपॉइंटमेंट का चेक-इन करें या वॉक-इन टोकन जारी करें.",
-  boardEmpty: "डिस्प्ले बोर्ड पर कोई सक्रिय टोकन नहीं है.", generalQueue: "सामान्य कतार", token: "टोकन", counter: "काउंटर", status: "स्थिति", actions: "कार्रवाई", patient: "मरीज़", chooseAction: "कार्रवाई चुनें", adjustPriority: "प्राथमिकता बदलें", encounterLinked: "Encounter जुड़ा है",
-  visitType: "विज़िट का प्रकार", newConsultation: "नया परामर्श", followUp: "फ़ॉलो-अप", urgent: "तत्काल", operationalReason: "कार्य कारण (वैकल्पिक)", walkInSummary: "वॉक-इन मुख्य शिकायत का सारांश", skipReason: "छोड़ने का कारण", skipReasonPlaceholder: "टोकन छोड़ने का कारण", confirmSkip: "छोड़ने की पुष्टि करें", saving: "सहेजा जा रहा है...", savePriority: "प्राथमिकता सहेजें", loadingQueue: "कतार टोकन रीफ़्रेश हो रहे हैं...",
-  emergency: "आपातकालीन", urgentPriority: "अति आवश्यक", normal: "सामान्य", followUpPriority: "फ़ॉलो-अप", routine: "नियमित", cancelled: "रद्द",
-};
-const URDU_LABELS: QueueLabels = {
-  ...LABELS.en,
-  heading: "قطار اور ٹوکن کا انتظام",
-  subtitle: "شعبے کی OPD قطار اور واک اِن ٹوکن سنبھالیں، کال/ری کال/اسکپ کریں اور رازداری محفوظ ڈسپلے بورڈ دیکھیں۔",
-  issueTitle: "واک اِن قطار ٹوکن جاری کریں", patientLabel: "مریض", deptDoctorLabel: "ڈاکٹر / شعبہ",
-  counterLabel: "مجاز کاؤنٹر کا نام (اختیاری)", priorityLabel: "ترجیح (1 سب سے زیادہ – 5 سب سے کم)",
-  issueButton: "ٹوکن جاری کریں", issuingButton: "جاری ہو رہا ہے...", tokensTitle: "شعبے کی قطار فہرست",
-  statusFilter: "حیثیت فلٹر", boardTitle: "قطار ڈسپلے بورڈ", boardNote: "یہاں صرف ٹوکن نمبر اور کاؤنٹر دکھتے ہیں۔ مریض کی معلومات نجی رہتی ہیں۔",
-  callAction: "بلائیں", recallAction: "دوبارہ بلائیں", skipAction: "چھوڑیں", linkEncounterAction: "Encounter منسلک کریں", linkEncounterSubmit: "Encounter منسلک کریں", linkingButton: "منسلک ہو رہا ہے...",
-  patientSearch: "مریض تلاش کریں (UHID / نام / فون)", patientPlaceholder: "UHID یا مریض کا نام", find: "تلاش کریں",
-  noActivePatients: "کوئی فعال مریض نہیں ملا", liveSync: "لائیو WS سنک", restSync: "REST سنک تیار",
-  loadingMasters: "شعبے کی قطار کی معلومات لوڈ ہو رہی ہیں...", noPatientMatches: "کوئی مماثل مریض نہیں ملا.",
-  selectPatientDoctor: "قطار ٹوکن جاری کرنے کے لیے مریض اور ڈاکٹر/شعبہ منتخب کریں.",
-  searchLabel: "تلاش", refresh: "تازہ کریں", allStatuses: "تمام حیثیتیں", waiting: "انتظار میں", called: "بلایا گیا", recalled: "دوبارہ بلایا گیا", skipped: "چھوڑا گیا", inService: "زیرِ خدمت", completed: "مکمل",
-  noTokensTitle: "ابھی کوئی قطار ٹوکن نہیں", noTokensDescription: "طے شدہ اپائنٹمنٹ کا چیک اِن کریں یا واک اِن ٹوکن جاری کریں.",
-  boardEmpty: "ڈسپلے بورڈ پر کوئی فعال ٹوکن نہیں.", generalQueue: "عمومی قطار", token: "ٹوکن", counter: "کاؤنٹر", status: "حیثیت", actions: "کارروائی", patient: "مریض", chooseAction: "کارروائی منتخب کریں", adjustPriority: "ترجیح تبدیل کریں", encounterLinked: "Encounter منسلک ہے",
-  visitType: "دورے کی قسم", newConsultation: "نیا معائنہ", followUp: "فالو اپ", urgent: "فوری", operationalReason: "عملی وجہ (اختیاری)", walkInSummary: "واک اِن کی بنیادی شکایت کا خلاصہ", skipReason: "چھوڑنے کی وجہ", skipReasonPlaceholder: "ٹوکن چھوڑنے کی وجہ", confirmSkip: "چھوڑنے کی تصدیق کریں", saving: "محفوظ ہو رہا ہے...", savePriority: "ترجیح محفوظ کریں", loadingQueue: "قطار کے ٹوکن تازہ ہو رہے ہیں...",
-  emergency: "ایمرجنسی", urgentPriority: "فوری", normal: "معمول", followUpPriority: "فالو اپ", routine: "باقاعدہ", cancelled: "منسوخ",
 };
 
 function extractErr(err: unknown): string {
@@ -164,30 +104,15 @@ function tokenTone(status: QueueTokenStatus): "ok" | "warn" | "error" | "neutral
   }
 }
 
-function statusLabel(status: QueueTokenStatus, labels: QueueLabels): string {
-  const labelsByStatus: Record<QueueTokenStatus, string> = {
-    waiting: labels.waiting,
-    called: labels.called,
-    recalled: labels.recalled,
-    in_service: labels.inService,
-    skipped: labels.skipped,
-    completed: labels.completed,
-    cancelled: labels.cancelled,
-  };
-  return labelsByStatus[status];
-}
-
 export function QueueWorkspace({
   language = "en",
 }: {
-  language?: DashboardLanguage;
+  language?: PreferredLanguage;
 }) {
-  const baseLabels = LABELS[language === "te" ? "te" : "en"];
-  const t = language === "hi" ? HINDI_LABELS : language === "ur" ? URDU_LABELS : baseLabels;
+  const t = LABELS[language];
 
   const [doctors, setDoctors] = useState<DoctorProfileItem[]>([]);
   const [patients, setPatients] = useState<PatientSummary[]>([]);
-  const [patientQuery, setPatientQuery] = useState("");
   const [selectedPatientId, setSelectedPatientId] = useState("");
   const [selectedDoctorId, setSelectedDoctorId] = useState("");
   const [selectedCounterLabel, setSelectedCounterLabel] = useState("");
@@ -209,9 +134,6 @@ export function QueueWorkspace({
   const [linkVisitType, setLinkVisitType] = useState<"new" | "follow_up" | "urgent">("new");
   const [linkReason, setLinkReason] = useState("");
   const [linkingEncounter, setLinkingEncounter] = useState(false);
-  const [priorityTarget, setPriorityTarget] = useState<QueueTokenItem | null>(null);
-  const [priorityValue, setPriorityValue] = useState(3);
-  const [savingPriority, setSavingPriority] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -313,7 +235,7 @@ export function QueueWorkspace({
     setError(null);
     setNotice(null);
     if (!selectedPatientId || !selectedDoctor) {
-      setError(t.selectPatientDoctor);
+      setError("Select patient and department/doctor to issue a queue token.");
       return;
     }
     const payload = {
@@ -340,23 +262,6 @@ export function QueueWorkspace({
       setError(extractErr(err));
     } finally {
       setIssuing(false);
-    }
-  };
-
-  const handleSearchPatients = async () => {
-    const query = patientQuery.trim();
-    if (!query) {
-      setError("Enter a patient name, UHID, or phone number to search.");
-      return;
-    }
-    setError(null);
-    try {
-      const response = await listPatientsApi({ search: query, page_size: 20 });
-      setPatients(response.data);
-      setSelectedPatientId(response.data[0]?.id || "");
-      if (response.data.length === 0) setNotice(t.noPatientMatches);
-    } catch (err) {
-      setError(extractErr(err));
     }
   };
 
@@ -413,26 +318,6 @@ export function QueueWorkspace({
     }
   };
 
-  const handleConfirmPriority = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!priorityTarget) return;
-    setError(null);
-    setSavingPriority(true);
-    try {
-      const res = await updateQueueTokenPriorityApi(priorityTarget.id, {
-        priority: priorityValue,
-        expected_version: priorityTarget.version,
-      });
-      setPriorityTarget(null);
-      setNotice(`Token ${res.data.display_token} priority updated.`);
-      await loadQueueAndBoard();
-    } catch (err) {
-      setError(extractErr(err));
-    } finally {
-      setSavingPriority(false);
-    }
-  };
-
   const handleOpenLinkEncounter = (token: QueueTokenItem) => {
     setLinkTarget(token);
     setLinkDoctorId(token.doctor_id || selectedDoctor?.id || "");
@@ -476,7 +361,7 @@ export function QueueWorkspace({
   };
 
   if (loadingInit) {
-    return <LoadingState message={t.loadingMasters} />;
+    return <LoadingState message="Loading department queue masters..." />;
   }
 
   return (
@@ -488,7 +373,7 @@ export function QueueWorkspace({
             <h2 className="text-lg font-bold text-ink">{t.heading}</h2>
           </div>
           <StatusBadge
-            label={wsConnected ? t.liveSync : t.restSync}
+            label={wsConnected ? "Live WS Sync" : "REST Sync Ready"}
             tone={wsConnected ? "ok" : "neutral"}
           />
         </div>
@@ -510,21 +395,6 @@ export function QueueWorkspace({
       <Card className="space-y-4">
         <h3 className="text-base font-semibold text-ink">{t.issueTitle}</h3>
         <form onSubmit={(e) => void handleIssueToken(e)} className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <FormField id="que-patient-search" label={t.patientSearch}>
-            <div className="flex gap-2">
-              <input
-                id="que-patient-search"
-                type="search"
-                value={patientQuery}
-                onChange={(event) => setPatientQuery(event.target.value)}
-                placeholder={t.patientPlaceholder}
-                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
-              />
-              <Button type="button" variant="secondary" onClick={() => void handleSearchPatients()}>
-                {t.find}
-              </Button>
-            </div>
-          </FormField>
           <FormField id="que-patient-id" label={t.patientLabel} required>
             <select
               id="que-patient-id"
@@ -532,7 +402,6 @@ export function QueueWorkspace({
               onChange={(e) => setSelectedPatientId(e.target.value)}
               className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
             >
-              {patients.length === 0 && <option value="">{t.noActivePatients}</option>}
               {patients.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.uhid} — {p.full_name}
@@ -575,11 +444,11 @@ export function QueueWorkspace({
               onChange={(e) => setPriority(Number(e.target.value))}
               className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
             >
-              <option value={1}>1 — {t.emergency}</option>
-              <option value={2}>2 — {t.urgentPriority}</option>
-              <option value={3}>3 — {t.normal}</option>
-              <option value={4}>4 — {t.followUpPriority}</option>
-              <option value={5}>5 — {t.routine}</option>
+              <option value={1}>1 — Emergency</option>
+              <option value={2}>2 — Urgent</option>
+              <option value={3}>3 — Normal</option>
+              <option value={4}>4 — Follow-up</option>
+              <option value={5}>5 — Routine</option>
             </select>
           </FormField>
 
@@ -609,7 +478,7 @@ export function QueueWorkspace({
             onSubmit={(e) => void handleConfirmLinkEncounter(e)}
             className="grid grid-cols-1 gap-3 md:grid-cols-3"
           >
-            <FormField id="que-link-doctor" label={t.deptDoctorLabel} required>
+            <FormField id="que-link-doctor" label="Assigned doctor" required>
               <select
                 id="que-link-doctor"
                 value={linkDoctorId}
@@ -627,7 +496,7 @@ export function QueueWorkspace({
               </select>
             </FormField>
 
-            <FormField id="que-link-visit-type" label={t.visitType}>
+            <FormField id="que-link-visit-type" label="Visit type">
               <select
                 id="que-link-visit-type"
                 value={linkVisitType}
@@ -638,20 +507,20 @@ export function QueueWorkspace({
                 }
                 className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
               >
-                <option value="new">{t.newConsultation}</option>
-                <option value="follow_up">{t.followUp}</option>
-                <option value="urgent">{t.urgent}</option>
+                <option value="new">New consultation</option>
+                <option value="follow_up">Follow-up</option>
+                <option value="urgent">Urgent</option>
               </select>
             </FormField>
 
-            <FormField id="que-link-reason" label={t.operationalReason}>
+            <FormField id="que-link-reason" label="Operational reason (optional)">
               <input
                 id="que-link-reason"
                 type="text"
                 maxLength={300}
                 value={linkReason}
                 onChange={(e) => setLinkReason(e.target.value)}
-                placeholder={t.walkInSummary}
+                placeholder="Walk-in chief complaint summary"
                 className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
               />
             </FormField>
@@ -676,53 +545,18 @@ export function QueueWorkspace({
             </Button>
           </div>
           <form onSubmit={(e) => void handleConfirmSkip(e)} className="space-y-3">
-            <FormField id="que-skip-reason" label={t.skipReason} required>
+            <FormField id="que-skip-reason" label="Skip reason" required>
               <input
                 id="que-skip-reason"
                 type="text"
                 value={skipReason}
                 onChange={(e) => setSkipReason(e.target.value)}
-                placeholder={t.skipReasonPlaceholder}
+                placeholder="Reason token was skipped"
                 className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
               />
             </FormField>
             <div className="flex justify-end">
-              <Button type="submit">{t.confirmSkip}</Button>
-            </div>
-          </form>
-        </Card>
-      )}
-
-      {priorityTarget && (
-        <Card className="space-y-3 border-primary">
-          <div className="flex items-center justify-between">
-            <h3 className="text-base font-semibold text-ink">
-              Adjust priority for {priorityTarget.display_token}
-            </h3>
-            <Button type="button" variant="secondary" onClick={() => setPriorityTarget(null)}>
-              Close
-            </Button>
-          </div>
-          <form onSubmit={(e) => void handleConfirmPriority(e)} className="space-y-3">
-            <FormField id="que-token-priority" label={t.priorityLabel} required>
-              <select
-                id="que-token-priority"
-                aria-label="New token priority"
-                value={priorityValue}
-                onChange={(e) => setPriorityValue(Number(e.target.value))}
-                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
-              >
-                <option value={1}>1 — Emergency</option>
-                <option value={2}>2 — Urgent</option>
-                <option value={3}>3 — Normal</option>
-                <option value={4}>4 — Follow-up</option>
-                <option value={5}>5 — Routine</option>
-              </select>
-            </FormField>
-            <div className="flex justify-end">
-              <Button type="submit" disabled={savingPriority}>
-              {savingPriority ? t.saving : t.savePriority}
-              </Button>
+              <Button type="submit">Confirm skip</Button>
             </div>
           </form>
         </Card>
@@ -740,27 +574,27 @@ export function QueueWorkspace({
               onChange={(e) => setStatusFilter(e.target.value)}
               className="rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm text-ink"
             >
-              <option value="">{t.allStatuses}</option>
-              <option value="waiting">{t.waiting}</option>
-              <option value="called">{t.called}</option>
-              <option value="recalled">{t.recalled}</option>
-              <option value="skipped">{t.skipped}</option>
-              <option value="in_service">{t.inService}</option>
-              <option value="completed">{t.completed}</option>
+              <option value="">All statuses</option>
+              <option value="waiting">Waiting</option>
+              <option value="called">Called</option>
+              <option value="recalled">Recalled</option>
+              <option value="skipped">Skipped</option>
+              <option value="in_service">In service</option>
+              <option value="completed">Completed</option>
             </select>
             <Button type="button" variant="secondary" onClick={() => void loadQueueAndBoard()}>
               <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              {t.refresh}
+              Refresh
             </Button>
           </div>
         </div>
 
         {loadingQueue ? (
-          <LoadingState message={t.loadingQueue} />
+          <LoadingState message="Refreshing queue tokens..." />
         ) : tokens.length === 0 ? (
           <EmptyState
-            title={t.noTokensTitle}
-            description={t.noTokensDescription}
+            title="No queue tokens yet"
+            description="Check in a scheduled appointment or issue a walk-in token."
           />
         ) : (
           <DataTable
@@ -769,12 +603,12 @@ export function QueueWorkspace({
             columns={[
               {
                 key: "token",
-                header: t.token,
+                header: "Token",
                 render: (r) => <span className="font-mono font-semibold">{r.display_token}</span>,
               },
               {
                 key: "patient",
-                header: t.patient,
+                header: "Patient",
                 render: (r) => (
                   <div>
                     <div className="font-medium text-ink">{r.patient_name}</div>
@@ -784,18 +618,18 @@ export function QueueWorkspace({
               },
               {
                 key: "counter",
-                header: t.counter,
+                header: "Counter",
                 render: (r) => <span className="text-xs">{r.counter_label || "—"}</span>,
               },
               {
                 key: "status",
-                header: t.status,
+                header: "Status",
                 render: (r) => (
                   <div className="flex flex-col gap-1">
-                    <StatusBadge label={statusLabel(r.status, t)} tone={tokenTone(r.status)} />
+                    <StatusBadge label={r.status} tone={tokenTone(r.status)} />
                     {r.encounter_id && (
                       <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                        {t.encounterLinked}
+                        Encounter linked
                       </span>
                     )}
                   </div>
@@ -803,7 +637,7 @@ export function QueueWorkspace({
               },
               {
                 key: "actions",
-                header: t.actions,
+                header: "Actions",
                 render: (r) => (
                   <select
                     aria-label={`Actions for token ${r.display_token}`}
@@ -819,18 +653,13 @@ export function QueueWorkspace({
                         setSkipTarget(r);
                         setSkipReason("");
                       }
-                      if (action === "priority") {
-                        setPriorityTarget(r);
-                        setPriorityValue(r.priority);
-                      }
                     }}
                   >
-                    <option value="" disabled>{t.chooseAction}</option>
+                    <option value="" disabled>Choose action</option>
                     {!r.encounter_id && r.status !== "completed" && r.status !== "cancelled" && <option value="link">{t.linkEncounterAction}</option>}
                     {r.status === "waiting" && <option value="call">{t.callAction}</option>}
                     {(r.status === "called" || r.status === "skipped") && <option value="recall">{t.recallAction}</option>}
                     {(r.status === "waiting" || r.status === "called" || r.status === "recalled") && <option value="skip">{t.skipAction}</option>}
-                    {(r.status === "waiting" || r.status === "called" || r.status === "recalled" || r.status === "skipped") && <option value="priority">{t.adjustPriority}</option>}
                   </select>
                 ),
               },
@@ -850,7 +679,7 @@ export function QueueWorkspace({
         <p className="text-xs text-muted">{t.boardNote}</p>
 
         {!board || board.tokens.length === 0 ? (
-          <p className="text-sm text-muted">{t.boardEmpty}</p>
+          <p className="text-sm text-muted">No active tokens on display board.</p>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
             {board.tokens.map((item) => (
@@ -863,10 +692,10 @@ export function QueueWorkspace({
                     {item.display_token}
                   </div>
                   <div className="text-xs text-muted">
-                    {item.counter_label || t.generalQueue}
+                    {item.counter_label || "General Queue"}
                   </div>
                 </div>
-                <StatusBadge label={statusLabel(item.status, t)} tone={tokenTone(item.status)} />
+                <StatusBadge label={item.status} tone={tokenTone(item.status)} />
               </div>
             ))}
           </div>

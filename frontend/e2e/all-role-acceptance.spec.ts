@@ -17,7 +17,6 @@ const roleWorkspaces = [
   { role: "R-14", username: "demo.patient", workspace: "patient" },
   { role: "R-15", username: "demo.auditor", workspace: "management" },
   { role: "R-16", username: "demo.itadmin", workspace: "administration" },
-  { role: "R-17", username: "demo.bloodbank", workspace: "blood-bank" },
 ] as const;
 
 const useRoleApiFixture = process.env.NEXTCARE_E2E_ROLE_MOCK === "1";
@@ -122,7 +121,7 @@ for (const account of roleWorkspaces) {
     );
     await page.goto(`/login/${account.workspace}`);
     await page.getByLabel("Email or username").fill(account.username);
-    await page.locator('input[autocomplete="current-password"]').fill(password!);
+    await page.getByLabel("Password").fill(password!);
     await page.getByRole("button", { name: /^Login/i }).click();
 
     const loginResponse = await loginResponsePromise;
@@ -149,7 +148,7 @@ test("patient role is redirected from an unauthorized OT workspace", async ({ pa
 
   await page.goto("/login/patient");
   await page.getByLabel("Email or username").fill("demo.patient");
-  await page.locator('input[autocomplete="current-password"]').fill(password!);
+  await page.getByLabel("Password").fill(password!);
   await page.getByRole("button", { name: /^Login/i }).click();
   await expect(page).toHaveURL(/\/portal\/patient(?:$|[/?#])/);
   await page.goto("/portal/operation-theatre/modules/OT");

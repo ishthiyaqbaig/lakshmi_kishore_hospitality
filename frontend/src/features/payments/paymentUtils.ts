@@ -4,7 +4,6 @@ import type {
   PaymentStatus,
   RefundStatus,
 } from "./api";
-import { PAYMENT_METHODS } from "./api";
 
 export const PAYMENT_SELECT_CLASS =
   "min-h-11 rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none";
@@ -27,7 +26,7 @@ export function validateReferenceSafety(
   const trimmedRef = rawRef.trim();
   if (method !== "cash") {
     if (!trimmedRef) {
-      return "Transaction reference is required for this payment method.";
+      return "Transaction reference is required for Card and UPI transactions.";
     }
     if (/\b\d{13,19}\b/.test(trimmedRef.replace(/[\s-]+/g, ""))) {
       return "Do not enter raw card numbers (PAN) in transaction reference.";
@@ -76,12 +75,11 @@ export function refundStatusTone(
   return "neutral";
 }
 
-export function paymentMethodLabel(method: string | null | undefined): string {
-  if (!method) return "Pending";
-  return (
-    PAYMENT_METHODS.find((item) => item.value === method)?.label ??
-    "Unknown method"
-  );
+export function paymentMethodLabel(method: PaymentMethod | "" | null | undefined): string {
+  if (method === "upi") return "UPI";
+  if (method === "card") return "Card";
+  if (method === "cash") return "Cash";
+  return "Pending";
 }
 
 export function formatIstDateTime(iso: string | null | undefined): string {

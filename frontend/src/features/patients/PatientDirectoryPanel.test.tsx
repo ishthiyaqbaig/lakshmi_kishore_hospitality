@@ -30,7 +30,6 @@ const SAMPLE_SUMMARY = {
 
 const SAMPLE_DETAIL = {
   ...SAMPLE_SUMMARY,
-  hospital_name: "Lakshmi Kishore Super Speciality Hospital",
   middle_name: null,
   gender_identity: null,
   blood_group: null,

@@ -40,8 +40,6 @@ import { InsuranceWorkspace } from "@/features/insurance/InsuranceWorkspace";
 import { BloodBankOverview } from "@/features/blood-bank/BloodBankOverview";
 import { BloodBankUnits } from "@/features/blood-bank/BloodBankUnits";
 import { BloodBankWorkflowDependencies } from "@/features/blood-bank/BloodBankWorkflowDependencies";
-import { InventoryWorkspace } from "@/features/inventory/InventoryWorkspace";
-import { ProcurementWorkspace } from "@/features/procurement/ProcurementWorkspace";
 import { PreferencesContext } from "@/app/preferencesContext";
 import type { DashboardLanguage } from "@/lib/i18n/translations";
 import { PublicCare } from "@/app/PublicCare";
@@ -321,7 +319,10 @@ export function WorkspaceView({
           onNavigateTab={setActiveTab}
         />
       ) : portal.slug === "supply-chain" ? (
-        safeActiveTab === "Purchase orders" ? <ProcurementWorkspace activeTab="Requisitions" language={dashboardLanguage === "te" ? "te" : "en"} /> : <InventoryWorkspace />
+        <MockWorkspace
+          portal={portal}
+          activeTab={safeActiveTab}
+        />
       ) : safeActiveTab === "Overview" ? (
         <div className="space-y-5">
           <section

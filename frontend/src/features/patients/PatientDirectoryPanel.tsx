@@ -16,9 +16,6 @@ import {
   patchPatientApi,
 } from "./api";
 import { PatientSubResourcesSection } from "./PatientSubResourcesSection";
-import { PatientIdCard } from "./PatientIdCard";
-import { PatientCoverageReadOnlyPanel } from "./PatientCoverageReadOnlyPanel";
-import { PatientDelegationReviewPanel } from "./PatientDelegationReviewPanel";
 import type {
   AdvisoryDuplicateCandidate,
   PatientDetail,
@@ -627,7 +624,6 @@ export function PatientDirectoryPanel({
             selectedDetail &&
             editValues && (
               <div className="space-y-4">
-                <PatientIdCard patient={selectedDetail} />
                 {selectedDetail.identity_status === "merged" && (
                   <div
                     role="alert"
@@ -958,17 +954,17 @@ export function PatientDirectoryPanel({
                       />
                     </FormField>
                     <div className="md:col-span-3">
-                      <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-medium text-ink">
+                      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-medium text-ink">
                         <input
                           id="edit-assisted-reg"
                           type="checkbox"
-                          className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
+                          className="mt-0.5 shrink-0"
                           checked={editValues.isAssistedRegistration}
                           onChange={(e) =>
                             updateEditField("isAssistedRegistration", e.target.checked)
                           }
                         />
-                        <span className="min-w-0 break-words leading-6">
+                        <span>
                           {language === "te"
                             ? "సహాయక నమోదు (స్మార్ట్‌ఫోన్ / ఇమెయిల్ లేదు)"
                             : "Assisted registration (patient has no mobile/smartphone/email)"}
@@ -978,17 +974,17 @@ export function PatientDirectoryPanel({
                   </div>
 
                   <div className="space-y-3 border-t border-line pt-4">
-                    <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold text-ink">
+                    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold text-ink">
                       <input
                         type="checkbox"
-                        className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
+                        className="mt-0.5 shrink-0"
                         checked={editValues.includeGuardian}
                         onChange={(e) => updateEditField("includeGuardian", e.target.checked)}
                       />
-                      <span className="min-w-0 break-words leading-6">Add guardian / attendant (optional — created only if supplied)</span>
+                      <span>Active guardian / attendant details</span>
                     </label>
                     {editValues.includeGuardian && (
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pl-6">
                         <FormField
                           id="edit-guardian-name"
                           label="Guardian full name"
@@ -1029,21 +1025,19 @@ export function PatientDirectoryPanel({
                       </div>
                     )}
 
-                    <label className="checkbox-card cursor-pointer rounded-xl border border-line bg-canvas px-4 py-3.5 text-sm font-semibold text-ink">
+                    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm font-semibold text-ink">
                       <input
                         type="checkbox"
-                        className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
+                        className="mt-0.5 shrink-0"
                         checked={editValues.includeEmergencyContact}
                         onChange={(e) =>
                           updateEditField("includeEmergencyContact", e.target.checked)
                         }
                       />
-                      <span className="min-w-0 break-words leading-6">
-                        Add emergency contact (optional — notification only, never grants consent)
-                      </span>
+                      <span>Emergency contact (notification only, never grants consent)</span>
                     </label>
                     {editValues.includeEmergencyContact && (
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pl-6">
                         <FormField
                           id="edit-ec-name"
                           label="Emergency contact name"
@@ -1115,15 +1109,6 @@ export function PatientDirectoryPanel({
                   language={language}
                   onUpdated={() => openPatientDetail(selectedDetail.id)}
                 />
-                {selectedDetail.identity_status !== "merged" && (
-                  <PatientDelegationReviewPanel
-                    key={selectedDetail.id}
-                    patientId={selectedDetail.id}
-                    guardians={selectedDetail.guardians}
-                    onUpdated={() => openPatientDetail(selectedDetail.id)}
-                  />
-                )}
-                <PatientCoverageReadOnlyPanel key={selectedDetail.id} patientId={selectedDetail.id} />
               </div>
             )
           )}

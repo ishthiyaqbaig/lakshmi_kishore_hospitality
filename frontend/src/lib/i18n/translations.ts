@@ -63,10 +63,6 @@ export const PORTAL_TRANSLATIONS: Record<string, PortalTranslation> = {
     teName: "రిసెప్షన్ (Reception)",
     enTagline: "Patient access and appointments",
     teTagline: "రోగుల నమోదు మరియు అపాయింట్‌మెంట్లు",
-    hiName: "रिसेप्शन",
-    urName: "استقبالیہ",
-    hiTagline: "मरीज़ पंजीकरण और अपॉइंटमेंट",
-    urTagline: "مریضوں کی رجسٹریشن اور اپائنٹمنٹس",
   },
   doctor: {
     enName: "Doctor",
@@ -79,10 +75,6 @@ export const PORTAL_TRANSLATIONS: Record<string, PortalTranslation> = {
     teName: "అత్యవసర విభాగం (Emergency)",
     enTagline: "Triage and urgent care",
     teTagline: "ట్రయేజ్ మరియు అత్యవసర సేవలు",
-    hiName: "आपातकाल",
-    urName: "ہنگامی شعبہ",
-    hiTagline: "ट्रायेज और आपातकालीन देखभाल",
-    urTagline: "ٹرائیج اور ہنگامی نگہداشت",
   },
   nursing: {
     enName: "Nursing",
@@ -95,10 +87,6 @@ export const PORTAL_TRANSLATIONS: Record<string, PortalTranslation> = {
     teName: "ఇన్‌పేషెంట్ (IPD)",
     enTagline: "Admissions and beds",
     teTagline: "అడ్మిషన్లు మరియు పడకలు",
-    hiName: "अंतरंग रोगी विभाग (IPD)",
-    urName: "داخل مریض شعبہ (IPD)",
-    hiTagline: "भर्ती और बेड",
-    urTagline: "داخلے اور بستر",
   },
   icu: {
     enName: "ICU",
@@ -183,10 +171,6 @@ export const PORTAL_TRANSLATIONS: Record<string, PortalTranslation> = {
     teName: "వైద్య రికార్డులు (MRD)",
     enTagline: "Authorized records",
     teTagline: "వైద్య రికార్డుల నిర్వహణ",
-    hiName: "चिकित्सा अभिलेख",
-    urName: "طبی ریکارڈز",
-    hiTagline: "अधिकृत रिकॉर्ड",
-    urTagline: "مجاز ریکارڈز",
   },
   quality: {
     enName: "Quality",
@@ -209,10 +193,6 @@ export const PORTAL_TRANSLATIONS: Record<string, PortalTranslation> = {
 };
 
 const TAB_TRANSLATIONS: Record<string, { en: string; te: string; hi?: string; ur?: string }> = {
-  "Emergency Intake": { en: "Emergency Intake", te: "అత్యవసర నమోదు", hi: "आपातकालीन पंजीकरण", ur: "ہنگامی اندراج" },
-  "Emergency Status": { en: "Emergency Status", te: "అత్యవసర స్థితి", hi: "आपातकालीन स्थिति", ur: "ہنگامی حیثیت" },
-  "Emergency Cases": { en: "Emergency Cases", te: "అత్యవసర కేసులు", hi: "आपातकालीन मामले", ur: "ہنگامی کیسز" },
-  "Emergency Access": { en: "Emergency Access", te: "అత్యవసర యాక్సెస్", hi: "आपातकालीन पहुँच", ur: "ہنگامی رسائی" },
   Overview: { en: "Overview", te: "అవలోకనం (Overview)", hi: "अवलोकन", ur: "جائزہ" },
   "Laboratory Reports": { en: "Laboratory Reports", te: "ప్రయోగశాల నివేదికలు", hi: "प्रयोगशाला रिपोर्ट", ur: "لیبارٹری رپورٹس" },
   "Radiology Reports": { en: "Radiology Reports", te: "రేడియాలజీ నివేదికలు", hi: "रेडियोलॉजी रिपोर्ट", ur: "ریڈیولوجی رپورٹس" },
@@ -223,9 +203,9 @@ const TAB_TRANSLATIONS: Record<string, { en: string; te: string; hi?: string; ur
   Accounts: { en: "Accounts", te: "ఖాతాలు & పాత్రలు", hi: "खाते और भूमिकाएँ", ur: "اکاؤنٹس اور کردار" },
   Audit: { en: "Audit", te: "ఆడిట్ లాగ్", hi: "ऑडिट लॉग", ur: "آڈٹ لاگ" },
   Configuration: { en: "Configuration", te: "సెట్టింగులు", hi: "सेटिंग्स", ur: "ترتیبات" },
-  Patients: { en: "Patients", te: "రోగులు", hi: "मरीज़", ur: "مریض" },
+  Patients: { en: "Patients", te: "రోగులు" },
   Appointments: { en: "Appointments", te: "అపాయింట్‌మెంట్లు", hi: "अपॉइंटमेंट", ur: "اپائنٹمنٹس" },
-  Queue: { en: "Queue", te: "క్యూ & టోకెన్లు", hi: "कतार", ur: "قطار" },
+  Queue: { en: "Queue", te: "క్యూ & టోకెన్లు" },
   Consultations: { en: "Consultations", te: "సంప్రదింపులు" },
   Orders: { en: "Orders", te: "ఆదేశాలు / Rx" },
   "Assigned patients": { en: "Assigned patients", te: "కేటాయించిన రోగులు" },
@@ -280,11 +260,6 @@ const TAB_TRANSLATIONS: Record<string, { en: string; te: string; hi?: string; ur
 
 const CORE_STRINGS = {
   en: {
-    languageLabel: "Language",
-    darkMode: "Dark mode",
-    lightMode: "Light mode",
-    collapseNavigation: "Collapse navigation",
-    expandNavigation: "Expand navigation",
     themeToggle: "Theme",
     workspaceGateway: "Workspace gateway",
     signOut: "Sign out",
@@ -329,11 +304,6 @@ const CORE_STRINGS = {
       "Module layout preview for this deferred section — transaction workflows remain scheduled for subsequent phases; active Sprint 1 workflows remain available in implemented tabs.",
   },
   te: {
-    languageLabel: "భాష",
-    darkMode: "డార్క్ మోడ్",
-    lightMode: "లైట్ మోడ్",
-    collapseNavigation: "నావిగేషన్ కుదించండి",
-    expandNavigation: "నావిగేషన్ విస్తరించండి",
     themeToggle: "థీమ్",
     workspaceGateway: "పోర్టల్ గేట్‌వే",
     signOut: "లాగ్ అవుట్",
@@ -383,22 +353,12 @@ export type CoreStringKey = keyof typeof CORE_STRINGS.en;
 
 const EXTRA_CORE_STRINGS: Record<Exclude<DashboardLanguage, UiLanguage>, Partial<Record<CoreStringKey, string>>> = {
   hi: {
-    languageLabel: "भाषा",
-    darkMode: "डार्क मोड",
-    lightMode: "लाइट मोड",
-    collapseNavigation: "नेविगेशन संक्षिप्त करें",
-    expandNavigation: "नेविगेशन फैलाएँ",
     workspacePrefix: "कार्यस्थान",
     heroEyebrow: "एकीकृत देखभाल • एक अस्पताल",
     switchWorkspace: "कार्यस्थान बदलें",
     signOut: "साइन आउट",
   },
   ur: {
-    languageLabel: "زبان",
-    darkMode: "ڈارک موڈ",
-    lightMode: "لائٹ موڈ",
-    collapseNavigation: "نیویگیشن سمیٹیں",
-    expandNavigation: "نیویگیشن پھیلائیں",
     workspacePrefix: "ورک اسپیس",
     heroEyebrow: "مربوط نگہداشت • ایک ہسپتال",
     switchWorkspace: "ورک اسپیس تبدیل کریں",

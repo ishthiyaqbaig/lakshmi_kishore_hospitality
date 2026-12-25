@@ -7,7 +7,7 @@ import { useAuth } from "@/features/iam/authContextHelpers";
 import { PortalLogin } from "@/features/iam/PortalLogin";
 import { WorkspaceView } from "@/features/iam/WorkspaceView";
 import { PhoneBooking } from "@/app/PhoneBooking";
-import { PublicWebsitePage } from "@/features/public/PublicWebsitePage";
+import { PublicCare } from "@/app/PublicCare";
 import { PreferencesProvider } from "@/app/preferences";
 import { usePreferences } from "@/app/usePreferences";
 import type { PreferredLanguage } from "@/features/patients/types";
@@ -43,12 +43,12 @@ function RoutedApplication() {
         onToggleLanguage={toggleLanguage}
         dark={preference === "dark"}
         onToggleTheme={() => setPreference(preference === "dark" ? "light" : "dark")}
-        authenticatedUserName={user ? (user.full_name || user.username) : null}
+        authenticatedUserName={user?.full_name || null}
         onLogout={logout}
       />}
       <Routes>
-        <Route path="/" element={<PublicWebsitePage />} />
-        <Route path="/public" element={<PublicWebsitePage />} />
+        <Route path="/" element={<PublicCare />} />
+        <Route path="/public" element={<PublicCare />} />
         <Route path="/login" element={<PortalLogin />} />
         <Route path="/login/:slug" element={<PortalLogin />} />
         <Route path="/staff-login" element={<PortalLogin />} />

@@ -1,17 +1,14 @@
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
-const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const proxyTarget = process.env.VITE_DEV_PROXY_TARGET || "http://127.0.0.1:8000";
 
 export default defineConfig({
   plugins: [react()],
-  cacheDir: process.env.VITE_CACHE_DIR || path.resolve(currentDir, "../.vite-cache"),
   resolve: {
     alias: {
-      "@": path.resolve(currentDir, "./src"),
+      "@": path.resolve(__dirname, "./src"),
     },
   },
   server: {
@@ -28,11 +25,6 @@ export default defineConfig({
         changeOrigin: true,
       },
     },
-  },
-  preview: {
-    host: "0.0.0.0",
-    // Lets a temporary review tunnel reach `vite preview`; production traffic is not served by Vite.
-    allowedHosts: true,
   },
   test: {
     environment: "jsdom",

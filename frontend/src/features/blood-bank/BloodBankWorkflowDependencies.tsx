@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import { ErrorState, LoadingState } from "@/components/shared/StateViews";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -43,10 +43,7 @@ export function BloodBankWorkflowDependencies({ language }: { language: Dashboar
     setFailed(false);
     void getBloodBankDemoWorkflow().then(setWorkflow).catch(() => setFailed(true));
   }, []);
-  useEffect(() => {
-    if (!isBloodBankDemoWorkflowAvailable()) return;
-    load();
-  }, [load]);
+  useEffect(() => { load(); }, [load]);
 
   async function act(action: BloodDemoAction) {
     setBusy(true);
@@ -59,19 +56,7 @@ export function BloodBankWorkflowDependencies({ language }: { language: Dashboar
     finally { setBusy(false); }
   }
 
-  if (!isBloodBankDemoWorkflowAvailable()) {
-    return (
-      <Card className="space-y-2">
-        <h3 className="font-semibold">{t.title}</h3>
-        <p role="note" className="text-sm text-muted">
-          {t.viewOnly}
-        </p>
-        <p className="text-xs text-muted">
-          R-17 Blood Bank Officer review is limited to hospital blood requests while donor, collection, screening, compatibility, reservation, issue, and return workflows remain fail-closed.
-        </p>
-      </Card>
-    );
-  }
+  if (!isBloodBankDemoWorkflowAvailable()) return <Card className="space-y-2"><h3 className="font-semibold">{t.title}</h3><p role="note" className="text-sm text-muted">{t.viewOnly}</p></Card>;
   if (failed) return <ErrorState message={t.actionError} onRetry={load} />;
   if (!workflow) return <LoadingState />;
   const nextAction = workflow.next_action && workflow.next_action !== "reset" ? workflow.next_action : null;

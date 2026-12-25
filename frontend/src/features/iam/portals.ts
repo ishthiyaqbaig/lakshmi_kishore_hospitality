@@ -13,7 +13,7 @@ export interface V4PortalMeta {
 
 // Exact 24 V4 portal definitions matching docs/design/nextcare_v4.html
 export const V4_PORTALS: V4PortalMeta[] = [
-  { index: 0, slug: "administration", name: "Administration", symbol: "⚙", accent: "#102d43", tagline: "Users, access, audit", tabs: ["Overview", "Accounts", "Audit", "Configuration", "Emergency Access"], audience: "staff", requiresGrant: true, demoPriority: "P0" },
+  { index: 0, slug: "administration", name: "Administration", symbol: "⚙", accent: "#102d43", tagline: "Users, access, audit", tabs: ["Overview", "Accounts", "Audit", "Configuration"], audience: "staff", requiresGrant: true, demoPriority: "P0" },
   { index: 1, slug: "management", name: "Management", symbol: "▥", accent: "#087f80", tagline: "Executive intelligence", tabs: ["Overview", "Performance", "Reports"], audience: "staff", requiresGrant: true, demoPriority: "P1" },
   { index: 2, slug: "reception", name: "Reception", symbol: "▣", accent: "#087f80", tagline: "Patient access and appointments", tabs: ["Overview", "Patients", "Appointments", "Queue"], audience: "staff", requiresGrant: true, demoPriority: "P0" },
   { index: 3, slug: "doctor", name: "Doctor", symbol: "✚", accent: "#087f80", tagline: "Consultations and clinical orders", tabs: ["Overview", "Patients", "Consultations", "Orders"], audience: "staff", requiresGrant: true, demoPriority: "P0" },

@@ -180,10 +180,7 @@ describe("PatientSubResourcesSection & Rural/Referral FR-PAT", () => {
   });
 
   it("submits rural, assisted registration, shared phone owner, and referral fields", async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(jsonResponse({ data: [] }))
-      .mockResolvedValueOnce(
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       jsonResponse(
         {
           data: {
@@ -199,7 +196,7 @@ describe("PatientSubResourcesSection & Rural/Referral FR-PAT", () => {
         },
         201,
       ),
-      );
+    );
 
     render(<PatientRegistrationForm language="en" />);
 
@@ -228,7 +225,7 @@ describe("PatientSubResourcesSection & Rural/Referral FR-PAT", () => {
       expect(screen.getByText(/Patient registered cleanly/i)).toBeInTheDocument();
     });
 
-    const body = JSON.parse(String(fetchSpy.mock.calls[1][1]?.body));
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
     expect(body.registration_source).toBe("rural");
     expect(body.is_assisted_registration).toBe(true);
     expect(body.shared_phone_belongs_to).toBe("Spouse");

@@ -15,56 +15,45 @@ import {
   type UiLanguage,
 } from "@/lib/i18n/translations";
 
-import {
-  getPharmacyStockApi,
-  listMedicinesApi,
-  listPharmacyQueueApi,
-  type PharmacyStockResponse,
-} from "./api";
+import { listMedicinesApi, listPrescriptionsApi } from "./api";
 import type { PrescriptionRecord } from "./types";
 
 const TEXT = {
   en: {
-    eyebrow: "CONNECTED CARE • PHARMACY WORKSPACE",
+    eyebrow: "CONNECTED CARE • PHARMACY REVIEW",
     refresh: "Refresh",
-    loading: "Loading pharmacy queue, formulary, and store stock...",
-    finalizedRx: "Eligible Queue Prescriptions",
+    loading: "Loading finalized prescriptions and formulary...",
+    finalizedRx: "Finalized Prescriptions",
     formularyCount: "Active Formulary Medicines",
-    stockTitle: "Pharmacy dispensing & store stock",
-    stockReadyBadge: "Live FEFO workflow",
-    stockUnconfiguredBadge: "Store setup required",
-    stockReadyDesc:
-      "FEFO batch reservation, partial dispensing, issue history, guarded returns, and billing event handoffs are active in the Stock & Dispensing workspace.",
-    stockUnconfiguredDesc:
-      "No active pharmacy store is assigned to this department yet. Store assignment and inventory receipts are managed by Supply Chain / Inventory.",
-    openQueue: "Open dispensing & stock",
+    deferredTitle: "Medicine availability",
+    deferredBadge: "Stock updates coming soon",
+    deferredDesc:
+      "Review prescriptions waiting at the pharmacy. Stock counts, dispensing and returns will appear here when they are available.",
+    openQueue: "Open pharmacy queue",
     openRxBtn: "Open Finalized Prescriptions",
-    recentRx: "Recent Eligible Queue Prescriptions",
+    recentRx: "Recent Finalized Prescriptions",
     rxNum: "Rx Number",
     patient: "Patient / UHID",
     status: "Status",
-    noRx: "No valid finalized prescriptions in department scope.",
+    noRx: "No finalized prescriptions visible in department scope yet.",
   },
   te: {
-    eyebrow: "సమన్వయ సేవ • ఫార్మసీ విభాగం",
+    eyebrow: "సమన్వయ సేవ • ఫార్మసీ సమీక్ష",
     refresh: "రిఫ్రెష్",
-    loading: "ఫార్మసీ క్యూ, మందుల జాబితా మరియు స్టాక్ లోడ్ అవుతోంది...",
-    finalizedRx: "అర్హమైన ప్రిస్క్రిప్షన్ క్యూ",
+    loading: "ఖరారు చేసిన ప్రిస్క్రిప్షన్లు మరియు మందుల జాబితా లోడ్ అవుతోంది...",
+    finalizedRx: "ఖరారైన ప్రిస్క్రిప్షన్లు",
     formularyCount: "క్రియాశీల మందుల జాబితా",
-    stockTitle: "ఫార్మసీ పంపిణీ & స్టాక్",
-    stockReadyBadge: "లైవ్ FEFO వర్క్‌ఫ్లో",
-    stockUnconfiguredBadge: "స్టోర్ సెటప్ అవసరం",
-    stockReadyDesc:
-      "FEFO బ్యాచ్ పంపిణీ, పాక్షిక పంపిణీ, జారీ చరిత్ర, రిటర్న్ నమోదు మరియు బిల్లింగ్ హ్యాండ్‌ఆఫ్ స్టాక్ విభాగంలో అందుబాటులో ఉన్నాయి.",
-    stockUnconfiguredDesc:
-      "ఈ విభాగానికి ఇంకా క్రియాశీల ఫార్మసీ స్టోర్ కేటాయించబడలేదు.",
+    deferredTitle: "మందుల లభ్యత",
+    deferredBadge: "స్టాక్ నవీకరణలు త్వరలో వస్తాయి",
+    deferredDesc:
+      "ఫార్మసీలో వేచి ఉన్న ప్రిస్కిప్షన్లను సమీక్షించండి. స్టాక్, పంపిణీ మరియు రిటర్న్ వివరాలు అందుబాటులో వచ్చినప్పుడు ఇక్కడ కనిపిస్తాయి.",
     openQueue: "ఫార్మసీ క్యూ తెరవండి",
     openRxBtn: "ప్రిస్క్రిప్షన్లు తెరవండి",
-    recentRx: "ఇటీవలి అర్హమైన ప్రిస్క్రిప్షన్లు",
+    recentRx: "ఇటీవలి ఖరారైన ప్రిస్క్రిప్షన్లు",
     rxNum: "Rx సంఖ్య",
     patient: "రోగి / UHID",
     status: "స్థితి",
-    noRx: "అర్హమైన ప్రిస్క్రిప్షన్లు ఇంకా లేవు.",
+    noRx: "ఖరారైన ప్రిస్క్రిప్షన్లు ఇంకా లేవు.",
   },
 };
 
@@ -86,21 +75,18 @@ export function PharmacyOverviewPanel({
   const [rxTotal, setRxTotal] = useState(0);
   const [medTotal, setMedTotal] = useState(0);
   const [recentRx, setRecentRx] = useState<PrescriptionRecord[]>([]);
-  const [stockSummary, setStockSummary] = useState<PharmacyStockResponse | null>(null);
 
   const loadSummary = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [rxRes, medRes, stockRes] = await Promise.all([
-        listPharmacyQueueApi({ page_size: "10" }),
+      const [rxRes, medRes] = await Promise.all([
+        listPrescriptionsApi({ status: "finalized", page_size: "10" }),
         listMedicinesApi({ page_size: "10" }),
-        getPharmacyStockApi().catch(() => null),
       ]);
       setRxTotal(rxRes.totalCount);
       setMedTotal(medRes.totalCount);
       setRecentRx(rxRes.items.slice(0, 6));
-      setStockSummary(stockRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load pharmacy summary.");
     } finally {
@@ -111,8 +97,6 @@ export function PharmacyOverviewPanel({
   useEffect(() => {
     void loadSummary();
   }, [loadSummary]);
-
-  const storeConfigured = stockSummary ? stockSummary.store_configured : true;
 
   return (
     <div className="space-y-5">
@@ -150,7 +134,7 @@ export function PharmacyOverviewPanel({
         <LoadingState message={t.loading} />
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Card className="space-y-1">
               <p className="text-xs uppercase tracking-wide text-muted">{t.finalizedRx}</p>
               <p className="text-2xl font-bold text-ink">{rxTotal}</p>
@@ -159,36 +143,17 @@ export function PharmacyOverviewPanel({
               <p className="text-xs uppercase tracking-wide text-muted">{t.formularyCount}</p>
               <p className="text-2xl font-bold text-ink">{medTotal}</p>
             </Card>
-            <Card className="space-y-1">
-              <p className="text-xs uppercase tracking-wide text-muted">Available Store Batches</p>
-              <p className="text-2xl font-bold text-ink">
-                {stockSummary ? stockSummary.summary.available_batches : "—"}
-              </p>
-            </Card>
-            <Card className="space-y-1">
-              <p className="text-xs uppercase tracking-wide text-muted">Near Expiry / Low Stock</p>
-              <p className="text-2xl font-bold text-ink">
-                {stockSummary
-                  ? `${stockSummary.summary.near_expiry_batches} / ${stockSummary.summary.low_stock_items}`
-                  : "—"}
-              </p>
-            </Card>
           </div>
 
           <Card className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-base font-semibold text-ink flex items-center gap-2">
                 <Pill className="h-4 w-4 text-primary" aria-hidden="true" />
-                {t.stockTitle}
+                {t.deferredTitle}
               </h3>
-              <StatusBadge
-                label={storeConfigured ? t.stockReadyBadge : t.stockUnconfiguredBadge}
-                tone={storeConfigured ? "ok" : "warn"}
-              />
+              <StatusBadge label={t.deferredBadge} tone="warn" />
             </div>
-            <p className="text-sm text-muted">
-              {storeConfigured ? t.stockReadyDesc : t.stockUnconfiguredDesc}
-            </p>
+            <p className="text-sm text-muted">{t.deferredDesc}</p>
             <Button type="button" variant="secondary" onClick={() => onNavigateTab("Stock")}>
               {t.openQueue}
             </Button>

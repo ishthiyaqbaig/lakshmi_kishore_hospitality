@@ -10,7 +10,6 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
-  Download,
   Play,
   RefreshCw,
   Save,
@@ -34,11 +33,6 @@ import { DoctorRadiologyOrderPanel } from "@/features/radiology/DoctorRadiologyO
 import { BloodRequests } from "@/features/blood-bank/BloodRequests";
 import { ConsultationPrescriptionSection } from "@/features/prescriptions/ConsultationPrescriptionSection";
 import { EncounterHistoryPanel } from "@/features/emr/EncounterHistoryPanel";
-import { DoctorPatientAllergyAlerts } from "./DoctorPatientAllergyAlerts";
-import { DoctorPatientHistoryPanel } from "./DoctorPatientHistoryPanel";
-import { DoctorOpdActionsPanel } from "./DoctorOpdActionsPanel";
-import { listAppointmentsApi } from "@/features/appointments/api";
-import type { AppointmentItem } from "@/features/appointments/types";
 import { PortalArt } from "@/features/iam/PortalArt";
 import {
   extractNursingApiError,
@@ -47,8 +41,6 @@ import {
 import type { NursingAssessment } from "@/features/nursing/types";
 import type { V4PortalMeta } from "@/features/iam/portals";
 import type { PreferredLanguage } from "@/features/patients/types";
-import { usePreferences } from "@/app/usePreferences";
-import type { DashboardLanguage } from "@/lib/i18n/translations";
 import {
   getCoreText,
   getPortalDisplayName,
@@ -59,7 +51,6 @@ import { buildWebSocketUrl, type RealtimeEnvelope } from "@/lib/realtime/socket"
 
 import {
   completeOpdEncounterApi,
-  downloadOpdConsultationSummaryApi,
   getOpdEncounterDetailApi,
   listOpdEncountersApi,
   listOpdWorklistApi,
@@ -150,40 +141,6 @@ const LABELS = {
     completedByLabel: "Completed by",
     recordedAtLabel: "Recorded at",
     completedAtLabel: "Completed at",
-    upcomingAppointmentsTitle: "Upcoming Appointments",
-    upcomingAppointmentsDescription: "Confirmed appointments assigned to you. Patients awaiting check-in appear here; checked-in patients move to the consultation worklist below.",
-    appointmentsLoading: "Loading your upcoming appointments...",
-    appointmentsEmptyTitle: "No upcoming appointments",
-    appointmentsEmptyDescription: "Confirmed future appointments assigned to you will appear here until check-in.",
-    appointmentPatient: "Patient",
-    appointmentWhen: "Date and time",
-    appointmentDepartment: "Department",
-    appointmentStatus: "Status",
-    awaitingCheckIn: "Confirmed · awaiting check-in",
-    appointmentRefresh: "Refresh appointments",
-    consultationSections: "Consultation sections",
-    sectionOverview: "Patient Overview",
-    sectionClinical: "Clinical Documentation",
-    sectionPrescriptions: "Prescriptions",
-    sectionHistory: "Medical History & Previous PDFs",
-    sectionActions: "Investigations & Other Actions",
-    sectionReview: "Review & Complete",
-    appointmentDetails: "Appointment & queue details",
-    appointmentIdLabel: "Appointment",
-    appointmentDateLabel: "Appointment time",
-    appointmentStatusLabel: "Appointment status",
-    queueTokenLabel: "Queue token",
-    previousVisits: "Open previous visits and PDFs",
-    clinicalDocHeading: "Visit notes",
-    reviewHeading: "Review encounter",
-    reviewDescription: "Confirm the current patient, encounter, and workflow status before completing the consultation.",
-    summaryPdfTitle: "Consultation summary",
-    summaryPdfDescription: "The authorized OPD endpoint creates the existing private consultation summary PDF and records the access in the audit trail.",
-    summaryPdfButton: "Download consultation summary PDF",
-    summaryPdfLoading: "Preparing PDF...",
-    summaryPdfError: "The consultation summary PDF could not be retrieved.",
-    sectionDraftNotice: "Section changes keep these panels mounted. They do not save unsaved notes or prescription edits; use the existing Save actions.",
-    walkInAppointment: "No linked appointment (walk-in)",
   },
   te: {
     heading: "డాక్టర్ OPD కన్సల్టేషన్ వర్క్‌స్పేస్",
@@ -262,78 +219,16 @@ const LABELS = {
     completedByLabel: "పూర్తి చేసిన నర్స్",
     recordedAtLabel: "నమోదు సమయం",
     completedAtLabel: "పూర్తయిన సమయం",
-    upcomingAppointmentsTitle: "రాబోయే అపాయింట్‌మెంట్‌లు",
-    upcomingAppointmentsDescription: "మీకు కేటాయించిన నిర్ధారిత అపాయింట్‌మెంట్‌లు ఇక్కడ కనిపిస్తాయి. చెక్-ఇన్ కోసం వేచి ఉన్నవారు ఇక్కడ ఉంటారు; చెక్-ఇన్ అయినవారు దిగువ సంప్రదింపుల జాబితాకు వెళ్తారు.",
-    appointmentsLoading: "రాబోయే అపాయింట్‌మెంట్‌లు లోడ్ అవుతున్నాయి...",
-    appointmentsEmptyTitle: "రాబోయే అపాయింట్‌మెంట్‌లు లేవు",
-    appointmentsEmptyDescription: "చెక్-ఇన్ వరకు మీకు కేటాయించిన నిర్ధారిత భవిష్యత్ అపాయింట్‌మెంట్‌లు ఇక్కడ కనిపిస్తాయి.",
-    appointmentPatient: "రోగి",
-    appointmentWhen: "తేదీ మరియు సమయం",
-    appointmentDepartment: "విభాగం",
-    appointmentStatus: "స్థితి",
-    awaitingCheckIn: "నిర్ధారితం · చెక్-ఇన్ కోసం వేచి ఉంది",
-    appointmentRefresh: "అపాయింట్‌మెంట్‌లను రిఫ్రెష్ చేయండి",
-    consultationSections: "కన్సల్టేషన్ విభాగాలు",
-    sectionOverview: "రోగి అవలోకనం",
-    sectionClinical: "క్లినికల్ డాక్యుమెంటేషన్",
-    sectionPrescriptions: "ప్రిస్క్రిప్షన్‌లు",
-    sectionHistory: "వైద్య చరిత్ర మరియు మునుపటి PDFలు",
-    sectionActions: "పరీక్షలు మరియు ఇతర చర్యలు",
-    sectionReview: "పరిశీలించి పూర్తి చేయండి",
-    appointmentDetails: "అపాయింట్‌మెంట్ మరియు క్యూ వివరాలు",
-    appointmentIdLabel: "అపాయింట్‌మెంట్",
-    appointmentDateLabel: "అపాయింట్‌మెంట్ సమయం",
-    appointmentStatusLabel: "అపాయింట్‌మెంట్ స్థితి",
-    queueTokenLabel: "క్యూ టోకెన్",
-    previousVisits: "మునుపటి సందర్శనలు మరియు PDFలు తెరవండి",
-    clinicalDocHeading: "సందర్శన నోట్స్",
-    reviewHeading: "ఎన్కౌంటర్‌ను సమీక్షించండి",
-    reviewDescription: "కన్సల్టేషన్ పూర్తి చేయడానికి ముందు రోగి, ఎన్కౌంటర్ మరియు ప్రక్రియ స్థితిని నిర్ధారించండి.",
-    summaryPdfTitle: "కన్సల్టేషన్ సారాంశం",
-    summaryPdfDescription: "అధీకృత OPD ఎండ్‌పాయింట్ ప్రైవేట్ సారాంశ PDFను తయారు చేసి ఆడిట్‌లో నమోదు చేస్తుంది.",
-    summaryPdfButton: "కన్సల్టేషన్ సారాంశ PDF డౌన్‌లోడ్ చేయండి",
-    summaryPdfLoading: "PDF సిద్ధమవుతోంది...",
-    summaryPdfError: "కన్సల్టేషన్ సారాంశ PDF పొందలేకపోయాం.",
-    sectionDraftNotice: "విభాగాలు మార్చినప్పుడు ప్యానెల్‌లు మౌంట్‌లోనే ఉంటాయి. నోట్స్ లేదా ప్రిస్క్రిప్షన్ మార్పులు స్వయంగా సేవ్ కావు; Save చర్యలను ఉపయోగించండి.",
-    walkInAppointment: "లింక్ చేసిన అపాయింట్‌మెంట్ లేదు (వాక్-ఇన్)",
-  },
-  hi: {
-    heading: "डॉक्टर ओपीडी परामर्श कार्यक्षेत्र", subtitle: "अपने लिए निर्धारित परामर्श देखें, मुलाक़ात के नोट अपडेट करें और स्वीकृत प्रारंभ/समापन प्रक्रिया पूरी करें।",
-    worklistTitle: "आपके लिए निर्धारित परामर्श सूची", activeMode: "सक्रिय सूची", historyMode: "सभी मुलाक़ातें", statusFilter: "स्थिति", visitTypeFilter: "मुलाक़ात का प्रकार", searchPlaceholder: "UHID, मरीज़, मुलाक़ात संख्या खोजें", refresh: "रीफ़्रेश करें", loadingList: "निर्धारित ओपीडी परामर्श लोड हो रहे हैं...", loadingDetail: "मुलाक़ात का विवरण लोड हो रहा है...", emptyTitle: "कोई निर्धारित परामर्श नहीं", emptyDesc: "आपके लिए निर्धारित चेक-इन या वॉक-इन मुलाक़ातें यहाँ दिखाई देंगी।", selectAction: "परामर्श खोलें", detailTitle: "चयनित परामर्श विवरण", patientBanner: "मरीज़ और मुलाक़ात की पहचान", reasonLabel: "मुलाक़ात का कारण / मुख्य शिकायत", followUpLabel: "चिकित्सकीय फ़ॉलो-अप निर्देश", saveNotes: "नोट सहेजें", savingNotes: "सहेजा जा रहा है...", startAction: "परामर्श शुरू करें", startingAction: "शुरू हो रहा है...", completeAction: "परामर्श पूरा करें", completingAction: "पूरा हो रहा है...", confirmCompleteTitle: "ओपीडी परामर्श पूरा करें?", confirmCompleteMessage: "पूरा करने पर मुलाक़ात के बदलाव अंतिम होंगे, जुड़ी अपॉइंटमेंट/टोकन पूरी होगी और ओपीडी बिलिंग अनुरोध भेजा जाएगा।", confirmButton: "पूरा करने की पुष्टि करें", selectPrompt: "मरीज़ का संदर्भ देखने और परामर्श दर्ज करने के लिए अपनी निर्धारित सूची से मुलाक़ात चुनें।", completedImmutableNote: "यह मुलाक़ात पूरी हो चुकी है; परिचालन नोट अंतिम और केवल-पढ़ने योग्य हैं।", totalWorklistKpi: "निर्धारित सूची", listedActiveKpi: "मसौदा / जारी (पृष्ठ)", listedDoneKpi: "पूरे (पृष्ठ)", openOrdersBtn: "प्रिस्क्रिप्शन खोलें", allStatuses: "सभी स्थितियाँ", draftOpt: "मसौदा", inProgressOpt: "जारी", completedOpt: "पूरा", allVisitTypes: "सभी प्रकार", newVisitOpt: "नया परामर्श", followUpOpt: "फ़ॉलो-अप", urgentOpt: "अत्यावश्यक", colEncounter: "मुलाक़ात", colPatient: "मरीज़", colToken: "कतार टोकन", colService: "सेवा विवरण", colStatus: "स्थिति", colAction: "कार्रवाई", vitalsHeading: "नर्सिंग महत्वपूर्ण संकेत और हस्तांतरण", vitalsLoading: "पूरे किए गए नर्सिंग संकेत लोड हो रहे हैं...", vitalsEmptyTitle: "नर्सिंग हस्तांतरण पूरा नहीं हुआ", vitalsEmptyDesc: "नर्सिंग आकलन और हस्तांतरण पूरा होने पर संकेत और टिप्पणियाँ यहाँ दिखाई देंगी।", unavailable: "उपलब्ध नहीं", tempLabel: "तापमान", pulseLabel: "नाड़ी", respLabel: "श्वसन दर", bpLabel: "रक्तचाप", spo2Label: "ऑक्सीजन स्तर", weightLabel: "वज़न", heightLabel: "लंबाई", painLabel: "दर्द अंक", observationsLabel: "नर्सिंग टिप्पणियाँ", escalationWarning: "चिकित्सकीय समीक्षा के लिए चिह्नित", escalationNoteLabel: "एस्केलेशन टिप्पणी", handoffConfirmedLabel: "हस्तांतरण की पुष्टि हुई", handoffPendingLabel: "हस्तांतरण लंबित", handoffNoteLabel: "हस्तांतरण टिप्पणी", recordedByLabel: "दर्ज किया", completedByLabel: "पूरा किया", recordedAtLabel: "दर्ज समय", completedAtLabel: "पूरा होने का समय", upcomingAppointmentsTitle: "आगामी अपॉइंटमेंट", upcomingAppointmentsDescription: "आपके लिए निर्धारित पुष्ट अपॉइंटमेंट यहाँ हैं। चेक-इन की प्रतीक्षा कर रहे मरीज़ यहीं दिखेंगे; चेक-इन के बाद वे नीचे परामर्श सूची में आएँगे।", appointmentsLoading: "आगामी अपॉइंटमेंट लोड हो रहे हैं...", appointmentsEmptyTitle: "कोई आगामी अपॉइंटमेंट नहीं", appointmentsEmptyDescription: "चेक-इन तक आपके लिए निर्धारित पुष्ट भविष्य की अपॉइंटमेंट यहाँ दिखाई देंगी।", appointmentPatient: "मरीज़", appointmentWhen: "तारीख और समय", appointmentDepartment: "विभाग", appointmentStatus: "स्थिति", awaitingCheckIn: "पुष्ट · चेक-इन लंबित", appointmentRefresh: "अपॉइंटमेंट रीफ़्रेश करें", consultationSections: "परामर्श अनुभाग", sectionOverview: "मरीज़ का अवलोकन", sectionClinical: "चिकित्सकीय दस्तावेज़", sectionPrescriptions: "प्रिस्क्रिप्शन", sectionHistory: "चिकित्सकीय इतिहास और पिछले PDF", sectionActions: "जाँच और अन्य कार्रवाइयाँ", sectionReview: "समीक्षा और पूरा करें", appointmentDetails: "अपॉइंटमेंट और कतार विवरण", appointmentIdLabel: "अपॉइंटमेंट", appointmentDateLabel: "अपॉइंटमेंट का समय", appointmentStatusLabel: "अपॉइंटमेंट स्थिति", queueTokenLabel: "कतार टोकन", previousVisits: "पिछली मुलाक़ातें और PDF खोलें", clinicalDocHeading: "मुलाक़ात के नोट", reviewHeading: "मुलाक़ात की समीक्षा", reviewDescription: "परामर्श पूरा करने से पहले मरीज़, मुलाक़ात और प्रक्रिया की स्थिति की पुष्टि करें।", summaryPdfTitle: "परामर्श सारांश", summaryPdfDescription: "स्वीकृत ओपीडी सेवा निजी परामर्श सारांश PDF बनाती है और पहुँच को ऑडिट रिकॉर्ड में दर्ज करती है।", summaryPdfButton: "परामर्श सारांश PDF डाउनलोड करें", summaryPdfLoading: "PDF तैयार हो रही है...", summaryPdfError: "परामर्श सारांश PDF प्राप्त नहीं हो सकी।", sectionDraftNotice: "अनुभाग बदलने पर पैनल खुले रहते हैं। बिना सहेजे नोट या प्रिस्क्रिप्शन बदलाव अपने आप सहेजे नहीं जाते; Save बटन का उपयोग करें।", walkInAppointment: "कोई जुड़ी अपॉइंटमेंट नहीं (वॉक-इन)",
-  },
-  ur: {
-    heading: "ڈاکٹر او پی ڈی مشاورت کا ورک اسپیس", subtitle: "اپنے لیے مختص مشاورت دیکھیں، دورے کے نوٹس اپ ڈیٹ کریں، اور منظور شدہ آغاز/اختتام کا عمل مکمل کریں۔",
-    worklistTitle: "آپ کے لیے مختص مشاورت کی فہرست", activeMode: "فعال فہرست", historyMode: "تمام دورے", statusFilter: "حالت", visitTypeFilter: "دورے کی قسم", searchPlaceholder: "UHID، مریض یا دورہ نمبر تلاش کریں", refresh: "تازہ کریں", loadingList: "مختص او پی ڈی مشاورت لوڈ ہو رہی ہیں...", loadingDetail: "دورے کی تفصیل لوڈ ہو رہی ہے...", emptyTitle: "کوئی مختص مشاورت نہیں", emptyDesc: "آپ کے لیے مختص چیک اِن یا واک اِن دورے یہاں دکھائی دیں گے۔", selectAction: "مشاورت کھولیں", detailTitle: "منتخب مشاورت کی تفصیل", patientBanner: "مریض اور دورے کی شناخت", reasonLabel: "دورے کی وجہ / بنیادی شکایت", followUpLabel: "طبی فالو اَپ ہدایات", saveNotes: "نوٹس محفوظ کریں", savingNotes: "محفوظ ہو رہے ہیں...", startAction: "مشاورت شروع کریں", startingAction: "شروع ہو رہی ہے...", completeAction: "مشاورت مکمل کریں", completingAction: "مکمل ہو رہی ہے...", confirmCompleteTitle: "او پی ڈی مشاورت مکمل کریں؟", confirmCompleteMessage: "مکمل کرنے سے دورے کی ترامیم حتمی ہوں گی، منسلک اپائنٹمنٹ/ٹوکن مکمل ہوگا اور او پی ڈی بلنگ کی درخواست بھیجی جائے گی۔", confirmButton: "مکمل کرنے کی تصدیق کریں", selectPrompt: "مریض کی معلومات دیکھنے اور مشاورت درج کرنے کے لیے اپنی مختص فہرست سے ایک دورہ منتخب کریں۔", completedImmutableNote: "یہ دورہ مکمل ہو چکا ہے؛ عملی نوٹس حتمی اور صرف پڑھنے کے لیے ہیں۔", totalWorklistKpi: "مختص فہرست", listedActiveKpi: "مسودہ / جاری (صفحہ)", listedDoneKpi: "مکمل (صفحہ)", openOrdersBtn: "نسخے کھولیں", allStatuses: "تمام حالتیں", draftOpt: "مسودہ", inProgressOpt: "جاری", completedOpt: "مکمل", allVisitTypes: "تمام اقسام", newVisitOpt: "نئی مشاورت", followUpOpt: "فالو اَپ", urgentOpt: "فوری", colEncounter: "دورہ", colPatient: "مریض", colToken: "قطار ٹوکن", colService: "سروس کی تفصیل", colStatus: "حالت", colAction: "عمل", vitalsHeading: "نرسنگ اہم علامات اور حوالگی", vitalsLoading: "مکمل نرسنگ علامات لوڈ ہو رہی ہیں...", vitalsEmptyTitle: "نرسنگ حوالگی مکمل نہیں", vitalsEmptyDesc: "نرسنگ جائزہ اور حوالگی مکمل ہونے پر علامات اور مشاہدات یہاں دکھائے جائیں گے۔", unavailable: "دستیاب نہیں", tempLabel: "درجہ حرارت", pulseLabel: "نبض", respLabel: "سانس کی رفتار", bpLabel: "بلڈ پریشر", spo2Label: "آکسیجن کی سطح", weightLabel: "وزن", heightLabel: "قد", painLabel: "درد کا اسکور", observationsLabel: "نرسنگ مشاہدات", escalationWarning: "طبی جائزے کے لیے نشان زد", escalationNoteLabel: "ایسکلیشن نوٹ", handoffConfirmedLabel: "حوالگی کی تصدیق ہو گئی", handoffPendingLabel: "حوالگی زیرِ التوا", handoffNoteLabel: "حوالگی کا نوٹ", recordedByLabel: "درج کیا", completedByLabel: "مکمل کیا", recordedAtLabel: "درج کرنے کا وقت", completedAtLabel: "مکمل ہونے کا وقت", upcomingAppointmentsTitle: "آئندہ اپائنٹمنٹس", upcomingAppointmentsDescription: "آپ کے لیے مختص تصدیق شدہ اپائنٹمنٹس یہاں ہیں۔ چیک اِن کے منتظر مریض یہیں دکھیں گے؛ چیک اِن کے بعد وہ نیچے مشاورت کی فہرست میں آئیں گے۔", appointmentsLoading: "آئندہ اپائنٹمنٹس لوڈ ہو رہی ہیں...", appointmentsEmptyTitle: "کوئی آئندہ اپائنٹمنٹ نہیں", appointmentsEmptyDescription: "چیک اِن تک آپ کے لیے مختص تصدیق شدہ مستقبل کی اپائنٹمنٹس یہاں دکھائی دیں گی۔", appointmentPatient: "مریض", appointmentWhen: "تاریخ اور وقت", appointmentDepartment: "شعبہ", appointmentStatus: "حالت", awaitingCheckIn: "تصدیق شدہ · چیک اِن زیرِ التوا", appointmentRefresh: "اپائنٹمنٹس تازہ کریں", consultationSections: "مشاورت کے حصے", sectionOverview: "مریض کا جائزہ", sectionClinical: "طبی دستاویزات", sectionPrescriptions: "نسخے", sectionHistory: "طبی تاریخ اور سابقہ PDF", sectionActions: "ٹیسٹ اور دیگر اقدامات", sectionReview: "جائزہ اور تکمیل", appointmentDetails: "اپائنٹمنٹ اور قطار کی تفصیل", appointmentIdLabel: "اپائنٹمنٹ", appointmentDateLabel: "اپائنٹمنٹ کا وقت", appointmentStatusLabel: "اپائنٹمنٹ کی حالت", queueTokenLabel: "قطار ٹوکن", previousVisits: "پچھلے دورے اور PDF کھولیں", clinicalDocHeading: "دورے کے نوٹس", reviewHeading: "دورے کا جائزہ", reviewDescription: "مشاورت مکمل کرنے سے پہلے مریض، دورے اور عمل کی حالت کی تصدیق کریں۔", summaryPdfTitle: "مشاورت کا خلاصہ", summaryPdfDescription: "منظور شدہ او پی ڈی سروس نجی مشاورت کا خلاصہ PDF بناتی ہے اور رسائی کو آڈٹ میں درج کرتی ہے۔", summaryPdfButton: "مشاورت کا خلاصہ PDF ڈاؤن لوڈ کریں", summaryPdfLoading: "PDF تیار ہو رہی ہے...", summaryPdfError: "مشاورت کا خلاصہ PDF حاصل نہیں ہو سکی۔", sectionDraftNotice: "حصے بدلنے پر پینل کھلے رہتے ہیں۔ غیر محفوظ نوٹس یا نسخے کی ترامیم خود محفوظ نہیں ہوتیں؛ موجودہ Save بٹن استعمال کریں۔", walkInAppointment: "کوئی منسلک اپائنٹمنٹ نہیں (واک اِن)",
   },
 };
 
-function extractErr(err: unknown, language: DashboardLanguage): string {
+function extractErr(err: unknown): string {
   if (err && typeof err === "object" && "error" in err) {
     const apiErr = err as ApiErrorEnvelope;
     return apiErr.error?.message || "OPD request failed.";
   }
-  return language === "hi"
-    ? "NextCare OPD सेवा से संपर्क नहीं हो सका।"
-    : language === "ur"
-      ? "NextCare OPD سروس سے رابطہ نہیں ہو سکا۔"
-      : language === "te"
-        ? "NextCare OPD APIని చేరుకోలేకపోయాం."
-        : "Unable to reach NextCare OPD API.";
+  return "Unable to reach NextCare OPD API.";
 }
-
-function savePrivatePdf(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.rel = "noreferrer";
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-type ConsultationSection = "overview" | "clinical" | "prescriptions" | "history" | "actions" | "review";
 
 function encounterTone(
   status: OpdEncounterStatus,
@@ -346,16 +241,6 @@ function encounterTone(
     default:
       return "neutral";
   }
-}
-
-function displayEncounterStatus(status: OpdEncounterStatus, language: DashboardLanguage): string {
-  const labels: Record<DashboardLanguage, Record<OpdEncounterStatus, string>> = {
-    en: { draft: "Draft", in_progress: "In progress", completed: "Completed" },
-    te: { draft: "డ్రాఫ్ట్", in_progress: "కొనసాగుతోంది", completed: "పూర్తయింది" },
-    hi: { draft: "मसौदा", in_progress: "जारी", completed: "पूरा" },
-    ur: { draft: "مسودہ", in_progress: "جاری", completed: "مکمل" },
-  };
-  return labels[language][status];
 }
 
 function snapshotTone(
@@ -374,39 +259,22 @@ export function DoctorWorkspace({
   consultationId,
   onOpenConsultation,
 }: {
-  language?: DashboardLanguage;
+  language?: PreferredLanguage;
   defaultMode?: "worklist" | "all";
   portal?: V4PortalMeta;
-  roleCode?: string;
   onOpenOrders?: () => void;
   consultationId?: string;
   onOpenConsultation?: (encounterId: string) => void;
 }) {
-  const selectedUiLanguage = usePreferences().lang;
-  const activeLanguage = (selectedUiLanguage === 2 ? "hi" : selectedUiLanguage === 3 ? "ur" : selectedUiLanguage === 1 ? "te" : language) as DashboardLanguage;
-  const t = LABELS[activeLanguage];
-  const moduleDirection = activeLanguage === "ur" ? "rtl" : "ltr";
-  const legacyLanguage: PreferredLanguage = activeLanguage === "te" ? "te" : "en";
-  const activeLanguageRef = useRef(activeLanguage);
-  activeLanguageRef.current = activeLanguage;
-  const identityLabels = activeLanguage === "hi"
-    ? { patient: "मरीज़", clinician: "चिकित्सक और विभाग", encounter: "मुलाक़ात और सेवा", fallbackService: "डिफ़ॉल्ट सेवा कॉन्फ़िगर नहीं है", appointment: "अपॉइंटमेंट" }
-    : activeLanguage === "ur"
-      ? { patient: "مریض", clinician: "معالج اور شعبہ", encounter: "دورہ اور سروس", fallbackService: "ڈیفالٹ سروس ترتیب نہیں دی گئی", appointment: "اپائنٹمنٹ" }
-      : activeLanguage === "te"
-        ? { patient: "రోగి", clinician: "వైద్యుడు మరియు విభాగం", encounter: "ఎన్కౌంటర్ మరియు సేవ", fallbackService: "డిఫాల్ట్ సేవ కాన్ఫిగర్ చేయబడలేదు", appointment: "అపాయింట్‌మెంట్" }
-        : { patient: "Patient", clinician: "Clinician & Department", encounter: "Encounter & service", fallbackService: "Default service unconfigured", appointment: "Appointment" };
-  const dateLocale = activeLanguage === "te" ? "te-IN" : activeLanguage === "hi" ? "hi-IN" : activeLanguage === "ur" ? "ur-IN" : "en-IN";
+  const t = LABELS[language];
   const isConsultationOnly = Boolean(consultationId);
+
   const [listMode, setListMode] = useState<"worklist" | "all">(defaultMode);
   const [statusFilter, setStatusFilter] = useState<OpdEncounterStatus | "">("");
   const [visitTypeFilter, setVisitTypeFilter] = useState<OpdVisitType | "">("");
   const [searchTerm, setSearchTerm] = useState("");
 
   const [encounters, setEncounters] = useState<OpdEncounterItem[]>([]);
-  const [upcomingAppointments, setUpcomingAppointments] = useState<AppointmentItem[]>([]);
-  const [loadingAppointments, setLoadingAppointments] = useState(true);
-  const [appointmentsError, setAppointmentsError] = useState<string | null>(null);
   const [totalCount, setTotalCount] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(consultationId ?? null);
   const [selectedEncounter, setSelectedEncounter] =
@@ -421,9 +289,6 @@ export function DoctorWorkspace({
   const [savingNotes, setSavingNotes] = useState(false);
   const [transitioning, setTransitioning] = useState(false);
   const [confirmCompleteOpen, setConfirmCompleteOpen] = useState(false);
-  const [consultationSection, setConsultationSection] = useState<ConsultationSection>("overview");
-  const [downloadingSummary, setDownloadingSummary] = useState(false);
-  const [summaryPdfError, setSummaryPdfError] = useState("");
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [nursingAssessments, setNursingAssessments] = useState<NursingAssessment[]>([]);
   const [loadingVitals, setLoadingVitals] = useState(false);
@@ -435,15 +300,6 @@ export function DoctorWorkspace({
   const detailReqSeqRef = useRef(0);
   const nursingReqSeqRef = useRef(0);
   selectedIdRef.current = selectedId;
-
-  const consultationSections: Array<{ id: ConsultationSection; label: string }> = [
-    { id: "overview", label: t.sectionOverview },
-    { id: "clinical", label: t.sectionClinical },
-    { id: "prescriptions", label: t.sectionPrescriptions },
-    { id: "history", label: t.sectionHistory },
-    { id: "actions", label: t.sectionActions },
-    { id: "review", label: t.sectionReview },
-  ];
 
   const loadWorklist = useCallback(async () => {
     setLoadingList(true);
@@ -460,33 +316,11 @@ export function DoctorWorkspace({
       setEncounters(res.items);
       setTotalCount(res.totalCount);
     } catch (err) {
-      setError(extractErr(err, activeLanguageRef.current));
+      setError(extractErr(err));
     } finally {
       setLoadingList(false);
     }
   }, [listMode, statusFilter, visitTypeFilter, searchTerm]);
-
-  const loadUpcomingAppointments = useCallback(async () => {
-    setLoadingAppointments(true);
-    setAppointmentsError(null);
-    try {
-      const res = await listAppointmentsApi({
-        status: "confirmed",
-        ordering: "start_at",
-        page_size: 100,
-      });
-      const now = Date.now();
-      setUpcomingAppointments(
-        res.items.filter(
-          (item) => item.status === "confirmed" && new Date(item.start_at).getTime() >= now,
-        ),
-      );
-    } catch (err) {
-      setAppointmentsError(extractErr(err, activeLanguageRef.current));
-    } finally {
-      setLoadingAppointments(false);
-    }
-  }, []);
 
   const loadDetail = useCallback(async (encounterId: string) => {
     const reqSeq = ++detailReqSeqRef.current;
@@ -504,7 +338,7 @@ export function DoctorWorkspace({
       if (detailReqSeqRef.current !== reqSeq || selectedIdRef.current !== encounterId) {
         return;
       }
-      setError(extractErr(err, activeLanguageRef.current));
+      setError(extractErr(err));
     } finally {
       if (detailReqSeqRef.current === reqSeq && selectedIdRef.current === encounterId) {
         setLoadingDetail(false);
@@ -541,16 +375,6 @@ export function DoctorWorkspace({
   }, [loadWorklist]);
 
   useEffect(() => {
-    if (!isConsultationOnly) void loadUpcomingAppointments();
-  }, [isConsultationOnly, loadUpcomingAppointments]);
-
-  useEffect(() => {
-    if (isConsultationOnly || defaultMode !== "worklist" || portal?.slug !== "doctor") return;
-    const timer = window.setInterval(() => void loadUpcomingAppointments(), 30_000);
-    return () => window.clearInterval(timer);
-  }, [defaultMode, isConsultationOnly, loadUpcomingAppointments, portal?.slug]);
-
-  useEffect(() => {
     if (consultationId) setSelectedId(consultationId);
   }, [consultationId]);
 
@@ -577,7 +401,6 @@ export function DoctorWorkspace({
     socket.onopen = () => {
       setWsConnected(true);
       void loadWorklist();
-      void loadUpcomingAppointments();
     };
     socket.onmessage = (event) => {
       try {
@@ -587,12 +410,9 @@ export function DoctorWorkspace({
           msg.event_type === "appointment.status_changed"
         ) {
           void loadWorklist();
-          void loadUpcomingAppointments();
           if (selectedId) {
             void loadDetail(selectedId);
           }
-        } else if (msg.event_type?.startsWith("appointment.")) {
-          void loadUpcomingAppointments();
         } else if (msg.event_type === "nursing.assessment.completed") {
           if (selectedId) {
             void loadNursingVitals(selectedId);
@@ -609,7 +429,7 @@ export function DoctorWorkspace({
     return () => {
       socket?.close();
     };
-  }, [loadWorklist, loadUpcomingAppointments, loadDetail, loadNursingVitals, selectedId]);
+  }, [loadWorklist, loadDetail, loadNursingVitals, selectedId]);
 
   const handleSaveNotes = async (e: FormEvent) => {
     e.preventDefault();
@@ -629,7 +449,7 @@ export function DoctorWorkspace({
       setHistoryRefreshKey((k) => k + 1);
       await loadWorklist();
     } catch (err) {
-      setError(extractErr(err, activeLanguageRef.current));
+      setError(extractErr(err));
     } finally {
       setSavingNotes(false);
     }
@@ -647,7 +467,7 @@ export function DoctorWorkspace({
       setHistoryRefreshKey((k) => k + 1);
       await loadWorklist();
     } catch (err) {
-      setError(extractErr(err, activeLanguage));
+      setError(extractErr(err));
     } finally {
       setTransitioning(false);
     }
@@ -668,23 +488,9 @@ export function DoctorWorkspace({
       setHistoryRefreshKey((k) => k + 1);
       await loadWorklist();
     } catch (err) {
-      setError(extractErr(err, activeLanguage));
+      setError(extractErr(err));
     } finally {
       setTransitioning(false);
-    }
-  };
-
-  const handleDownloadSummary = async () => {
-    if (!selectedEncounter) return;
-    setDownloadingSummary(true);
-    setSummaryPdfError("");
-    try {
-      const blob = await downloadOpdConsultationSummaryApi(selectedEncounter.id);
-      savePrivatePdf(blob, `${selectedEncounter.encounter_number}-summary.pdf`);
-    } catch {
-      setSummaryPdfError(t.summaryPdfError);
-    } finally {
-      setDownloadingSummary(false);
     }
   };
 
@@ -692,7 +498,7 @@ export function DoctorWorkspace({
   const doneInPageCount = encounters.filter((e) => e.status === "completed").length;
 
   return (
-    <div className="space-y-6" lang={activeLanguage} dir={moduleDirection}>
+    <div className="space-y-6">
       {!isConsultationOnly && defaultMode === "worklist" && portal && (
         <>
           <section
@@ -701,13 +507,13 @@ export function DoctorWorkspace({
           >
             <div>
               <small className="text-xs font-semibold uppercase tracking-wider text-[#b7f2ee]">
-                {getCoreText(activeLanguage, "heroEyebrow")}
+                {getCoreText(language, "heroEyebrow")}
               </small>
               <h2 className="mt-1 text-2xl font-bold">
-                {getPortalDisplayName(portal.slug, portal.name, activeLanguage)}
+                {getPortalDisplayName(portal.slug, portal.name, language)}
               </h2>
               <p className="mt-1 text-sm text-[#e1f6f6]">
-                {getPortalDisplayTagline(portal.slug, portal.tagline, activeLanguage)}
+                {getPortalDisplayTagline(portal.slug, portal.tagline, language)}
               </p>
               {onOpenOrders && (
                 <div className="mt-4">
@@ -743,77 +549,13 @@ export function DoctorWorkspace({
             <Stethoscope className="h-5 w-5 text-primary" aria-hidden="true" />
             <h2 className="text-lg font-bold text-ink">{t.heading}</h2>
           </div>
-          <div className="flex items-center gap-3">
-            <StatusBadge label="Sync" tone={wsConnected ? "ok" : "neutral"} />
-          </div>
+          <StatusBadge
+            label="Sync"
+            tone={wsConnected ? "ok" : "neutral"}
+          />
         </div>
         <p className="text-sm text-muted">{t.subtitle}</p>
       </Card>
-
-      {!isConsultationOnly && defaultMode === "worklist" && portal?.slug === "doctor" && (
-        <Card className="space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-bold text-ink">{t.upcomingAppointmentsTitle}</h2>
-              <p className="mt-1 max-w-3xl text-sm text-muted">{t.upcomingAppointmentsDescription}</p>
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => void loadUpcomingAppointments()}
-              disabled={loadingAppointments}
-            >
-              <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              {t.appointmentRefresh}
-            </Button>
-          </div>
-          {appointmentsError ? (
-            <ErrorState message={appointmentsError} onRetry={() => void loadUpcomingAppointments()} />
-          ) : loadingAppointments ? (
-            <LoadingState message={t.appointmentsLoading} />
-          ) : upcomingAppointments.length === 0 ? (
-            <EmptyState title={t.appointmentsEmptyTitle} description={t.appointmentsEmptyDescription} />
-          ) : (
-            <div className="grid gap-3 lg:grid-cols-2">
-              {upcomingAppointments.map((appointment) => (
-                <article key={appointment.id} className="rounded-xl border border-line bg-canvas p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-mono text-muted">{appointment.appointment_number}</p>
-                    </div>
-                    <StatusBadge label={t.awaitingCheckIn} tone="neutral" />
-                  </div>
-                  <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-                    <div>
-                      <dt className="text-xs text-muted">{t.appointmentPatient}</dt>
-                      <dd className="font-medium text-ink">
-                        {appointment.patient_name} <span className="font-normal text-muted">· {appointment.uhid}</span>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-muted">{t.appointmentWhen}</dt>
-                      <dd className="font-medium text-ink">
-                        {new Date(appointment.start_at).toLocaleString(
-                          dateLocale,
-                          { dateStyle: "medium", timeStyle: "short" },
-                        )}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-muted">{t.appointmentDepartment}</dt>
-                      <dd className="font-medium text-ink">{appointment.department_name}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-muted">{t.appointmentStatus}</dt>
-                      <dd className="font-medium capitalize text-ink">{appointment.status.replace(/_/g, " ")}</dd>
-                    </div>
-                  </dl>
-                </article>
-              ))}
-            </div>
-          )}
-        </Card>
-      )}
 
       {error && <ErrorState message={error} onRetry={() => void loadWorklist()} />}
 
@@ -893,7 +635,6 @@ export function DoctorWorkspace({
             variant="secondary"
             onClick={() => {
               void loadWorklist();
-              void loadUpcomingAppointments();
               if (selectedId) {
                 void loadNursingVitals(selectedId);
                 setHistoryRefreshKey((k) => k + 1);
@@ -969,7 +710,7 @@ export function DoctorWorkspace({
                 key: "status",
                 header: t.colStatus,
                 render: (r) => (
-                  <StatusBadge label={displayEncounterStatus(r.status, activeLanguage)} tone={encounterTone(r.status)} />
+                  <StatusBadge label={r.status} tone={encounterTone(r.status)} />
                 ),
               },
               {
@@ -997,36 +738,7 @@ export function DoctorWorkspace({
       ) : loadingDetail ? (
         <LoadingState message={t.loadingDetail} />
       ) : selectedEncounter ? (
-        <div className="space-y-4">
-          <Card className="space-y-3">
-            <div>
-              <h3 className="text-base font-semibold text-ink">{t.consultationSections}</h3>
-              <p className="mt-1 text-xs text-muted">{t.sectionDraftNotice}</p>
-            </div>
-            <nav aria-label={t.consultationSections} className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-              {consultationSections.map((section) => (
-                <Button
-                  key={section.id}
-                  id={`opd-consultation-tab-${section.id}`}
-                  type="button"
-                  variant={consultationSection === section.id ? "default" : "secondary"}
-                  aria-pressed={consultationSection === section.id}
-                  aria-controls={`opd-consultation-panel-${section.id}`}
-                  onClick={() => setConsultationSection(section.id)}
-                  className="justify-start"
-                >
-                  {section.label}
-                </Button>
-              ))}
-            </nav>
-          </Card>
-
-          <section
-            id="opd-consultation-panel-overview"
-            aria-labelledby="opd-consultation-tab-overview"
-            hidden={consultationSection !== "overview"}
-            className="space-y-4"
-          >
+        <div className="space-y-6">
           <Card className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1036,7 +748,7 @@ export function DoctorWorkspace({
                 </h3>
               </div>
               <StatusBadge
-                label={displayEncounterStatus(selectedEncounter.status, activeLanguage)}
+                label={selectedEncounter.status}
                 tone={encounterTone(selectedEncounter.status)}
               />
             </div>
@@ -1046,7 +758,7 @@ export function DoctorWorkspace({
               className="grid grid-cols-1 gap-3 rounded-xl border border-line bg-canvas p-4 text-sm sm:grid-cols-2 lg:grid-cols-3"
             >
               <div>
-                <div className="text-xs text-muted">{identityLabels.patient}</div>
+                <div className="text-xs text-muted">Patient</div>
                 <div className="font-semibold text-ink">
                   {selectedEncounter.patient_name}
                 </div>
@@ -1055,7 +767,7 @@ export function DoctorWorkspace({
                 </div>
               </div>
               <div>
-                <div className="text-xs text-muted">{identityLabels.clinician}</div>
+                <div className="text-xs text-muted">Clinician & Department</div>
                 <div className="font-medium text-ink">
                   {selectedEncounter.doctor_name || "—"}
                 </div>
@@ -1064,52 +776,23 @@ export function DoctorWorkspace({
                 </div>
               </div>
               <div>
-                <div className="text-xs text-muted">{identityLabels.encounter}</div>
+                <div className="text-xs text-muted">Consultation Service</div>
                 <div className="font-medium text-ink">
-                  {selectedEncounter.encounter_number}
+                  {selectedEncounter.consultation_service_name ||
+                    "Default service unconfigured"}
                 </div>
-                <div className="text-xs text-muted">
-                  {selectedEncounter.consultation_service_name || identityLabels.fallbackService}
+                <div className="font-mono text-xs text-muted">
+                  {selectedEncounter.consultation_service_code ||
+                    selectedEncounter.consultation_service_snapshot_status}
                 </div>
-              </div>
-              <div>
-                <div className="text-xs text-muted">{t.appointmentDetails}</div>
-                <div className="font-mono text-xs text-ink">
-                  {selectedEncounter.appointment_id || t.walkInAppointment}
-                </div>
-                {selectedEncounter.appointment_start_at && (
-                  <div className="text-xs text-muted">
-                    {new Date(selectedEncounter.appointment_start_at).toLocaleString(dateLocale)}
-                  </div>
-                )}
-                {selectedEncounter.appointment_status && (
-                  <div className="text-xs text-muted">{selectedEncounter.appointment_status}</div>
-                )}
-                {selectedEncounter.queue_token_number && (
-                  <div className="mt-1 font-mono text-xs text-ink">
-                    {t.queueTokenLabel}: {selectedEncounter.queue_token_number} · {selectedEncounter.queue_token_status}
-                  </div>
-                )}
               </div>
             </div>
-            <DoctorPatientAllergyAlerts patientId={selectedEncounter.patient_id} language={activeLanguage} />
-            <Button type="button" variant="secondary" onClick={() => setConsultationSection("history")}>
-              {t.previousVisits}
-            </Button>
-          </Card>
-          </section>
 
-          <section
-            id="opd-consultation-panel-clinical"
-            aria-labelledby="opd-consultation-tab-clinical"
-            hidden={consultationSection !== "clinical"}
-            className="space-y-4"
-          >
-          <Card className="space-y-4">
-            <div>
-              <h3 className="text-base font-semibold text-ink">{t.clinicalDocHeading}</h3>
-              <p className="mt-1 text-xs text-muted">{selectedEncounter.encounter_number} · {selectedEncounter.patient_name}</p>
-            </div>
+            {selectedEncounter.status === "completed" && (
+              <p className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-muted">
+                {t.completedImmutableNote}
+              </p>
+            )}
 
             <form
               onSubmit={(e) => void handleSaveNotes(e)}
@@ -1153,24 +836,35 @@ export function DoctorWorkspace({
                   )}
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedEncounter.status === "draft" && (
+                    <Button
+                      type="button"
+                      disabled={transitioning || savingNotes}
+                      onClick={() => void handleStart()}
+                    >
+                      <Play className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                      {transitioning ? t.startingAction : t.startAction}
+                    </Button>
+                  )}
+                  {selectedEncounter.status === "in_progress" && (
+                    <Button
+                      type="button"
+                      disabled={transitioning || savingNotes}
+                      onClick={() => setConfirmCompleteOpen(true)}
+                    >
+                      <CheckCircle2
+                        className="mr-1.5 h-4 w-4"
+                        aria-hidden="true"
+                      />
+                      {transitioning ? t.completingAction : t.completeAction}
+                    </Button>
+                  )}
+                </div>
               </div>
             </form>
           </Card>
 
-          <div dir="ltr"><EmrClinicalPanel
-            encounter={selectedEncounter}
-            refreshTrigger={historyRefreshKey}
-            onClinicalUpdated={() => setHistoryRefreshKey((k) => k + 1)}
-            language={legacyLanguage}
-          /></div>
-          </section>
-
-          <section
-            id="opd-consultation-panel-overview-vitals"
-            aria-labelledby="opd-consultation-tab-overview"
-            hidden={consultationSection !== "overview"}
-            className="space-y-4"
-          >
           <Card className="space-y-4" aria-label={t.vitalsHeading}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1368,7 +1062,7 @@ export function DoctorWorkspace({
                             <span className="font-medium">{t.recordedAtLabel}: </span>
                             <span className="text-ink">
                               {assmt.recorded_at
-                                ? new Date(assmt.recorded_at).toLocaleString(dateLocale)
+                                ? new Date(assmt.recorded_at).toLocaleString()
                                 : t.unavailable}
                             </span>
                           </div>
@@ -1382,7 +1076,7 @@ export function DoctorWorkspace({
                             <span className="font-medium">{t.completedAtLabel}: </span>
                             <span className="text-ink">
                               {assmt.completed_at
-                                ? new Date(assmt.completed_at).toLocaleString(dateLocale)
+                                ? new Date(assmt.completed_at).toLocaleString()
                                 : t.unavailable}
                             </span>
                           </div>
@@ -1394,107 +1088,25 @@ export function DoctorWorkspace({
               );
             })()}
           </Card>
-          </section>
 
-          <section
-            id="opd-consultation-panel-prescriptions"
-            aria-labelledby="opd-consultation-tab-prescriptions"
-            hidden={consultationSection !== "prescriptions"}
-            className="space-y-4"
-          >
-            <div dir="ltr"><ConsultationPrescriptionSection key={selectedEncounter.id} encounter={selectedEncounter} language={legacyLanguage} /></div>
-          </section>
-
-          <section
-            id="opd-consultation-panel-history"
-            aria-labelledby="opd-consultation-tab-history"
-            hidden={consultationSection !== "history"}
-            className="space-y-4"
-          >
-          <div dir="ltr"><EncounterHistoryPanel
-            patientId={selectedEncounter.patient_id}
-            activeEncounterId={selectedEncounter.id}
-            refreshTrigger={historyRefreshKey}
-            language={legacyLanguage}
-          /></div>
-          <DoctorPatientHistoryPanel
-            patientId={selectedEncounter.patient_id}
-            activeEncounterId={selectedEncounter.id}
-            refreshTrigger={historyRefreshKey}
-            language={activeLanguage}
-          />
-          </section>
-
-          <section
-            id="opd-consultation-panel-actions"
-            aria-labelledby="opd-consultation-tab-actions"
-            hidden={consultationSection !== "actions"}
-            className="space-y-4"
-          >
-          <div dir="ltr"><BloodRequests key={selectedEncounter.id} encounterId={selectedEncounter.id}
+          <BloodRequests key={selectedEncounter.id} encounterId={selectedEncounter.id}
             language={language} canSubmit={selectedEncounter.status === "in_progress"} />
-          <DoctorRadiologyOrderPanel patientId={selectedEncounter.patient_id} encounterId={selectedEncounter.id} disabled={selectedEncounter.status === "completed"} /></div>
-          <DoctorOpdActionsPanel
-            key={`actions-${selectedEncounter.id}`}
+          <EmrClinicalPanel
             encounter={selectedEncounter}
-            language={activeLanguage}
-            showSummaryAction={false}
-            onUpdated={() => {
-              void loadDetail(selectedEncounter.id);
-              setHistoryRefreshKey((key) => key + 1);
-            }}
+            refreshTrigger={historyRefreshKey}
+            onClinicalUpdated={() => setHistoryRefreshKey((k) => k + 1)}
+            language={language}
           />
-          </section>
 
-          <section
-            id="opd-consultation-panel-review"
-            aria-labelledby="opd-consultation-tab-review"
-            hidden={consultationSection !== "review"}
-          >
-            <Card className="space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-lg font-semibold text-ink">{t.reviewHeading}</h3>
-                  <p className="mt-1 text-sm text-muted">{t.reviewDescription}</p>
-                </div>
-                <StatusBadge label={displayEncounterStatus(selectedEncounter.status, activeLanguage)} tone={encounterTone(selectedEncounter.status)} />
-              </div>
-              <dl className="grid gap-3 rounded-xl border border-line bg-canvas p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
-                <div><dt className="text-xs text-muted">{identityLabels.patient}</dt><dd className="font-medium text-ink">{selectedEncounter.patient_name} · {selectedEncounter.uhid}</dd></div>
-                <div><dt className="text-xs text-muted">{t.colEncounter}</dt><dd className="font-mono text-ink">{selectedEncounter.encounter_number}</dd></div>
-                <div><dt className="text-xs text-muted">{identityLabels.appointment}</dt><dd className="font-mono text-ink">{selectedEncounter.appointment_id || t.walkInAppointment}</dd></div>
-              </dl>
-              {selectedEncounter.status === "completed" ? (
-                <p className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-muted">{t.completedImmutableNote}</p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {selectedEncounter.status === "draft" && (
-                    <Button type="button" disabled={transitioning || savingNotes} onClick={() => void handleStart()}>
-                      <Play className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                      {transitioning ? t.startingAction : t.startAction}
-                    </Button>
-                  )}
-                  {selectedEncounter.status === "in_progress" && (
-                    <Button type="button" disabled={transitioning || savingNotes} onClick={() => setConfirmCompleteOpen(true)}>
-                      <CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                      {transitioning ? t.completingAction : t.completeAction}
-                    </Button>
-                  )}
-                </div>
-              )}
-              <div className="space-y-3 border-t border-line pt-4">
-                <div>
-                  <h4 className="font-semibold text-ink">{t.summaryPdfTitle}</h4>
-                  <p className="mt-1 text-sm text-muted">{t.summaryPdfDescription}</p>
-                </div>
-                {summaryPdfError && <ErrorState message={summaryPdfError} />}
-                <Button type="button" variant="secondary" onClick={() => void handleDownloadSummary()} disabled={downloadingSummary}>
-                  <Download className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                  {downloadingSummary ? t.summaryPdfLoading : t.summaryPdfButton}
-                </Button>
-              </div>
-            </Card>
-          </section>
+          <DoctorRadiologyOrderPanel patientId={selectedEncounter.patient_id} encounterId={selectedEncounter.id} disabled={selectedEncounter.status === "completed"} />
+
+          <EncounterHistoryPanel
+            patientId={selectedEncounter.patient_id}
+            activeEncounterId={selectedEncounter.id}
+            refreshTrigger={historyRefreshKey}
+            language={language}
+          />
+          <ConsultationPrescriptionSection key={selectedEncounter.id} encounter={selectedEncounter} language={language} />
         </div>
       ) : null}
 

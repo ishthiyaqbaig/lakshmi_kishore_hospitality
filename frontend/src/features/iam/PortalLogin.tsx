@@ -1,12 +1,9 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
-import { Eye, EyeOff } from "lucide-react";
 
 import { usePreferences } from "@/app/usePreferences";
 import { extractApiErrorMessage, useAuth } from "./authContextHelpers";
 import { findPortalBySlug } from "./portals";
-import { apiRequest } from "@/lib/api/client";
-import { startDemoPatientPortal } from "@/features/patients/demoPatientPortalSession";
 
 const roleLabelByIdentifier: Record<string, string> = {
   "doctor@gmail": "Doctor login",
@@ -28,11 +25,6 @@ const roleLabelByIdentifier: Record<string, string> = {
   "auditor@gmail": "Auditor login",
   "itadmin@gmail": "IT administration login",
 };
-// Fixed-OTP registration is an explicitly enabled local demonstration only.
-// It is excluded from normal development and production login flows.
-function isDemoAuthFlowsEnabled() {
-  return import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_AUTH_FLOWS === "true";
-}
 
 const loginCopy = [
   {
@@ -45,9 +37,6 @@ const loginCopy = [
     hint: "Use your email or mobile number to recover access with a one-time password.",
     forgot: "Forgot password?",
     create: "Create account",
-    enrollmentGuidanceTitle: "Patient account enrollment",
-    enrollmentGuidance: "Patient account activation requires identity verification through the hospital. Please contact the hospital registration desk to complete enrollment. Once your identity and account link are verified, you can sign in here.",
-    close: "Close",
     mobile: "Mobile number",
     emailAddress: "Email address",
     continue: "Continue to OTP →",
@@ -64,9 +53,6 @@ const loginCopy = [
     hint: "OTP ద్వారా ప్రాప్యతను తిరిగి పొందడానికి మీ ఇమెయిల్ లేదా మొబైల్ నంబర్ ఉపయోగించండి.",
     forgot: "పాస్‌వర్డ్ మర్చిపోయారా?",
     create: "ఖాతా సృష్టించండి",
-    enrollmentGuidanceTitle: "పేషెంట్ ఖాతా నమోదు",
-    enrollmentGuidance: "పేషెంట్ ఖాతా సక్రియం చేయడానికి ఆసుపత్రి ద్వారా గుర్తింపు ధృవీకరణ అవసరం. నమోదు పూర్తి చేయడానికి ఆసుపత్రి రిజిస్ట్రేషన్ డెస్క్‌ను సంప్రదించండి. మీ గుర్తింపు మరియు ఖాతా లింక్ ధృవీకరించిన తర్వాత ఇక్కడ సైన్ ఇన్ చేయవచ్చు.",
-    close: "మూసివేయి",
     mobile: "మొబైల్ నంబర్",
     emailAddress: "ఇమెయిల్ చిరునామా",
     continue: "OTPకి కొనసాగండి →",
@@ -83,9 +69,6 @@ const loginCopy = [
     hint: "OTP से पहुँच वापस पाने के लिए अपना ईमेल या मोबाइल नंबर इस्तेमाल करें।",
     forgot: "पासवर्ड भूल गए?",
     create: "खाता बनाएँ",
-    enrollmentGuidanceTitle: "मरीज़ खाते का नामांकन",
-    enrollmentGuidance: "मरीज़ खाते को सक्रिय करने के लिए अस्पताल द्वारा पहचान की पुष्टि आवश्यक है। नामांकन पूरा करने के लिए अस्पताल के पंजीकरण डेस्क से संपर्क करें। पहचान और खाते का लिंक सत्यापित होने के बाद आप यहाँ साइन इन कर सकते हैं।",
-    close: "बंद करें",
     mobile: "मोबाइल नंबर",
     emailAddress: "ईमेल पता",
     continue: "OTP पर जारी रखें →",
@@ -102,9 +85,6 @@ const loginCopy = [
     hint: "OTP کے ذریعے رسائی بحال کرنے کے لیے اپنا ای میل یا موبائل نمبر استعمال کریں۔",
     forgot: "پاس ورڈ بھول گئے؟",
     create: "اکاؤنٹ بنائیں",
-    enrollmentGuidanceTitle: "مریض کے اکاؤنٹ کا اندراج",
-    enrollmentGuidance: "مریض کا اکاؤنٹ فعال کرنے کے لیے ہسپتال کے ذریعے شناخت کی تصدیق ضروری ہے۔ اندراج مکمل کرنے کے لیے ہسپتال کے رجسٹریشن ڈیسک سے رابطہ کریں۔ شناخت اور اکاؤنٹ کا تعلق تصدیق ہونے کے بعد آپ یہاں سائن اِن کر سکتے ہیں۔",
-    close: "بند کریں",
     mobile: "موبائل نمبر",
     emailAddress: "ای میل پتہ",
     continue: "OTP کے لیے جاری رکھیں ←",
@@ -112,33 +92,6 @@ const loginCopy = [
     choose: "منتخب کریں کہ آپ OTP کیسے وصول کرنا چاہتے ہیں۔",
   },
 ];
-
-const registrationDemoCopy = [
-  {
-    label: "DEMO MODE — no real account will be created",
-    notice: "Use synthetic details only. This demo does not send an OTP or contact patient, IAM, or clinical APIs.",
-    otp: "Demo OTP: 123456. Verifying it opens only the static Demo Patient Portal.",
-    incorrect: "That demo code is incorrect. Enter 123456 to continue to the static demo portal.",
-  },
-  {
-    label: "డెమో మోడ్ — నిజమైన ఖాతా సృష్టించబడదు",
-    notice: "కల్పిత వివరాలను మాత్రమే ఉపయోగించండి. ఈ డెమో OTP పంపదు లేదా రోగి, IAM, వైద్య APIలను సంప్రదించదు.",
-    otp: "డెమో OTP: 123456. దీన్ని ధృవీకరిస్తే స్థిరమైన డెమో పేషెంట్ పోర్టల్ మాత్రమే తెరుచుకుంటుంది.",
-    incorrect: "డెమో కోడ్ తప్పు. స్థిరమైన డెమో పోర్టల్‌కు వెళ్లడానికి 123456 నమోదు చేయండి.",
-  },
-  {
-    label: "डेमो मोड — कोई वास्तविक खाता नहीं बनेगा",
-    notice: "केवल कृत्रिम विवरण इस्तेमाल करें। यह डेमो OTP नहीं भेजता और मरीज, IAM या चिकित्सकीय API से संपर्क नहीं करता।",
-    otp: "डेमो OTP: 123456। इसकी पुष्टि केवल स्थिर डेमो मरीज पोर्टल खोलेगी।",
-    incorrect: "डेमो कोड गलत है। स्थिर डेमो पोर्टल पर जाने के लिए 123456 दर्ज करें।",
-  },
-  {
-    label: "ڈیمو موڈ — کوئی حقیقی اکاؤنٹ نہیں بنے گا",
-    notice: "صرف مصنوعی تفصیلات استعمال کریں۔ یہ ڈیمو OTP نہیں بھیجتا اور مریض، IAM یا طبی API سے رابطہ نہیں کرتا۔",
-    otp: "ڈیمو OTP: 123456۔ تصدیق سے صرف جامد ڈیمو مریض پورٹل کھلے گا۔",
-    incorrect: "ڈیمو کوڈ غلط ہے۔ جامد ڈیمو پورٹل پر جانے کے لیے 123456 درج کریں۔",
-  },
-] as const;
 
 const modalCopy = [
   {
@@ -211,19 +164,10 @@ export function PortalLogin() {
   const { lang, dark, controls } = usePreferences();
   const copy = loginCopy[lang];
   const modal = modalCopy[lang];
-  const registrationDemo = registrationDemoCopy[lang];
-  const demoAuthFlowsEnabled = isDemoAuthFlowsEnabled();
   const portal = findPortalBySlug(slug);
   const isUnifiedLogin = !slug;
-  const isPatientBookingLogin = location.pathname === "/login/patient";
-  const showsPatientAccountEntry =
-    (isUnifiedLogin && location.pathname === "/login") || isPatientBookingLogin;
-  // The fixed-OTP account creation path is available only when the explicitly
-  // enabled local demonstration flow is active. Production keeps the existing
-  // form visible but does not send OTPs or create accounts.
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -234,25 +178,9 @@ export function PortalLogin() {
   const [recoveryValue, setRecoveryValue] = useState("");
   const [registrationName, setRegistrationName] = useState("");
   const [registrationPhone, setRegistrationPhone] = useState("");
-  const [otpStage, setOtpStage] = useState<"details" | "verify" | "password">("details");
+  const [otpStage, setOtpStage] = useState<"details" | "verify">("details");
   const [otpCode, setOtpCode] = useState("");
   const [otpError, setOtpError] = useState("");
-  const [otpSuccess, setOtpSuccess] = useState("");
-  const [recoveryChallengeId, setRecoveryChallengeId] = useState("");
-  const [resetProof, setResetProof] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-
-  useEffect(() => {
-    const query = new URLSearchParams(location.search);
-    const challengeId = query.get("recovery_challenge");
-    const code = query.get("code");
-    if (challengeId && code) {
-      setRecoveryChallengeId(challengeId);
-      setOtpCode(code);
-      setRecoveryOpen(true);
-      setOtpStage("verify");
-    }
-  }, [location.search]);
 
   const audienceLabel = useMemo(() => {
     if (!isUnifiedLogin) return `${portal?.name ?? "Hospital"} login`;
@@ -306,18 +234,9 @@ export function PortalLogin() {
     setOtpStage("details");
     setOtpCode("");
     setOtpError("");
-    setOtpSuccess("");
-    setRecoveryChallengeId("");
-    setResetProof("");
-    setNewPassword("");
   };
-  const beginOtp = async (event: FormEvent) => {
+  const beginOtp = (event: FormEvent) => {
     event.preventDefault();
-    if (accountOpen && !demoAuthFlowsEnabled) {
-      setOtpError("");
-      setOtpSuccess("");
-      return;
-    }
     const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryValue);
     const validPhone = /^[6-9]\d{9}$/.test(recoveryValue);
     const validRegistration =
@@ -340,74 +259,15 @@ export function PortalLogin() {
       return;
     }
     setOtpError("");
-    setOtpSuccess("");
-    if (accountOpen) {
-      setOtpStage("verify");
-      return;
-    }
-    try {
-      const response = await apiRequest<{ accepted: boolean; challenge_id: string }>("/auth/password/reset/request/", {
-        method: "POST",
-        body: JSON.stringify({ identifier: recoveryValue.trim(), channel: recoveryChannel }),
-      });
-      setRecoveryChallengeId(response.data.challenge_id);
-      setOtpStage("verify");
-      setOtpSuccess("If the account is eligible, recovery instructions have been sent.");
-    } catch (error) {
-      setOtpError(extractApiErrorMessage(error));
-    }
+    setOtpStage("verify");
   };
-  const validateOtp = async (event: FormEvent) => {
+  const validateOtp = (event: FormEvent) => {
     event.preventDefault();
-    if (accountOpen) {
-      if (!demoAuthFlowsEnabled) {
-        setOtpError("");
-        setOtpSuccess("");
-        setOtpStage("details");
-        return;
-      }
-      if (otpCode !== "123456") {
-        setOtpSuccess("");
-        setOtpError(registrationDemo.incorrect);
-        return;
-      }
-      setOtpError("");
-      setOtpSuccess("");
-      startDemoPatientPortal(registrationName);
-      navigate("/demo/patient-portal");
-      return;
-    }
-    try {
-      const response = await apiRequest<{ reset_proof: string }>("/auth/password/reset/verify/", {
-        method: "POST",
-        body: JSON.stringify({ challenge_id: recoveryChallengeId, code: otpCode }),
-      });
-      setResetProof(response.data.reset_proof);
-      setOtpError("");
-      setOtpStage("password");
-    } catch (error) {
-      setOtpSuccess("");
-      setOtpError(extractApiErrorMessage(error));
-    }
-  };
-
-  const completePasswordReset = async (event: FormEvent) => {
-    event.preventDefault();
-    if (newPassword.length < 15) {
-      setOtpError("Use a password or passphrase of at least 15 characters.");
-      return;
-    }
-    try {
-      await apiRequest("/auth/password/reset/confirm/", {
-        method: "POST",
-        body: JSON.stringify({ challenge_id: recoveryChallengeId, reset_proof: resetProof, new_password: newPassword }),
-      });
-      setOtpError("");
-      setOtpSuccess("Password updated. Sign in with your new password.");
-      setRecoveryOpen(false);
-    } catch (error) {
-      setOtpError(extractApiErrorMessage(error));
-    }
+    setOtpError(
+      /^\d{6}$/.test(otpCode)
+        ? "OTP format accepted. Server verification will be enabled once the messaging service is connected."
+        : "Enter the 6-digit OTP.",
+    );
   };
 
   return (
@@ -419,8 +279,8 @@ export function PortalLogin() {
         </header>
         <section className="mt-10 grid overflow-hidden rounded-[24px] border border-[#20394d] bg-[#142938] shadow-2xl shadow-black/25 md:mt-14 md:grid-cols-2">
           <aside className="flex min-h-[610px] flex-col bg-[#21425e] px-10 py-16 sm:px-20">
-            <div className="flex items-center gap-4 text-xl font-extrabold text-[#f3f8fc]">
-              <span className="text-4xl text-[#a6ece8]">✚</span> NextCare
+            <div className="flex items-center gap-4 text-xl font-extrabold">
+              <span className="text-4xl">✚</span> NextCare
             </div>
             <div className="my-auto">
               <span className="inline-flex rounded-md bg-[#40617b] px-3 py-1.5 text-xs font-extrabold uppercase tracking-[0.12em] text-[#a6ece8]">
@@ -455,32 +315,6 @@ export function PortalLogin() {
                 </h2>
                 <p className="mt-4 text-lg text-[#c8deef]">{copy.intro}</p>
               </div>
-              {showsPatientAccountEntry && (
-                <section className="rounded-lg border border-[#56cbd0]/60 bg-[#21425e]/70 p-4" aria-label="New patient registration">
-                  <p className="font-extrabold text-white">
-                    {isPatientBookingLogin ? "New patient?" : "New to NextCare?"}
-                  </p>
-                  <p className="mt-1 text-sm leading-6 text-[#c8deef]">
-                    {isPatientBookingLogin
-                      ? "Create your patient account first, then continue to book with your selected doctor."
-                      : "Create your patient account to book appointments and manage your care."}
-                  </p>
-                  <button
-                    type="button"
-                    className="mt-3 font-extrabold text-[#7ce4e7] underline underline-offset-4 hover:text-white"
-                    onClick={() => {
-                      setAccountOpen(true);
-                      setRecoveryOpen(false);
-                      setOtpStage("details");
-                      setOtpCode("");
-                      setOtpError("");
-                      setOtpSuccess("");
-                    }}
-                  >
-                    {copy.create}
-                  </button>
-                </section>
-              )}
               <label className="block text-sm font-extrabold text-[#d4eaff]">
                 {copy.email}
                 <input
@@ -493,18 +327,13 @@ export function PortalLogin() {
               </label>
               <label className="block text-sm font-extrabold text-[#d4eaff]">
                 {copy.password}
-                <span className="relative mt-2 block">
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    className="w-full rounded-lg border border-[#a8c1d4] bg-transparent px-4 py-3 pr-12 text-base text-white outline-none focus:border-[#56cbd0]"
-                  />
-                  <button type="button" onClick={() => setShowPassword((shown) => !shown)} aria-label={showPassword ? "Hide password" : "Show password"} className="absolute inset-y-0 right-0 flex items-center px-4 text-[#b8e9ff] hover:text-white">
-                    {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
-                  </button>
-                </span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  className="mt-2 w-full rounded-lg border border-[#a8c1d4] bg-transparent px-4 py-3 text-base text-white outline-none focus:border-[#56cbd0]"
+                />
               </label>
               {errorMsg ? (
                 <p role="alert" className="auth-login__error">
@@ -532,23 +361,21 @@ export function PortalLogin() {
                     setAccountOpen(false);
                     setOtpStage("details");
                     setOtpError("");
-                    setOtpSuccess("");
                   }}
                 >
                   {copy.forgot}
                 </button>
-                {!showsPatientAccountEntry && demoAuthFlowsEnabled && <button
+                <button
                   type="button"
                   onClick={() => {
                     setAccountOpen(true);
                     setRecoveryOpen(false);
                     setOtpStage("details");
                     setOtpError("");
-                    setOtpSuccess("");
                   }}
                 >
                   {copy.create}
-                </button>}
+                </button>
               </div>
             </form>
           </section>
@@ -576,22 +403,13 @@ export function PortalLogin() {
                   ? modal.create
                   : otpStage === "verify"
                     ? modal.enterOtp
-                    : otpStage === "password"
-                      ? "Choose a new password"
-                      : copy.recover}
+                    : copy.recover}
               </h3>
               {otpStage === "details" ? (
-                accountOpen && !demoAuthFlowsEnabled ? (
-                  <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950">
-                    <h4 className="font-bold">{copy.enrollmentGuidanceTitle}</h4>
-                    <p>{copy.enrollmentGuidance}</p>
-                  </div>
-                ) : (
-                  <form onSubmit={beginOtp} noValidate>
+                <form onSubmit={beginOtp} noValidate>
                   {accountOpen ? (
                     <>
-                      <p>{registrationDemo.notice}</p>
-                      <p className="auth-modal__demo-otp" role="status">{registrationDemo.label}</p>
+                      <p>{modal.accountHelp}</p>
                       <label>
                         {modal.fullName}
                         <input
@@ -688,30 +506,25 @@ export function PortalLogin() {
                   <button className="auth-modal__submit" type="submit">
                     {copy.continue}
                   </button>
-                  </form>
-                )
-              ) : otpStage === "verify" ? (
+                </form>
+              ) : (
                 <form onSubmit={validateOtp} noValidate>
                   <p>
-                    {accountOpen || recoveryChannel === "mobile"
-                      ? "Enter the six-digit code sent to your registered mobile number."
-                      : "Open the emailed link or enter the recovery code from that message."}
+                    Enter the six-digit code sent to your registered{" "}
+                    {accountOpen ? "mobile number" : recoveryChannel}.
                   </p>
-                  {accountOpen && <p className="auth-modal__demo-otp" role="status">{registrationDemo.otp}</p>}
                   <label>
                     {modal.otpLabel}
                     <input
                       value={otpCode}
                       onChange={(event) =>
                         setOtpCode(
-                          accountOpen || recoveryChannel === "mobile"
-                            ? event.target.value.replace(/\D/g, "").slice(0, 6)
-                            : event.target.value.slice(0, 128),
+                          event.target.value.replace(/\D/g, "").slice(0, 6),
                         )
                       }
-                      inputMode={accountOpen || recoveryChannel === "mobile" ? "numeric" : "text"}
-                      pattern={accountOpen || recoveryChannel === "mobile" ? "[0-9]{6}" : undefined}
-                      maxLength={accountOpen || recoveryChannel === "mobile" ? 6 : 128}
+                      inputMode="numeric"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
                       autoComplete="one-time-code"
                       placeholder="• • • • • •"
                     />
@@ -719,11 +532,6 @@ export function PortalLogin() {
                   {otpError && (
                     <p className="auth-modal__error" role="alert">
                       {otpError}
-                    </p>
-                  )}
-                  {otpSuccess && (
-                    <p className="auth-modal__success" role="status">
-                      {otpSuccess}
                     </p>
                   )}
                   <button className="auth-modal__submit" type="submit">
@@ -739,22 +547,6 @@ export function PortalLogin() {
                   >
                     {modal.different}
                   </button>
-                </form>
-              ) : (
-                <form onSubmit={completePasswordReset} noValidate>
-                  <p>Choose a password or passphrase of at least 15 characters. This signs out other active sessions.</p>
-                  <label>
-                    New password
-                    <input
-                      type="password"
-                      value={newPassword}
-                      onChange={(event) => setNewPassword(event.target.value)}
-                      minLength={15}
-                      autoComplete="new-password"
-                    />
-                  </label>
-                  {otpError && <p className="auth-modal__error" role="alert">{otpError}</p>}
-                  <button className="auth-modal__submit" type="submit">Update password</button>
                 </form>
               )}
             </section>

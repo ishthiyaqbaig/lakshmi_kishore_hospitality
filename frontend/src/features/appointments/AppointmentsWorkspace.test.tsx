@@ -165,61 +165,6 @@ describe("AppointmentsWorkspace (FR-APT)", () => {
     ).toBeInTheDocument();
   });
 
-  it("searches the live PAT API and books with the returned patient id", async () => {
-    const searchedPatient = {
-      id: "pat-newly-registered",
-      uhid: "NC-2026-009999",
-      patient_type: "regular" as const,
-      first_name: "Newly",
-      last_name: "Registered",
-      full_name: "Newly Registered",
-      date_of_birth: null,
-      approximate_age: 37,
-      sex: "female",
-      phone: null,
-      email: null,
-      village: null,
-      district: null,
-      identity_status: "unverified" as const,
-      registered_at: "2026-12-17T10:00:00Z",
-    };
-    const searchSpy = vi.spyOn(patientApi, "listPatientsApi").mockResolvedValue({
-      data: [searchedPatient],
-      meta: { request_id: "search-live-contract", timestamp: "", pagination: { count: 1 } },
-      links: null,
-    });
-    const bookSpy = vi.spyOn(aptApi, "bookAppointmentApi").mockResolvedValue({
-      data: { ...sampleAppointment, patient_id: searchedPatient.id },
-      meta: { request_id: "book-searched-patient", timestamp: "", pagination: null },
-      links: null,
-    });
-
-    render(<AppointmentsWorkspace language="en" />);
-    expect(await screen.findByText("Appointment Management")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Search patient (UHID / name / phone)"), {
-      target: { value: "Newly Registered" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Find" }));
-
-    await waitFor(() => {
-      expect(searchSpy).toHaveBeenLastCalledWith({
-        search: "Newly Registered",
-        page_size: 20,
-      });
-    });
-    const patientSelect = screen.getByRole("combobox", { name: /Patient/ }) as HTMLSelectElement;
-    await waitFor(() => expect(patientSelect.value).toBe(searchedPatient.id));
-    expect(screen.getByRole("option", { name: /NC-2026-009999.*Newly Registered/ })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Book appointment" }));
-    await waitFor(() => {
-      expect(bookSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ patient_id: searchedPatient.id }),
-        expect.stringMatching(/^book-/),
-      );
-    });
-  });
-
   it("checks in, reschedules, and cancels appointments with mandatory cancel reason", async () => {
     const checkInSpy = vi.spyOn(aptApi, "checkInAppointmentApi").mockResolvedValue({
       data: {

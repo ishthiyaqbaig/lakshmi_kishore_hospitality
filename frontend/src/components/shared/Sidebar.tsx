@@ -15,7 +15,6 @@ export interface SidebarProps {
   roleCode: string;
   activeTab: string;
   onSelectTab: (tab: string) => void;
-  additionalTabs?: string[];
   grants: WorkspaceGrantSummary[];
   activeGrantId: string;
   onSwitchGrant: (grantId: string) => void;
@@ -30,7 +29,6 @@ export function Sidebar({
   roleCode,
   activeTab,
   onSelectTab,
-  additionalTabs = [],
   grants,
   activeGrantId,
   onSwitchGrant,
@@ -51,7 +49,7 @@ export function Sidebar({
     >
       <div className="mb-3 flex items-center justify-between">
         {!collapsed && <div className="inline-grid h-11 w-11 place-items-center rounded-xl border border-line text-2xl" style={{ backgroundColor: "var(--nc-secondary)", color: "var(--nc-primary)" }} aria-hidden="true">{portal.symbol}</div>}
-        {onToggleCollapsed && <button type="button" aria-label={getCoreText(lang, collapsed ? "expandNavigation" : "collapseNavigation")} title={getCoreText(lang, collapsed ? "expandNavigation" : "collapseNavigation")} onClick={onToggleCollapsed} className="rounded-lg p-2 text-muted hover:bg-canvas hover:text-ink">{collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}</button>}
+        {onToggleCollapsed && <button type="button" aria-label={collapsed ? "Expand navigation" : "Collapse navigation"} title={collapsed ? "Expand navigation" : "Collapse navigation"} onClick={onToggleCollapsed} className="rounded-lg p-2 text-muted hover:bg-canvas hover:text-ink">{collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}</button>}
       </div>
       {grants.length > 1 && (
         <div className="mb-4">
@@ -82,7 +80,7 @@ export function Sidebar({
       </p>
 
       {!collapsed && <nav aria-label={`${portalName} navigation`} className="flex md:flex-col gap-1 overflow-x-auto">
-        {[...portal.tabs, ...additionalTabs].map((tab) => {
+        {portal.tabs.map((tab) => {
           const active = tab === activeTab;
           return (
             <button

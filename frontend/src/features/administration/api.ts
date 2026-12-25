@@ -108,43 +108,6 @@ export interface IamPermissionCatalogItem {
   description: string;
 }
 
-export interface BreakGlassPolicy {
-  id: string;
-  hospital_id: string;
-  version: number;
-  status: "draft" | "submitted" | "approved" | "published";
-  enabled: boolean;
-  eligible_role_codes: string[];
-  duration_minutes: number;
-  review_deadline_hours: number;
-  allowed_record_categories: string[];
-  allowed_actions: string[];
-  reauthentication_mode: "session" | "none";
-  notification_recipient_groups: string[];
-  escalation_after_hours: number | null;
-  cross_hospital_enabled: boolean;
-  submitted_at: string | null;
-  approved_at: string | null;
-  published_at: string | null;
-}
-
-export type BreakGlassPolicyInput = Omit<BreakGlassPolicy, "id" | "hospital_id" | "version" | "status" | "submitted_at" | "approved_at" | "published_at">;
-
-export async function listBreakGlassPolicies(): Promise<BreakGlassPolicy[]> {
-  const res = await apiRequest<BreakGlassPolicy[]>("/iam/break-glass/policies/?page_size=50");
-  return asArray<BreakGlassPolicy>(res.data);
-}
-
-export async function createBreakGlassPolicy(payload: BreakGlassPolicyInput): Promise<BreakGlassPolicy> {
-  const res = await apiRequest<BreakGlassPolicy>("/iam/break-glass/policies/", { method: "POST", body: JSON.stringify(payload) });
-  return res.data;
-}
-
-export async function transitionBreakGlassPolicy(id: string, action: "submit" | "approve" | "publish"): Promise<BreakGlassPolicy> {
-  const res = await apiRequest<BreakGlassPolicy>(`/iam/break-glass/policies/${id}/${action}/`, { method: "POST" });
-  return res.data;
-}
-
 export function extractApiErrorMessage(err: unknown): string {
   if (err && typeof err === "object" && "error" in err) {
     const apiErr = err as ApiErrorEnvelope;

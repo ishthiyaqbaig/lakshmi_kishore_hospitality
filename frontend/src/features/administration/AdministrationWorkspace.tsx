@@ -17,7 +17,6 @@ import {
   type DashboardLanguage,
 } from "@/lib/i18n/translations";
 import { usePreferences } from "@/app/usePreferences";
-import { BreakGlassPolicyPanel } from "./BreakGlassPolicyPanel";
 
 import {
   createDepartment,
@@ -1470,7 +1469,6 @@ export function AdministrationWorkspace({
           )}
         </div>
       )}
-      {activeTab === "Emergency Access" && <BreakGlassPolicyPanel />}
     </div>
   );
 }

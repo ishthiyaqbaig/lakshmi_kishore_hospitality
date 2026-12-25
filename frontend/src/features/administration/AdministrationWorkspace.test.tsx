@@ -186,14 +186,14 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     });
   }
 
-  it("renders live Overview metrics without backend implementation details", async () => {
+  it("renders live Overview metrics and UHID sequence status", async () => {
     mockBaselineFetch();
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Overview" />);
 
     await waitFor(() => {
-      expect(screen.getByText("Departments")).toBeInTheDocument();
+      expect(screen.getByText(/UHID sequence \(NC, FY 2026-27\) current value: 1004/)).toBeInTheDocument();
     });
-    expect(screen.queryByText(/Shared UHID/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Shared UHID/)).toBeInTheDocument();
   });
 
   it("creates department and resolves both free (0.00) and missing (422) tariffs", async () => {
@@ -201,7 +201,7 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Configuration" />);
 
     await waitFor(() => {
-      expect(screen.getByLabelText(/Department Name/i)).toBeInTheDocument();
+      expect(screen.getByText("General Medicine")).toBeInTheDocument();
     });
 
     fireEvent.change(screen.getByLabelText(/^Code/i), { target: { value: "CARD" } });
@@ -231,17 +231,14 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     });
   });
 
-  it("renders IAM roles and workspace access controls inside Accounts tab", async () => {
+  it("renders IAM roles and permissions inside Accounts tab", async () => {
     mockBaselineFetch();
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Accounts" />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Roles & access/ }));
     await waitFor(() => {
       expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
-      expect(screen.getByText("R-01")).toBeInTheDocument();
-      expect(screen.getByText("Authorised dashboards", { exact: true })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Create account and grant access" })).toBeInTheDocument();
     });
+    expect(screen.getByText("master_data")).toBeInTheDocument();
   });
 
   it("shows empty state when department search yields no matches", async () => {
