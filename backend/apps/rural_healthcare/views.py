@@ -1,14 +1,18 @@
+import uuid
+
 from django.http import HttpResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
 
+from apps.administration.models import Department
 from apps.common.pdf import PdfBinaryRenderer
 from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 
+from .models import AssistedTelemedicineRequest
 from .pdf import render_rural_assist_card_pdf
 from .permissions import (
     RUR_ADMIN_GOV_WORKSPACES,
@@ -63,6 +67,7 @@ from .services import (
     list_health_camps_queryset,
     list_rural_referrals_queryset,
     reconcile_downtime_item,
+    resolve_hospital,
     review_concession_tag,
     submit_downtime_sync_batch,
     update_health_camp,
@@ -423,6 +428,19 @@ class AssistedTelemedicineCollectionView(APIView):
     allowed_workspaces = RUR_STAFF_WORKSPACES
     allowed_role_codes = RUR_ASSISTED_ROLE_CODES
 
+    def get_permission_department_id(self, request):
+        """Resolve the requested department inside the authenticated hospital."""
+        raw_department_id = request.data.get("department_id")
+        try:
+            department_id = uuid.UUID(str(raw_department_id))
+        except (TypeError, ValueError):
+            return None
+        return Department.objects.filter(
+            id=department_id,
+            hospital=resolve_hospital(request),
+            is_active=True,
+        ).values_list("id", flat=True).first()
+
     @extend_schema(
         summary="Create consented assisted telemedicine intake request (FR-RUR / FR-TEL)",
         request=AssistedTelemedicineCreateSerializer,
@@ -457,6 +475,18 @@ class AssistedTelemedicineDispatchView(APIView):
     required_permissions = [("FR-RUR", "telemedicine_assist", PermissionAction.CREATE)]
     allowed_workspaces = RUR_STAFF_WORKSPACES
     allowed_role_codes = RUR_ASSISTED_ROLE_CODES
+
+    def get_permission_department_id(self, request):
+        """Resolve the stored request department within the active hospital."""
+        raw_request_id = self.kwargs.get("request_id")
+        try:
+            request_id = uuid.UUID(str(raw_request_id))
+        except (TypeError, ValueError):
+            return None
+        return AssistedTelemedicineRequest.objects.filter(
+            id=request_id,
+            hospital=resolve_hospital(request),
+        ).values_list("department_id", flat=True).first()
 
     @extend_schema(
         summary="Dispatch assisted telemedicine session to FR-TEL (fails closed 424 when unavailable)",

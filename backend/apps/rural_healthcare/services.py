@@ -1563,15 +1563,10 @@ def complete_assisted_telemedicine_request(consultation):
 
 def dispatch_assisted_telemedicine_fail_closed(request, request_id_raw: str) -> None:
     req_uuid = parse_uuid_or_404(request_id_raw, "AssistedTelemedicineRequest")
-    actor = resolve_rural_actor_context(
-        request,
-        required_permissions=[("FR-RUR", "telemedicine_assist", PermissionAction.CREATE)],
-        audit_resource_type="AssistedTelemedicineRequest",
-        audit_resource_id=req_uuid,
-    )
+    hospital = resolve_hospital(request)
     tel_req = (
         AssistedTelemedicineRequest.objects.select_related("consent_record")
-        .filter(id=req_uuid, hospital=actor.hospital)
+        .filter(id=req_uuid, hospital=hospital)
         .first()
     )
     if tel_req is None:
@@ -1580,6 +1575,13 @@ def dispatch_assisted_telemedicine_fail_closed(request, request_id_raw: str) -> 
             message="Assisted telemedicine request was not found.",
             status_code=404,
         )
+    actor = resolve_rural_actor_context(
+        request,
+        required_permissions=[("FR-RUR", "telemedicine_assist", PermissionAction.CREATE)],
+        target_department_id=tel_req.department_id,
+        audit_resource_type="AssistedTelemedicineRequest",
+        audit_resource_id=req_uuid,
+    )
     _assert_department_scope(
         request,
         actor,

@@ -1495,3 +1495,65 @@ def test_rur_transaction_rollback_concurrency_and_seed_demo_idempotency(
         "RURAL_SYNC_BATCH",
     ):
         assert DocumentNumberSequence.objects.filter(document_type=seq_type).exists()
+
+
+@pytest.mark.django_db
+def test_rur_telemedicine_handoff_uses_verified_department_scope():
+    env = _setup_rur_env()
+    patient = env["patient_1"]
+    consent = PatientConsent.objects.create(
+        patient=patient,
+        consent_type="telemedicine_assisted",
+        consent_status=ConsentStatus.GRANTED,
+        captured_by_id=env["rec_user"].id,
+    )
+    payload = {
+        "patient_id": str(patient.id),
+        "department_id": str(env["opd_dept"].id),
+        "consent_record_id": str(consent.id),
+        "clinical_summary": "Synthetic assisted telemedicine handoff",
+    }
+
+    wrong_department_payload = {
+        **payload,
+        "department_id": str(env["cardio_dept"].id),
+    }
+    wrong_department = env["nurse_client"].post(
+        "/api/v1/rural/telemedicine-requests/",
+        wrong_department_payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"rur-tel-wrong-dept-{uuid.uuid4()}",
+    )
+    assert wrong_department.status_code == 403, _err_ctx(wrong_department)
+
+    created = env["nurse_client"].post(
+        "/api/v1/rural/telemedicine-requests/",
+        payload,
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"rur-tel-create-{uuid.uuid4()}",
+    )
+    assert created.status_code == 201, _err_ctx(created)
+    request_id = _data(created)["id"]
+
+    nurse_role = env["nurse_grant"].user_role
+    assigned_department_id = nurse_role.department_id
+    nurse_role.department = env["cardio_dept"]
+    nurse_role.save(update_fields=["department"])
+    wrong_department_dispatch = env["nurse_client"].post(
+        f"/api/v1/rural/telemedicine-requests/{request_id}/dispatch/",
+        format="json",
+    )
+    assert wrong_department_dispatch.status_code == 403, _err_ctx(wrong_department_dispatch)
+
+    nurse_role.department_id = assigned_department_id
+    nurse_role.save(update_fields=["department"])
+    dispatched = env["nurse_client"].post(
+        f"/api/v1/rural/telemedicine-requests/{request_id}/dispatch/",
+        format="json",
+    )
+    assert dispatched.status_code == 424, _err_ctx(dispatched)
+    assert dispatched.data["error"]["code"] in (
+        "FR_TEL_SERVICE_UNAVAILABLE",
+        "TELEMEDICINE_PROVIDER_UNAVAILABLE",
+        "TELEMEDICINE_REGULATORY_APPROVAL_REQUIRED",
+    )
