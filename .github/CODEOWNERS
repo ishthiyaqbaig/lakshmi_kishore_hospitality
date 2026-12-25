@@ -95,3 +95,7 @@
 # Frontend module dashboard registry and review documentation
 /frontend/src/features/modules/       @Abhiramtshetty @ishthiyaqbaig
 /docs/frontend/                        @Abhiramtshetty @ishthiyaqbaig
+
+# Frozen approved public homepage requires owner review.
+/frontend/src/app/PublicCare.tsx @ishthiyaqbaig
+/frontend/src/app/public-care.css @ishthiyaqbaig

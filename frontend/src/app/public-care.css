@@ -314,14 +314,24 @@ html[data-theme="dark"] .system .hub p {
 }
 
 .public-care > .hospital-strip {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.55) transparent;
   padding: 9px max(24px, 5vw);
   background: var(--navy);
   color: #fff;
   font-size: 12px;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
 }
+.public-care > .hospital-strip::-webkit-scrollbar { height: 5px; }
+.public-care > .hospital-strip::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.55); border-radius: 999px; }
+.public-care > .hospital-strip > .hospital-strip__track { display: flex; width: max-content; align-items: center; gap: clamp(28px, 4vw, 72px); }
+.public-care > .hospital-strip > .hospital-strip__track > .hospital-strip__set { display: flex; flex: 0 0 auto; align-items: center; gap: clamp(28px, 4vw, 72px); scroll-snap-align: start; }
+.public-care > .hospital-strip span { flex: 0 0 auto; }
 
 .public-care > header {
   position: sticky;
