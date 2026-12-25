@@ -22,6 +22,7 @@ import {
 
 import { listPatientsApi } from "./api";
 import { ReceptionContactInbox } from "./ReceptionContactInbox";
+import { ReceptionEmergencyHandoff } from "./ReceptionEmergencyHandoff";
 
 function todayIstIso(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -257,6 +258,7 @@ export function ReceptionOverviewPanel({
             )}
           </Card>
           <ReceptionContactInbox language={lang} />
+          <ReceptionEmergencyHandoff onRegisterPatient={() => onNavigateTab("Patients")} />
         </>
       )}
     </div>

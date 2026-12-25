@@ -22,7 +22,7 @@ import { PatientDirectoryPanel } from "@/features/patients/PatientDirectoryPanel
 import { PatientRegistrationForm } from "@/features/patients/PatientRegistrationForm";
 import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
 import { FinanceJournalPanel } from "@/features/payments/FinanceJournalPanel";
-import { PharmacyQueue } from "@/features/pharmacy/PharmacyQueue";
+import { PharmacyQueue, type PharmacySubView } from "@/features/pharmacy/PharmacyQueue";
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import { DoctorWorkspace } from "@/features/opd/DoctorWorkspace";
@@ -32,6 +32,8 @@ import { IcuWorkspace } from "@/features/icu/IcuWorkspace";
 import { InsuranceWorkspace } from "@/features/insurance/InsuranceWorkspace";
 import { ReportingDashboard } from "@/features/reporting/ReportingDashboard";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
+import { OperationTheatreWorkspace } from "@/features/operation-theatre/OperationTheatreWorkspace";
+import { MaternityWorkspace } from "@/features/maternity/MaternityWorkspace";
 import { PayrollWorkspace } from "@/features/payroll/PayrollWorkspace";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
 import { Card } from "@/components/ui/card";
@@ -135,6 +137,7 @@ export function ModuleDashboard({
   grants,
   effectivePermissions,
   onNavigatePath,
+  initialResource,
 }: {
   module: FunctionalModule;
   portal: V4PortalMeta;
@@ -144,9 +147,12 @@ export function ModuleDashboard({
   grants: WorkspaceGrantSummary[];
   effectivePermissions: readonly EffectivePermission[];
   onNavigatePath: (path: string) => void;
+  initialResource?: string;
 }) {
   const [patientRevision, setPatientRevision] = useState(0);
   const [selectedPatient, setSelectedPatient] = useState<string | null>(null);
+  const [phmView, setPhmView] = useState<PharmacySubView>("dispense");
+  const [phmNavNonce, setPhmNavNonce] = useState(0);
   if (!moduleRouteIsAuthorized(module.code, portal.slug, [portal.slug], effectivePermissions)) {
     return (
       <Card className="space-y-2">
@@ -217,6 +223,7 @@ export function ModuleDashboard({
           language={language}
           defaultMode="worklist"
           portal={portal}
+          roleCode={roleCode}
         />
       );
       break;
@@ -251,12 +258,19 @@ export function ModuleDashboard({
           <PharmacyOverviewPanel
             portal={portal}
             language={language}
-            onNavigateTab={() =>
-              onNavigatePath(`/portal/${portal.slug}/modules/RX`)
-            }
+            onNavigateTab={(tab) => {
+              if (tab === "Prescriptions") {
+                onNavigatePath(`/portal/${portal.slug}/modules/RX`);
+              } else if (tab === "Stock") {
+                setPhmView("dispense");
+                setPhmNavNonce((n) => n + 1);
+              }
+            }}
           />
           <PharmacyQueue
             language={language}
+            initialView={phmView}
+            navigationNonce={phmNavNonce}
             onOpenPrescriptions={() =>
               onNavigatePath(`/portal/${portal.slug}/modules/RX`)
             }
@@ -389,11 +403,25 @@ export function ModuleDashboard({
     case "WEB":
       content = <PublicCare />;
       break;
+    case "OT":
+      content = (
+        <OperationTheatreWorkspace
+          effectivePermissions={effectivePermissions}
+          roleCode={roleCode}
+        />
+      );
+      break;
+    case "MAT":
+      content = (
+        <MaternityWorkspace
+          effectivePermissions={effectivePermissions}
+          roleCode={roleCode}
+        />
+      );
+      break;
     case "ER":
     case "IPD":
     case "BED":
-    case "OT":
-    case "MAT":
     case "GOV":
     case "PRO":
     case "INV":
@@ -403,8 +431,9 @@ export function ModuleDashboard({
     case "QLT":
       content = (
         <OperationalModuleWorkspace
-          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "MAT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
+          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
           effectivePermissions={effectivePermissions}
+          initialResource={initialResource}
         />
       );
       break;

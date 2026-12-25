@@ -6,13 +6,24 @@ import { AuthProvider } from "@/features/iam/AuthContext";
 import { useAuth } from "@/features/iam/authContextHelpers";
 import { PortalLogin } from "@/features/iam/PortalLogin";
 import { WorkspaceView } from "@/features/iam/WorkspaceView";
+import { AccountAccessPage } from "@/features/administration/AccountAccessPage";
+import { TariffDetailPage } from "@/features/administration/TariffDetailPage";
+import { BreakGlassPage } from "@/features/iam/BreakGlassPage";
 import { PhoneBooking } from "@/app/PhoneBooking";
 import { PublicCare } from "@/app/PublicCare";
+import { PublicQueueDisplay } from "@/features/queue/PublicQueueDisplay";
 import { PreferencesProvider } from "@/app/preferences";
 import { usePreferences } from "@/app/usePreferences";
 import type { PreferredLanguage } from "@/features/patients/types";
 import { I18nProvider, useI18n } from "@/lib/i18n/translations";
 import { ThemeProvider, useTheme } from "@/lib/theme/ThemeProvider";
+
+const footerCopyByLanguage = [
+  "NextCare • Lakshmi Kishore Super Speciality Hospital • Fictional demonstration only",
+  "నెక్స్ట్‌కేర్ • లక్ష్మీ కిషోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి • ప్రదర్శన కోసం మాత్రమే",
+  "नेक्स्टकेयर • लक्ष्मी किशोर सुपर स्पेशियलिटी अस्पताल • केवल प्रदर्शन के लिए",
+  "نیکسٹ کیئر • لکشمی کشور سپر اسپیشلٹی ہسپتال • صرف مظاہرے کے لیے",
+];
 
 function RoutedApplication() {
   const { lang, setLang } = usePreferences();
@@ -21,12 +32,13 @@ function RoutedApplication() {
   const { preference, setPreference } = useTheme();
   const location = useLocation();
   const preferredLanguage: PreferredLanguage = lang === 1 ? "te" : "en";
-  const isPublicRoute = location.pathname === "/" || location.pathname === "/public";
+  const isPublicRoute = location.pathname === "/" || location.pathname === "/public" || location.pathname === "/queue-display";
   const isWorkspaceRoute = (
     location.pathname === "/portal" ||
     location.pathname.startsWith("/portal/") ||
     location.pathname.startsWith("/workspace/")
   );
+  const isLoginRoute = location.pathname === "/login" || location.pathname.startsWith("/login/") || location.pathname === "/staff-login";
   const toggleLanguage = () => {
     const nextLanguage = lang === 0 ? 1 : 0;
     setLang(nextLanguage);
@@ -38,7 +50,7 @@ function RoutedApplication() {
 
   return (
     <div className="min-h-screen bg-canvas text-ink flex flex-col">
-      {!isPublicRoute && !isWorkspaceRoute && <Topbar
+      {!isPublicRoute && !isWorkspaceRoute && !isLoginRoute && <Topbar
         language={language}
         onToggleLanguage={toggleLanguage}
         dark={preference === "dark"}
@@ -49,11 +61,15 @@ function RoutedApplication() {
       <Routes>
         <Route path="/" element={<PublicCare />} />
         <Route path="/public" element={<PublicCare />} />
+        <Route path="/queue-display" element={<PublicQueueDisplay language={preferredLanguage} />} />
         <Route path="/login" element={<PortalLogin />} />
         <Route path="/login/:slug" element={<PortalLogin />} />
         <Route path="/staff-login" element={<PortalLogin />} />
         <Route path="/gateway" element={<Navigate to="/login" replace />} />
         <Route path="/phone-booking" element={<PhoneBooking />} />
+        <Route path="/portal/administration/accounts/:userId" element={<AccountAccessPage />} />
+        <Route path="/portal/administration/tariffs/:tariffId" element={<TariffDetailPage />} />
+        <Route path="/portal/:slug/emergency-access" element={<BreakGlassPage />} />
         <Route path="/portal/:slug/modules/:moduleId" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/portal/:slug/modules" element={<WorkspaceView language={preferredLanguage} />} />
         <Route path="/portal/:slug/consultation/:encounterId" element={<WorkspaceView language={preferredLanguage} />} />
@@ -62,7 +78,7 @@ function RoutedApplication() {
         <Route path="/workspace/:slug" element={<LegacyWorkspaceRedirect />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      {!isPublicRoute && <footer className="border-t border-line py-4 text-center text-xs text-muted">{t("footerCopy")}</footer>}
+      {!isPublicRoute && <footer className="border-t border-line py-4 text-center text-xs text-muted">{footerCopyByLanguage[lang] ?? t("footerCopy")}</footer>}
     </div>
   );
 }

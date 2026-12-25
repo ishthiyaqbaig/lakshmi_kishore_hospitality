@@ -52,6 +52,7 @@ export interface AuthContextValue {
     workspace_slug: string;
   }) => Promise<ActiveWorkspaceInfo>;
   unifiedLogin: (params: { identifier: string; password: string; audience?: "staff" | "patient" }) => Promise<ActiveWorkspaceInfo>;
+  startDemoPatientSession: () => void;
   switchWorkspace: (grantId: string) => Promise<void>;
   logout: () => Promise<void>;
 }

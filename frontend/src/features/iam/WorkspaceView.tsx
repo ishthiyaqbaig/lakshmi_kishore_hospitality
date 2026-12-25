@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { AppShell } from "@/components/shared/AppShell";
@@ -29,6 +29,7 @@ import { PatientRegistrationForm } from "@/features/patients/PatientRegistration
 import { ReceptionOverviewPanel } from "@/features/patients/ReceptionOverviewPanel";
 import type { PreferredLanguage } from "@/features/patients/types";
 import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
+import { FinanceJournalPanel } from "@/features/payments/FinanceJournalPanel";
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import { QueueWorkspace } from "@/features/queue/QueueWorkspace";
@@ -51,7 +52,7 @@ import {
   getPortalDisplayTagline,
   getTabDisplayLabel,
 } from "@/lib/i18n/translations";
-import { useAuth } from "./authContextHelpers";
+import { extractApiErrorMessage, useAuth } from "./authContextHelpers";
 import { PortalArt } from "./PortalArt";
 import { findPortalBySlug } from "./portals";
 
@@ -94,6 +95,8 @@ export function WorkspaceView({
   const [activeTab, setActiveTab] = useState("Overview");
   const [directoryRefreshKey, setDirectoryRefreshKey] = useState(0);
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
+  const [workspaceSwitchError, setWorkspaceSwitchError] = useState<string | null>(null);
+  const explicitWorkspaceSwitch = useRef(false);
 
   const selectedModule = moduleId ? MODULE_BY_CODE.get(moduleId.toUpperCase()) : undefined;
   const isModuleRoute = Boolean(moduleId);
@@ -104,10 +107,28 @@ export function WorkspaceView({
     : undefined;
   const authorizedGrantId = authorizedGrant?.grant_id;
   useEffect(() => {
-    if (!loading && authorizedGrantId && activeWorkspace?.grant_id !== authorizedGrantId) {
+    if (
+      !explicitWorkspaceSwitch.current &&
+      !loading &&
+      authorizedGrantId &&
+      activeWorkspace?.grant_id !== authorizedGrantId
+    ) {
       void switchWorkspace(authorizedGrantId).catch(() => undefined);
     }
   }, [activeWorkspace?.grant_id, authorizedGrantId, loading, switchWorkspace]);
+
+  // Normalize stale MAT resource links created before the live-module routing
+  // fix.  Resource queries must always be rendered by the live MAT workspace.
+  useEffect(() => {
+    const resource = new URLSearchParams(location.search).get("resource");
+    if (
+      portal?.slug === "maternity" &&
+      !moduleId &&
+      (resource === "Maternity episodes" || resource === "Postnatal checks")
+    ) {
+      navigate(`/portal/maternity/modules/MAT?resource=${encodeURIComponent(resource)}`, { replace: true });
+    }
+  }, [location.search, moduleId, navigate, portal?.slug]);
 
   if (!portal) {
     return <Navigate to="/" replace />;
@@ -145,20 +166,86 @@ export function WorkspaceView({
     return <main className="mx-auto w-full max-w-4xl p-6"><LoadingState message={getCoreText(language, "verifyingSession")} /></main>;
   }
 
-  const routeTab = isModuleRoute || isModuleDirectory ? "Overview" : activeTab;
+  const moduleResourceTab = new URLSearchParams(location.search).get("resource");
+  const routeTab = isModuleRoute
+    ? (portal.slug === "maternity" && moduleResourceTab === "Maternity episodes"
+      ? "Patients"
+      : portal.slug === "maternity" && moduleResourceTab === "Postnatal checks"
+        ? "Delivery"
+        : moduleResourceTab === "Admissions" || moduleResourceTab === "Beds" || moduleResourceTab === "Discharge"
+          ? moduleResourceTab
+          : selectedModule?.code === "BED"
+            ? "Beds"
+            : "Overview")
+    : isModuleDirectory
+      ? "Overview"
+      : activeTab;
   const safeActiveTab = portal.tabs.includes(routeTab) ? routeTab : "Overview";
 
   const handleSwitchGrant = async (grantId: string) => {
-    await switchWorkspace(grantId);
     const target = grants.find((g) => g.grant_id === grantId);
-    if (target) {
+    if (!target || target.grant_id === authorizedGrant.grant_id) return;
+
+    setWorkspaceSwitchError(null);
+    explicitWorkspaceSwitch.current = true;
+    try {
+      await switchWorkspace(grantId);
       setActiveTab("Overview");
       navigate(`/portal/${target.workspace_slug}`);
+    } catch (error) {
+      setWorkspaceSwitchError(extractApiErrorMessage(error));
+    } finally {
+      explicitWorkspaceSwitch.current = false;
     }
   };
 
   const handleSelectTab = (tab: string) => {
     setActiveTab(tab);
+    if (portal.slug === "ipd") {
+      if (tab === "Overview") {
+        navigate(`/portal/${portal.slug}`);
+        return;
+      }
+      if (tab === "Beds") {
+        navigate(`/portal/${portal.slug}/modules/BED`);
+        return;
+      }
+      if (tab === "Admissions" || tab === "Discharge") {
+        navigate(`/portal/${portal.slug}/modules/IPD?resource=${encodeURIComponent(tab)}`);
+        return;
+      }
+    }
+    if (portal.slug === "maternity") {
+      const liveResourceTabs: Record<string, string> = {
+        Patients: "Maternity episodes",
+        Delivery: "Postnatal checks",
+      };
+      if (tab === "Overview") {
+        navigate(`/portal/${portal.slug}`);
+        return;
+      }
+      const resource = liveResourceTabs[tab];
+      if (resource) {
+        navigate(`/portal/${portal.slug}/modules/MAT?resource=${encodeURIComponent(resource)}`);
+        return;
+      }
+    }
+    // Keep the live module route when a portal tab is clicked.  Previously this
+    // always navigated to /portal/:slug, silently replacing the live API view
+    // with the demo workspace.
+    if (isModuleRoute && selectedModule) {
+      const liveResourceTabs: Record<string, string> = {
+        Admissions: "Admissions",
+        Discharge: "Discharge",
+      };
+      const resource = liveResourceTabs[tab];
+      if (resource) {
+        navigate(`${location.pathname}?resource=${encodeURIComponent(resource)}`);
+      }
+      // Keep every tab click inside the live module. The Overview tab should
+      // not silently return to the demo portal route.
+      return;
+    }
     navigate(`/portal/${portal.slug}`);
   };
 
@@ -176,6 +263,11 @@ export function WorkspaceView({
       activeGrantId={authorizedGrant.grant_id}
       onSwitchGrant={handleSwitchGrant}
     >
+      {workspaceSwitchError && (
+        <Card role="alert" className="border-red-300 bg-red-50 text-red-800">
+          {workspaceSwitchError}
+        </Card>
+      )}
       {isModuleRoute && selectedModule ? (
         <ModuleDashboard
           key={selectedModule.code}
@@ -187,6 +279,7 @@ export function WorkspaceView({
           grants={grants}
           effectivePermissions={user.effective_permissions ?? []}
           onNavigatePath={navigate}
+          initialResource={new URLSearchParams(location.search).get("resource") ?? undefined}
         />
       ) : isModuleDirectory ? (
         <ModuleDirectory portal={portal} effectivePermissions={user.effective_permissions ?? []} />
@@ -212,12 +305,16 @@ export function WorkspaceView({
           onNavigateTab={setActiveTab}
         />
       ) : portal.slug === "finance" ? (
-        <FinanceWorkspace
-          portal={portal}
-          activeTab={safeActiveTab}
-          language={language}
-          onNavigateTab={setActiveTab}
-        />
+        safeActiveTab === "Accounting" ? (
+          <FinanceJournalPanel permissions={user.effective_permissions ?? []} />
+        ) : (
+          <FinanceWorkspace
+            portal={portal}
+            activeTab={safeActiveTab}
+            language={language}
+            onNavigateTab={setActiveTab}
+          />
+        )
       ) : portal.slug === "reception" && patientProfileId ? (
         <PatientDirectoryPanel
           language={language}
@@ -245,6 +342,7 @@ export function WorkspaceView({
           language={language}
           defaultMode={safeActiveTab === "Overview" ? "worklist" : "all"}
           portal={portal}
+          roleCode={authorizedGrant.role_code}
           onOpenOrders={() => setActiveTab("Orders")}
           consultationId={encounterId}
           onOpenConsultation={(id) => navigate(`/portal/doctor/consultation/${id}`)}
@@ -380,9 +478,9 @@ export function WorkspaceView({
           />
         </div>
       ) : portal.slug === "reception" && safeActiveTab === "Appointments" ? (
-        <AppointmentsWorkspace language={language} />
+        <AppointmentsWorkspace language={dashboardLanguage} />
       ) : portal.slug === "reception" && safeActiveTab === "Queue" ? (
-        <QueueWorkspace language={language} />
+        <QueueWorkspace language={dashboardLanguage} />
       ) : portal.slug === "doctor" && safeActiveTab === "Orders" ? (
         <DoctorPaperPrescriptionPanel language={language} />
       ) : portal.slug === "pharmacy" && safeActiveTab === "Stock" ? (

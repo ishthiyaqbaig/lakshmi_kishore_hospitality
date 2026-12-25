@@ -3,8 +3,9 @@ from django.urls import path
 from .views import (
     ApHandoffListView,
     ApprovalPolicyApproveView,
-    ApprovalPolicyRequestApprovalView,
+    ApprovalPolicyDetailView,
     ApprovalPolicyListCreateView,
+    ApprovalPolicyRequestApprovalView,
     GoodsReceiptDetailView,
     GoodsReceiptInspectView,
     GoodsReceiptListCreateView,
@@ -56,7 +57,7 @@ urlpatterns = [
     ),
     path(
         "approval-policies/<uuid:policy_id>/",
-        ApprovalPolicyListCreateView.as_view(),
+        ApprovalPolicyDetailView.as_view(),
         name="procurement-approval-policy-detail",
     ),
     path("suppliers/", SupplierListCreateView.as_view(), name="procurement-suppliers"),

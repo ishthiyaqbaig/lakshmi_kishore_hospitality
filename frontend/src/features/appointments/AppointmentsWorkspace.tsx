@@ -15,7 +15,8 @@ import { Card } from "@/components/ui/card";
 import type { ApiErrorEnvelope } from "@/lib/api/client";
 
 import { listPatientsApi } from "@/features/patients/api";
-import type { PatientSummary, PreferredLanguage } from "@/features/patients/types";
+import type { PatientSummary } from "@/features/patients/types";
+import type { DashboardLanguage } from "@/lib/i18n/translations";
 
 import {
   approveAppointmentApi,
@@ -62,6 +63,14 @@ const LABELS = {
     submitBook: "Book appointment",
     submittingBook: "Booking...",
     listHeading: "Scheduled & active appointments",
+    refresh: "Refresh", searchLabel: "Search", dateLabel: "Date", allStatuses: "All statuses",
+    requested: "Requested", confirmed: "Confirmed", rejected: "Rejected", cancelled: "Cancelled", completed: "Completed", noShow: "No show",
+    loadingAppointments: "Loading appointments...",
+    emptyPendingTitle: "No pending patient requests",
+    emptyPendingDescription: "Patient portal requests awaiting reception review will appear here. Check the date or status filters if you expected a request.",
+    emptyFilteredTitle: "No appointments matching these filters",
+    emptyFilteredDescription: "Try changing or clearing the date, status, or search filters. You can also book an appointment under Booking & Queue.",
+    appointmentNumber: "Appointment #", patient: "Patient", doctor: "Doctor", slotIst: "Slot (IST)", typeSource: "Type / Source", actions: "Actions",
     searchAppts: "Search appointment number, UHID, patient or doctor",
     statusFilter: "Status",
     approveAction: "Approve",
@@ -96,6 +105,14 @@ const LABELS = {
     submitBook: "అపాయింట్‌మెంట్ బుక్ చేయండి",
     submittingBook: "బుక్ అవుతోంది...",
     listHeading: "అపాయింట్‌మెంట్ల జాబితా",
+    refresh: "రిఫ్రెష్ చేయండి", searchLabel: "శోధన", dateLabel: "తేదీ", allStatuses: "అన్ని స్థితులు",
+    requested: "అభ్యర్థించబడింది", confirmed: "నిర్ధారించబడింది", rejected: "తిరస్కరించబడింది", cancelled: "రద్దు చేయబడింది", completed: "పూర్తయింది", noShow: "హాజరు కాలేదు",
+    loadingAppointments: "అపాయింట్‌మెంట్లు లోడ్ అవుతున్నాయి...",
+    emptyPendingTitle: "పెండింగ్ రోగి అభ్యర్థనలు లేవు",
+    emptyPendingDescription: "రిసెప్షన్ సమీక్ష కోసం వేచి ఉన్న పేషెంట్ పోర్టల్ అభ్యర్థనలు ఇక్కడ కనిపిస్తాయి. మీరు అభ్యర్థనను ఆశించినట్లయితే తేదీ లేదా స్థితి ఫిల్టర్‌ను చూడండి.",
+    emptyFilteredTitle: "ఈ ఫిల్టర్‌లకు సరిపడే అపాయింట్‌మెంట్లు లేవు",
+    emptyFilteredDescription: "తేదీ, స్థితి లేదా శోధన ఫిల్టర్‌లను మార్చండి లేదా తీసివేయండి. Booking & Queue లో అపాయింట్‌మెంట్ బుక్ చేయవచ్చు.",
+    appointmentNumber: "అపాయింట్‌మెంట్ #", patient: "రోగి", doctor: "వైద్యుడు", slotIst: "సమయం (IST)", typeSource: "రకం / మూలం", actions: "చర్యలు",
     searchAppts: "అపాయింట్‌మెంట్ నంబర్, UHID లేదా పేరు వెతకండి",
     statusFilter: "స్థితి (Status)",
     approveAction: "ఆమోదించు",
@@ -112,6 +129,50 @@ const LABELS = {
     b3Boundary:
       "రోగుల అభ్యర్థనలు చెక్-ఇన్‌కు ముందు రిసెప్షన్ ఆమోదం పొందాలి. చెక్-ఇన్ ద్వారా Encounter మరియు క్యూ టోకెన్ జారీ అవుతుంది.",
   },
+};
+
+const HINDI_LABELS = {
+  heading: "अपॉइंटमेंट प्रबंधन",
+  subtitle: "निर्धारित या वॉक-इन OPD अपॉइंटमेंट बुक करें, डॉक्टरों की IST उपलब्धता देखें, और समय बदलें या स्लॉट रद्द करें।",
+  bookSection: "अपॉइंटमेंट बुक करें / वॉक-इन",
+  patientSearch: "मरीज़ खोजें (UHID / नाम / फ़ोन)", patientSelect: "मरीज़", doctorSelect: "डॉक्टर और विभाग",
+  dateIst: "अपॉइंटमेंट तारीख (IST)", bookingSource: "बुकिंग स्रोत", visitType: "विज़िट का प्रकार",
+  serviceCode: "निर्धारित परामर्श सेवा", remarks: "टिप्पणी", slotsHeading: "उपलब्ध IST स्लॉट",
+  walkInTime: "वॉक-इन प्रारंभ समय (IST HH:MM)", submitBook: "अपॉइंटमेंट बुक करें", submittingBook: "बुक हो रहा है...",
+  listHeading: "निर्धारित और सक्रिय अपॉइंटमेंट", searchAppts: "अपॉइंटमेंट नंबर, UHID, मरीज़ या डॉक्टर खोजें",
+  statusFilter: "स्थिति", approveAction: "मंज़ूर करें", rejectAction: "अस्वीकार करें", rescheduleAction: "समय बदलें",
+  cancelAction: "रद्द करें", checkInAction: "चेक-इन", noShowAction: "अनुपस्थित", remindAction: "याद दिलाएँ", historyAction: "इतिहास",
+  tabBooking: "बुकिंग और कतार", tabPending: "लंबित मरीज़ अनुरोध", tabSchedules: "डॉक्टर और समय-सारणी",
+  b3Boundary: "मरीज़ के अनुरोधों को चेक-इन से पहले रिसेप्शन की मंज़ूरी चाहिए। चेक-इन पर Encounter और Queue Token बनता है।",
+  refresh: "रीफ़्रेश करें", searchLabel: "खोजें", dateLabel: "तारीख", allStatuses: "सभी स्थितियाँ",
+  requested: "अनुरोधित", confirmed: "पुष्ट", rejected: "अस्वीकृत", cancelled: "रद्द", completed: "पूरा", noShow: "अनुपस्थित",
+  loadingAppointments: "अपॉइंटमेंट लोड हो रहे हैं...", emptyPendingTitle: "कोई लंबित मरीज़ अनुरोध नहीं",
+  emptyPendingDescription: "रिसेप्शन की समीक्षा के लिए प्रतीक्षित रोगी पोर्टल अनुरोध यहाँ दिखेंगे। अनुरोध की अपेक्षा थी तो तारीख या स्थिति फ़िल्टर जाँचें।",
+  emptyFilteredTitle: "इन फ़िल्टरों से मेल खाता अपॉइंटमेंट नहीं है",
+  emptyFilteredDescription: "तारीख, स्थिति या खोज फ़िल्टर बदलें या साफ़ करें। आप बुकिंग और कतार टैब से अपॉइंटमेंट भी बुक कर सकते हैं।",
+  appointmentNumber: "अपॉइंटमेंट #", patient: "मरीज़", doctor: "डॉक्टर", slotIst: "समय (IST)", typeSource: "प्रकार / स्रोत", actions: "कार्रवाई",
+};
+
+const URDU_LABELS = {
+  heading: "اپائنٹمنٹ مینجمنٹ",
+  subtitle: "طے شدہ یا واک اِن OPD اپائنٹمنٹ بک کریں، ڈاکٹر کی IST دستیابی دیکھیں، وقت تبدیل کریں یا سلاٹ منسوخ کریں۔",
+  bookSection: "اپائنٹمنٹ بک کریں / واک اِن",
+  patientSearch: "مریض تلاش کریں (UHID / نام / فون)", patientSelect: "مریض", doctorSelect: "ڈاکٹر اور شعبہ",
+  dateIst: "اپائنٹمنٹ کی تاریخ (IST)", bookingSource: "بکنگ کا ذریعہ", visitType: "ملاقات کی قسم",
+  serviceCode: "طے شدہ مشاورتی سروس", remarks: "تبصرہ", slotsHeading: "دستیاب IST اوقات",
+  walkInTime: "واک اِن کا آغاز (IST HH:MM)", submitBook: "اپائنٹمنٹ بک کریں", submittingBook: "بک ہو رہا ہے...",
+  listHeading: "طے شدہ اور فعال اپائنٹمنٹس", searchAppts: "اپائنٹمنٹ نمبر، UHID، مریض یا ڈاکٹر تلاش کریں",
+  statusFilter: "حیثیت", approveAction: "منظور کریں", rejectAction: "مسترد کریں", rescheduleAction: "وقت تبدیل کریں",
+  cancelAction: "منسوخ کریں", checkInAction: "چیک اِن", noShowAction: "غیر حاضر", remindAction: "یاددہانی", historyAction: "تاریخچہ",
+  tabBooking: "بکنگ اور قطار", tabPending: "زیرِ التوا مریض درخواستیں", tabSchedules: "ڈاکٹر اور شیڈول",
+  b3Boundary: "مریض کی درخواستوں پر چیک اِن سے پہلے استقبالیہ کی منظوری ضروری ہے۔ چیک اِن پر Encounter اور Queue Token بنتا ہے۔",
+  refresh: "تازہ کریں", searchLabel: "تلاش", dateLabel: "تاریخ", allStatuses: "تمام حالتیں",
+  requested: "درخواست شدہ", confirmed: "تصدیق شدہ", rejected: "مسترد", cancelled: "منسوخ", completed: "مکمل", noShow: "غیر حاضر",
+  loadingAppointments: "اپائنٹمنٹس لوڈ ہو رہی ہیں...", emptyPendingTitle: "کوئی زیرِ التوا مریض درخواست نہیں",
+  emptyPendingDescription: "استقبالیہ کی منظوری کے منتظر مریض پورٹل کی درخواستیں یہاں دکھائی دیں گی۔ درخواست متوقع تھی تو تاریخ یا حالت کا فلٹر دیکھیں۔",
+  emptyFilteredTitle: "ان فلٹرز سے مطابقت رکھنے والی اپائنٹمنٹ نہیں",
+  emptyFilteredDescription: "تاریخ، حالت یا تلاش کے فلٹر بدلیں یا صاف کریں۔ آپ Booking & Queue میں اپائنٹمنٹ بک کر سکتے ہیں۔",
+  appointmentNumber: "اپائنٹمنٹ #", patient: "مریض", doctor: "ڈاکٹر", slotIst: "وقت (IST)", typeSource: "قسم / ذریعہ", actions: "کارروائیاں",
 };
 
 function todayIstIso(): string {
@@ -154,10 +215,12 @@ export function AppointmentsWorkspace({
   language = "en",
   readOnly = false,
 }: {
-  language?: PreferredLanguage;
+  language?: DashboardLanguage;
   readOnly?: boolean;
 }) {
-  const t = LABELS[language];
+  const baseLabels = LABELS[language === "te" ? "te" : "en"];
+  const localizedLabels = language === "hi" ? HINDI_LABELS : language === "ur" ? URDU_LABELS : {};
+  const t = { ...baseLabels, ...localizedLabels };
 
   const [doctors, setDoctors] = useState<DoctorProfileItem[]>([]);
   const [patients, setPatients] = useState<PatientSummary[]>([]);
@@ -1144,12 +1207,12 @@ export function AppointmentsWorkspace({
             onClick={() => void loadAppointments()}
           >
             <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            Refresh
+            {t.refresh}
           </Button>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <FormField id="apt-list-search" label="Search">
+          <FormField id="apt-list-search" label={t.searchLabel}>
             <SearchInput
               id="apt-list-search"
               value={apptSearch}
@@ -1162,7 +1225,7 @@ export function AppointmentsWorkspace({
             />
           </FormField>
 
-          <FormField id="apt-list-date" label="Date">
+          <FormField id="apt-list-date" label={t.dateLabel}>
             <input
               id="apt-list-date"
               type="date"
@@ -1185,23 +1248,23 @@ export function AppointmentsWorkspace({
               }}
               className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
             >
-              <option value="">All statuses</option>
-              <option value="requested">Requested</option>
-              <option value="confirmed">Confirmed</option>
-              <option value="rejected">Rejected</option>
-              <option value="cancelled">Cancelled</option>
-              <option value="completed">Completed</option>
-              <option value="no_show">No show</option>
+              <option value="">{t.allStatuses}</option>
+              <option value="requested">{t.requested}</option>
+              <option value="confirmed">{t.confirmed}</option>
+              <option value="rejected">{t.rejected}</option>
+              <option value="cancelled">{t.cancelled}</option>
+              <option value="completed">{t.completed}</option>
+              <option value="no_show">{t.noShow}</option>
             </select>
           </FormField>
         </div>
 
         {loadingList ? (
-          <LoadingState message="Loading appointments..." />
+          <LoadingState message={t.loadingAppointments} />
         ) : appointments.length === 0 ? (
           <EmptyState
-            title="No appointments matching filter"
-            description="Adjust date/status search filters or book a new appointment above."
+            title={subTab === "pending" && apptStatusFilter === "requested" && !apptSearch.trim() && !apptDateFilter ? t.emptyPendingTitle : t.emptyFilteredTitle}
+            description={subTab === "pending" && apptStatusFilter === "requested" && !apptSearch.trim() && !apptDateFilter ? t.emptyPendingDescription : t.emptyFilteredDescription}
           />
         ) : (
           <DataTable
@@ -1210,12 +1273,12 @@ export function AppointmentsWorkspace({
             columns={[
               {
                 key: "number",
-                header: "Appointment #",
+                header: t.appointmentNumber,
                 render: (r) => <span className="font-mono text-xs">{r.appointment_number}</span>,
               },
               {
                 key: "patient",
-                header: "Patient",
+                header: t.patient,
                 render: (r) => (
                   <div>
                     <div className="font-medium text-ink">{r.patient_name}</div>
@@ -1225,7 +1288,7 @@ export function AppointmentsWorkspace({
               },
               {
                 key: "doctor",
-                header: "Doctor",
+                header: t.doctor,
                 render: (r) => (
                   <div>
                     <div className="text-ink">{r.doctor_name}</div>
@@ -1235,7 +1298,7 @@ export function AppointmentsWorkspace({
               },
               {
                 key: "slot",
-                header: "Slot (IST)",
+                header: t.slotIst,
                 render: (r) => (
                   <span className="tabular-nums text-xs">
                     {r.appointment_date} •{" "}
@@ -1250,7 +1313,7 @@ export function AppointmentsWorkspace({
               },
               {
                 key: "source",
-                header: "Type / Source",
+                header: t.typeSource,
                 render: (r) => (
                   <span className="text-xs capitalize">
                     {r.visit_type} • {r.booking_source.replace("_", "-")}
@@ -1264,7 +1327,7 @@ export function AppointmentsWorkspace({
               },
               {
                 key: "actions",
-                header: "Actions",
+                header: t.actions,
                 render: (r) => (
                   <select
                     aria-label={`Actions for ${r.appointment_number}`}
