@@ -194,8 +194,35 @@ function mockRecords(
     if (path.startsWith("/finance/reports/cash-flow/"))
       return success({
         net_movement: "0.00",
+        gross_bank_debits: "0.00",
+        gross_bank_credits: "0.00",
         complete: false,
+        completeness_reasons: [
+          "Operating, investing and financing classifications are not configured.",
+        ],
+        filter_options: {
+          fiscal_years: [{ id: "fy-1", name: "FY 2026" }],
+          periods: [
+            { id: "period-1", name: "Month 1", fiscal_year_id: "fy-1" },
+          ],
+          cost_centres: [
+            { id: "cost-centre-1", code: "OPD", name: "Outpatient" },
+          ],
+        },
+        other_posted_asset_accounts_not_classified_for_cash_flow: [],
         accounts: [],
+      });
+    if (path.startsWith("/finance/reports/tax-readiness/"))
+      return success({
+        status: "owner_policy_blocked",
+        tax_summary_available: false,
+        statutory_return_available: false,
+        tax_calculation_available: false,
+        configured_tax_rules: 0,
+        capabilities: {},
+        required_owner_decisions: ["Applicable tax jurisdiction and rates."],
+        notice:
+          "This is configuration readiness information only. It is not a tax summary, tax advice or a legally validated statutory return.",
       });
     if (path.startsWith("/finance/audit-history/"))
       return success({ results: [] });
@@ -243,7 +270,7 @@ describe("FinanceAccountingWorkspace", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows cash-flow movement as partial and loads its dedicated report endpoint", async () => {
+  it("shows cash-flow movement as incomplete and loads its dedicated report endpoint", async () => {
     render(
       <AuthContext.Provider value={auth()}>
         <FinanceAccountingWorkspace
@@ -256,12 +283,102 @@ describe("FinanceAccountingWorkspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cash Flow" }));
     expect(
       await screen.findByText(
-        /Cash accounts and opening balances are not included/,
+        /opening balances and approved operating, investing and financing classifications are unavailable/,
       ),
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(api.request).toHaveBeenCalledWith("/finance/reports/cash-flow/"),
     );
+  });
+
+  it("shows tax reporting readiness without presenting tax results", async () => {
+    render(
+      <AuthContext.Provider value={auth()}>
+        <FinanceAccountingWorkspace
+          permissions={[
+            { module_code: "FR-FIN", resource_code: "report", action: "view" },
+          ]}
+        />
+      </AuthContext.Provider>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Tax Reporting Readiness" }),
+    );
+    expect(
+      await screen.findByText(/not a tax summary, tax advice/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Applicable tax jurisdiction and rates."),
+    ).toBeInTheDocument();
+    expect(api.request).toHaveBeenCalledWith(
+      "/finance/reports/tax-readiness/",
+    );
+  });
+
+  it("passes fiscal period and cost-centre filters to the cash-flow report", async () => {
+    render(
+      <AuthContext.Provider value={auth()}>
+        <FinanceAccountingWorkspace
+          permissions={[
+            { module_code: "FR-FIN", resource_code: "report", action: "view" },
+          ]}
+        />
+      </AuthContext.Provider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cash Flow" }));
+    await screen.findByText(/Gross bank debits/);
+    fireEvent.change(screen.getByLabelText("Period"), {
+      target: { value: "period-1" },
+    });
+    fireEvent.change(screen.getByLabelText("Cost centre"), {
+      target: { value: "cost-centre-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate report" }));
+    await waitFor(() =>
+      expect(api.request).toHaveBeenCalledWith(
+        "/finance/reports/cash-flow/?period_id=period-1&cost_centre_id=cost-centre-1",
+      ),
+    );
+  });
+
+  it("opens the supporting General Ledger from a configured bank account", async () => {
+    mockRecords();
+    const defaultRequest = api.request.getMockImplementation();
+    api.request.mockImplementation(async (path: string) => {
+      if (path.startsWith("/finance/reports/cash-flow/"))
+        return success({
+          net_movement: "10.00",
+          gross_bank_debits: "10.00",
+          gross_bank_credits: "0.00",
+          complete: false,
+          accounts: [
+            {
+              finance_account_id: "account-1",
+              code: "1000",
+              name: "Cash",
+              type: "configured_bank_account",
+              amount: "10.00",
+            },
+          ],
+        });
+      return defaultRequest?.(path) ?? success({});
+    });
+    render(
+      <AuthContext.Provider value={auth()}>
+        <FinanceAccountingWorkspace
+          permissions={[
+            { module_code: "FR-FIN", resource_code: "report", action: "view" },
+          ]}
+        />
+      </AuthContext.Provider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cash Flow" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "1000 · View ledger" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Load ledger" }),
+    ).toBeInTheDocument();
   });
 
   it("prevents the journal maker from seeing approval or rejection actions", async () => {

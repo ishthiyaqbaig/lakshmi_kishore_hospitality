@@ -22,6 +22,7 @@ type ContraDraft = {
   reference_number: string;
   narration: string;
   status: "draft";
+  workflow_status?: string;
   audit_history?: Array<{
     id: string;
     event_time: string;
@@ -476,7 +477,7 @@ export function FinanceContraVoucherDraftWorkspace({
                         {draft.amount} {draft.currency_code}
                       </td>
                       <td className="p-2">
-                        {statusLabel(draft.status)} — NOT POSTED
+                        {statusLabel(draft.workflow_status ?? draft.status)}
                       </td>
                       <td className="p-2">
                         <Button
@@ -578,7 +579,7 @@ export function FinanceContraVoucherDraftWorkspace({
                   <dd>{selected.narration || "—"}</dd>
                 </div>
               </dl>
-              {canEdit && selected.status === "draft" && (
+              {canEdit && ["draft", "rejected"].includes(selected.workflow_status ?? selected.status) && (
                 <Button type="button" onClick={() => setEditing(true)}>
                   Edit draft
                 </Button>

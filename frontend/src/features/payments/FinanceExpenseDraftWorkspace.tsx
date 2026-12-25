@@ -149,7 +149,7 @@ function statusLabel(status: ExpenseDraft["status"]) {
     draft: "Draft",
     submitted: "Submitted · Department approval pending",
     department_approved: "Department approved · Finance approval pending",
-    approved: "Finance approved · Unpaid",
+    approved: "Finance approved · Payout status not tracked",
     rejected: "Rejected",
   }[status];
 }
@@ -597,8 +597,8 @@ export function FinanceExpenseDraftWorkspace({
         decision === "approve"
           ? stage === "department"
             ? "Department approval recorded. Finance approval is still required; no payment or accounting posting occurred."
-            : "Finance approval recorded. The expense remains unpaid and no accounting posting occurred."
-          : "Expense rejection recorded with the reason. It is not payment-eligible.",
+            : "Finance approval recorded. Payout status is not tracked and no accounting posting occurred."
+          : "Expense rejection recorded with the reason. Revise and resubmit it if appropriate.",
       );
       await Promise.all([openDetails(selected.id), loadApprovalQueue()]);
     } catch (requestError) {
@@ -1194,8 +1194,8 @@ export function FinanceExpenseDraftWorkspace({
           {selected.status !== "draft" && (
             <div className="text-sm">
               <p>
-                Approval is separate from payout and accounting posting. This
-                expense is not marked as paid.
+                Approval is separate from payout and accounting posting. The
+                current Finance record does not track payout completion.
               </p>
             </div>
           )}

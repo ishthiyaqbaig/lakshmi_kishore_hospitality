@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { apiRequest } from "@/lib/api/client";
+import { FinancePettyCashMovementWorkspace } from "./FinancePettyCashMovementWorkspace";
 
 type PettyCashFund = {
   id: string;
@@ -46,11 +47,23 @@ export function FinancePettyCashFundWorkspace({
   canConfigure,
   canViewCustodian,
   canConfigureCustodian,
+  canViewMovement = false,
+  canCreateMovement = false,
+  canSubmitMovement = false,
+  canApproveMovement = false,
+  canRejectMovement = false,
+  canPostMovement = false,
 }: {
   canView: boolean;
   canConfigure: boolean;
   canViewCustodian: boolean;
   canConfigureCustodian: boolean;
+  canViewMovement?: boolean;
+  canCreateMovement?: boolean;
+  canSubmitMovement?: boolean;
+  canApproveMovement?: boolean;
+  canRejectMovement?: boolean;
+  canPostMovement?: boolean;
 }) {
   const [funds, setFunds] = useState<PettyCashFund[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -433,6 +446,7 @@ export function FinancePettyCashFundWorkspace({
                         Custodian history
                       </Button>
                     )}
+                    {canViewMovement && <Button type="button" onClick={() => setSelectedFundId(fund.id)}>Movements</Button>}
                   </div>
                 )}
               </div>
@@ -490,6 +504,15 @@ export function FinancePettyCashFundWorkspace({
           ))}
         </Card>
       )}
+      {selectedFundId && canViewMovement && <FinancePettyCashMovementWorkspace
+        fundId={selectedFundId}
+        canView={canViewMovement}
+        canCreate={canCreateMovement}
+        canSubmit={canSubmitMovement}
+        canApprove={canApproveMovement}
+        canReject={canRejectMovement}
+        canPost={canPostMovement}
+      />}
     </div>
   );
 }

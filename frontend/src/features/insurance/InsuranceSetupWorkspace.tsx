@@ -32,9 +32,10 @@ import type {
   PatientInsurancePolicy,
   TpaMaster,
 } from "./types";
+import { InsuranceReportsWorkspace } from "./InsuranceReportsWorkspace";
 
 export type InsuranceSetupTab =
-  "Insurers" | "TPAs" | "Policies" | "Eligibility" | "Receivables";
+  "Insurers" | "TPAs" | "Policies" | "Eligibility" | "Receivables" | "Reports";
 type Row =
   | InsurerMaster
   | TpaMaster
@@ -111,6 +112,8 @@ export function InsuranceSetupWorkspace({
   const [policies, setPolicies] = useState<PatientInsurancePolicy[]>([]);
   const [patients, setPatients] = useState<PatientSummary[]>([]);
   const [patientSearch, setPatientSearch] = useState("");
+  const [masterSearch, setMasterSearch] = useState("");
+  const [masterActiveFilter, setMasterActiveFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -151,6 +154,8 @@ export function InsuranceSetupWorkspace({
         setTpas(tpaRows);
       } else if (activeTab === "Receivables") {
         setRows(await listInsuranceReceivables());
+      } else if (activeTab === "Reports") {
+        setRows([]);
       } else {
         const [data, policyRows] = await Promise.all([
           listInsuranceEligibility(),
@@ -193,6 +198,25 @@ export function InsuranceSetupWorkspace({
       window.clearTimeout(timer);
     };
   }, [activeTab, patientSearch]);
+
+  if (activeTab === "Reports") return <InsuranceReportsWorkspace />;
+
+  const visibleRows = rows.filter((row) => {
+    if (activeTab !== "Insurers" && activeTab !== "TPAs") return true;
+    const query = masterSearch.trim().toLocaleLowerCase();
+    const code =
+      "insurer_code" in row
+        ? row.insurer_code
+        : "tpa_code" in row
+          ? row.tpa_code
+          : "";
+    const name = "name" in row ? row.name : "";
+    const active = "is_active" in row ? row.is_active : null;
+    return (
+      (!query || `${code} ${name}`.toLocaleLowerCase().includes(query)) &&
+      (masterActiveFilter === "all" || String(active) === masterActiveFilter)
+    );
+  });
 
   async function submit(
     event: FormEvent<HTMLFormElement>,
@@ -710,7 +734,31 @@ export function InsuranceSetupWorkspace({
       </Card>
       <Card className="space-y-3">
         <h3 className="font-semibold">Existing records ({rows.length})</h3>
-        {rows.length === 0 ? (
+        {(activeTab === "Insurers" || activeTab === "TPAs") && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-sm">
+              <span>Search code or name</span>
+              <input
+                className={fieldClass}
+                value={masterSearch}
+                onChange={(event) => setMasterSearch(event.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span>Master status</span>
+              <select
+                className={fieldClass}
+                value={masterActiveFilter}
+                onChange={(event) => setMasterActiveFilter(event.target.value)}
+              >
+                <option value="all">All</option>
+                <option value="true">Active</option>
+                <option value="false">Inactive</option>
+              </select>
+            </label>
+          </div>
+        )}
+        {visibleRows.length === 0 ? (
           <EmptyState
             title={`No ${activeTab.toLowerCase()} records`}
             description="Records from the authenticated hospital will appear here."
@@ -731,7 +779,7 @@ export function InsuranceSetupWorkspace({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => {
+                {visibleRows.map((row) => {
                   const id = "insurer_id" in row ? row.insurer_id : row.id;
                   const reference =
                     "policy_record_number" in row
