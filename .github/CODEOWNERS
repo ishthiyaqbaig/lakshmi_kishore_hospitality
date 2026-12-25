@@ -1,6 +1,6 @@
 # NextCare CODEOWNERS (Task 03E-R Domain-Based Full-Stack Ownership)
 # GitHub uses the last matching pattern in this file.
-# Note 1: Hasnain (@Syed8855) must accept the repository collaborator invitation
+# Note 1: Hasnain (@syedhasnain04) must accept the repository collaborator invitation
 # before GitHub resolves or assigns reviews for that handle.
 # Note 2: In GitHub CODEOWNERS, listing two handles on one path requires approval from
 # ANY ONE listed owner, NOT both automatically, unless separated or gated via GitHub
@@ -46,55 +46,55 @@
 /backend/apps/executive_reporting/      @ishthiyaqbaig
 
 # Developer B domain apps (Clinical HMS + Patient Engagement backend apps; A reviews migrations/shared boundaries)
-/backend/apps/patients/                 @Syed8855 @ishthiyaqbaig
-/backend/apps/appointments/             @Syed8855 @ishthiyaqbaig
-/backend/apps/clinical/                 @Syed8855 @ishthiyaqbaig
-/backend/apps/prescriptions/            @Syed8855 @ishthiyaqbaig
-/backend/apps/emergency/                @Syed8855 @ishthiyaqbaig
-/backend/apps/inpatient/                @Syed8855 @ishthiyaqbaig
-/backend/apps/beds/                     @Syed8855 @ishthiyaqbaig
-/backend/apps/nursing/                  @Syed8855 @ishthiyaqbaig
-/backend/apps/icu/                      @Syed8855 @ishthiyaqbaig
-/backend/apps/ot/                       @Syed8855 @ishthiyaqbaig
-/backend/apps/maternity/                @Syed8855 @ishthiyaqbaig
-/backend/apps/laboratory/               @Syed8855 @ishthiyaqbaig
-/backend/apps/radiology/                @Syed8855 @ishthiyaqbaig
-/backend/apps/pharmacy/                 @Syed8855 @ishthiyaqbaig
-/backend/apps/blood_bank/               @Syed8855 @ishthiyaqbaig
-/backend/apps/patient_portal/           @Syed8855 @ishthiyaqbaig
-/backend/apps/telemedicine/             @Syed8855 @ishthiyaqbaig
-/backend/apps/rural_access/             @Syed8855 @ishthiyaqbaig
-/backend/apps/mrd/                      @Syed8855 @ishthiyaqbaig
-/backend/apps/hospital_website/         @Syed8855 @ishthiyaqbaig
+/backend/apps/patients/                 @syedhasnain04 @ishthiyaqbaig
+/backend/apps/appointments/             @syedhasnain04 @ishthiyaqbaig
+/backend/apps/clinical/                 @syedhasnain04 @ishthiyaqbaig
+/backend/apps/prescriptions/            @syedhasnain04 @ishthiyaqbaig
+/backend/apps/emergency/                @syedhasnain04 @ishthiyaqbaig
+/backend/apps/inpatient/                @syedhasnain04 @ishthiyaqbaig
+/backend/apps/beds/                     @syedhasnain04 @ishthiyaqbaig
+/backend/apps/nursing/                  @syedhasnain04 @ishthiyaqbaig
+/backend/apps/icu/                      @syedhasnain04 @ishthiyaqbaig
+/backend/apps/ot/                       @syedhasnain04 @ishthiyaqbaig
+/backend/apps/maternity/                @syedhasnain04 @ishthiyaqbaig
+/backend/apps/laboratory/               @syedhasnain04 @ishthiyaqbaig
+/backend/apps/radiology/                @syedhasnain04 @ishthiyaqbaig
+/backend/apps/pharmacy/                 @syedhasnain04 @ishthiyaqbaig
+/backend/apps/blood_bank/               @syedhasnain04 @ishthiyaqbaig
+/backend/apps/patient_portal/           @syedhasnain04 @ishthiyaqbaig
+/backend/apps/telemedicine/             @syedhasnain04 @ishthiyaqbaig
+/backend/apps/rural_access/             @syedhasnain04 @ishthiyaqbaig
+/backend/apps/mrd/                      @syedhasnain04 @ishthiyaqbaig
+/backend/apps/hospital_website/         @syedhasnain04 @ishthiyaqbaig
 
 # Shared frontend foundation, npm/TS config & V4 design baseline (Developer B)
-/frontend/package.json                  @Syed8855
-/frontend/package-lock.json             @Syed8855
-/frontend/tsconfig.json                 @Syed8855
-/frontend/tsconfig.app.json             @Syed8855
-/frontend/tsconfig.node.json            @Syed8855
-/frontend/src/app/                      @Syed8855
-/frontend/src/styles/                   @Syed8855
-/frontend/src/components/               @Syed8855
-/frontend/src/lib/                      @Syed8855
-/frontend/src/mocks/                    @Syed8855
-/frontend/src/features/iam/             @Syed8855 @ishthiyaqbaig
-/frontend/src/features/clinical/        @Syed8855
-/frontend/src/features/diagnostics/     @Syed8855
-/frontend/src/features/pharmacy/        @Syed8855
-/frontend/src/features/portal/          @Syed8855
-/frontend/src/features/public/          @Syed8855
-/frontend/src/features/administration/  @ishthiyaqbaig @Syed8855
-/frontend/src/features/billing/         @ishthiyaqbaig @Syed8855
-/docs/design/                           @Syed8855
+/frontend/package.json                  @syedhasnain04
+/frontend/package-lock.json             @syedhasnain04
+/frontend/tsconfig.json                 @syedhasnain04
+/frontend/tsconfig.app.json             @syedhasnain04
+/frontend/tsconfig.node.json            @syedhasnain04
+/frontend/src/app/                      @syedhasnain04
+/frontend/src/styles/                   @syedhasnain04
+/frontend/src/components/               @syedhasnain04
+/frontend/src/lib/                      @syedhasnain04
+/frontend/src/mocks/                    @syedhasnain04
+/frontend/src/features/iam/             @syedhasnain04 @ishthiyaqbaig
+/frontend/src/features/clinical/        @syedhasnain04
+/frontend/src/features/diagnostics/     @syedhasnain04
+/frontend/src/features/pharmacy/        @syedhasnain04
+/frontend/src/features/portal/          @syedhasnain04
+/frontend/src/features/public/          @syedhasnain04
+/frontend/src/features/administration/  @ishthiyaqbaig @syedhasnain04
+/frontend/src/features/billing/         @ishthiyaqbaig @syedhasnain04
+/docs/design/                           @syedhasnain04
 
 # Shared API & event contracts
-/contracts/                             @ishthiyaqbaig @Syed8855
-/README.md                              @ishthiyaqbaig @Syed8855
+/contracts/                             @ishthiyaqbaig @syedhasnain04
+/README.md                              @ishthiyaqbaig @syedhasnain04
 
 # Frontend module dashboard registry and review documentation
-/frontend/src/features/modules/       @Syed8855 @ishthiyaqbaig
-/docs/frontend/                        @Syed8855 @ishthiyaqbaig
+/frontend/src/features/modules/       @syedhasnain04 @ishthiyaqbaig
+/docs/frontend/                        @syedhasnain04 @ishthiyaqbaig
 
 # Frozen approved public homepage requires owner review.
 /frontend/src/app/PublicCare.tsx @ishthiyaqbaig
