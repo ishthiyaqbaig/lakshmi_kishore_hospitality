@@ -414,6 +414,10 @@ export function PatientRegistrationForm({
               identity and account-ownership verification process; a UHID or contact
               number alone is not proof.
             </p>
+            <p className="mt-1 font-medium">
+              Account activation is not available yet. No password, OTP, IAM account,
+              or Patient Portal access has been issued from this registration.
+            </p>
           </div>
           <div className="pt-1 flex flex-wrap gap-2">
             {onOpenPatient && (

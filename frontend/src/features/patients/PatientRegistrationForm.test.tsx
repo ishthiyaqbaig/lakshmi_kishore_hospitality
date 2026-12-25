@@ -133,6 +133,12 @@ describe("PatientRegistrationForm", () => {
     expect(
       screen.getByRole("status", { name: "Patient Portal enrollment status" }),
     ).toHaveTextContent(/UHID or contact number alone is not proof/i);
+    expect(
+      screen.getByRole("status", { name: "Patient Portal enrollment status" }),
+    ).toHaveTextContent(/Account activation is not available yet/i);
+    expect(
+      screen.getByRole("status", { name: "Patient Portal enrollment status" }),
+    ).toHaveTextContent(/No password, OTP, IAM account, or Patient Portal access has been issued/i);
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const [duplicateUrl] = fetchSpy.mock.calls[0];
