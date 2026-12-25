@@ -27,7 +27,7 @@ export function InventoryWorkspace({ activeTab = "Overview" }: { activeTab?: str
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const query = useMemo(() => `store=${encodeURIComponent(store)}&period=${period}&category=${encodeURIComponent(category)}`, [store, period, category]);
-  useEffect(() => setTab(mappedTab), [mappedTab]);
+  useEffect(() => setTab(mappedTab), [activeTab]);
   useEffect(() => {
     const controller = new AbortController(); setError("");
     const run = async () => { try {
