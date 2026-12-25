@@ -24,8 +24,6 @@ export interface AdminServiceCatalogItem {
   service_category: string;
   department_id: string | null;
   department_name?: string | null;
-  department_ids?: string[];
-  department_names?: string[];
   tax_code: string;
   is_active: boolean;
 }
@@ -41,40 +39,6 @@ export interface AdminTariff {
   effective_from: string;
   effective_to: string | null;
   is_active: boolean;
-}
-
-export interface BreakGlassPolicy {
-  id: string;
-  hospital_id: string;
-  version: number;
-  status: "draft" | "submitted" | "approved" | "published" | "superseded";
-  enabled: boolean;
-  eligible_role_codes: string[];
-  duration_minutes: number;
-  review_deadline_hours: number;
-  allowed_record_categories: string[];
-  allowed_actions: string[];
-  reauthentication_mode: "password";
-  notification_recipient_groups: string[];
-  escalation_after_hours: number | null;
-  cross_hospital_enabled: boolean;
-  created_at: string;
-  updated_at: string;
-  submitted_at: string | null;
-  approved_at: string | null;
-  published_at: string | null;
-}
-
-export interface BreakGlassPolicyCreatePayload {
-  eligible_role_codes: string[];
-  duration_minutes: number;
-  review_deadline_hours: number;
-  allowed_record_categories: string[];
-  allowed_actions: string[];
-  reauthentication_mode: "password";
-  notification_recipient_groups?: string[];
-  escalation_after_hours?: number | null;
-  enabled?: boolean;
 }
 
 export interface ResolvedTariff {
@@ -116,49 +80,6 @@ export interface IamUserSummary {
   account_state: string;
   is_active: boolean;
   last_login_at: string | null;
-  created_at: string;
-}
-
-export interface IamWorkspaceCatalogItem {
-  id: string;
-  portal_index: number;
-  slug: string;
-  name: string;
-  audience: "staff" | "patient" | "public";
-  requires_grant: boolean;
-}
-
-export interface IamUserRoleAssignment {
-  id: string;
-  role: string;
-  role_code: string;
-  role_name: string;
-  department: string | null;
-  department_name: string | null;
-  valid_from: string;
-  valid_until: string | null;
-  is_active: boolean;
-  assigned_by: string | null;
-  created_at: string;
-}
-
-export interface IamWorkspaceGrant {
-  id: string;
-  workspace: string;
-  workspace_slug: string;
-  workspace_name: string;
-  valid_from: string;
-  valid_until: string | null;
-  approved_by: string | null;
-  revoked_at: string | null;
-  created_at: string;
-}
-
-export interface BreakGlassEligibility {
-  eligible: boolean;
-  role_code: string;
-  granted_at: string | null;
-  revoked_at?: string | null;
 }
 
 export interface AuditEventItem {
@@ -251,7 +172,6 @@ export async function patchDepartment(
     is_clinical?: boolean;
     allows_appointments?: boolean;
     is_active?: boolean;
-    specialization_ids?: string[];
   },
 ): Promise<AdminDepartment> {
   const res = await apiRequest<AdminDepartment>(`/admin/departments/${id}/`, {
@@ -295,7 +215,6 @@ export async function createServiceCatalogItem(payload: {
   name: string;
   service_category: string;
   department_id?: string | null;
-  department_ids?: string[];
   tax_code?: string;
 }): Promise<AdminServiceCatalogItem> {
   const res = await apiRequest<AdminServiceCatalogItem>("/admin/service-catalog/", {
@@ -321,11 +240,6 @@ export async function patchServiceCatalogItem(
   return res.data;
 }
 
-export async function getServiceCatalogItem(id: string): Promise<AdminServiceCatalogItem> {
-  const res = await apiRequest<AdminServiceCatalogItem>(`/admin/service-catalog/${id}/`);
-  return res.data;
-}
-
 export async function listTariffs(search?: string): Promise<AdminTariff[]> {
   const res = await apiRequest<AdminTariff[]>(
     withQuery("/admin/tariffs/", { search, page_size: "100" }),
@@ -348,29 +262,13 @@ export async function createTariff(payload: {
 
 export async function patchTariff(
   id: string,
-  payload: { unit_price?: string; effective_to?: string | null; is_active?: boolean },
+  payload: { unit_price?: string; is_active?: boolean },
 ): Promise<AdminTariff> {
   const res = await apiRequest<AdminTariff>(`/admin/tariffs/${id}/`, {
     method: "PATCH",
     body: JSON.stringify(payload),
   });
   return res.data;
-}
-
-export async function createTariffRevision(
-  id: string,
-  payload: { unit_price: string; effective_from: string; effective_to?: string | null; is_active?: boolean },
-): Promise<AdminTariff> {
-  const res = await apiRequest<AdminTariff>(`/admin/tariffs/${id}/revisions/`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-  return res.data;
-}
-
-export async function listTariffHistory(id: string): Promise<AdminTariff[]> {
-  const res = await apiRequest<AdminTariff[]>(`/admin/tariffs/${id}/history/`);
-  return asArray<AdminTariff>(res.data);
 }
 
 export async function resolveTariff(
@@ -435,107 +333,6 @@ export async function listIamUsers(search?: string): Promise<IamUserSummary[]> {
   return asArray<IamUserSummary>(res.data);
 }
 
-export async function patchIamUser(id: string, payload: Partial<Pick<IamUserSummary, "first_name" | "last_name" | "email" | "phone" | "account_state">>): Promise<IamUserSummary> {
-  const res = await apiRequest<IamUserSummary>(`/iam/users/${id}/`, { method: "PATCH", body: JSON.stringify(payload) });
-  return res.data;
-}
-
-export async function getIamUser(id: string): Promise<IamUserSummary> {
-  const res = await apiRequest<IamUserSummary>(`/iam/users/${id}/`);
-  return res.data;
-}
-
-export async function listIamUserRoles(userId: string): Promise<IamUserRoleAssignment[]> {
-  const res = await apiRequest<IamUserRoleAssignment[]>(`/iam/users/${userId}/roles/?page_size=100`);
-  return asArray<IamUserRoleAssignment>(res.data);
-}
-
-export async function assignIamUserRole(userId: string, payload: {
-  role_id: string;
-  department_id?: string | null;
-    department_ids?: string[];
-  valid_from: string;
-}): Promise<IamUserRoleAssignment> {
-  const res = await apiRequest<IamUserRoleAssignment>(`/iam/users/${userId}/roles/`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-  return res.data;
-}
-
-export async function revokeIamUserRole(userId: string, userRoleId: string): Promise<IamUserRoleAssignment> {
-  const res = await apiRequest<IamUserRoleAssignment>(`/iam/users/${userId}/roles/${userRoleId}/`, { method: "DELETE" });
-  return res.data;
-}
-
-export async function getBreakGlassEligibility(userId: string, userRoleId: string): Promise<BreakGlassEligibility> {
-  const res = await apiRequest<BreakGlassEligibility>(`/iam/users/${userId}/roles/${userRoleId}/emergency-access/`);
-  return res.data;
-}
-
-export async function grantBreakGlassEligibility(userId: string, userRoleId: string): Promise<BreakGlassEligibility> {
-  const res = await apiRequest<BreakGlassEligibility>(`/iam/users/${userId}/roles/${userRoleId}/emergency-access/`, { method: "POST" });
-  return res.data;
-}
-
-export async function revokeBreakGlassEligibility(userId: string, userRoleId: string): Promise<BreakGlassEligibility> {
-  const res = await apiRequest<BreakGlassEligibility>(`/iam/users/${userId}/roles/${userRoleId}/emergency-access/`, { method: "DELETE" });
-  return res.data;
-}
-
-export async function listIamWorkspaceGrants(userId: string, userRoleId: string): Promise<IamWorkspaceGrant[]> {
-  const res = await apiRequest<IamWorkspaceGrant[]>(`/iam/users/${userId}/roles/${userRoleId}/workspaces/?page_size=100`);
-  return asArray<IamWorkspaceGrant>(res.data);
-}
-
-export async function grantIamWorkspace(userId: string, userRoleId: string, workspaceId: string): Promise<IamWorkspaceGrant> {
-  const res = await apiRequest<IamWorkspaceGrant>(`/iam/users/${userId}/roles/${userRoleId}/workspaces/`, {
-    method: "POST",
-    body: JSON.stringify({ workspace_id: workspaceId, valid_from: new Date().toISOString() }),
-  });
-  return res.data;
-}
-
-export async function revokeIamWorkspace(userId: string, userRoleId: string, grantId: string): Promise<IamWorkspaceGrant> {
-  const res = await apiRequest<IamWorkspaceGrant>(`/iam/users/${userId}/roles/${userRoleId}/workspaces/${grantId}/`, { method: "DELETE" });
-  return res.data;
-}
-
-export async function listIamWorkspaces(): Promise<IamWorkspaceCatalogItem[]> {
-  const res = await apiRequest<IamWorkspaceCatalogItem[]>("/iam/workspaces/?page_size=100");
-  return asArray<IamWorkspaceCatalogItem>(res.data).filter((workspace) =>
-    workspace.audience === "staff" && workspace.requires_grant,
-  );
-}
-
-export async function provisionIamUser(payload: {
-  username: string;
-  first_name: string;
-  last_name?: string;
-  email?: string;
-  phone?: string;
-  initial_password: string;
-  role_id: string;
-  workspace_id: string;
-  department_id?: string | null;
-}): Promise<IamUserSummary> {
-  const created = await apiRequest<IamUserSummary>("/iam/users/", {
-    method: "POST",
-    body: JSON.stringify({
-      username: payload.username,
-      first_name: payload.first_name,
-      last_name: payload.last_name || "",
-      email: payload.email || null,
-      phone: payload.phone || null,
-      initial_password: payload.initial_password,
-      role_id: payload.role_id,
-      workspace_id: payload.workspace_id,
-      department_id: payload.department_id || null,
-    }),
-  });
-  return created.data;
-}
-
 export async function listIamPermissions(
   moduleCode?: string,
 ): Promise<IamPermissionCatalogItem[]> {
@@ -567,30 +364,4 @@ export async function listAuditEventsPage(filters?: {
       ? pagination.count
       : asArray<AuditEventItem>(res.data).length;
   return { items: asArray<AuditEventItem>(res.data), totalCount };
-}
-
-export async function listBreakGlassPolicies(): Promise<BreakGlassPolicy[]> {
-  const response = await apiRequest<BreakGlassPolicy[]>("/iam/break-glass/policies/");
-  return asArray<BreakGlassPolicy>(response.data);
-}
-
-export async function createBreakGlassPolicy(
-  payload: BreakGlassPolicyCreatePayload,
-): Promise<BreakGlassPolicy> {
-  const response = await apiRequest<BreakGlassPolicy>("/iam/break-glass/policies/", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-  return response.data;
-}
-
-export async function transitionBreakGlassPolicy(
-  policyId: string,
-  action: "submit" | "approve" | "publish",
-): Promise<BreakGlassPolicy> {
-  const response = await apiRequest<BreakGlassPolicy>(
-    `/iam/break-glass/policies/${encodeURIComponent(policyId)}/${action}/`,
-    { method: "POST" },
-  );
-  return response.data;
 }

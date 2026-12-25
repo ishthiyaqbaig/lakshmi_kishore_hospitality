@@ -78,8 +78,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       password: string;
       workspace_slug: string;
     }) => {
-      // Obtain the CSRF cookie before posting credentials.
-      await apiRequest("/auth/csrf/");
+      // Ensure CSRF cookie exists before POST
+      await apiRequest("/auth/portals/");
       const res = await apiRequest<LoginResponse>("/auth/login/", {
         method: "POST",
         body: JSON.stringify({ username, password, workspace_slug }),
@@ -97,7 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const unifiedLogin = useCallback(
     async ({ identifier, password, audience }: { identifier: string; password: string; audience?: "staff" | "patient" }) => {
-      await apiRequest("/auth/csrf/");
+      await apiRequest("/auth/portals/");
       const res = await apiRequest<LoginResponse>("/auth/unified-login/", {
         method: "POST",
         body: JSON.stringify({ identifier, password, ...(audience ? { audience } : {}) }),
@@ -112,37 +112,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
-
-  const startDemoPatientSession = useCallback(() => {
-    const workspace: ActiveWorkspaceInfo = {
-      grant_id: "demo-patient-grant",
-      slug: "patient",
-      name: "Demo Patient",
-      portal_index: 22,
-      audience: "patient",
-      role_code: "R-14",
-      role_name: "Demo Patient",
-    };
-    setLoading(false);
-    setUser({
-      id: "demo-patient-self",
-      username: "demo.patient",
-      full_name: "Demo Patient",
-      identity_type: "patient",
-      roles: ["R-14"],
-      last_login_at: new Date().toISOString(),
-      effective_permissions: [],
-    });
-    setActiveWorkspace(workspace);
-    setGrants([{
-      grant_id: workspace.grant_id,
-      workspace_slug: workspace.slug,
-      workspace_name: workspace.name,
-      portal_index: workspace.portal_index,
-      role_code: workspace.role_code,
-      department_id: null,
-    }]);
-  }, []);
 
   const switchWorkspace = useCallback(
     async (grantId: string) => {
@@ -175,7 +144,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         refreshSession,
         loginToPortal,
         unifiedLogin,
-        startDemoPatientSession,
         switchWorkspace,
         logout,
       }}

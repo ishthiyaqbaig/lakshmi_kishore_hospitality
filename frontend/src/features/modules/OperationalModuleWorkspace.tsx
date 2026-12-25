@@ -504,18 +504,15 @@ function rowActionValueKey(action: RowActionConfig, fieldKey: string): string {
 export function OperationalModuleWorkspace({
   moduleCode,
   effectivePermissions,
-  initialResource,
 }: {
   moduleCode: ModuleCode;
   effectivePermissions: readonly EffectivePermission[];
-  initialResource?: string;
 }) {
   const visibleResources = useMemo(
     () => RESOURCES[moduleCode].filter((resource) => (resource.permissionResources ?? [resource.permissionResource]).every((permissionResource) => hasResourcePermission(effectivePermissions, moduleCode, permissionResource, "view"))),
     [effectivePermissions, moduleCode],
   );
-  const requestedResource = initialResource === "Discharge" && moduleCode === "IPD" ? "Admissions" : initialResource;
-  const [activeTitle, setActiveTitle] = useState(requestedResource ?? visibleResources[0]?.title ?? "");
+  const [activeTitle, setActiveTitle] = useState(visibleResources[0]?.title ?? "");
   const [records, setRecords] = useState<JsonRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -543,7 +540,6 @@ export function OperationalModuleWorkspace({
   const [rowActionError, setRowActionError] = useState("");
   const [rowActionValues, setRowActionValues] = useState<Record<string, string | boolean>>({});
   const activeResource = visibleResources.find((resource) => resource.title === activeTitle) ?? visibleResources[0];
-  const isEmergencyVisitList = activeResource?.title === "Emergency visits";
   const createConfigs = activeResource ? [activeResource.create, ...(activeResource.additionalCreates ?? [])].filter((config): config is CreateConfig => Boolean(config)) : [];
   const availableRowActions = (activeResource?.rowActions ?? []).filter((action) => hasResourcePermission(effectivePermissions, moduleCode, action.permissionResource, action.permissionAction) && (action.requiredPermissions ?? []).every(({ resource, action: permissionAction }) => hasResourcePermission(effectivePermissions, moduleCode, resource, permissionAction)));
 
@@ -605,9 +601,9 @@ export function OperationalModuleWorkspace({
         else if (field.type === "json") payload[field.key] = JSON.parse(value);
         else payload[field.key] = value;
       }
-      const response = await apiRequestLive<unknown>(endpoint, { method: pendingRowAction.action.method ?? "POST", ...(pendingRowAction.action.idempotencyHeader && pendingRowAction.idempotencyKey ? { headers: new Headers({ [pendingRowAction.action.idempotencyHeader]: pendingRowAction.idempotencyKey }) } : {}), ...(Object.keys(payload).length ? { body: JSON.stringify(payload) } : {}) });
+      const response = await apiRequestLive<unknown>(endpoint, { method: pendingRowAction.action.method ?? "POST", ...(pendingRowAction.action.idempotencyHeader && pendingRowAction.idempotencyKey ? { headers: { [pendingRowAction.action.idempotencyHeader]: pendingRowAction.idempotencyKey } } : {}), ...(Object.keys(payload).length ? { body: JSON.stringify(payload) } : {}) });
       const result = isRecord(response.data) ? response.data : null;
-      const reference = result?.authorization_number ?? result?.beneficiary_record_number ?? result?.claim_number ?? result?.requisition_number ?? result?.order_number ?? result?.consultation_number ?? result?.request_number ?? result?.admission_number ?? result?.id;
+      const reference = result?.authorization_number ?? result?.requisition_number ?? result?.order_number ?? result?.consultation_number ?? result?.request_number ?? result?.admission_number ?? result?.id;
       setRowActionMessage(reference ? `${pendingRowAction.action.label} completed (${String(reference)}).` : `${pendingRowAction.action.label} completed.`);
       setPendingRowAction(null);
       setRowActionValues({});
@@ -642,8 +638,7 @@ export function OperationalModuleWorkspace({
       if (!query.has("page_size")) query.set("page_size", "50");
     }
     if (isEmergencyVisitList) {
-      if (erPage > 1) query.set("page", String(erPage));
-      else query.delete("page");
+      query.set("page", String(erPage));
       query.set("page_size", "50");
       if (filter.trim()) query.set("search", filter.trim());
       if (erStatus) query.set("status", erStatus);
@@ -679,7 +674,7 @@ export function OperationalModuleWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [activeResource, isEmergencyVisitList, queryReady, queryValues, refreshKey, erPage, erStatus, erTriage, filter, resourcePage]);
+  }, [activeResource, queryReady, queryValues, refreshKey, isEmergencyVisitList, erPage, erStatus, erTriage, filter, resourcePage]);
 
   useEffect(() => {
     if (!isEmergencyVisitList || !selectedErVisitId) return;
@@ -691,7 +686,7 @@ export function OperationalModuleWorkspace({
       .catch((requestError: unknown) => { if (!cancelled) setErDetailError(getErrorMessage(requestError)); })
       .finally(() => { if (!cancelled) setErDetailLoading(false); });
     return () => { cancelled = true; };
-  }, [activeResource, isEmergencyVisitList, selectedErVisitId]);
+  }, [isEmergencyVisitList, selectedErVisitId]);
 
   const filteredRecords = records.filter((record) =>
     activeResource?.columns
@@ -809,61 +804,22 @@ export function OperationalModuleWorkspace({
         <p key={createConfig.endpoint} className="rounded-lg border border-line p-3 text-sm text-muted">{createConfig.title} requires the backend “{action}” permission for {createConfig.permissionResource}; no action is available for this account.</p>
       ) : null;
       })}
-      {isEmergencyVisitList && <div className="grid gap-3 rounded-lg border border-line p-3 sm:grid-cols-2">
-        <label className="text-sm font-medium">Visit status
-          <select className="mt-1 w-full rounded-lg border border-line bg-surface px-3 py-2" value={erStatus} onChange={(event) => { setErStatus(event.target.value); setErPage(1); }}>
-            <option value="">All statuses</option>
-            <option value="registered">Registered</option>
-            <option value="triaged">Triaged</option>
-            <option value="in_treatment">In treatment</option>
-            <option value="under_observation">Under observation</option>
-            <option value="admitted_to_ipd">Admitted to IPD</option>
-            <option value="referred_out">Referred out</option>
-            <option value="discharged">Discharged</option>
-            <option value="lama">Left against medical advice</option>
-            <option value="expired">Expired</option>
-            <option value="absconded">Absconded</option>
-          </select>
-        </label>
-        <label className="text-sm font-medium">Triage category
-          <select className="mt-1 w-full rounded-lg border border-line bg-surface px-3 py-2" value={erTriage} onChange={(event) => { setErTriage(event.target.value); setErPage(1); }}>
-            <option value="">All triage categories</option>
-            <option value="red">Red — immediate</option>
-            <option value="orange">Orange — very urgent</option>
-            <option value="yellow">Yellow — urgent</option>
-            <option value="green">Green — standard</option>
-            <option value="black">Black — expectant / deceased</option>
-          </select>
-        </label>
-      </div>}
       {!loading && !error ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[680px] text-left text-sm">
-            <thead><tr className="border-b border-line text-xs uppercase text-muted">{activeResource?.columns.map((column) => <th className="p-2" key={column.key}>{column.label}</th>)}{availableRowActions.length || isEmergencyVisitList ? <th className="p-2">Actions</th> : null}</tr></thead>
+            <thead><tr className="border-b border-line text-xs uppercase text-muted">{activeResource?.columns.map((column) => <th className="p-2" key={column.key}>{column.label}</th>)}{availableRowActions.length ? <th className="p-2">Actions</th> : null}</tr></thead>
             <tbody>
               {filteredRecords.map((record, index) => (
                 <tr className="border-b border-line/70" key={String(record.id ?? record.uuid ?? record.record_number ?? index)}>
                   {activeResource?.columns.map((column) => <td className="p-2 align-top" key={column.key}>{cellValue(record, column.key)}</td>)}
-                  {availableRowActions.length || isEmergencyVisitList ? <td className="p-2 align-top"><div className="flex flex-wrap gap-2">
-                    {isEmergencyVisitList && <button className="rounded-lg border border-line px-2 py-1 text-xs font-semibold" type="button" disabled={!record.id && !record.uuid} onClick={() => { setSelectedErVisitId(String(record.id ?? record.uuid)); setSelectedErVisit(null); setErDetailError(""); }}>View details</button>}
-                    {availableRowActions.map((action) => <button key={action.label} className="rounded-lg border border-line px-2 py-1 text-xs font-semibold disabled:opacity-60" type="button" disabled={!record.id && !record.uuid} onClick={() => { setRowActionError(""); setRowActionValues(Object.fromEntries((action.fields ?? []).map((field) => { const recordValue = field.defaultFromRecord ? record[field.defaultFromRecord] : undefined; return [rowActionValueKey(action, field.key), recordValue === null || recordValue === undefined ? "" : String(recordValue)]; }))); setPendingRowAction({ action, record, ...(action.idempotencyHeader ? { idempotencyKey: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` } : {}) }); }}>{action.label}</button>)}
-                  </div></td> : null}
+                  {availableRowActions.length ? <td className="p-2 align-top"><div className="flex flex-wrap gap-2">{availableRowActions.map((action) => <button key={action.label} className="rounded-lg border border-line px-2 py-1 text-xs font-semibold disabled:opacity-60" type="button" disabled={!record.id && !record.uuid} onClick={() => { setRowActionError(""); setRowActionValues(Object.fromEntries((action.fields ?? []).map((field) => { const recordValue = field.defaultFromRecord ? record[field.defaultFromRecord] : undefined; return [rowActionValueKey(action, field.key), recordValue === null || recordValue === undefined ? "" : String(recordValue)]; }))); setPendingRowAction({ action, record, ...(action.idempotencyHeader ? { idempotencyKey: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` } : {}) }); }}>{action.label}</button>)}</div></td> : null}
                 </tr>
               ))}
-              {!filteredRecords.length ? <tr><td className="p-4 text-muted" colSpan={(activeResource?.columns.length ?? 1) + (availableRowActions.length || isEmergencyVisitList ? 1 : 0)}>No live records match this view.</td></tr> : null}
+              {!filteredRecords.length ? <tr><td className="p-4 text-muted" colSpan={(activeResource?.columns.length ?? 1) + (availableRowActions.length ? 1 : 0)}>No live records match this view.</td></tr> : null}
             </tbody>
           </table>
         </div>
       ) : null}
-      {isEmergencyVisitList && selectedErVisitId && <section className="space-y-3 rounded-lg border border-line p-4" aria-label="Emergency visit details">
-        <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Emergency visit details</h3><button className="rounded-lg border border-line px-3 py-1.5 text-sm" type="button" onClick={() => { setSelectedErVisitId(null); setSelectedErVisit(null); setErDetailError(""); }}>Close</button></div>
-        {erDetailLoading ? <p role="status" className="text-sm text-muted">Loading visit details…</p> : null}
-        {erDetailError ? <p role="alert" className="text-sm text-red-700">{erDetailError}</p> : null}
-        {selectedErVisit && !erDetailLoading && <dl className="grid gap-2 text-sm sm:grid-cols-2">
-          {["visit_number", "patient_name", "patient_uhid", "identity_status", "arrival_mode", "arrived_at", "chief_complaint", "current_triage_category", "current_priority_score", "status", "disposition_type", "disposition_destination", "disposition_notes"].map((key) => <div className="rounded-md bg-surface-muted p-2" key={key}><dt className="text-xs font-semibold uppercase text-muted">{key.replaceAll("_", " ")}</dt><dd className="mt-1 break-words">{cellValue(selectedErVisit, key)}</dd></div>)}
-          {["triages", "assessments", "stat_orders", "billing_exceptions", "reconciliation_records"].map((key) => <div className="rounded-md bg-surface-muted p-2" key={key}><dt className="text-xs font-semibold uppercase text-muted">{key.replaceAll("_", " ")}</dt><dd className="mt-1 break-words">{cellValue(selectedErVisit, key)}</dd></div>)}
-        </dl>}
-      </section>}
       {isEmergencyVisitList && !error && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"><span className="text-sm text-muted">Page {erPage} of {erPages}</span><div className="flex gap-2"><button type="button" className="rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={loading || erPage <= 1} onClick={() => setErPage((page) => Math.max(1, page - 1))}>Previous</button><button type="button" className="rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={loading || erPage >= erPages} onClick={() => setErPage((page) => Math.min(erPages, page + 1))}>Next</button></div></div>}
       {activeResource?.pagination && !error && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"><span className="text-sm text-muted">Page {resourcePage} of {resourcePages}</span><div className="flex gap-2"><button type="button" className="rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={loading || resourcePage <= 1} onClick={() => setResourcePage((page) => Math.max(1, page - 1))}>Previous</button><button type="button" className="rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={loading || resourcePage >= resourcePages} onClick={() => setResourcePage((page) => Math.min(resourcePages, page + 1))}>Next</button></div></div>}
     </Card>

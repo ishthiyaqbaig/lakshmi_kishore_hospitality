@@ -5,16 +5,11 @@ import { FinanceAdjustmentWorkspace } from "./FinanceAdjustmentWorkspace";
 
 const api = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock("@/lib/api/client", () => ({ apiRequest: api.request }));
-let queueRows: unknown[] = [];
 
 const permissions = [
-  { module_code: "FR-FIN", resource_code: "adjustment", action: "view" },
-  { module_code: "FR-FIN", resource_code: "adjustment", action: "create" },
-  { module_code: "FR-FIN", resource_code: "adjustment", action: "update" },
-  { module_code: "FR-FIN", resource_code: "adjustment", action: "submit" },
-  { module_code: "FR-FIN", resource_code: "adjustment", action: "approve" },
-  { module_code: "FR-FIN", resource_code: "adjustment", action: "reject" },
-  { module_code: "FR-FIN", resource_code: "adjustment", action: "release" },
+  { module_code: "FR-FIN", resource_code: "journal_entry", action: "view" },
+  { module_code: "FR-FIN", resource_code: "journal_entry", action: "create" },
+  { module_code: "FR-FIN", resource_code: "journal_entry", action: "submit" },
   { module_code: "FR-FIN", resource_code: "account", action: "view" },
   { module_code: "FR-FIN", resource_code: "period", action: "view" },
 ];
@@ -22,7 +17,6 @@ const permissions = [
 describe("FinanceAdjustmentWorkspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    queueRows = [];
     api.request.mockImplementation(async (path: string) => {
       if (path.startsWith("/finance/accounts/"))
         return {
@@ -56,7 +50,7 @@ describe("FinanceAdjustmentWorkspace", () => {
           ],
         };
       if (path.startsWith("/finance/adjustments/"))
-        return { data: { results: queueRows } };
+        return { data: { results: [] } };
       return { data: {} };
     });
   });
@@ -100,21 +94,5 @@ describe("FinanceAdjustmentWorkspace", () => {
     expect(body.lines).toHaveLength(2);
     expect(body.lines[0].debit).toBe("125.00");
     expect(body.lines[1].credit).toBe("125.00");
-  });
-
-  it("routes approval through the dedicated adjustment lifecycle", async () => {
-    queueRows = [{
-      id: "adjustment-1", entry_number: "ADJ-1", entry_date: "2026-04-20",
-      description: "Correction", status: "submitted", total_debit: "20.00",
-      total_credit: "20.00", created_by_id: "maker-1", submitted_by_id: "maker-1",
-      approved_by_id: null, posted_by_id: null, period: "period-open",
-      rejection_reason: "", adjustment_original_entry: null, lines: [],
-    }];
-    render(<FinanceAdjustmentWorkspace permissions={permissions} userId="reviewer-2" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(api.request).toHaveBeenCalledWith(
-      "/finance/adjustments/adjustment-1/approve/",
-      expect.objectContaining({ method: "POST" }),
-    ));
   });
 });

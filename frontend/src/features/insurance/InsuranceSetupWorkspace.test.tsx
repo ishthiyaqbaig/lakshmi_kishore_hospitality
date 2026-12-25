@@ -120,24 +120,4 @@ describe("InsuranceSetupWorkspace idempotency lifecycle", () => {
       ),
     ).toBeInTheDocument();
   });
-
-  it("filters insurer masters by code or name and active status", async () => {
-    vi.spyOn(insuranceApi, "listInsurers").mockResolvedValue([insurer]);
-    render(<InsuranceSetupWorkspace activeTab="Insurers" />);
-
-    await screen.findByText("Test Insurer");
-    fireEvent.change(screen.getByLabelText("Search code or name"), {
-      target: { value: "missing" },
-    });
-    await screen.findByText("No insurers records");
-
-    fireEvent.change(screen.getByLabelText("Search code or name"), {
-      target: { value: "TEST" },
-    });
-    await screen.findByText("Test Insurer");
-    fireEvent.change(screen.getByLabelText("Master status"), {
-      target: { value: "false" },
-    });
-    await screen.findByText("No insurers records");
-  });
 });

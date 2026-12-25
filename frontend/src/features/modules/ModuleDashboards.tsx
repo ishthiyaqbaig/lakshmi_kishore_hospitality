@@ -136,7 +136,6 @@ export function ModuleDashboard({
   grants,
   effectivePermissions,
   onNavigatePath,
-  initialResource,
 }: {
   module: FunctionalModule;
   portal: V4PortalMeta;
@@ -146,7 +145,6 @@ export function ModuleDashboard({
   grants: WorkspaceGrantSummary[];
   effectivePermissions: readonly EffectivePermission[];
   onNavigatePath: (path: string) => void;
-  initialResource?: string;
 }) {
   const [patientRevision, setPatientRevision] = useState(0);
   const [selectedPatient, setSelectedPatient] = useState<string | null>(null);
@@ -421,7 +419,6 @@ export function ModuleDashboard({
         <OperationalModuleWorkspace
           moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "MAT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
           effectivePermissions={effectivePermissions}
-          initialResource={initialResource}
         />
       );
       break;

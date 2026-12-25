@@ -29,180 +29,6 @@ export interface InsuranceSettlement {
   finance_posting_status: string;
 }
 
-export interface InsurerMaster {
-  id: string;
-  insurer_code: string;
-  name: string;
-  insurer_type: string;
-  payer_category: string;
-  irdai_registration_no: string;
-  supports_cashless: boolean;
-  contact_email: string;
-  helpline_number: string;
-  is_active: boolean;
-}
-
-export interface InsurerUpsertPayload {
-  insurer_code: string;
-  name: string;
-  insurer_type: string;
-  payer_category: string;
-  irdai_registration_no?: string;
-  supports_cashless: boolean;
-  external_adapter_key?: string;
-  contact_email?: string;
-  helpline_number?: string;
-  is_active?: boolean;
-}
-
-export interface TpaMaster {
-  id: string;
-  tpa_code: string;
-  name: string;
-  license_number: string;
-  insurer: string | null;
-  insurer_code: string | null;
-  helpline_number: string;
-  is_active: boolean;
-}
-
-export interface TpaUpsertPayload {
-  tpa_code: string;
-  name: string;
-  license_number?: string;
-  insurer_id?: string | null;
-  helpline_number?: string;
-  is_active?: boolean;
-}
-
-export interface PatientInsurancePolicy {
-  id: string;
-  policy_record_number: string;
-  patient: string;
-  patient_uhid: string;
-  insurer: string;
-  insurer_code: string;
-  tpa: string | null;
-  tpa_code: string | null;
-  policy_number: string;
-  member_id: string;
-  group_policy_name: string;
-  plan_name: string;
-  holder_relationship: string;
-  sum_insured: string;
-  copay_percentage: string;
-  valid_from: string;
-  valid_to: string;
-  cashless_eligible: boolean;
-  status: string;
-}
-
-export interface PatientInsurancePolicyCreatePayload {
-  patient_id: string;
-  insurer_id: string;
-  tpa_id?: string | null;
-  policy_number: string;
-  member_id?: string;
-  group_policy_name?: string;
-  plan_name?: string;
-  holder_relationship: string;
-  sum_insured: string;
-  copay_percentage: string;
-  valid_from: string;
-  valid_to: string;
-  cashless_eligible: boolean;
-}
-
-export interface InsuranceEligibility {
-  id: string;
-  eligibility_number: string;
-  patient: string;
-  patient_uhid: string;
-  policy: string;
-  policy_number: string;
-  verification_mode: string;
-  eligibility_status: string;
-  is_coverage_approved: boolean;
-  external_reference: string;
-  remarks: string;
-  checked_at: string;
-}
-
-export interface InsuranceEligibilityCreatePayload {
-  patient_id: string;
-  policy_id: string;
-  admission_id?: string | null;
-  encounter_id?: string | null;
-  verification_mode: string;
-  eligibility_status: string;
-  external_reference?: string;
-  remarks?: string;
-}
-
-export interface InsuranceClaimReconciliation {
-  claim_number: string;
-  claim_status: string;
-  invoice_number: string;
-  invoice_status: string;
-  currency: string;
-  invoice_net_amount: string;
-  invoice_balance_due: string;
-  net_patient_payments: string;
-  patient_copay_amount: string;
-  copay_collected_amount: string;
-  copay_outstanding: string;
-  approved_amount: string;
-  settled_amount: string;
-  tds_deducted_amount: string;
-  disallowed_amount: string;
-  insurer_receivable_outstanding: string;
-  residual_unreconciled_balance: string;
-  reconciliation_status: string;
-}
-
-export interface InsuranceReceivableSummary {
-  insurer_id: string;
-  insurer_code: string;
-  insurer_name: string;
-  total_claims: number;
-  total_claimed_amount: string;
-  total_approved_amount: string;
-  total_settled_amount: string;
-  total_receivable_outstanding: string;
-  total_disallowed_amount: string;
-}
-
-export interface InsuranceReportRow {
-  key: string;
-  name: string;
-  count: number;
-  claimed_amount: string;
-  approved_amount: string;
-  settled_amount: string;
-  receivable_amount: string;
-  disallowed_amount: string;
-}
-
-export interface InsuranceClaimStatusReport {
-  filters: Record<string, string>;
-  claim_count: number;
-  claims_by_status: InsuranceReportRow[];
-  claims_by_insurer: InsuranceReportRow[];
-  claims_by_tpa: InsuranceReportRow[];
-  preauthorizations_by_status: Array<{ status: string; count: number }>;
-  eligibility_checks_by_status: Array<{ status: string; count: number }>;
-  policy_expiries: Array<{
-    policy_record_number: string;
-    policy_number: string;
-    patient_uhid: string;
-    insurer_code: string;
-    valid_to: string;
-    status: string;
-  }>;
-  policy_expiry_range_required: boolean;
-  amount_basis: string;
-}
-
 export interface InsuranceClaim {
   id: string;
   claim_number: string;
@@ -267,26 +93,10 @@ export interface InsurancePreAuthorization {
 
 // Kept for the shared mock API's legacy demo fixtures. The live insurance
 // workspace uses the canonical backend contracts above.
-export type InsuranceClaimStatus =
-  | "draft"
-  | "submitted"
-  | "correction_requested"
-  | "resubmitted"
-  | "approved"
-  | "rejected"
-  | "closed";
-export type InsuranceClaimAction =
-  | "submit"
-  | "request_correction"
-  | "resubmit"
-  | "record_response"
-  | "close"
-  | "billing_approve"
-  | "billing_request_correction";
-export type InsurancePayerOutcome =
-  "approved" | "correction_requested" | "rejected";
-export type InsuranceBillingReviewStatus =
-  "pending" | "approved" | "correction_requested";
+export type InsuranceClaimStatus = "draft" | "submitted" | "correction_requested" | "resubmitted" | "approved" | "rejected" | "closed";
+export type InsuranceClaimAction = "submit" | "request_correction" | "resubmit" | "record_response" | "close" | "billing_approve" | "billing_request_correction";
+export type InsurancePayerOutcome = "approved" | "correction_requested" | "rejected";
+export type InsuranceBillingReviewStatus = "pending" | "approved" | "correction_requested";
 
 export interface DemoInsuranceClaim {
   id: string;
@@ -302,21 +112,10 @@ export interface DemoInsuranceClaim {
   submitted_at: string | null;
   status: InsuranceClaimStatus;
   document_references: string[];
-  services: Array<{
-    service: string;
-    service_date: string;
-    amount: string;
-    treatment_summary: string;
-    charge_breakdown: Array<{ item: string; amount: string }>;
-  }>;
+  services: Array<{ service: string; service_date: string; amount: string; treatment_summary: string; charge_breakdown: Array<{ item: string; amount: string }> }>;
   payer_response: string | null;
   resubmission_reason: string | null;
-  history: Array<{
-    action: string;
-    actor: string;
-    occurred_at: string;
-    detail: string;
-  }>;
+  history: Array<{ action: string; actor: string; occurred_at: string; detail: string }>;
 }
 
 export interface DemoInsuranceAuthorization {

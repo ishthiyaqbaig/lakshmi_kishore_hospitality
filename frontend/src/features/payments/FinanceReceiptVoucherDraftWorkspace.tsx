@@ -19,7 +19,6 @@ type ReceiptVoucherDraft = {
   reference_number: string;
   narration: string;
   status: "draft";
-  workflow_status?: string;
   journal_entry: string | null;
   created_by_id: string | null;
   created_at: string;
@@ -382,7 +381,7 @@ export function FinanceReceiptVoucherDraftWorkspace({
                       <td className="p-2">{voucher.received_on}</td>
                       <td className="p-2">{voucher.amount}</td>
                       <td className="p-2">{voucher.payment_mode}</td>
-                      <td className="p-2">{statusLabel(voucher.workflow_status ?? voucher.status)}</td>
+                      <td className="p-2">{statusLabel(voucher.status)}</td>
                       <td className="p-2">
                         <Button
                           type="button"
@@ -410,7 +409,7 @@ export function FinanceReceiptVoucherDraftWorkspace({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold">Receipt draft details</h3>
             <span className="text-sm">
-              {statusLabel(selected.workflow_status ?? selected.status)} · {selected.id}
+              {statusLabel(selected.status)} · {selected.id}
             </span>
           </div>
           {editing ? (
@@ -436,7 +435,7 @@ export function FinanceReceiptVoucherDraftWorkspace({
                 Journal:{" "}
                 {selected.journal_entry ?? "Not created; no ledger effect"}
               </p>
-              {canEdit && ["draft", "rejected"].includes(selected.workflow_status ?? selected.status) && (
+              {canEdit && selected.status === "draft" && (
                 <Button type="button" onClick={() => setEditing(true)}>
                   Edit draft
                 </Button>
