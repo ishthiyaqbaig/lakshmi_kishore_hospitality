@@ -1810,18 +1810,28 @@ def close_incident(
                 message="Incident reporter cannot self-close major/critical or director-gated incidents.",
                 status_code=409,
             )
-        open_capas = (
-            locked.category_config.require_capa_before_closure
-            and locked.capa_actions.filter(
+        if locked.category_config.require_capa_before_closure:
+            linked_capas = locked.capa_actions.all()
+            if not linked_capas.exists():
+                raise NextCareApiError(
+                    code="REQUIRED_CAPA_MISSING",
+                    message="This incident requires at least one linked CAPA action before closure.",
+                    status_code=409,
+                )
+            if linked_capas.filter(
                 status__in=[CapaStatus.OPEN, CapaStatus.IN_PROGRESS, CapaStatus.IMPLEMENTED]
-            ).exists()
-        )
-        if open_capas:
-            raise NextCareApiError(
-                code="OPEN_CAPA_PENDING",
-                message="All linked CAPA actions must be verified or cancelled before closing the incident.",
-                status_code=409,
-            )
+            ).exists():
+                raise NextCareApiError(
+                    code="OPEN_CAPA_PENDING",
+                    message="All linked CAPA actions must be completed and independently verified before closing the incident.",
+                    status_code=409,
+                )
+            if linked_capas.exclude(status__in=[CapaStatus.VERIFIED, CapaStatus.CANCELLED]).exists():
+                raise NextCareApiError(
+                    code="CAPA_VERIFICATION_PENDING",
+                    message="Every required CAPA must be verified or cancelled before incident closure.",
+                    status_code=409,
+                )
 
         prev_status = locked.status
         now = timezone.now()
@@ -2514,6 +2524,12 @@ def update_capa_status(
             )
             if locked.owner_user_id != actor.user.id and not is_approver:
                 raise PermissionDenied("Only the assigned CAPA owner or quality lead may update progress.")
+        if target_status == CapaStatus.IMPLEMENTED and not (data.get("implementation_notes") or "").strip():
+            raise NextCareApiError(
+                code="VALIDATION_ERROR",
+                message="implementation_notes are required when marking a CAPA implemented.",
+                status_code=400,
+            )
         if target_status == CapaStatus.VERIFIED:
             if locked.owner_user_id == actor.user.id:
                 raise NextCareApiError(
