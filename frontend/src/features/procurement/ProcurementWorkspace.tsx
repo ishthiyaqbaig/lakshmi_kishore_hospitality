@@ -122,9 +122,9 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
   };
 
   const columns = useMemo(() => {
-    const keys = Object.keys(rows[0] || {});
+    const keys = Object.keys(rows[0] || {}).filter((key) => key !== "id" && !key.endsWith("_id"));
     return keys.slice(0, 7).map((key) => ({
-      key, header: key.replaceAll("_", " "),
+      key, header: ({ requisition_number: "Requisition", requested_by: "Requested by", needed_by: "Needed by", justification: "Purpose", status: "Status" } as Record<string, string>)[key] || key.replaceAll("_", " "),
       render: (row: ResourceRow) => {
         const value = (row as unknown as Record<string, unknown>)[key];
         return key === "status" || key === "receipt_status" || key === "comparison_result"
