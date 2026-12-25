@@ -22,6 +22,7 @@ function RoutedApplication() {
   const location = useLocation();
   const preferredLanguage: PreferredLanguage = lang === 1 ? "te" : "en";
   const isPublicRoute = location.pathname === "/" || location.pathname === "/public";
+  const isLoginRoute = location.pathname === "/login" || location.pathname.startsWith("/login/") || location.pathname === "/staff-login";
   const isWorkspaceRoute = (
     location.pathname === "/portal" ||
     location.pathname.startsWith("/portal/") ||
@@ -38,12 +39,12 @@ function RoutedApplication() {
 
   return (
     <div className="min-h-screen bg-canvas text-ink flex flex-col">
-      {!isPublicRoute && !isWorkspaceRoute && <Topbar
+      {!isPublicRoute && !isWorkspaceRoute && !isLoginRoute && <Topbar
         language={language}
         onToggleLanguage={toggleLanguage}
         dark={preference === "dark"}
         onToggleTheme={() => setPreference(preference === "dark" ? "light" : "dark")}
-        authenticatedUserName={user?.full_name || null}
+        authenticatedUserName={user ? (user.full_name || user.username) : null}
         onLogout={logout}
       />}
       <Routes>

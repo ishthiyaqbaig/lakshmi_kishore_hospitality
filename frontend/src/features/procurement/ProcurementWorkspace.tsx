@@ -48,6 +48,13 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
   const [targetId, setTargetId] = useState("");
   const [inspectionPayload, setInspectionPayload] = useState('{"lines":[{"receipt_line_id":"<receipt line UUID>","result":"passed"}]}');
   const [comparison, setComparison] = useState<unknown>(null);
+  const [departmentId, setDepartmentId] = useState("");
+  const [itemDescription, setItemDescription] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [justification, setJustification] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [departments, setDepartments] = useState<{ id: string; name?: string; code?: string }[]>([]);
+  const [catalogItems, setCatalogItems] = useState<{ id: string; item_name?: string; item_code?: string }[]>([]);
   const isTe = language === "te";
 
   const refresh = useCallback(async () => {
@@ -62,6 +69,20 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
   }, [activeTab]);
 
   useEffect(() => { void refresh(); setPayload(EMPTY_PAYLOAD[activeTab] || "{}"); setNotice(""); setComparison(null); }, [activeTab, refresh]);
+
+  useEffect(() => {
+    if (activeTab !== "Requisitions") return;
+    let live = true;
+    void Promise.all([
+      apiRequest<{ id: string; name?: string; code?: string }[] | { data: { id: string; name?: string; code?: string }[] }>("/admin/departments/?page_size=100"),
+      apiRequest<{ id: string; item_name?: string; item_code?: string }[] | { data: { id: string; item_name?: string; item_code?: string }[] }>("/inventory/items/?page_size=100"),
+    ]).then(([departmentResult, itemResult]) => {
+      if (!live) return;
+      setDepartments(rowsOf(departmentResult));
+      setCatalogItems(rowsOf(itemResult));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [activeTab]);
 
   const create = async () => {
     setBusy(true); setNotice(""); setError("");
@@ -79,6 +100,17 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
       await submit(parsed);
       setNotice("Record saved."); await refresh();
     } catch (cause) { setError(cause instanceof SyntaxError ? "Enter valid JSON matching the displayed request shape." : errorMessage(cause)); }
+    finally { setBusy(false); }
+  };
+
+  const createGuidedRequisition = async () => {
+    setPayload(JSON.stringify({ department_id: departmentId, justification, lines: [{ description: itemDescription, quantity, unit_of_measure: "each" }] }, null, 2));
+    setBusy(true); setNotice(""); setError("");
+    try {
+      await procurementApi.createRequisition({ department_id: departmentId, justification, lines: [{ description: itemDescription, quantity, unit_of_measure: "each" }] });
+      setNotice("Requisition created and saved to the approval queue.");
+      await refresh();
+    } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
 
@@ -133,9 +165,19 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
       </Card>
 
       <Card className="space-y-3">
-        <h3 className="font-semibold">{CREATE_LABEL[activeTab] || "Procurement action"}</h3>
+        <div><h3 className="font-semibold">{CREATE_LABEL[activeTab] || "Procurement action"}</h3><p className="text-sm text-muted">Use the guided form to create a record. The request is saved to the audit trail and approval queue.</p></div>
+        {openRequisition && <div className="grid gap-3 rounded-xl border border-line bg-canvas p-4 md:grid-cols-2">
+          <label className="space-y-1 text-sm"><span>Requesting department</span><select aria-label="Requesting department" value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} className="w-full rounded-lg border border-line bg-surface px-3 py-2"><option value="">Select department</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.code ? `${department.code} — ` : ""}{department.name || department.id}</option>)}</select></label>
+          <label className="space-y-1 text-sm"><span>Catalog item</span><select aria-label="Catalog item" value={itemDescription} onChange={(e) => { const item = catalogItems.find((entry) => entry.id === e.target.value); setItemDescription(item ? `${item.item_code ? `${item.item_code} — ` : ""}${item.item_name || item.id}` : e.target.value); }} className="w-full rounded-lg border border-line bg-surface px-3 py-2"><option value="">Select catalog item</option>{catalogItems.map((item) => <option key={item.id} value={item.id}>{item.item_code ? `${item.item_code} — ` : ""}{item.item_name || item.id}</option>)}</select></label>
+          <label className="space-y-1 text-sm"><span>Quantity</span><input aria-label="Quantity" type="number" min="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} className="w-full rounded-lg border border-line bg-surface px-3 py-2" /></label>
+          <label className="space-y-1 text-sm md:col-span-2"><span>Justification</span><textarea aria-label="Justification" value={justification} onChange={(e) => setJustification(e.target.value)} placeholder="Explain the operational need" className="min-h-20 w-full rounded-lg border border-line bg-surface px-3 py-2" /></label>
+          <Button type="button" disabled={busy || !departmentId || !itemDescription || !justification} onClick={() => void createGuidedRequisition()}>Create requisition</Button>
+        </div>}
+        <button type="button" className="text-left text-sm font-medium text-primary" onClick={() => setShowAdvanced((shown) => !shown)}>{showAdvanced ? "Hide advanced JSON" : "Show advanced JSON"}</button>
+        {showAdvanced && <>
         <label className="block space-y-1 text-sm"><span>Request JSON</span><textarea aria-label="Request JSON" className="min-h-48 w-full rounded-lg border border-line bg-canvas p-3 font-mono text-xs" value={payload} onChange={(event) => setPayload(event.target.value)} /></label>
         <Button type="button" disabled={busy} onClick={() => void create()}>{busy ? "Saving…" : "Save record"}</Button>
+        </>}
         {openRequisition && <div className="flex flex-wrap gap-2 border-t border-line pt-3"><input aria-label="Requisition ID" className="rounded border border-line bg-canvas px-3 py-2 text-sm" placeholder="Requisition UUID" value={targetId} onChange={(event) => setTargetId(event.target.value)} /><Button type="button" variant="secondary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.submitRequisition(targetId), "Requisition submitted.")}>Submit requisition</Button><Button type="button" variant="secondary" disabled title="Approval rules are awaiting owner policy approval">Approval unavailable pending policy</Button><Button type="button" variant="secondary" disabled={!targetId || busy} onClick={async () => { try { setComparison(await procurementApi.compareQuotations(targetId)); } catch (cause) { setError(errorMessage(cause)); } }}>Compare quotations</Button></div>}
         {openOrders && <div className="flex flex-wrap gap-2 border-t border-line pt-3"><input aria-label="Purchase order ID" className="rounded border border-line bg-canvas px-3 py-2 text-sm" placeholder="Purchase order UUID" value={targetId} onChange={(event) => setTargetId(event.target.value)} /><Button type="button" variant="secondary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.submitOrder(targetId), "Purchase order submitted for policy governed approval.")}>Submit draft order</Button><Button type="button" variant="secondary" disabled title="Approval rules are awaiting owner policy approval">Approval unavailable pending policy</Button></div>}
         {openReceipts && <div className="border-t border-line pt-3"><label className="block space-y-1 text-sm"><span>Inspection result JSON</span><textarea aria-label="Inspection result JSON" className="min-h-24 w-full rounded-lg border border-line bg-canvas p-3 font-mono text-xs" value={inspectionPayload} onChange={(event) => setInspectionPayload(event.target.value)} /></label><div className="mt-2 flex gap-2"><input aria-label="Goods receipt ID" className="rounded border border-line bg-canvas px-3 py-2 text-sm" placeholder="Goods receipt UUID" value={targetId} onChange={(event) => setTargetId(event.target.value)} /><Button type="button" variant="secondary" disabled={!targetId || busy} onClick={() => { let parsed: unknown; try { parsed = JSON.parse(inspectionPayload); } catch { setError("Enter valid inspection JSON."); return; } void mutate(() => procurementApi.inspectReceipt(targetId, parsed), "Inspection recorded."); }}>Record inspection</Button></div></div>}

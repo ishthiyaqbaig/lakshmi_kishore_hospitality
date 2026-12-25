@@ -253,6 +253,7 @@ class StoreListCreateView(APIView):
             actor=actor,
             store_field="",
             request=request,
+            allow_hospital_read=True,
         )
         search = (request.query_params.get("search") or "").strip()
         if search:
@@ -576,6 +577,7 @@ class StockBatchListView(APIView):
             actor=actor,
             store_field="store",
             request=request,
+            allow_hospital_read=True,
         )
         item_id = _uuid_filter(request, "item_id")
         store_id = _uuid_filter(request, "store_id")
@@ -686,6 +688,7 @@ class StockReservationListCreateView(APIView):
             actor=actor,
             store_field="store",
             request=request,
+            allow_hospital_read=True,
         )
         store_id = _uuid_filter(request, "store_id")
         if store_id:
@@ -790,7 +793,8 @@ class DepartmentIssueRequestListCreateView(APIView):
         qs = DepartmentIssueRequest.objects.all()
         if actor.role_code == "R-13":
             qs = scope_store_queryset_for_actor(
-                qs, actor=actor, store_field="store", request=request
+                qs, actor=actor, store_field="store", request=request,
+                allow_hospital_read=True,
             )
         elif actor.role_code in ("R-03", "R-04", "R-06", "R-07", "R-08", "R-09"):
             if actor.department_id is None:
@@ -1103,6 +1107,7 @@ class StockReturnListCreateView(APIView):
             actor=actor,
             store_field="store",
             request=request,
+            allow_hospital_read=True,
         )
         store_id = _uuid_filter(request, "store_id")
         if store_id:
@@ -1234,6 +1239,7 @@ class StockMovementListView(APIView):
             actor=actor,
             store_field="store",
             request=request,
+            allow_hospital_read=True,
         )
         store_id = _uuid_filter(request, "store_id")
         if store_id:
@@ -1288,6 +1294,7 @@ class PhysicalVerificationListCreateView(APIView):
             actor=actor,
             store_field="store",
             request=request,
+            allow_hospital_read=True,
         )
         store_id = _uuid_filter(request, "store_id")
         if store_id:
@@ -1427,6 +1434,7 @@ class StockAdjustmentListCreateView(APIView):
             actor=actor,
             store_field="store",
             request=request,
+            allow_hospital_read=True,
         )
         store_id = _uuid_filter(request, "store_id")
         if store_id:

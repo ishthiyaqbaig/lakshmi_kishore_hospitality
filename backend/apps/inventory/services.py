@@ -359,8 +359,14 @@ def scope_store_queryset_for_actor(
     actor: InventoryActorContext,
     store_field: str = "store",
     request=None,
+    allow_hospital_read: bool = False,
 ):
-    """Strictly fail closed for unassigned R-13 users and filter to assigned stores."""
+    """Scope inventory data, allowing explicit hospital-wide read access when requested.
+
+    Mutations continue to use the strict store-assignment path. Read endpoints can opt
+    into hospital-wide visibility so authenticated staff can view operational data
+    without being granted transactional access to a store.
+    """
     if actor.hospital is not None:
         prefix = f"{store_field}__" if store_field else ""
         queryset = queryset.filter(
@@ -379,6 +385,8 @@ def scope_store_queryset_for_actor(
             can_view=True,
         ).values_list("store_id", flat=True)
     )
+    if not assigned_store_ids and allow_hospital_read:
+        return queryset
     if not assigned_store_ids:
         record_audit_event(
             request=request,
