@@ -30,6 +30,11 @@ urlpatterns = [
         name="admin-specializations",
     ),
     path(
+        "specializations/<uuid:pk>/",
+        SpecializationListCreateView.as_view(),
+        name="admin-specialization-detail",
+    ),
+    path(
         "service-catalog/",
         ServiceCatalogListCreateView.as_view(),
         name="admin-service-catalog",

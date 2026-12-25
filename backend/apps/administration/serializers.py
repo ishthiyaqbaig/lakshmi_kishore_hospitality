@@ -116,6 +116,22 @@ class SpecializationCreateSerializer(serializers.Serializer):
         return cleaned
 
 
+class SpecializationPatchSerializer(serializers.Serializer):
+    PATCH_ALLOW_LIST = {"name", "is_active"}
+    name = serializers.CharField(max_length=120, required=False)
+    is_active = serializers.BooleanField(required=False)
+
+    def validate(self, attrs):
+        _reject_unexpected_keys(attrs, initial_data=self.initial_data, allow_list=self.PATCH_ALLOW_LIST)
+        if not attrs:
+            raise serializers.ValidationError("At least one permitted specialization field is required.")
+        if "name" in attrs:
+            attrs["name"] = attrs["name"].strip()
+            if not attrs["name"]:
+                raise serializers.ValidationError({"name": "name must be non-empty."})
+        return attrs
+
+
 class DepartmentSerializer(serializers.ModelSerializer):
     specializations = serializers.SerializerMethodField()
 

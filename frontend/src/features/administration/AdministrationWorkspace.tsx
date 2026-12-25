@@ -23,6 +23,7 @@ import {
   createDocumentSequence,
   createServiceCatalogItem,
   createSpecialization,
+  updateSpecialization,
   createTariff,
   extractApiErrorMessage,
   listAuditEventsPage,
@@ -1069,6 +1070,24 @@ export function AdministrationWorkspace({
                             label={s.is_active ? "Active" : "Inactive"}
                             tone={s.is_active ? "ok" : "warn"}
                           />
+                        ),
+                      },
+                      {
+                        key: "actions",
+                        header: "",
+                        render: (s) => (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={() =>
+                              void updateSpecialization(s.id, { is_active: !s.is_active }).then((updated) => {
+                                setSpecializations((prev) => prev.map((item) => item.id === updated.id ? updated : item));
+                                setStatusNotice(`${updated.code} ${updated.is_active ? "activated" : "deactivated"}.`);
+                              }).catch((error) => setError(error instanceof Error ? error.message : "Unable to update specialization."))
+                            }
+                          >
+                            {s.is_active ? "Deactivate" : "Activate"}
+                          </Button>
                         ),
                       },
                     ]}

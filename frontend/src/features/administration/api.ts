@@ -201,6 +201,17 @@ export async function createSpecialization(payload: {
   return res.data;
 }
 
+export async function updateSpecialization(
+  id: string,
+  payload: { name?: string; is_active?: boolean },
+): Promise<AdminSpecialization> {
+  const res = await apiRequest<AdminSpecialization>(`/admin/specializations/${id}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function listServiceCatalog(
   search?: string,
 ): Promise<AdminServiceCatalogItem[]> {

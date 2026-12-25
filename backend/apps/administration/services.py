@@ -529,6 +529,24 @@ def create_specialization(*, request, validated_data: dict) -> Specialization:
     return spec
 
 
+def update_specialization(*, request, specialization_id, validated_data: dict) -> Specialization:
+    actor = request.user
+    with transaction.atomic():
+        spec = Specialization.objects.select_for_update().get(id=specialization_id)
+        before = specialization_snapshot(spec)
+        for field, value in validated_data.items():
+            setattr(spec, field, value)
+        spec.updated_by_id = actor.id
+        spec.full_clean()
+        spec.save(update_fields=[*validated_data.keys(), "updated_by_id", "updated_at"])
+        record_audit_event(
+            request=request, actor_user=actor, action="adm.specialization.updated",
+            module_code="FR-ADM", resource_type="Specialization", resource_id=spec.id,
+            before_snapshot=before, after_snapshot=specialization_snapshot(spec),
+        )
+    return spec
+
+
 def create_service(*, request, validated_data: dict) -> ServiceCatalog:
     actor = request.user
     department_id = validated_data.pop("department_id", None)

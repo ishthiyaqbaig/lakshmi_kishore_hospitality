@@ -41,6 +41,7 @@ from .serializers import (
     ServiceCatalogPatchSerializer,
     ServiceCatalogSerializer,
     SpecializationCreateSerializer,
+    SpecializationPatchSerializer,
     SpecializationSerializer,
     TariffCreateSerializer,
     TariffPatchSerializer,
@@ -54,6 +55,7 @@ from .services import (
     create_document_sequence,
     create_service,
     create_specialization,
+    update_specialization,
     create_tariff,
     create_tariff_revision,
     resolve_active_tariff,
@@ -287,10 +289,12 @@ class SpecializationListCreateView(APIView):
     permission_map = {
         "GET": [("FR-ADM", "specializations", PermissionAction.VIEW)],
         "POST": [("FR-ADM", "master_data", PermissionAction.CONFIGURE)],
+        "PATCH": [("FR-ADM", "master_data", PermissionAction.CONFIGURE)],
     }
     allowed_role_codes_map = {
         "GET": ("R-01", "R-16", "R-05", "R-03"),
         "POST": ("R-01", "R-16"),
+        "PATCH": ("R-01", "R-16"),
     }
     audit_module_code = "FR-ADM"
     audit_resource_type = "Specialization"
@@ -343,6 +347,24 @@ class SpecializationListCreateView(APIView):
             request=request,
             status=status.HTTP_201_CREATED,
         )
+
+    @extend_schema(
+        summary="Update or activate/deactivate clinical specialization",
+        request=SpecializationPatchSerializer,
+        responses={200: SpecializationSerializer, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Administration"],
+    )
+    def patch(self, request, pk=None):
+        if pk is None:
+            return api_error("A specialization id is required.", status_code=status.HTTP_400_BAD_REQUEST, request=request)
+        serializer = SpecializationPatchSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            spec = update_specialization(request=request, specialization_id=pk, validated_data=dict(serializer.validated_data))
+        except Specialization.DoesNotExist:
+            return api_error("Specialization not found.", status_code=status.HTTP_404_NOT_FOUND, request=request)
+        _notify_adm_master_changed(request, resource_type="specialization", resource_id=spec.id, label=f"Specialization {spec.code}", operation="updated")
+        return api_success(SpecializationSerializer(spec).data, request=request)
 
 
 class ServiceCatalogListCreateView(APIView):
