@@ -1,6 +1,11 @@
+from uuid import UUID
+
 from rest_framework.permissions import BasePermission
 
 from apps.iam.permissions import check_portal_permission
+
+from .models import TelemedicineConsultation
+from .services import resolve_hospital
 
 TEL_READ_WORKSPACES = (
     "doctor",
@@ -50,12 +55,51 @@ class TelemedicinePortalPermission(BasePermission):
         allowed_role_codes = role_map.get(
             method, getattr(view, "allowed_role_codes", TEL_READ_ROLES)
         )
+        # Establish the authenticated workspace grant and role before looking
+        # up a consultation. The lookup is then constrained to that grant's
+        # hospital, and its stored department (never request data) supplies the
+        # scope for the existing IAM permission check below.
         check_portal_permission(
             request,
-            required_permissions=required_permissions,
             allowed_workspaces=allowed_workspaces,
             allowed_role_codes=allowed_role_codes,
             audit_module_code="FR-TEL",
             audit_resource_type=getattr(view, "audit_resource_type", "TelemedicineConsultation"),
         )
+
+        grant = request.active_grant
+        target_department_id = grant.user_role.department_id
+        consultation_id = getattr(view, "kwargs", {}).get("consultation_id")
+        if consultation_id:
+            # A malformed or foreign-hospital identifier does not provide
+            # department scope. Service-level lookup still returns its normal
+            # not-found response after the permission gate where applicable.
+            try:
+                consultation_uuid = UUID(str(consultation_id))
+            except (TypeError, ValueError):
+                consultation_uuid = None
+            consultation_department_id = None
+            if consultation_uuid is not None:
+                consultation_department_id = (
+                    TelemedicineConsultation.objects.filter(
+                        id=consultation_uuid,
+                        hospital_id=resolve_hospital(request).id,
+                    )
+                    .values_list("department_id", flat=True)
+                    .first()
+                )
+            if consultation_department_id is not None:
+                target_department_id = consultation_department_id
+
+        request.tel_target_department_id = target_department_id
+        if required_permissions:
+            check_portal_permission(
+                request,
+                required_permissions=required_permissions,
+                allowed_workspaces=allowed_workspaces,
+                allowed_role_codes=allowed_role_codes,
+                department_id=target_department_id,
+                audit_module_code="FR-TEL",
+                audit_resource_type=getattr(view, "audit_resource_type", "TelemedicineConsultation"),
+            )
         return True

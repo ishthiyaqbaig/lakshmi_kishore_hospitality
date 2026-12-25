@@ -1039,6 +1039,16 @@ def test_tel_rbac_ownership_department_isolation_and_audit():
     assert doc1.get(f"/api/v1/telemedicine/sessions/{cid}/").status_code == 200
     assert pat.get(f"/api/v1/telemedicine/sessions/{cid}/").status_code == 200
 
+    # A department permission with no department on the active grant must not
+    # become hospital-wide when TEL supplies resource scope from the session.
+    doc1_user_role = env["doc1_grant"].user_role
+    assigned_department_id = doc1_user_role.department_id
+    doc1_user_role.department = None
+    doc1_user_role.save(update_fields=["department"])
+    assert doc1.get(f"/api/v1/telemedicine/sessions/{cid}/").status_code == 403
+    doc1_user_role.department_id = assigned_department_id
+    doc1_user_role.save(update_fields=["department"])
+
     assert AuditEvent.objects.filter(
         module_code="FR-TEL", outcome=AuditOutcome.DENIED
     ).exists()
