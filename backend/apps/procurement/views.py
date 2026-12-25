@@ -3,8 +3,6 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
-from apps.notifications.models import NotificationPriority
-from apps.notifications.services import try_notify_scoped_recipients
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.views import APIView
 
@@ -14,6 +12,8 @@ from apps.common.responses import api_success
 from apps.iam.models import PermissionAction, RolePermission, ScopeType
 from apps.iam.permissions import PortalPermission
 from apps.iam.services import active_grants_for_user
+from apps.notifications.models import NotificationPriority
+from apps.notifications.services import try_notify_scoped_recipients
 
 from .contracts import (
     get_ap_pending_handoffs_contract,
@@ -38,8 +38,8 @@ from .serializers import (
     GoodsReceiptInspectionSerializer,
     GoodsReceiptSerializer,
     ProcurementApprovalPolicyCreateSerializer,
-    ProcurementApprovalPolicyUpdateSerializer,
     ProcurementApprovalPolicySerializer,
+    ProcurementApprovalPolicyUpdateSerializer,
     PurchaseOrderCreateSerializer,
     PurchaseOrderSerializer,
     PurchaseRequisitionCreateSerializer,

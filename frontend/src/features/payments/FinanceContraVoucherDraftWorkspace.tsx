@@ -55,6 +55,7 @@ function idempotencyKey() {
 }
 
 function statusLabel(status: string) {
+  if (status === "draft") return "DRAFT — NOT POSTED";
   return status.replaceAll("_", " ").toUpperCase();
 }
 

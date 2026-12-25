@@ -19,10 +19,9 @@ const DEFAULT_POLICY = {
   review_deadline_hours: 24,
   allowed_record_categories: ["clinical_summary"],
   allowed_actions: ["read"],
-  reauthentication_mode: "session" as const,
+  reauthentication_mode: "password" as const,
   notification_recipient_groups: ["hospital_administrators"],
   escalation_after_hours: 4,
-  cross_hospital_enabled: false,
 };
 
 function csv(value: string): string[] {

@@ -54,22 +54,43 @@ export async function listMedicinesApi(filters?: {
   dosage_form?: string;
   route?: string;
   include_inactive?: boolean;
+  page?: number;
   page_size?: string;
-}): Promise<{ items: MedicineRecord[]; totalCount: number }> {
+}): Promise<{
+  items: MedicineRecord[];
+  totalCount: number;
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
+  hasNext?: boolean;
+  hasPrevious?: boolean;
+}> {
   const qs = makeQuery({
     search: filters?.search,
     dosage_form: filters?.dosage_form,
     route: filters?.route,
     include_inactive: filters?.include_inactive ? "true" : undefined,
+    page: filters?.page && filters.page > 1 ? String(filters.page) : undefined,
     page_size: filters?.page_size ?? "50",
   });
   const res = await apiRequest<MedicineRecord[]>(`/prescriptions/medicines/${qs}`);
-  const pagination = res.meta.pagination;
+  const pagination = res.meta.pagination ?? {};
   const totalCount =
-    pagination && typeof pagination.count === "number"
-      ? pagination.count
-      : res.data.length;
-  return { items: res.data, totalCount };
+    typeof pagination.count === "number" ? pagination.count : res.data.length;
+  const page = typeof pagination.page === "number" ? pagination.page : 1;
+  const pageSize =
+    typeof pagination.page_size === "number" ? pagination.page_size : res.data.length || 50;
+  const totalPages =
+    typeof pagination.total_pages === "number" ? pagination.total_pages : 1;
+  return {
+    items: res.data,
+    totalCount,
+    page,
+    pageSize,
+    totalPages,
+    hasNext: Boolean(pagination.next),
+    hasPrevious: Boolean(pagination.previous),
+  };
 }
 
 export async function listPrescriptionEncountersApi(filters?: {
@@ -111,6 +132,46 @@ export async function listPrescriptionsApi(filters?: {
   return { items: res.data, totalCount };
 }
 
+export interface PharmacyQueuePage {
+  items: PrescriptionRecord[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasNext: boolean;
+  hasPrevious: boolean;
+}
+
+export async function listPharmacyQueueApi(filters?: {
+  search?: string;
+  page?: number;
+  page_size?: string;
+}): Promise<PharmacyQueuePage> {
+  const qs = makeQuery({
+    search: filters?.search,
+    page: filters?.page && filters.page > 1 ? String(filters.page) : undefined,
+    page_size: filters?.page_size ?? "20",
+  });
+  const res = await apiRequest<PrescriptionRecord[]>(`/pharmacy/queue/${qs}`);
+  const pagination = res.meta.pagination ?? {};
+  const totalCount =
+    typeof pagination.count === "number" ? pagination.count : res.data.length;
+  const page = typeof pagination.page === "number" ? pagination.page : 1;
+  const pageSize =
+    typeof pagination.page_size === "number" ? pagination.page_size : res.data.length || 20;
+  const totalPages =
+    typeof pagination.total_pages === "number" ? pagination.total_pages : 1;
+  return {
+    items: res.data,
+    totalCount,
+    page,
+    pageSize,
+    totalPages,
+    hasNext: Boolean(pagination.next),
+    hasPrevious: Boolean(pagination.previous),
+  };
+}
+
 export interface PharmacyDispenseResult {
   prescription_id: string;
   item_id: string;
@@ -127,6 +188,33 @@ export interface PharmacyDispenseResult {
   billing_event_ids?: string[];
 }
 
+export interface PharmacyDispenseReturnRecord {
+  return_id: string;
+  return_number: string;
+  quantity: string;
+  disposition: "restock" | "quarantine" | "dispose";
+  reason: string;
+  returned_at: string;
+}
+
+export interface PharmacyPrescriptionReturnRecord extends PharmacyDispenseReturnRecord {
+  original_movement_id: string;
+  original_movement_number: string;
+  prescription_item_id: string;
+  item_code: string;
+  item_name: string;
+  batch_number: string | null;
+}
+
+export interface PharmacyDispenseBillingStatus {
+  outbox_status: string;
+  charge_status: string | null;
+  service_code: string | null;
+  payer_category: string | null;
+  net_amount: string | null;
+  last_error_code: string | null;
+}
+
 export interface PharmacyDispenseHistory {
   prescription_id: string;
   prescription_number: string;
@@ -136,10 +224,17 @@ export interface PharmacyDispenseHistory {
     prescription_item_id: string;
     item_code: string;
     item_name: string;
-    batch_number: string;
+    batch_number: string | null;
+    expiry_date?: string | null;
+    store_code?: string;
     quantity: string;
+    returned_quantity?: string;
+    remaining_returnable_quantity?: string;
+    returns?: PharmacyDispenseReturnRecord[];
+    billing_status?: PharmacyDispenseBillingStatus;
     occurred_at: string;
   }>;
+  returns?: PharmacyPrescriptionReturnRecord[];
 }
 
 export interface PharmacyReturnResult {
@@ -147,6 +242,134 @@ export interface PharmacyReturnResult {
   return_number: string;
   movement_number: string;
   disposition: "restock" | "quarantine" | "dispose";
+}
+
+export interface PharmacyStockBatchEligibility {
+  batch_id: string;
+  store_id: string;
+  store_code: string;
+  batch_number: string | null;
+  expiry_date: string | null;
+  available_quantity: string;
+}
+
+export interface PharmacyStockItemSummary {
+  item_id: string | null;
+  item_code: string;
+  item_name: string;
+  unit_of_measure: string;
+  reorder_level: string;
+  is_low_stock: boolean;
+  registered_in_inventory: boolean;
+  total_available_quantity: string;
+  batches: PharmacyStockBatchEligibility[];
+}
+
+export interface PharmacyStockBatchRecord {
+  batch_id: string;
+  store_id: string;
+  store_code: string;
+  store_name: string;
+  item_code: string;
+  item_name: string;
+  unit_of_measure: string;
+  batch_number: string | null;
+  expiry_date: string | null;
+  quantity_on_hand: string;
+  reserved_quantity: string;
+  available_quantity: string;
+  status: string;
+  is_expired: boolean;
+  is_near_expiry: boolean;
+  quarantine_reason: string;
+}
+
+export interface PharmacyStockResponse {
+  store_configured: boolean;
+  store: { id: string; store_code: string; name: string } | null;
+  as_of_date: string;
+  items: PharmacyStockItemSummary[];
+  batches: PharmacyStockBatchRecord[];
+  summary: {
+    total_batches: number;
+    available_batches: number;
+    near_expiry_batches: number;
+    expired_batches: number;
+    quarantined_batches: number;
+    low_stock_items: number;
+  };
+}
+
+export interface PharmacyStockReport {
+  report_key: string;
+  hospital_code: string;
+  department_code: string | null;
+  date_from: string;
+  date_to: string;
+  source_status: string;
+  medicine_catalog: {
+    scope_level: string;
+    total_medicines: number;
+    active_medicines: number;
+    by_dosage_form: Record<string, number>;
+  };
+  prescription_metrics: {
+    prescriptions_created_in_period: number;
+    by_status_created_in_period: Record<string, number>;
+    finalized_prescriptions_in_period: number;
+    finalized_line_items_in_period: number;
+    non_formulary_items_in_period: number;
+    top_prescribed_medicines: Array<{
+      medicine_code: string;
+      medicine_name: string;
+      prescription_line_count: number;
+      total_quantity_prescribed: string;
+    }>;
+  };
+  procurement_summary: Record<string, unknown> | null;
+  stock_and_dispensing_metrics: {
+    status: string;
+    as_of_date: string | null;
+    total_skus_in_stock: number | null;
+    low_stock_alerts_count: number | null;
+    near_expiry_batches_count: number | null;
+    quarantined_batches_count: number | null;
+    dispensed_prescriptions_count: number | null;
+    stock_valuation_inr: string | null;
+    unavailable_sources: Array<{
+      module_code: string;
+      app_label: string;
+      status: string;
+      reason: string;
+    }>;
+    note: string;
+  };
+}
+
+export async function getPharmacyStockApi(filters?: {
+  item_codes?: string[];
+  search?: string;
+  status?: string;
+}): Promise<PharmacyStockResponse> {
+  const qs = makeQuery({
+    item_codes: filters?.item_codes?.length ? filters.item_codes.join(",") : undefined,
+    search: filters?.search,
+    status: filters?.status,
+  });
+  const res = await apiRequest<PharmacyStockResponse>(`/pharmacy/stock/${qs}`);
+  return res.data;
+}
+
+export async function getPharmacyStockReportApi(filters?: {
+  date_from?: string;
+  date_to?: string;
+}): Promise<PharmacyStockReport> {
+  const qs = makeQuery({
+    date_from: filters?.date_from,
+    date_to: filters?.date_to,
+  });
+  const res = await apiRequest<PharmacyStockReport>(`/reports/pharmacy-stock/${qs}`);
+  return res.data;
 }
 
 export async function dispensePrescriptionItemApi(
