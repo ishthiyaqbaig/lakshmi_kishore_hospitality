@@ -301,6 +301,11 @@ def resolve_tel_actor_context(
     if grant is None:
         raise PermissionDenied("Active workspace grant is missing or revoked.")
 
+    if target_department_id is None:
+        # Set only by TelemedicinePortalPermission after resolving the active
+        # grant and (for detail routes) the consultation within its hospital.
+        target_department_id = getattr(request, "tel_target_department_id", None)
+
     hospital = resolve_hospital(request)
     role = grant.user_role.role
     role_code = role.code
@@ -433,6 +438,8 @@ def _assert_consultation_readable(
     if not actor.is_hospital_scoped:
         if actor.department_id is None or consult.department_id != actor.department_id:
             raise PermissionDenied("Teleconsultation belongs to another clinical department.")
+        if actor.role_code == "R-03" and consult.doctor.user_id != actor.user.id:
+            raise PermissionDenied("Only the assigned consulting doctor may access this session.")
         enforce_doctor_department_patient_scope(request, consult.patient)
 
 
