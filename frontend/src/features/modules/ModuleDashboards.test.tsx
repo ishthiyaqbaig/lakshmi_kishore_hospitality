@@ -327,7 +327,7 @@ describe("module dashboard access", () => {
     await screen.findByText("Record local decision completed (GOV-001).");
     await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/government-schemes/authorizations/authorization-uuid/decide/", {
       method: "POST",
-      body: JSON.stringify({ decision: "partially_approved", approved_amount: 1234.56, decision_notes: "Approved within policy." }),
+        body: JSON.stringify({ decision: "partially_approved", approved_amount: 1234.56, decision_notes: "Approved within local policy." }),
     }));
   });
 

@@ -1,6 +1,14 @@
 import { apiRequest } from "@/lib/api/client";
 
-export type PaymentMethod = "cash" | "card" | "upi";
+export const PAYMENT_METHODS = [
+  { value: "cash", label: "Cash" },
+  { value: "card", label: "Card" },
+  { value: "upi", label: "UPI" },
+  { value: "bank_transfer", label: "Bank Transfer" },
+  { value: "cheque", label: "Cheque" },
+] as const;
+
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number]["value"];
 export type PaymentStatus =
   | "completed"
   | "pending"
@@ -92,21 +100,9 @@ export interface CollectionsSummary {
   total_collected: string;
   payment_count: number;
   refund_count: number;
-  methods: {
-    cash: MethodCollectionTotal;
-    card: MethodCollectionTotal;
-    upi: MethodCollectionTotal;
-  };
-  refund_methods: {
-    cash: MethodCollectionTotal;
-    card: MethodCollectionTotal;
-    upi: MethodCollectionTotal;
-  };
-  net_methods: {
-    cash: MethodCollectionTotal;
-    card: MethodCollectionTotal;
-    upi: MethodCollectionTotal;
-  };
+  methods: Record<PaymentMethod, MethodCollectionTotal>;
+  refund_methods: Record<PaymentMethod, MethodCollectionTotal>;
+  net_methods: Record<PaymentMethod, MethodCollectionTotal>;
   refund_adjusted: boolean;
   note: string;
 }
@@ -114,11 +110,23 @@ export interface CollectionsSummary {
 export interface PaginatedPaymentResult {
   items: PaymentRecord[];
   totalCount: number;
+  hasNext: boolean | null;
+  hasPrevious: boolean | null;
 }
 
 export interface PaginatedRefundResult {
   items: RefundRecord[];
   totalCount: number;
+  hasNext: boolean | null;
+  hasPrevious: boolean | null;
+}
+
+function paginationLinkExists(
+  pagination: Record<string, unknown> | null | undefined,
+  key: "next" | "previous",
+): boolean | null {
+  if (!pagination || !(key in pagination)) return null;
+  return typeof pagination[key] === "string";
 }
 
 function makeQuery(params: Record<string, string | undefined>): string {
@@ -182,7 +190,12 @@ export async function listPaymentsPage(filters?: {
     pagination && typeof pagination.count === "number"
       ? pagination.count
       : res.data.length;
-  return { items: res.data, totalCount };
+  return {
+    items: res.data,
+    totalCount,
+    hasNext: paginationLinkExists(pagination, "next"),
+    hasPrevious: paginationLinkExists(pagination, "previous"),
+  };
 }
 
 export async function recordPayment(
@@ -264,7 +277,12 @@ export async function listRefundsPage(filters?: {
     pagination && typeof pagination.count === "number"
       ? pagination.count
       : res.data.length;
-  return { items: res.data, totalCount };
+  return {
+    items: res.data,
+    totalCount,
+    hasNext: paginationLinkExists(pagination, "next"),
+    hasPrevious: paginationLinkExists(pagination, "previous"),
+  };
 }
 
 export async function getRefundDetail(refundId: string): Promise<RefundRecord> {

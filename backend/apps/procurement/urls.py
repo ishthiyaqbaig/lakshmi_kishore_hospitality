@@ -3,8 +3,8 @@ from django.urls import path
 from .views import (
     ApHandoffListView,
     ApprovalPolicyApproveView,
-    ApprovalPolicyRequestApprovalView,
     ApprovalPolicyListCreateView,
+    ApprovalPolicyRequestApprovalView,
     GoodsReceiptDetailView,
     GoodsReceiptInspectView,
     GoodsReceiptListCreateView,
