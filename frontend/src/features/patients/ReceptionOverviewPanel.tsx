@@ -22,6 +22,7 @@ import {
 
 import { listPatientsApi } from "./api";
 import { ReceptionContactInbox } from "./ReceptionContactInbox";
+import { TelemedicinePortalBooking } from "@/features/telemedicine/TelemedicinePortalBooking";
 
 function todayIstIso(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -256,6 +257,7 @@ export function ReceptionOverviewPanel({
               />
             )}
           </Card>
+          <TelemedicinePortalBooking audience="reception" language={lang === "te" ? "te" : "en"} />
           <ReceptionContactInbox language={lang} />
         </>
       )}

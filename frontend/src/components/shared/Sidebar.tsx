@@ -1,6 +1,7 @@
-import type { WorkspaceGrantSummary } from "@/features/iam/authContextHelpers";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Video } from "lucide-react";
+import type { EffectivePermission, WorkspaceGrantSummary } from "@/features/iam/authContextHelpers";
 import type { V4PortalMeta } from "@/features/iam/portals";
+import { moduleRouteIsAuthorized } from "@/features/modules/moduleRegistry";
 import {
   getCoreText,
   getPortalDisplayName,
@@ -18,6 +19,8 @@ export interface SidebarProps {
   grants: WorkspaceGrantSummary[];
   activeGrantId: string;
   onSwitchGrant: (grantId: string) => void;
+  effectivePermissions?: readonly EffectivePermission[];
+  onNavigatePath?: (path: string) => void;
   language?: DashboardLanguage;
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
@@ -32,6 +35,8 @@ export function Sidebar({
   grants,
   activeGrantId,
   onSwitchGrant,
+  effectivePermissions = [],
+  onNavigatePath,
   language,
   collapsed = false,
   onToggleCollapsed,
@@ -39,6 +44,18 @@ export function Sidebar({
   const { language: ctxLanguage } = useI18n();
   const lang = language ?? ctxLanguage;
   const portalName = getPortalDisplayName(portal.slug, portal.name, lang);
+  const activeGrant = grants.find((grant) => grant.grant_id === activeGrantId);
+  const canOpenDoctorTelemedicine =
+    portal.slug === "doctor" &&
+    roleCode === "R-03" &&
+    activeGrant?.workspace_slug === "doctor" &&
+    activeGrant.role_code === "R-03" &&
+    moduleRouteIsAuthorized(
+      "TEL",
+      portal.slug,
+      grants.map((grant) => grant.workspace_slug),
+      effectivePermissions,
+    );
 
   return (
     <aside
@@ -100,6 +117,16 @@ export function Sidebar({
             </button>
           );
         })}
+        {canOpenDoctorTelemedicine && onNavigatePath && (
+          <button
+            type="button"
+            onClick={() => onNavigatePath("/portal/doctor/modules/TEL")}
+            className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap text-ink hover:bg-canvas"
+          >
+            <Video className="h-4 w-4" aria-hidden="true" />
+            Telemedicine
+          </button>
+        )}
       </nav>}
     </aside>
   );

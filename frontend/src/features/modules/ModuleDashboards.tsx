@@ -34,6 +34,7 @@ import { ReportingDashboard } from "@/features/reporting/ReportingDashboard";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
 import { PayrollWorkspace } from "@/features/payroll/PayrollWorkspace";
 import { NotificationBell } from "@/features/notifications/NotificationBell";
+import { TelemedicineWorkspace } from "@/features/telemedicine/TelemedicineWorkspace";
 import { Card } from "@/components/ui/card";
 import type { PreferredLanguage } from "@/features/patients/types";
 import {
@@ -389,6 +390,20 @@ export function ModuleDashboard({
     case "WEB":
       content = <PublicCare />;
       break;
+    case "TEL":
+      content =
+        portal.slug === "doctor" && roleCode === "R-03" ? (
+          <TelemedicineWorkspace
+            roleCode={roleCode}
+            language={language}
+            effectivePermissions={effectivePermissions}
+          />
+        ) : (
+          <Card>
+            <p>Doctor Telemedicine access is restricted.</p>
+          </Card>
+        );
+      break;
     case "ER":
     case "IPD":
     case "BED":
@@ -397,7 +412,6 @@ export function ModuleDashboard({
     case "GOV":
     case "PRO":
     case "INV":
-    case "TEL":
     case "RUR":
     case "MRD":
     case "QLT":
