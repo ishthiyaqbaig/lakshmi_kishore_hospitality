@@ -55,7 +55,6 @@ interface ResourceConfig {
   permissionResources?: readonly string[];
   endpoint: string;
   columns: readonly ResourceColumn[];
-  pagination?: boolean;
   queryFields?: readonly MutationField[];
   pathFields?: readonly string[];
   queryActionLabel?: string;
@@ -120,212 +119,10 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
     { title: "Maternity blood requests", permissionResource: "blood_request", endpoint: "/maternity/episodes/{episode_id}/blood-requests/", pathFields: ["episode_id"], queryFields: [{ key: "episode_id", label: "Maternity episode ID (UUID)", required: true }], queryActionLabel: "Load linked Blood Bank requests", columns: [{ key: "id", label: "Link" }, { key: "component", label: "Component" }, { key: "quantity", label: "Quantity" }, { key: "indication", label: "Indication" }, { key: "priority", label: "Priority" }, { key: "status", label: "Blood Bank status" }] },
   ],
   GOV: [
-    {
-      title: "Scheme configuration", pagination: true,
-      permissionResource: "scheme_rule",
-      endpoint: "/government-schemes/schemes/?page_size=50",
-      queryFields: [{ key: "is_active", label: "Configuration status", type: "select", options: [{ value: "true", label: "Active" }, { value: "false", label: "Inactive" }] }],
-      queryActionLabel: "Filter schemes",
-      columns: [
-        { key: "scheme_code", label: "Scheme" }, { key: "name_en", label: "Name" },
-        { key: "official_authority", label: "Authority (configured)" }, { key: "scheme_category", label: "Category" },
-        { key: "effective_from", label: "Effective from" }, { key: "effective_to", label: "Effective to" },
-        { key: "is_active", label: "Active" }, { key: "version", label: "Version" },
-      ],
-      create: {
-        title: "Configure a hospital-local scheme record", endpoint: "/government-schemes/schemes/",
-        permissionResource: "scheme_rule", permissionAction: "configure", idempotencyHeader: "Idempotency-Key",
-        note: "This configures a hospital-local scheme record only. It does not prove government empanelment or official approval. Use only approved hospital policy values; a pre-existing scheme may be linked by scheme_info_id.",
-        fields: [
-          { key: "scheme_info_id", label: "Existing scheme record ID (UUID, optional)" },
-          { key: "scheme_code", label: "Scheme code (required for a new scheme)" },
-          { key: "name_en", label: "Scheme name (required for a new scheme)" }, { key: "name_te", label: "Scheme name in Telugu" },
-          { key: "official_authority", label: "Named authority from source records" },
-          { key: "eligibility_summary_en", label: "Eligibility summary from approved source", type: "textarea" },
-          { key: "eligibility_summary_te", label: "Eligibility summary in Telugu", type: "textarea" },
-          { key: "required_documents", label: "Required documents (JSON array)", type: "json", placeholder: "[]" },
-          { key: "helpline_number", label: "Helpline" },
-          { key: "scheme_category", label: "Scheme category", type: "select", required: true, options: [
-            { value: "central_health", label: "Central health" }, { value: "state_health", label: "State health" },
-            { value: "state_employee", label: "State employee" }, { value: "maternal_child", label: "Maternal and child" },
-            { value: "senior_citizen", label: "Senior citizen" },
-          ] },
-          { key: "payer_category", label: "Payer category", required: true, placeholder: "Use the approved local category" },
-          { key: "coverage_cap_per_family_annual", label: "Approved annual family cap", type: "number" },
-          { key: "coverage_cap_per_episode", label: "Approved episode cap", type: "number" },
-          { key: "default_patient_copay_pct", label: "Approved patient contribution percent", type: "number" },
-          { key: "preauth_required", label: "Preauthorization required", type: "checkbox", submitFalse: true },
-          { key: "supports_cashless", label: "Cashless supported by approved policy", type: "checkbox", submitFalse: true },
-          { key: "effective_from", label: "Effective from", type: "date", required: true },
-          { key: "effective_to", label: "Effective to", type: "date" }, { key: "is_active", label: "Active", type: "checkbox", submitFalse: true },
-        ],
-      },
-    },
-    {
-      title: "Treatment packages", pagination: true, permissionResource: "package", endpoint: "/government-schemes/packages/?page_size=50",
-      queryFields: [{ key: "scheme_info_id", label: "Scheme ID filter (UUID)" }, { key: "is_active", label: "Package status", type: "select", options: [{ value: "true", label: "Active" }, { value: "false", label: "Inactive" }] }],
-      queryActionLabel: "Filter packages",
-      columns: [
-        { key: "scheme_code", label: "Scheme" }, { key: "package_code", label: "Package" },
-        { key: "package_name_en", label: "Treatment/package" }, { key: "procedure_category", label: "Procedure category" },
-        { key: "linked_service_code", label: "Linked service" }, { key: "approved_package_rate", label: "Configured approved rate" },
-        { key: "is_active", label: "Active" },
-      ],
-      create: {
-        title: "Configure a hospital-approved package mapping", endpoint: "/government-schemes/packages/",
-        permissionResource: "package", permissionAction: "configure", idempotencyHeader: "Idempotency-Key",
-        note: "Package rates are required by the API. Enter only a rate supplied by an approved hospital tariff or scheme record. No package or price is prefilled.",
-        fields: [
-          { key: "scheme_info_id", label: "Scheme record ID (UUID)", required: true },
-          { key: "package_code", label: "Package code", required: true }, { key: "package_name_en", label: "Package name", required: true },
-          { key: "package_name_te", label: "Package name in Telugu" }, { key: "procedure_category", label: "Procedure category" },
-          { key: "linked_service_id", label: "Linked active service ID (UUID)" },
-          { key: "approved_package_rate", label: "Approved package rate", type: "number", required: true },
-          { key: "default_copay_amount", label: "Approved default contribution amount", type: "number" },
-          { key: "expected_los_days", label: "Expected length of stay (approved value)", type: "number" },
-          { key: "preauth_mandatory", label: "Preauthorization mandatory", type: "checkbox", submitFalse: true },
-          { key: "is_active", label: "Active", type: "checkbox", submitFalse: true },
-        ],
-      },
-    },
-    {
-      title: "Beneficiary registrations and local evidence review", pagination: true, permissionResource: "beneficiary",
-      endpoint: "/government-schemes/beneficiaries/?page_size=50",
-      queryFields: [{ key: "patient_id", label: "Patient ID filter (UUID)" }, { key: "scheme_info_id", label: "Scheme ID filter (UUID)" }],
-      queryActionLabel: "Filter beneficiaries",
-      columns: [
-        { key: "beneficiary_record_number", label: "Hospital record" }, { key: "patient_uhid", label: "Patient UHID" },
-        { key: "scheme_code", label: "Scheme" }, { key: "beneficiary_scheme_id", label: "Scheme identifier" },
-        { key: "verification_status", label: "Evidence status" }, { key: "is_eligibility_verified", label: "Government eligibility verified" },
-        { key: "checked_at", label: "Last review" }, { key: "checked_by", label: "Reviewer" }, { key: "is_active", label: "Active" },
-      ],
-      create: {
-        title: "Register beneficiary evidence (unverified)", endpoint: "/government-schemes/beneficiaries/",
-        permissionResource: "beneficiary", idempotencyHeader: "Idempotency-Key",
-        note: "Registration always remains documented-unverified. It does not establish eligibility. Patient and scheme identifiers must refer to authorized records.",
-        fields: [
-          { key: "patient_id", label: "Patient ID (UUID)", required: true }, { key: "scheme_info_id", label: "Scheme ID (UUID)", required: true },
-          { key: "rural_concession_tag_id", label: "Linked rural concession ID (UUID, optional)" },
-          { key: "beneficiary_scheme_id", label: "Observed scheme beneficiary identifier", required: true },
-          { key: "family_card_number", label: "Observed family card number" }, { key: "household_head_name", label: "Household head name" },
-          { key: "beneficiary_category", label: "Category as documented" }, { key: "valid_from", label: "Documented validity start", type: "date", required: true },
-          { key: "valid_to", label: "Documented validity end", type: "date", required: true },
-          { key: "external_reference", label: "Observed external reference (if present)" }, { key: "remarks", label: "Evidence notes", type: "textarea" },
-        ],
-      },
-      rowActions: [{
-        label: "Record local eligibility evidence review", endpointSuffix: "review/", idempotencyHeader: "Idempotency-Key",
-        permissionResource: "beneficiary", permissionAction: "approve",
-        confirmation: "Record a hospital reviewer’s evidence assessment. This cannot confirm government eligibility; external verification remains unavailable.",
-        fields: [
-          { key: "verification_status", label: "Local evidence status", type: "select", required: true, options: [
-            { value: "documented_unverified", label: "Documented, unverified" }, { value: "manual_card_sighted", label: "Physical card/document sighted locally" }, { value: "rejected", label: "Rejected by local review" },
-          ] },
-          { key: "review_notes", label: "Reviewer notes", type: "textarea", required: true },
-        ],
-      }],
-    },
-    {
-      title: "Authorization requests and local decisions", pagination: true, permissionResource: "authorization",
-      endpoint: "/government-schemes/authorizations/?page_size=50",
-      queryFields: [{ key: "patient_id", label: "Patient ID filter (UUID)" }, { key: "status", label: "Authorization status filter" }],
-      queryActionLabel: "Filter authorizations",
-      columns: [
-        { key: "authorization_number", label: "Authorization request" }, { key: "patient_uhid", label: "Patient UHID" },
-        { key: "scheme_code", label: "Scheme" }, { key: "beneficiary", label: "Beneficiary ID" }, { key: "package", label: "Package ID" },
-        { key: "requested_amount", label: "Requested" }, { key: "approved_amount", label: "Locally approved amount" },
-        { key: "status", label: "Local workflow status" }, { key: "decision_origin", label: "Decision source" },
-      ],
-      create: {
-        title: "Create local authorization request", endpoint: "/government-schemes/authorizations/",
-        permissionResource: "authorization", idempotencyHeader: "Idempotency-Key",
-        note: "Enter a requested amount only when supported by the configured approved package/tariff. This creates a local request; it does not send it to a government portal.",
-        fields: [
-          { key: "patient_id", label: "Patient ID (UUID)", required: true }, { key: "beneficiary_id", label: "Beneficiary ID (UUID)", required: true },
-          { key: "package_id", label: "Configured package ID (UUID, optional)" }, { key: "admission_id", label: "Admission ID (UUID, optional)" },
-          { key: "encounter_id", label: "Encounter ID (UUID, optional)" }, { key: "is_cashless_requested", label: "Cashless requested per record", type: "checkbox", submitFalse: true },
-          { key: "requested_amount", label: "Requested amount from supported source", type: "number", required: true },
-          { key: "clinical_justification", label: "Clinical justification", type: "textarea", required: true },
-        ],
-      },
-      rowActions: [
-        { label: "Submit to local review queue", endpointSuffix: "submit/", permissionResource: "authorization", permissionAction: "update", confirmation: "Move this request into local hospital review. No government portal transmission occurs.", fields: [] },
-        { label: "Record local decision", endpointSuffix: "decide/", permissionResource: "authorization", permissionAction: "approve", confirmation: "Record a local hospital decision only. An optional government reference must be an observed reference; do not invent one.", fields: [
-          { key: "decision", label: "Local decision", type: "select", required: true, options: [
-            { value: "query_raised", label: "Query raised" }, { value: "approved", label: "Locally approved" }, { value: "partially_approved", label: "Locally partially approved" }, { value: "rejected", label: "Rejected" }, { value: "cancelled", label: "Cancelled" },
-          ] },
-          { key: "approved_amount", label: "Amount supported by approved package", type: "number" },
-          { key: "govt_auth_reference", label: "Observed external reference (optional; not verified by this system)" },
-          { key: "decision_notes", label: "Decision notes", type: "textarea" },
-        ] },
-      ],
-    },
-    {
-      title: "Claims, documents and local review", pagination: true, permissionResource: "claim", endpoint: "/government-schemes/claims/?page_size=50",
-      queryFields: [{ key: "patient_id", label: "Patient ID filter (UUID)" }, { key: "scheme_info_id", label: "Scheme ID filter (UUID)" }, { key: "status", label: "Claim status filter" }],
-      queryActionLabel: "Filter claims",
-      columns: [
-        { key: "claim_number", label: "Claim" }, { key: "patient_uhid", label: "Patient UHID" }, { key: "scheme_code", label: "Scheme" },
-        { key: "invoice_number", label: "Invoice" }, { key: "claimed_amount", label: "Claimed" }, { key: "approved_amount", label: "Locally recorded approved" },
-        { key: "settled_amount", label: "Recorded settlement advice" }, { key: "receivable_amount", label: "Recorded receivable" },
-        { key: "status", label: "Local workflow status" }, { key: "submission_origin", label: "Submission source" }, { key: "review_origin", label: "Review source" },
-      ],
-      create: {
-        title: "Create a local scheme claim record", endpoint: "/government-schemes/claims/",
-        permissionResource: "claim", idempotencyHeader: "Idempotency-Key",
-        note: "Claim amount must be supported by the persisted invoice and applicable configured package. Creating this record does not submit it externally or post Finance accounting.",
-        fields: [
-          { key: "patient_id", label: "Patient ID (UUID)", required: true }, { key: "beneficiary_id", label: "Beneficiary enrollment ID (UUID)", required: true },
-          { key: "invoice_id", label: "Canonical invoice ID (UUID)", required: true }, { key: "package_id", label: "Configured package ID (UUID, optional)" },
-          { key: "admission_id", label: "Admission ID (UUID, optional)" }, { key: "encounter_id", label: "Encounter ID (UUID, optional)" },
-          { key: "authorization_id", label: "Authorization ID (UUID, optional)" }, { key: "claimed_amount", label: "Claim amount supported by invoice", type: "number", required: true },
-        ],
-      },
-      rowActions: [
-        { label: "Attach document reference", endpointSuffix: "documents/", permissionResource: "claim_document", permissionAction: "create", idempotencyHeader: "Idempotency-Key", confirmation: "Attach an existing EMR/MRD reference or document metadata. Binary upload requires the protected document service; this form does not upload files.", fields: [
-          { key: "document_category", label: "Document category", type: "select", required: true, options: [
-            { value: "scheme_card", label: "Scheme card" }, { value: "id_proof", label: "Identity proof" }, { value: "preauth_approval", label: "Preauthorization record" }, { value: "clinical_notes", label: "Clinical notes" }, { value: "discharge_summary", label: "Discharge summary" }, { value: "diagnostic_report", label: "Diagnostic report" }, { value: "final_invoice", label: "Final invoice" }, { value: "query_response", label: "Query response" },
-          ] }, { key: "title", label: "Document title", required: true }, { key: "file_name", label: "Observed file name (metadata only)" },
-          { key: "mime_type", label: "Observed MIME type (metadata only)" }, { key: "emr_clinical_note_id", label: "Existing EMR clinical note ID (UUID)" },
-          { key: "mrd_record_index_id", label: "Existing MRD record index ID (UUID)" }, { key: "external_document_file_id", label: "Document service file ID (UUID, only if actually available)" },
-        ] },
-        { label: "Submit to local claim review", endpointSuffix: "submit/", permissionResource: "claim", permissionAction: "update", confirmation: "Record submission to the local hospital claim review workflow only. No government portal transmission or acknowledgement is represented.", fields: [ { key: "notes", label: "Local submission notes", type: "textarea" } ] },
-        { label: "Record local claim review", endpointSuffix: "review/", permissionResource: "claim", permissionAction: "approve", confirmation: "Record a local review outcome only. Do not treat this as a government approval or settlement.", fields: [
-          { key: "decision", label: "Local review outcome", type: "select", required: true, options: [ { value: "under_review", label: "Under local review" }, { value: "query_raised", label: "Query raised" }, { value: "approved", label: "Locally approved" }, { value: "rejected", label: "Rejected" } ] },
-          { key: "approved_amount", label: "Locally recorded approved amount", type: "number" }, { key: "patient_contribution_amount", label: "Contribution assessed by local reviewer", type: "number" },
-          { key: "disallowed_amount", label: "Locally recorded disallowed amount", type: "number" }, { key: "reason_or_notes", label: "Review notes or reason", type: "textarea" },
-        ] },
-        { label: "Resubmit to local review", endpointSuffix: "resubmit/", permissionResource: "claim", permissionAction: "update", confirmation: "Return this queried or rejected claim to local review. This does not transmit it to a government portal.", fields: [ { key: "claimed_amount", label: "Updated supported claim amount", type: "number" }, { key: "notes", label: "Correction and resubmission notes", type: "textarea", required: true } ] },
-        { label: "Record patient contribution payment", endpointSuffix: "collect-contribution/", permissionResource: "contribution", permissionAction: "create", idempotencyHeader: "Idempotency-Key", confirmation: "This calls the existing Payments collection contract against the canonical invoice. Enter only an actual collection; this does not record a government settlement.", fields: [
-          { key: "amount", label: "Collected amount", type: "number", required: true }, { key: "payment_method", label: "Actual payment method", type: "select", required: true, options: [ { value: "cash", label: "Cash" }, { value: "card", label: "Card" }, { value: "upi", label: "UPI" }, { value: "bank_transfer", label: "Bank transfer" }, { value: "cheque", label: "Cheque" } ] },
-          { key: "transaction_reference", label: "Observed transaction reference" }, { key: "notes", label: "Collection notes", type: "textarea" },
-        ] },
-        { label: "Record scheme settlement advice", endpointSuffix: "settle/", permissionResource: "settlement", permissionAction: "approve", idempotencyHeader: "Idempotency-Key", confirmation: "Record actual settlement advice and observed reference. This does not prove bank receipt and does not post Finance unless the explicit Finance contract is available.", fields: [
-          { key: "settled_amount", label: "Amount on settlement advice", type: "number", required: true }, { key: "tds_or_deduction_amount", label: "Observed deduction/TDS amount", type: "number" },
-          { key: "disallowed_amount", label: "Observed disallowed amount", type: "number" }, { key: "treasury_payment_reference", label: "Observed treasury reference", required: true },
-          { key: "settlement_date", label: "Date on settlement advice", type: "date", required: true }, { key: "notes", label: "Settlement notes", type: "textarea" },
-        ] },
-      ],
-    },
-    {
-      title: "Claim-to-invoice reconciliation", permissionResource: "claim", endpoint: "/government-schemes/claims/{claim_id}/reconcile/",
-      pathFields: ["claim_id"], queryFields: [{ key: "claim_id", label: "Claim ID (UUID)", required: true }],
-      queryActionLabel: "Reconcile persisted claim and invoice records",
-      columns: [ { key: "claim_number", label: "Claim" }, { key: "invoice_number", label: "Invoice" }, { key: "invoice_net_amount", label: "Invoice amount" }, { key: "net_patient_payments", label: "Net patient payments" }, { key: "scheme_receivable_outstanding", label: "Recorded scheme receivable" }, { key: "residual_unreconciled_balance", label: "Residual balance" }, { key: "reconciliation_status", label: "Reconciliation status" } ],
-    },
-    {
-      title: "Scheme utilization report", permissionResource: "report", endpoint: "/government-schemes/utilization/",
-      queryFields: [ { key: "scheme_info_id", label: "Scheme ID filter (UUID)" }, { key: "created_from", label: "Records created from", type: "date" }, { key: "created_to", label: "Records created through", type: "date" } ],
-      queryActionLabel: "Load scheme utilization", columns: [
-        { key: "scheme_code", label: "Scheme" }, { key: "scheme_name_en", label: "Name" }, { key: "is_active", label: "Locally active" },
-        { key: "beneficiary_count", label: "Beneficiaries" }, { key: "beneficiary_status_counts", label: "Evidence statuses" }, { key: "package_count", label: "Configured packages" },
-        { key: "authorization_count", label: "Authorization requests" }, { key: "authorization_status_counts", label: "Authorization statuses" },
-        { key: "claim_count", label: "Claims" }, { key: "claim_status_counts", label: "Claim statuses" }, { key: "total_claimed_amount", label: "Claimed" },
-        { key: "total_approved_amount", label: "Locally recorded approved" }, { key: "total_settled_amount", label: "Settlement advice recorded" },
-        { key: "total_receivable_outstanding", label: "Recorded receivable" }, { key: "total_patient_contribution_assessed", label: "Contribution assessed" },
-        { key: "total_patient_contribution_collected", label: "Contribution collected" }, { key: "settlement_amount_semantics", label: "Settlement meaning" },
-      ],
-    },
+    { title: "Schemes", permissionResource: "scheme_rule", endpoint: "/government-schemes/schemes/?page_size=50", columns: [{ key: "id", label: "ID" }, { key: "scheme_code", label: "Scheme" }, { key: "name_en", label: "Name" }, { key: "scheme_category", label: "Category" }, { key: "is_active", label: "Active" }] },
+    { title: "Beneficiaries", permissionResource: "beneficiary", endpoint: "/government-schemes/beneficiaries/?page_size=50", columns: [{ key: "beneficiary_number", label: "Beneficiary" }, { key: "patient_name", label: "Patient" }, { key: "scheme_name", label: "Scheme" }, { key: "verification_status", label: "Verification" }], create: { title: "Register beneficiary for verification", endpoint: "/government-schemes/beneficiaries/", permissionResource: "beneficiary", note: "New entries remain documented-unverified until an authorized verification workflow completes. This does not confirm scheme eligibility.", fields: [{ key: "patient_id", label: "Patient ID (UUID)", required: true }, { key: "scheme_info_id", label: "Scheme ID (UUID)", required: true }, { key: "beneficiary_scheme_id", label: "Scheme beneficiary reference", required: true }, { key: "valid_from", label: "Valid from", type: "date", required: true }, { key: "valid_to", label: "Valid to", type: "date", required: true }] } },
+    { title: "Authorizations", permissionResource: "authorization", endpoint: "/government-schemes/authorizations/?page_size=50", columns: [{ key: "authorization_number", label: "Authorization" }, { key: "beneficiary_name", label: "Beneficiary" }, { key: "status", label: "Status" }, { key: "requested_amount", label: "Requested" }], rowActions: [{ label: "Submit for authorization", endpointSuffix: "submit/", permissionResource: "authorization", permissionAction: "update", confirmation: "Submit this request to the locally configured authorization review queue? No external scheme response will be fabricated." }, { label: "Record decision", endpointSuffix: "decide/", permissionResource: "authorization", permissionAction: "approve", confirmation: "Record the scheme authorization decision. Confirm the decision and any approved amount; backend policy will validate the transition.", fields: [{ key: "decision", label: "Decision", type: "select", required: true, options: [{ value: "query_raised", label: "Raise query" }, { value: "approved", label: "Approve" }, { value: "partially_approved", label: "Partially approve" }, { value: "rejected", label: "Reject" }, { value: "cancelled", label: "Cancel" }] }, { key: "approved_amount", label: "Approved amount", type: "number" }, { key: "govt_auth_reference", label: "Government authorization reference" }, { key: "decision_notes", label: "Decision notes", type: "textarea" }] }] },
+    { title: "Scheme claims", permissionResource: "claim", endpoint: "/government-schemes/claims/?page_size=50", columns: [{ key: "claim_number", label: "Claim" }, { key: "patient_name", label: "Patient" }, { key: "scheme_name", label: "Scheme" }, { key: "status", label: "Status" }, { key: "claim_amount", label: "Amount" }] },
   ],
   PRO: [
     { title: "Suppliers", permissionResource: "suppliers", endpoint: "/procurement/suppliers/?page_size=50", columns: [{ key: "supplier_code", label: "Supplier" }, { key: "name", label: "Name" }, { key: "status", label: "Status" }] },
@@ -412,13 +209,7 @@ const LINKED_RECORD_FIELDS: Record<string, LinkedRecordConfig> = {
   category_config_id: { endpoint: "/quality/categories/?page_size=100", labelFields: ["category_code", "name"] },
   investigator_id: { endpoint: "/iam/users/?page_size=100", labelFields: ["username", "full_name"] },
   consent_record_id: { endpoint: "/telemedicine/consents/?page_size=100", labelFields: ["patient_name", "consent_type", "consent_status"] },
-  beneficiary_id: { endpoint: "/government-schemes/beneficiaries/?page_size=100", labelFields: ["beneficiary_record_number", "patient_uhid", "scheme_code"] },
-  package_id: { endpoint: "/government-schemes/packages/?page_size=100", labelFields: ["package_code", "package_name_en", "scheme_code"] },
-  invoice_id: { endpoint: "/billing/invoices/?page_size=100", labelFields: ["invoice_number", "patient_uhid", "status"] },
-  authorization_id: { endpoint: "/government-schemes/authorizations/?page_size=100", labelFields: ["authorization_number", "patient_uhid", "status"] },
-  admission_id: { endpoint: "/ipd/admissions/?page_size=100", labelFields: ["admission_number", "patient_name", "status"] },
-  encounter_id: { endpoint: "/opd/encounters/?page_size=100", labelFields: ["encounter_number", "patient_uhid", "status"] },
-  admission_recommendation_id: { endpoint: "/ipd/recommendations/?status=recommended&page_size=100", labelFields: ["recommendation_number", "patient_name", "clinical_department", "admission_type"] },
+  beneficiary_id: { endpoint: "/government-schemes/beneficiaries/?page_size=100", labelFields: ["beneficiary_number", "patient_name", "scheme_name"] },
 };
 
 function linkedRecordLabel(record: JsonRecord, fields: readonly string[]): string {
@@ -517,16 +308,6 @@ export function OperationalModuleWorkspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
-  const [erStatus, setErStatus] = useState("");
-  const [erTriage, setErTriage] = useState("");
-  const [erPage, setErPage] = useState(1);
-  const [erPages, setErPages] = useState(1);
-  const [resourcePage, setResourcePage] = useState(1);
-  const [resourcePages, setResourcePages] = useState(1);
-  const [selectedErVisitId, setSelectedErVisitId] = useState<string | null>(null);
-  const [selectedErVisit, setSelectedErVisit] = useState<JsonRecord | null>(null);
-  const [erDetailLoading, setErDetailLoading] = useState(false);
-  const [erDetailError, setErDetailError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [createValues, setCreateValues] = useState<Record<string, string | boolean>>({});
   const [creating, setCreating] = useState(false);
@@ -630,21 +411,8 @@ export function OperationalModuleWorkspace({
     let cancelled = false;
     setLoading(true);
     setError("");
-    const endpointParts = activeResource.endpoint.split("?", 2);
-    const query = new URLSearchParams(endpointParts[1] ?? "");
-    let endpoint = endpointParts[0];
-    if (activeResource.pagination) {
-      query.set("page", String(resourcePage));
-      if (!query.has("page_size")) query.set("page_size", "50");
-    }
-    if (isEmergencyVisitList) {
-      query.set("page", String(erPage));
-      query.set("page_size", "50");
-      if (filter.trim()) query.set("search", filter.trim());
-      if (erStatus) query.set("status", erStatus);
-      if (erTriage) query.set("triage_category", erTriage);
-      endpoint = "/emergency/visits/";
-    }
+    const query = new URLSearchParams();
+    let endpoint = activeResource.endpoint;
     activeResource.queryFields?.forEach((field) => {
       const value = queryValues[field.key]?.trim();
       if (!value) return;
@@ -654,13 +422,7 @@ export function OperationalModuleWorkspace({
     const requestEndpoint = query.size ? `${endpoint}?${query.toString()}` : endpoint;
     apiRequestLive<unknown>(requestEndpoint)
       .then((response) => {
-        if (!cancelled) {
-          setRecords(normalizeRecords(response.data));
-          const pagination = response.meta.pagination;
-          const totalPages = pagination && typeof pagination.total_pages === "number" ? pagination.total_pages : 1;
-          if (isEmergencyVisitList) setErPages(Math.max(1, totalPages));
-          if (activeResource.pagination) setResourcePages(Math.max(1, totalPages));
-        }
+        if (!cancelled) setRecords(normalizeRecords(response.data));
       })
       .catch((requestError: unknown) => {
         if (!cancelled) {
@@ -674,19 +436,7 @@ export function OperationalModuleWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [activeResource, queryReady, queryValues, refreshKey, isEmergencyVisitList, erPage, erStatus, erTriage, filter, resourcePage]);
-
-  useEffect(() => {
-    if (!isEmergencyVisitList || !selectedErVisitId) return;
-    let cancelled = false;
-    setErDetailLoading(true);
-    setErDetailError("");
-    apiRequestLive<JsonRecord>(`/emergency/visits/${encodeURIComponent(selectedErVisitId)}/`)
-      .then((response) => { if (!cancelled) setSelectedErVisit(response.data); })
-      .catch((requestError: unknown) => { if (!cancelled) setErDetailError(getErrorMessage(requestError)); })
-      .finally(() => { if (!cancelled) setErDetailLoading(false); });
-    return () => { cancelled = true; };
-  }, [isEmergencyVisitList, selectedErVisitId]);
+  }, [activeResource, queryReady, queryValues, refreshKey]);
 
   const filteredRecords = records.filter((record) =>
     activeResource?.columns
@@ -726,7 +476,7 @@ export function OperationalModuleWorkspace({
       </div>
       <nav className="flex flex-wrap gap-2" aria-label={`${moduleCode} live resources`}>
         {visibleResources.map((resource) => (
-          <button key={resource.title} type="button" className={`rounded-full border px-3 py-1.5 text-sm ${activeResource?.title === resource.title ? "border-teal bg-teal text-white" : "border-line text-ink"}`} onClick={() => { setActiveTitle(resource.title); setFilter(""); setQueryReady(false); setResourcePage(1); }}>
+          <button key={resource.title} type="button" className={`rounded-full border px-3 py-1.5 text-sm ${activeResource?.title === resource.title ? "border-teal bg-teal text-white" : "border-line text-ink"}`} onClick={() => { setActiveTitle(resource.title); setFilter(""); setQueryReady(false); }}>
             {resource.title}
           </button>
         ))}
@@ -820,8 +570,6 @@ export function OperationalModuleWorkspace({
           </table>
         </div>
       ) : null}
-      {isEmergencyVisitList && !error && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"><span className="text-sm text-muted">Page {erPage} of {erPages}</span><div className="flex gap-2"><button type="button" className="rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={loading || erPage <= 1} onClick={() => setErPage((page) => Math.max(1, page - 1))}>Previous</button><button type="button" className="rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={loading || erPage >= erPages} onClick={() => setErPage((page) => Math.min(erPages, page + 1))}>Next</button></div></div>}
-      {activeResource?.pagination && !error && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"><span className="text-sm text-muted">Page {resourcePage} of {resourcePages}</span><div className="flex gap-2"><button type="button" className="rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={loading || resourcePage <= 1} onClick={() => setResourcePage((page) => Math.max(1, page - 1))}>Previous</button><button type="button" className="rounded-lg border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={loading || resourcePage >= resourcePages} onClick={() => setResourcePage((page) => Math.min(resourcePages, page + 1))}>Next</button></div></div>}
     </Card>
   );
 }

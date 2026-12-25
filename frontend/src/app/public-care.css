@@ -342,19 +342,11 @@ html[data-theme="dark"] .system .hub p {
 .public-care > header nav {
   display: flex;
   flex: 1 1 auto;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: clamp(10px, 2vw, 25px);
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
 }
-
-.public-care > header nav::-webkit-scrollbar { height: 6px; }
-.public-care > header nav::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
 
 .public-care > header nav button {
   min-height: 40px;
