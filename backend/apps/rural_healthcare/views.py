@@ -12,7 +12,7 @@ from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 
-from .models import AssistedTelemedicineRequest
+from .models import AssistedTelemedicineRequest, HealthCamp, RuralReferralTrack
 from .pdf import render_rural_assist_card_pdf
 from .permissions import (
     RUR_ADMIN_GOV_WORKSPACES,
@@ -74,6 +74,23 @@ from .services import (
     update_rural_referral,
     upsert_government_scheme_info,
 )
+
+
+def _active_rural_grant_department_id(request):
+    grant = getattr(request, "active_grant", None)
+    return getattr(getattr(grant, "user_role", None), "department_id", None)
+
+
+def _verified_rural_department_id(request, raw_department_id):
+    try:
+        department_id = uuid.UUID(str(raw_department_id))
+    except (TypeError, ValueError):
+        return None
+    return Department.objects.filter(
+        id=department_id,
+        hospital=resolve_hospital(request),
+        is_active=True,
+    ).values_list("id", flat=True).first()
 
 
 class AssistedRuralPatientCreateView(APIView):
@@ -182,6 +199,11 @@ class HealthCampCollectionView(APIView):
         "POST": RUR_ASSISTED_ROLE_CODES,
     }
 
+    def get_permission_department_id(self, request):
+        if request.method.upper() == "GET":
+            return _active_rural_grant_department_id(request)
+        return _verified_rural_department_id(request, request.data.get("department_id"))
+
     @extend_schema(
         summary="List rural health camps (FR-RUR)",
         parameters=[
@@ -224,6 +246,16 @@ class HealthCampDetailView(APIView):
     allowed_workspaces = RUR_STAFF_WORKSPACES
     allowed_role_codes = RUR_ASSISTED_ROLE_CODES
 
+    def get_permission_department_id(self, request):
+        try:
+            camp_id = uuid.UUID(str(self.kwargs.get("camp_id")))
+        except (TypeError, ValueError):
+            return None
+        return HealthCamp.objects.filter(
+            id=camp_id,
+            hospital=resolve_hospital(request),
+        ).values_list("department_id", flat=True).first()
+
     @extend_schema(
         summary="Update rural health camp status/notes (FR-RUR)",
         request=HealthCampUpdateSerializer,
@@ -245,6 +277,16 @@ class HealthCampEnrollView(APIView):
     required_permissions = [("FR-RUR", "camp", PermissionAction.CREATE)]
     allowed_workspaces = RUR_STAFF_WORKSPACES
     allowed_role_codes = RUR_ASSISTED_ROLE_CODES
+
+    def get_permission_department_id(self, request):
+        try:
+            camp_id = uuid.UUID(str(self.kwargs.get("camp_id")))
+        except (TypeError, ValueError):
+            return None
+        return HealthCamp.objects.filter(
+            id=camp_id,
+            hospital=resolve_hospital(request),
+        ).values_list("department_id", flat=True).first()
 
     @extend_schema(
         summary="Enroll patient into rural health camp (FR-RUR)",
@@ -287,6 +329,26 @@ class RuralReferralCollectionView(APIView):
         "GET": RUR_READ_ROLE_CODES,
         "POST": RUR_ASSISTED_ROLE_CODES,
     }
+
+    def get_permission_department_id(self, request):
+        if request.method.upper() == "GET":
+            return _active_rural_grant_department_id(request)
+        raw_department_id = request.data.get("department_id")
+        if raw_department_id:
+            return _verified_rural_department_id(request, raw_department_id)
+        raw_camp_id = request.data.get("camp_id")
+        if raw_camp_id:
+            try:
+                camp_id = uuid.UUID(str(raw_camp_id))
+            except (TypeError, ValueError):
+                return None
+            return HealthCamp.objects.filter(
+                id=camp_id,
+                hospital=resolve_hospital(request),
+            ).values_list("department_id", flat=True).first()
+        return _verified_rural_department_id(
+            request, request.data.get("target_department_id")
+        )
 
     @extend_schema(
         summary="List rural hospital referral tracking records (FR-RUR)",
@@ -334,6 +396,23 @@ class RuralReferralDetailView(APIView):
     required_permissions = [("FR-RUR", "referral", PermissionAction.UPDATE)]
     allowed_workspaces = RUR_STAFF_WORKSPACES
     allowed_role_codes = RUR_ASSISTED_ROLE_CODES
+
+    def get_permission_department_id(self, request):
+        try:
+            referral_id = uuid.UUID(str(self.kwargs.get("referral_id")))
+        except (TypeError, ValueError):
+            return None
+        referral = RuralReferralTrack.objects.filter(
+            id=referral_id,
+            hospital=resolve_hospital(request),
+        ).only("department_id", "target_department_id").first()
+        department_id = _active_rural_grant_department_id(request)
+        if referral is not None and department_id in (
+            referral.department_id,
+            referral.target_department_id,
+        ):
+            return department_id
+        return None
 
     @extend_schema(
         summary="Update rural referral tracking status/linkage (FR-RUR)",

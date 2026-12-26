@@ -742,9 +742,12 @@ def upsert_government_scheme_info(
 
 
 def list_health_camps_queryset(request):
+    grant = getattr(request, "active_grant", None)
+    department_id = getattr(getattr(grant, "user_role", None), "department_id", None)
     actor = resolve_rural_actor_context(
         request,
         required_permissions=[("FR-RUR", "camp", PermissionAction.VIEW)],
+        target_department_id=department_id,
         audit_resource_type="HealthCamp",
     )
     qs = HealthCamp.objects.select_related("department", "hospital").filter(
@@ -858,13 +861,15 @@ def create_health_camp(request, data: dict[str, Any]) -> tuple[HealthCamp, bool]
 
 def update_health_camp(request, camp_id_raw: str, data: dict[str, Any]) -> HealthCamp:
     camp_uuid = parse_uuid_or_404(camp_id_raw, "HealthCamp")
+    hospital = resolve_hospital(request)
+    camp = HealthCamp.objects.filter(id=camp_uuid, hospital=hospital).first()
     actor = resolve_rural_actor_context(
         request,
         required_permissions=[("FR-RUR", "camp", PermissionAction.UPDATE)],
+        target_department_id=camp.department_id if camp is not None else None,
         audit_resource_type="HealthCamp",
         audit_resource_id=camp_uuid,
     )
-    camp = HealthCamp.objects.filter(id=camp_uuid, hospital=actor.hospital).first()
     if camp is None:
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="Health camp was not found.", status_code=404
@@ -1019,9 +1024,12 @@ def enroll_patient_in_camp(
 
 
 def list_rural_referrals_queryset(request):
+    grant = getattr(request, "active_grant", None)
+    department_id = getattr(getattr(grant, "user_role", None), "department_id", None)
     actor = resolve_rural_actor_context(
         request,
         required_permissions=[("FR-RUR", "referral", PermissionAction.VIEW)],
+        target_department_id=department_id,
         audit_resource_type="RuralReferralTrack",
     )
     qs = RuralReferralTrack.objects.select_related(
@@ -1178,13 +1186,25 @@ def update_rural_referral(
     request, referral_id_raw: str, data: dict[str, Any]
 ) -> RuralReferralTrack:
     ref_uuid = parse_uuid_or_404(referral_id_raw, "RuralReferralTrack")
+    hospital = resolve_hospital(request)
+    ref = RuralReferralTrack.objects.filter(id=ref_uuid, hospital=hospital).first()
+    grant = getattr(request, "active_grant", None)
+    assigned_department_id = getattr(
+        getattr(grant, "user_role", None), "department_id", None
+    )
+    permission_department_id = (
+        assigned_department_id
+        if ref is not None
+        and assigned_department_id in (ref.department_id, ref.target_department_id)
+        else None
+    )
     actor = resolve_rural_actor_context(
         request,
         required_permissions=[("FR-RUR", "referral", PermissionAction.UPDATE)],
+        target_department_id=permission_department_id,
         audit_resource_type="RuralReferralTrack",
         audit_resource_id=ref_uuid,
     )
-    ref = RuralReferralTrack.objects.filter(id=ref_uuid, hospital=actor.hospital).first()
     if ref is None:
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="Rural referral was not found.", status_code=404
