@@ -115,9 +115,6 @@ export function DemoPatientPortal() {
       grants={[]}
       activeGrantId="demo"
       onSwitchGrant={() => undefined}
-      demoMode
-      onExitDemo={exitDemo}
-      demoExitLabel={t.exit}
     >
       <div className="space-y-5">
         <Card className="flex flex-wrap items-center justify-between gap-4 p-4">
