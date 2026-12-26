@@ -819,6 +819,15 @@ def test_rur_camps_referrals_concessions_schemes_telemedicine_and_village_report
     assert ref_res.status_code == 201, _err_ctx(ref_res)
     ref_id = _data(ref_res)["id"]
 
+    wrong_department_ref_update = env["doc2_client"].patch(
+        f"/api/v1/rural/referrals/{ref_id}/",
+        {"status": RuralReferralStatus.COMPLETED},
+        format="json",
+    )
+    assert wrong_department_ref_update.status_code == 403, _err_ctx(
+        wrong_department_ref_update
+    )
+
     enc = Encounter.objects.create(
         encounter_number=f"ENC-RUR-{uuid.uuid4().hex[:6].upper()}",
         patient_id=pat_id,
