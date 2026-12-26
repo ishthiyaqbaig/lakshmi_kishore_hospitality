@@ -35,11 +35,23 @@ class MrdPortalPermission(BasePermission):
         allowed_role_codes = role_map.get(
             method, getattr(view, "allowed_role_codes", MRD_CORE_ROLE_CODES)
         )
+        department_getter = getattr(view, "get_permission_department_id", None)
+        department_id = None
+        if callable(department_getter) and required_permissions:
+            check_portal_permission(
+                request,
+                allowed_workspaces=allowed_workspaces,
+                allowed_role_codes=allowed_role_codes,
+                audit_module_code="FR-MRD",
+                audit_resource_type=getattr(view, "audit_resource_type", "MedicalRecordIndex"),
+            )
+            department_id = department_getter(request)
         check_portal_permission(
             request,
             required_permissions=required_permissions,
             allowed_workspaces=allowed_workspaces,
             allowed_role_codes=allowed_role_codes,
+            department_id=department_id,
             audit_module_code="FR-MRD",
             audit_resource_type=getattr(view, "audit_resource_type", "MedicalRecordIndex"),
         )
