@@ -8,6 +8,7 @@ from datetime import date
 from typing import Any
 
 from django.apps import apps as django_apps
+from django.conf import settings
 from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -157,16 +158,27 @@ def resolve_hospital(request=None, *, required_status: int = 409) -> HospitalPro
     dept = getattr(getattr(grant, "user_role", None), "department", None)
     if dept is not None and dept.hospital_id is not None and dept.hospital.is_active:
         return dept.hospital
-    hospital = (
-        HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
-    )
+    hospital_code = getattr(settings, "NEXTCARE_HOSPITAL_CODE", "LKSH")
+    hospital = HospitalProfile.objects.filter(
+        hospital_code=hospital_code, is_active=True
+    ).first()
     if hospital is None:
         raise NextCareApiError(
             code="HOSPITAL_NOT_CONFIGURED",
-            message="No active HospitalProfile is configured.",
+            message="The configured active HospitalProfile is unavailable.",
             status_code=required_status,
         )
     return hospital
+
+
+def resolve_mrd_record_department(request, record_id_raw: str):
+    record_id = parse_uuid_or_404(record_id_raw, "MedicalRecordIndex")
+    hospital = resolve_hospital(request)
+    return (
+        MedicalRecordIndex.objects.filter(id=record_id, hospital=hospital)
+        .values_list("department_id", flat=True)
+        .first()
+    )
 
 
 def resolve_mrd_actor_context(
@@ -399,6 +411,7 @@ def _record_access_log(
 ) -> MrdAccessAuditLog:
     target_patient = patient or (record.patient if record is not None else None)
     log_row = MrdAccessAuditLog.objects.create(
+        hospital=actor.hospital,
         record=record,
         patient=target_patient,
         actor_user=actor.user,
@@ -813,12 +826,7 @@ def _get_authorized_record(
     required_permissions: list[tuple[str, str, str]],
 ) -> tuple[MedicalRecordIndex, MrdActorContext]:
     rec_uuid = parse_uuid_or_404(record_id_raw, "MedicalRecordIndex")
-    actor = resolve_mrd_actor_context(
-        request,
-        required_permissions=required_permissions,
-        audit_resource_type="MedicalRecordIndex",
-        audit_resource_id=rec_uuid,
-    )
+    hospital = resolve_hospital(request)
     record = (
         MedicalRecordIndex.objects.select_related(
             "hospital",
@@ -828,13 +836,20 @@ def _get_authorized_record(
             "department",
             "retention_policy",
         )
-        .filter(id=rec_uuid, hospital=actor.hospital)
+        .filter(id=rec_uuid, hospital=hospital)
         .first()
     )
     if record is None:
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="Medical record was not found.", status_code=404
         )
+    actor = resolve_mrd_actor_context(
+        request,
+        required_permissions=required_permissions,
+        target_department_id=record.department_id,
+        audit_resource_type="MedicalRecordIndex",
+        audit_resource_id=rec_uuid,
+    )
     _assert_actor_record_scope(
         request, actor, record, required_permissions=required_permissions
     )
@@ -2133,7 +2148,10 @@ def list_access_audit_logs_queryset(request):
     if access_type := (request.query_params.get("access_type") or "").strip():
         qs = qs.filter(access_type=access_type)
     if actor.hospital is not None:
-        qs = qs.filter(Q(record__hospital=actor.hospital) | Q(record__isnull=True))
+        qs = qs.filter(
+            Q(hospital=actor.hospital)
+            | Q(hospital__isnull=True, record__hospital=actor.hospital)
+        )
     return qs.order_by("-accessed_at", "id")
 
 
