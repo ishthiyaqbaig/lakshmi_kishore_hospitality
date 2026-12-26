@@ -182,6 +182,87 @@ describe("AdministrationWorkspace (Portal 0)", () => {
           links: null,
         });
       }
+      if (url.includes("/iam/workspaces/")) {
+        return jsonResponse({
+          data: [
+            {
+              id: "ws-1",
+              portal_index: 13,
+              slug: "pharmacy",
+              name: "Pharmacy",
+              audience: "staff",
+              requires_grant: true,
+            },
+            {
+              id: "ws-2",
+              portal_index: 23,
+              slug: "patient",
+              name: "Patient Portal",
+              audience: "patient",
+              requires_grant: true,
+            },
+          ],
+          meta: {},
+          links: null,
+        });
+      }
+      if (url.includes("/iam/users/") && method === "GET") {
+        return jsonResponse({
+          data: [
+            {
+              id: "user-1",
+              username: "admin.test",
+              email: "admin.test@example.com",
+              phone: null,
+              first_name: "Admin",
+              last_name: "Test",
+              identity_type: "staff",
+              account_state: "active",
+              is_active: true,
+              last_login_at: null,
+            },
+          ],
+          meta: {},
+          links: null,
+        });
+      }
+      if (url.includes("/iam/users/") && method === "POST") {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : {};
+        if (parsed.username === "existing.user") {
+          return jsonResponse(
+            {
+              error: {
+                code: "VALIDATION_ERROR",
+                message: "Validation failed for one or more fields.",
+                details: null,
+                request_id: null,
+                retryable: false,
+                field_errors: { username: ["A user with this username already exists."] },
+              },
+            },
+            400,
+          );
+        }
+        return jsonResponse(
+          {
+            data: {
+              id: "user-2",
+              username: parsed.username,
+              email: parsed.email,
+              phone: parsed.phone,
+              first_name: parsed.first_name,
+              last_name: parsed.last_name || "",
+              identity_type: "staff",
+              account_state: "active",
+              is_active: true,
+              last_login_at: null,
+            },
+            meta: {},
+            links: null,
+          },
+          201,
+        );
+      }
       return jsonResponse({ data: {}, meta: {}, links: null });
     });
   }
@@ -290,5 +371,42 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     expect(await screen.findByText("08 Dec 2026, 10:30:00 AM IST")).toBeInTheDocument();
     expect(screen.getByText(/demo\.admin/)).toBeInTheDocument();
     expect(screen.getByText("department.create")).toBeInTheDocument();
+  });
+
+  it("renders Create staff account form, provisions a staff user, and surfaces backend validation errors", async () => {
+    mockBaselineFetch();
+    render(<AdministrationWorkspace portal={adminPortal} activeTab="Accounts" />);
+
+    expect(await screen.findByRole("heading", { name: "Create staff account" })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: "Pharmacy" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("option", { name: "Patient Portal" })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/^Username/i), { target: { value: "staff.phm1" } });
+    fireEvent.change(screen.getByLabelText(/^First name/i), { target: { value: "Priya" } });
+    fireEvent.change(screen.getByLabelText(/^Last name/i), { target: { value: "Rao" } });
+    fireEvent.change(screen.getByLabelText(/^Email/i), { target: { value: "priya.rao@example.com" } });
+    fireEvent.change(screen.getByLabelText(/^Phone/i), { target: { value: "9876543210" } });
+    fireEvent.change(screen.getByLabelText(/^Initial password/i), { target: { value: "StrongPass1234" } });
+    fireEvent.change(screen.getByLabelText(/^Department/i), { target: { value: "dept-1" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create account and grant access" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Created staff.phm1. The account can now sign in to its assigned workspace.",
+      );
+    });
+    expect(screen.getByText("staff.phm1")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/^Username/i), { target: { value: "existing.user" } });
+    fireEvent.change(screen.getByLabelText(/^First name/i), { target: { value: "Dup" } });
+    fireEvent.change(screen.getByLabelText(/^Initial password/i), { target: { value: "StrongPass1234" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account and grant access" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/A user with this username already exists\./);
+    });
   });
 });

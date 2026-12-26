@@ -82,6 +82,15 @@ export interface IamUserSummary {
   last_login_at: string | null;
 }
 
+export interface IamWorkspaceCatalogItem {
+  id: string;
+  portal_index: number;
+  slug: string;
+  name: string;
+  audience: "staff" | "patient" | "public";
+  requires_grant: boolean;
+}
+
 export interface AuditEventItem {
   id: string;
   event_time: string;
@@ -342,6 +351,43 @@ export async function listIamUsers(search?: string): Promise<IamUserSummary[]> {
     withQuery("/iam/users/", { search, page_size: "100" }),
   );
   return asArray<IamUserSummary>(res.data);
+}
+
+export async function listIamWorkspaces(): Promise<IamWorkspaceCatalogItem[]> {
+  const res = await apiRequest<IamWorkspaceCatalogItem[]>(
+    withQuery("/iam/workspaces/", { page_size: "100" }),
+  );
+  return asArray<IamWorkspaceCatalogItem>(res.data).filter(
+    (workspace) => workspace.audience === "staff" && workspace.requires_grant,
+  );
+}
+
+export async function provisionIamUser(payload: {
+  username: string;
+  first_name: string;
+  last_name?: string;
+  email?: string;
+  phone?: string;
+  initial_password: string;
+  role_id: string;
+  workspace_id: string;
+  department_id?: string | null;
+}): Promise<IamUserSummary> {
+  const created = await apiRequest<IamUserSummary>("/iam/users/", {
+    method: "POST",
+    body: JSON.stringify({
+      username: payload.username,
+      first_name: payload.first_name,
+      last_name: payload.last_name || "",
+      email: payload.email || null,
+      phone: payload.phone || null,
+      initial_password: payload.initial_password,
+      role_id: payload.role_id,
+      workspace_id: payload.workspace_id,
+      department_id: payload.department_id || null,
+    }),
+  });
+  return created.data;
 }
 
 export async function listIamPermissions(
