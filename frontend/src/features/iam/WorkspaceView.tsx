@@ -20,6 +20,7 @@ import { DietaryWorkspace } from "@/features/dietary/DietaryWorkspace";
 import { HousekeepingWorkspace } from "@/features/housekeeping/HousekeepingWorkspace";
 import { HrWorkspace } from "@/features/hr/HrWorkspace";
 import { DoctorWorkspace } from "@/features/opd/DoctorWorkspace";
+import { DoctorEmergencyCasesPanel } from "@/features/opd/DoctorEmergencyCasesPanel";
 import { DoctorPaperPrescriptionPanel } from "@/features/opd/DoctorPaperPrescriptionPanel";
 import { NursingWorkspace } from "@/features/nursing/NursingWorkspace";
 import { IcuWorkspace } from "@/features/icu/IcuWorkspace";
@@ -27,6 +28,7 @@ import { PatientDirectoryPanel } from "@/features/patients/PatientDirectoryPanel
 import { PatientPortalWorkspace } from "@/features/patients/PatientPortalWorkspace";
 import { PatientRegistrationForm } from "@/features/patients/PatientRegistrationForm";
 import { ReceptionOverviewPanel } from "@/features/patients/ReceptionOverviewPanel";
+import { ReceptionEmergencyHandoff } from "@/features/patients/ReceptionEmergencyHandoff";
 import type { PreferredLanguage } from "@/features/patients/types";
 import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
@@ -105,6 +107,27 @@ export function WorkspaceView({
     ? grants.find((g) => g.workspace_slug === portal.slug)
     : undefined;
   const authorizedGrantId = authorizedGrant?.grant_id;
+  const hasPermission = (moduleCode: string, resourceCode: string, action: string) =>
+    Boolean(user?.effective_permissions?.some((permission) =>
+      permission.module_code === moduleCode &&
+      permission.resource_code === resourceCode &&
+      permission.action === action,
+    ));
+  const additionalTabs =
+    portal?.slug === "reception" && authorizedGrant?.role_code === "R-05"
+      ? [
+          ...(hasPermission("FR-PAT", "patient", "view") &&
+          hasPermission("FR-ER", "visit", "create")
+            ? ["Emergency Intake"]
+            : []),
+          ...(hasPermission("FR-ER", "visit", "view") ? ["Emergency Status"] : []),
+        ]
+      : portal?.slug === "doctor" && authorizedGrant?.role_code === "R-03"
+        ? [
+            ...(hasPermission("FR-ER", "visit", "view") ? ["Emergency Cases"] : []),
+            "Emergency Access",
+          ]
+        : [];
   useEffect(() => {
     if (!loading && authorizedGrantId && activeWorkspace?.grant_id !== authorizedGrantId) {
       void switchWorkspace(authorizedGrantId).catch(() => undefined);
@@ -147,8 +170,22 @@ export function WorkspaceView({
     return <main className="mx-auto w-full max-w-4xl p-6"><LoadingState message={getCoreText(language, "verifyingSession")} /></main>;
   }
 
-  const routeTab = isModuleRoute || isModuleDirectory ? "Overview" : activeTab;
-  const safeActiveTab = portal.tabs.includes(routeTab) ? routeTab : "Overview";
+  const query = new URLSearchParams(location.search);
+  const emergencyRouteTab =
+    portal.slug === "reception"
+      ? query.get("emergency_view") === "intake"
+        ? "Emergency Intake"
+        : query.get("emergency_view") === "status"
+          ? "Emergency Status"
+          : null
+      : portal.slug === "doctor" && query.get("emergency_cases") === "1"
+        ? "Emergency Cases"
+        : null;
+  const routeTab = isModuleRoute || isModuleDirectory
+    ? "Overview"
+    : emergencyRouteTab ?? activeTab;
+  const availableTabs = [...portal.tabs, ...additionalTabs];
+  const safeActiveTab = availableTabs.includes(routeTab) ? routeTab : "Overview";
 
   const handleSwitchGrant = async (grantId: string) => {
     await switchWorkspace(grantId);
@@ -161,6 +198,18 @@ export function WorkspaceView({
 
   const handleSelectTab = (tab: string) => {
     setActiveTab(tab);
+    if (portal.slug === "reception" && (tab === "Emergency Intake" || tab === "Emergency Status")) {
+      navigate(`/portal/reception?emergency_view=${tab === "Emergency Intake" ? "intake" : "status"}`);
+      return;
+    }
+    if (portal.slug === "doctor" && tab === "Emergency Cases") {
+      navigate("/portal/doctor?emergency_cases=1");
+      return;
+    }
+    if (portal.slug === "doctor" && tab === "Emergency Access") {
+      navigate("/portal/doctor/emergency-access");
+      return;
+    }
     navigate(`/portal/${portal.slug}`);
   };
 
@@ -174,6 +223,7 @@ export function WorkspaceView({
       onNavigatePath={(targetPath) => navigate(targetPath)}
       activeTab={safeActiveTab}
       onSelectTab={handleSelectTab}
+      additionalTabs={additionalTabs}
       grants={grants}
       activeGrantId={authorizedGrant.grant_id}
       onSwitchGrant={handleSwitchGrant}
@@ -227,6 +277,17 @@ export function WorkspaceView({
           profileOnly
           onCloseProfile={() => navigate("/portal/reception")}
         />
+      ) : portal.slug === "reception" && safeActiveTab === "Emergency Intake" ? (
+        <ReceptionEmergencyHandoff
+          onRegisterPatient={() => handleSelectTab("Patients")}
+          view="intake"
+          storageKey={`nextcare:reception-emergency-visit:${authorizedGrant.grant_id}`}
+        />
+      ) : portal.slug === "reception" && safeActiveTab === "Emergency Status" ? (
+        <ReceptionEmergencyHandoff
+          view="status"
+          storageKey={`nextcare:reception-emergency-visit:${authorizedGrant.grant_id}`}
+        />
       ) : portal.slug === "reception" && safeActiveTab === "Overview" ? (
         <ReceptionOverviewPanel
           portal={portal}
@@ -238,6 +299,12 @@ export function WorkspaceView({
           portal={portal}
           language={language}
           onNavigateTab={setActiveTab}
+        />
+      ) : portal.slug === "doctor" &&
+        safeActiveTab === "Emergency Cases" ? (
+        <DoctorEmergencyCasesPanel
+          language={dashboardLanguage}
+          initialVisitId={query.get("visit_id")}
         />
       ) : portal.slug === "doctor" &&
         (safeActiveTab === "Overview" ||
@@ -288,7 +355,16 @@ export function WorkspaceView({
       ) : portal.slug === "quality" ? (
         <MockWorkspace portal={portal} activeTab={safeActiveTab} />
       ) : portal.slug === "emergency" ? (
-        <MockWorkspace portal={portal} activeTab={safeActiveTab} />
+        <ModuleDashboard
+          module={MODULE_BY_CODE.get("ER")!}
+          portal={portal}
+          roleCode={authorizedGrant.role_code}
+          departmentId={authorizedGrant.department_id}
+          language={language}
+          grants={grants}
+          effectivePermissions={user.effective_permissions ?? []}
+          onNavigatePath={navigate}
+        />
       ) : portal.slug === "ipd" ? (
         <MockWorkspace portal={portal} activeTab={safeActiveTab} />
       ) : portal.slug === "icu" ? (

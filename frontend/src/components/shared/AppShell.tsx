@@ -24,6 +24,7 @@ export interface AppShellProps {
   onNavigatePath?: (path: string) => void;
   activeTab: string;
   onSelectTab: (tab: string) => void;
+  additionalTabs?: string[];
   grants: WorkspaceGrantSummary[];
   activeGrantId: string;
   onSwitchGrant: (grantId: string) => void;
@@ -38,6 +39,7 @@ export function AppShell({
   onNavigatePath,
   activeTab,
   onSelectTab,
+  additionalTabs,
   grants,
   activeGrantId,
   onSwitchGrant,
@@ -62,6 +64,7 @@ export function AppShell({
         roleCode={roleCode}
         activeTab={activeTab}
         onSelectTab={onSelectTab}
+        additionalTabs={additionalTabs}
         grants={grants}
         activeGrantId={activeGrantId}
         onSwitchGrant={onSwitchGrant}

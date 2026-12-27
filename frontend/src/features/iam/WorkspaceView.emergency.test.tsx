@@ -34,7 +34,7 @@ function renderWorkspace(path: string, workspace: "emergency" | "reception" | "d
     loading: false,
     user: { id: "user-1", username: "synthetic", full_name: "Synthetic User", identity_type: "staff" as const, effective_permissions: permissions },
     activeWorkspace: { grant_id: grant.grant_id, slug: workspace, name: workspace, portal_index: 1, audience: "staff" as const, role_code: roleCode, department_id: "department-1" },
-    grants: [grant], refreshSession: vi.fn(), loginToPortal: vi.fn(), unifiedLogin: vi.fn(), startDemoPatientSession: vi.fn(), switchWorkspace: vi.fn(), logout: vi.fn(),
+    grants: [grant], refreshSession: vi.fn(), loginToPortal: vi.fn(), unifiedLogin: vi.fn(), switchWorkspace: vi.fn(), logout: vi.fn(),
   } satisfies AuthContextValue;
   function LocationProbe() {
     const location = useLocation();

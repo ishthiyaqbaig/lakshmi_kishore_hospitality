@@ -517,16 +517,16 @@ export function OperationalModuleWorkspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
-  const [erStatus, setErStatus] = useState("");
-  const [erTriage, setErTriage] = useState("");
+  const [erStatus] = useState("");
+  const [erTriage] = useState("");
   const [erPage, setErPage] = useState(1);
   const [erPages, setErPages] = useState(1);
   const [resourcePage, setResourcePage] = useState(1);
   const [resourcePages, setResourcePages] = useState(1);
-  const [selectedErVisitId, setSelectedErVisitId] = useState<string | null>(null);
-  const [selectedErVisit, setSelectedErVisit] = useState<JsonRecord | null>(null);
-  const [erDetailLoading, setErDetailLoading] = useState(false);
-  const [erDetailError, setErDetailError] = useState("");
+  const [selectedErVisitId] = useState<string | null>(null);
+  const [, setSelectedErVisit] = useState<JsonRecord | null>(null);
+  const [, setErDetailLoading] = useState(false);
+  const [, setErDetailError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [createValues, setCreateValues] = useState<Record<string, string | boolean>>({});
   const [creating, setCreating] = useState(false);
@@ -540,6 +540,7 @@ export function OperationalModuleWorkspace({
   const [rowActionError, setRowActionError] = useState("");
   const [rowActionValues, setRowActionValues] = useState<Record<string, string | boolean>>({});
   const activeResource = visibleResources.find((resource) => resource.title === activeTitle) ?? visibleResources[0];
+  const isEmergencyVisitList = moduleCode === "ER" && activeResource?.title === "Emergency visits";
   const createConfigs = activeResource ? [activeResource.create, ...(activeResource.additionalCreates ?? [])].filter((config): config is CreateConfig => Boolean(config)) : [];
   const availableRowActions = (activeResource?.rowActions ?? []).filter((action) => hasResourcePermission(effectivePermissions, moduleCode, action.permissionResource, action.permissionAction) && (action.requiredPermissions ?? []).every(({ resource, action: permissionAction }) => hasResourcePermission(effectivePermissions, moduleCode, resource, permissionAction)));
 
