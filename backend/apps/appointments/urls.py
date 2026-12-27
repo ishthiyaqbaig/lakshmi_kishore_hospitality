@@ -20,12 +20,66 @@ from .views import (
     DoctorScheduleDetailPatchView,
     DoctorScheduleListCreateView,
     PublicDoctorDirectoryView,
+    ReceptionRescheduleRequestListView,
+    RestrictedPatientAppointmentCancelView,
+    RestrictedPatientAppointmentRequestView,
+    RestrictedPatientAppointmentRescheduleView,
+    RestrictedPatientAppointmentStatusView,
+    RestrictedPatientAvailabilityView,
+    RestrictedPatientDepartmentListView,
+    RestrictedPatientDoctorListView,
+    RestrictedPatientRescheduleRequestListView,
 )
 
 urlpatterns = [
     path("phone-requests/", RequestCallback.as_view()),
     path("reception-callbacks/", ReceptionCallbacks.as_view()),
     path("public-doctors/", PublicDoctorDirectoryView.as_view(), name="appointments-public-doctors"),
+    path(
+        "patient/departments/",
+        RestrictedPatientDepartmentListView.as_view(),
+        name="appointments-patient-departments",
+    ),
+    path(
+        "patient/doctors/",
+        RestrictedPatientDoctorListView.as_view(),
+        name="appointments-patient-doctors",
+    ),
+    path(
+        "patient/availability/",
+        RestrictedPatientAvailabilityView.as_view(),
+        name="appointments-patient-availability",
+    ),
+    path(
+        "patient/requests/status/",
+        RestrictedPatientAppointmentStatusView.as_view(),
+        name="appointments-patient-request-status",
+    ),
+    path(
+        "patient/requests/",
+        RestrictedPatientAppointmentRequestView.as_view(),
+        name="appointments-patient-request-create",
+    ),
+    path(
+        "patient/requests/<str:appointment_id>/cancel/",
+        RestrictedPatientAppointmentCancelView.as_view(),
+        name="appointments-patient-request-cancel",
+    ),
+    path(
+        "patient/requests/<str:appointment_id>/reschedule/",
+        RestrictedPatientAppointmentRescheduleView.as_view(),
+        name="appointments-patient-request-reschedule",
+    ),
+    path(
+        "patient/reschedule-requests/",
+        RestrictedPatientRescheduleRequestListView.as_view(),
+        name="appointments-patient-reschedule-requests",
+    ),
+    path(
+        "reschedule-requests/",
+        ReceptionRescheduleRequestListView.as_view(),
+        name="appointments-reception-reschedule-requests",
+    ),
     path("doctors/", DoctorListView.as_view(), name="appointments-doctors"),
     path(
         "doctors/eligible-staff/",

@@ -40,6 +40,7 @@ from .models import (
     DoctorSchedule,
     VisitType,
 )
+from .serializers import AppointmentDetailSerializer
 
 
 def require_clinical_patient_for_appointment(appointment: Appointment) -> Patient:
@@ -54,7 +55,6 @@ def require_clinical_patient_for_appointment(appointment: Appointment) -> Patien
     if patient.hospital_id != appointment.department.hospital_id:
         raise NextCareApiError(code="PATIENT_HOSPITAL_MISMATCH", message="Patient is outside the appointment hospital scope.", status_code=403)
     return patient
-from .serializers import AppointmentDetailSerializer
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
 TRANSIENT_PG_SQLSTATES = frozenset({"40001", "40P01"})
@@ -494,27 +494,9 @@ def _resolve_schedule_and_slot_window(
     return covering, start_at, end_at, ist_date
 
 
-def _assert_bookable_patient_and_department(
-    *,
-    patient_id: uuid.UUID,
-    doctor: DoctorProfile,
-    department_id: uuid.UUID,
-) -> tuple[Patient, Department]:
-    patient = Patient.objects.filter(id=patient_id).first()
-    if patient is None:
-        raise NextCareApiError(
-            code="RESOURCE_NOT_FOUND",
-            message="Patient was not found.",
-            status_code=404,
-        )
-    if patient.identity_status == IdentityStatus.MERGED:
-        raise NextCareApiError(
-            code="PATIENT_IDENTITY_MERGED",
-            message="Merged patient identity cannot be used directly for new appointments.",
-            status_code=409,
-            details={"canonical_patient_id": str(patient.merged_into_patient_id or "")},
-        )
-
+def _assert_bookable_department_and_doctor(
+    *, doctor: DoctorProfile, department_id: uuid.UUID
+) -> Department:
     department = Department.objects.filter(id=department_id, is_active=True).first()
     if department is None:
         raise NextCareApiError(
@@ -549,6 +531,33 @@ def _assert_bookable_patient_and_department(
             status_code=409,
         )
 
+    return department
+
+
+def _assert_bookable_patient_and_department(
+    *,
+    patient_id: uuid.UUID,
+    doctor: DoctorProfile,
+    department_id: uuid.UUID,
+) -> tuple[Patient, Department]:
+    patient = Patient.objects.filter(id=patient_id).first()
+    if patient is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message="Patient was not found.",
+            status_code=404,
+        )
+    if patient.identity_status == IdentityStatus.MERGED:
+        raise NextCareApiError(
+            code="PATIENT_IDENTITY_MERGED",
+            message="Merged patient identity cannot be used directly for new appointments.",
+            status_code=409,
+            details={"canonical_patient_id": str(patient.merged_into_patient_id or "")},
+        )
+
+    department = _assert_bookable_department_and_doctor(
+        doctor=doctor, department_id=department_id
+    )
     if patient.hospital_id != department.hospital_id:
         raise NextCareApiError(
             code="APPOINTMENT_INVALID_CONTEXT",
@@ -715,8 +724,11 @@ def deliver_appointment_notification(event, event_type):
 
     appointment = Appointment.objects.get(pk=event.aggregate_id)
     payload = event.payload
+    appointment_patient_id = (
+        str(appointment.patient_id) if appointment.patient_id is not None else None
+    )
     if (
-        str(appointment.patient_id) != payload.get("patient_id")
+        appointment_patient_id != payload.get("patient_id")
         or str(appointment.doctor.user_id) != payload.get("recipient_user_id")
         or appointment.version != payload.get("appointment_version")
     ):
@@ -782,9 +794,16 @@ def deliver_appointment_notification(event, event_type):
             created_by=actor,
         )
 
-    portal_user = getattr(appointment.patient, "portal_user", None)
+    portal_user = appointment.portal_user or getattr(appointment.patient, "portal_user", None)
     if (
-        template_code in ("apt_confirmed", "apt_rejected", "apt_rescheduled", "apt_cancelled", "apt_reminder")
+        template_code in (
+            "apt_requested",
+            "apt_confirmed",
+            "apt_rejected",
+            "apt_rescheduled",
+            "apt_cancelled",
+            "apt_reminder",
+        )
         and portal_user is not None
         and portal_user.is_active
         and portal_user.account_state == AccountState.ACTIVE
@@ -896,6 +915,178 @@ def list_bookable_doctors(request):
         request, allowed=DOCTOR_ALLOWED_ORDERINGS, default="user__first_name"
     )
     return queryset.order_by(ordering, "id")
+
+
+def _audit_restricted_appointment_denial(request, *, reason: str, resource_id=None):
+    actor = getattr(request, "user", None)
+    record_audit_event(
+        request=request,
+        actor_user=actor if getattr(actor, "is_authenticated", False) else None,
+        actor_role_code="R-14",
+        action="appointment.restricted_account_access_denied",
+        module_code="FR-APT",
+        resource_type="Appointment",
+        resource_id=resource_id,
+        outcome=AuditOutcome.DENIED,
+        reason=reason,
+    )
+
+
+def _restricted_patient_hospital(request):
+    """Resolve the account's hospital from its active, validated restricted grant."""
+    from apps.iam.services import (
+        PatientEnrollmentError,
+        require_verified_patient_enrollment,
+        restricted_patient_grant_is_valid,
+    )
+
+    user = getattr(request, "user", None)
+    grant = getattr(request, "active_grant", None)
+    session = getattr(request, "auth", None)
+    if (
+        not user
+        or not getattr(user, "is_authenticated", False)
+        or grant is None
+        or grant.user_role.user_id != user.id
+        or grant.access_class != "restricted"
+        or not grant.hospital_id
+        or not grant.hospital.is_active
+        or session is None
+        or getattr(session, "active_grant_id", None) != grant.id
+        or not restricted_patient_grant_is_valid(grant)
+    ):
+        _audit_restricted_appointment_denial(
+            request, reason="restricted_patient_account_or_hospital_scope_invalid"
+        )
+        raise NextCareApiError(
+            code="PATIENT_ENROLLMENT_REQUIRED",
+            message="An active restricted Patient Portal account is required.",
+            status_code=403,
+        )
+    try:
+        challenge = require_verified_patient_enrollment(user, hospital=grant.hospital)
+    except PatientEnrollmentError as exc:
+        _audit_restricted_appointment_denial(
+            request, reason="restricted_patient_enrollment_invalid"
+        )
+        raise NextCareApiError(
+            code="PATIENT_ENROLLMENT_REQUIRED",
+            message="Active verified patient enrollment is required.",
+            status_code=403,
+        ) from exc
+    phone = "".join(character for character in str(user.phone or "") if character.isdigit())
+    if challenge.enrollment_identifier != phone or str(user.username) != challenge.enrollment_identifier:
+        _audit_restricted_appointment_denial(
+            request, reason="restricted_patient_enrollment_identity_mismatch"
+        )
+        raise NextCareApiError(
+            code="PATIENT_ENROLLMENT_REQUIRED",
+            message="Patient enrollment identity is not eligible for account-scoped appointments.",
+            status_code=403,
+        )
+    return grant.hospital_id
+
+
+def list_restricted_patient_departments(request):
+    """List only appointment-capable departments in the enrolled hospital."""
+    hospital_id = _restricted_patient_hospital(request)
+    return Department.objects.filter(
+        hospital_id=hospital_id,
+        hospital__is_active=True,
+        is_active=True,
+        is_clinical=True,
+        allows_appointments=True,
+        doctor_profiles__is_available_for_booking=True,
+        doctor_profiles__user__is_active=True,
+        doctor_profiles__user__account_state=AccountState.ACTIVE,
+    ).distinct().order_by("name", "id")
+
+
+def list_restricted_patient_doctors(request):
+    """List bookable Doctors only from the account's server-derived hospital."""
+    hospital_id = _restricted_patient_hospital(request)
+    queryset = DoctorProfile.objects.select_related(
+        "user", "department", "specialization"
+    ).filter(
+        department__hospital_id=hospital_id,
+        department__hospital__is_active=True,
+        department__is_active=True,
+        department__is_clinical=True,
+        department__allows_appointments=True,
+        user__is_active=True,
+        user__account_state=AccountState.ACTIVE,
+        is_available_for_booking=True,
+    )
+    department_raw = (request.query_params.get("department_id") or "").strip()
+    if department_raw:
+        department_id = _parse_uuid_or_404(department_raw, "Department")
+        if not Department.objects.filter(
+            id=department_id, hospital_id=hospital_id, is_active=True,
+            is_clinical=True, allows_appointments=True,
+        ).exists():
+            _audit_restricted_appointment_denial(
+                request, reason="restricted_patient_department_out_of_scope"
+            )
+            raise NextCareApiError(
+                code="RESOURCE_NOT_FOUND",
+                message="Department was not found.",
+                status_code=404,
+            )
+        queryset = queryset.filter(department_id=department_id)
+    return queryset.order_by("user__first_name", "user__last_name", "id")
+
+
+def get_restricted_patient_doctor_availability(request) -> dict[str, Any]:
+    """Reuse canonical OPD slot calculation after restricting the Doctor to the grant hospital."""
+    hospital_id = _restricted_patient_hospital(request)
+    doctor_id = _parse_uuid_or_404(
+        (request.query_params.get("doctor_id") or "").strip(), "DoctorProfile"
+    )
+    doctor = DoctorProfile.objects.select_related("department").filter(
+        id=doctor_id,
+        department__hospital_id=hospital_id,
+        department__hospital__is_active=True,
+        department__is_active=True,
+        department__is_clinical=True,
+        department__allows_appointments=True,
+        user__is_active=True,
+        user__account_state=AccountState.ACTIVE,
+        is_available_for_booking=True,
+    ).first()
+    if doctor is None:
+        _audit_restricted_appointment_denial(
+            request,
+            reason="restricted_patient_doctor_out_of_scope_or_unavailable",
+            resource_id=doctor_id,
+        )
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message="Doctor profile was not found.",
+            status_code=404,
+        )
+    department_raw = (request.query_params.get("department_id") or "").strip()
+    if department_raw and _parse_uuid_or_404(department_raw, "Department") != doctor.department_id:
+        _audit_restricted_appointment_denial(
+            request,
+            reason="restricted_patient_doctor_department_mismatch",
+            resource_id=doctor.id,
+        )
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message="Doctor profile was not found.",
+            status_code=404,
+        )
+    return get_doctor_availability(request)
+
+
+def list_restricted_patient_appointments(request):
+    """Return status rows owned by this unlinked Portal account only."""
+    hospital_id = _restricted_patient_hospital(request)
+    return _appointment_detail_queryset().filter(
+        portal_user_id=request.user.id,
+        patient__isnull=True,
+        department__hospital_id=hospital_id,
+    ).order_by("-created_at", "id")
 
 
 def get_doctor_availability(request) -> dict[str, Any]:
@@ -1318,11 +1509,7 @@ def book_appointment(
 def create_preregistration_appointment(
     request, validated_data: dict[str, Any], *, raw_idempotency_key: str | None
 ) -> AppointmentMutationResult:
-    """Create an internal, account-owned appointment request before clinical registration.
-
-    This operation is intentionally not wired to an HTTP endpoint. A future caller must
-    provide account-scoped IAM authorization before exposing it to a Patient session.
-    """
+    """Create an account-owned request after restricted-session authorization."""
     from apps.iam.models import PatientEnrollmentChallenge, PatientEnrollmentPurpose
     from apps.iam.services import (
         PatientEnrollmentError,
@@ -1341,6 +1528,16 @@ def create_preregistration_appointment(
             code="VALIDATION_ERROR",
             message="Pre-registration booking does not accept patient, account, or hospital ownership fields.",
             status_code=400,
+        )
+
+    if Patient.objects.filter(portal_user_id=actor_user.id).exists():
+        _audit_restricted_appointment_denial(
+            request, reason="linked_patient_must_use_clinical_booking"
+        )
+        raise NextCareApiError(
+            code="CLINICAL_BOOKING_REQUIRED",
+            message="Linked patients must use the existing clinical appointment workflow.",
+            status_code=403,
         )
 
     def _verified_challenge(user: User):
@@ -1366,14 +1563,15 @@ def create_preregistration_appointment(
             )
         return challenge
 
-    initial_challenge = _verified_challenge(actor_user)
-    if Patient.objects.filter(portal_user_id=actor_user.id).exists():
-        raise NextCareApiError(
-            code="CLINICAL_BOOKING_REQUIRED",
-            message="Linked patients must use the existing clinical appointment workflow.",
-            status_code=403,
+    _restricted_patient_hospital(request)
+    try:
+        initial_challenge = _verified_challenge(actor_user)
+    except NextCareApiError as exc:
+        _audit_restricted_appointment_denial(
+            request,
+            reason=f"preregistration_enrollment_denied:{exc.code}",
         )
-
+        raise
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     booking_data = {
         "doctor_id": str(validated_data["doctor_id"]),
@@ -1491,7 +1689,7 @@ def create_preregistration_appointment(
                 shared=shared,
                 status=AppointmentStatus.REQUESTED,
                 audit_action="appointment.requested",
-                notification_template_code=None,
+                notification_template_code="apt_requested",
                 occurred_at=now,
             )
             complete_idempotency_lease(
@@ -1511,8 +1709,146 @@ def create_preregistration_appointment(
             lease_token=lease.lease_token,
             error_code=str(err_code),
         )
+        _audit_restricted_appointment_denial(
+            request,
+            reason=f"preregistration_request_denied:{err_code}",
+        )
         raise
     return AppointmentMutationResult(status_code=201, payload=detail)
+
+
+def cancel_preregistration_own_appointment(
+    request,
+    *,
+    appointment_id_raw: str,
+    reason: str,
+    raw_idempotency_key: str | None,
+) -> AppointmentMutationResult:
+    """Cancel only the authenticated restricted account's unlinked appointment."""
+    from apps.iam.services import (
+        PatientEnrollmentError,
+        require_verified_patient_enrollment,
+    )
+
+    actor = request.user
+    hospital_id = _restricted_patient_hospital(request)
+    if Patient.objects.filter(portal_user_id=actor.id).exists():
+        raise NextCareApiError(
+            code="CLINICAL_BOOKING_REQUIRED",
+            message="Linked patients must use the existing clinical appointment workflow.",
+            status_code=403,
+        )
+    try:
+        enrollment = require_verified_patient_enrollment(actor)
+    except PatientEnrollmentError as exc:
+        raise NextCareApiError(
+            code="PATIENT_ENROLLMENT_REQUIRED",
+            message="Active verified Patient enrollment is required.",
+            status_code=403,
+        ) from exc
+    if enrollment.hospital_id != hospital_id:
+        raise NextCareApiError(
+            code="HOSPITAL_SCOPE_DENIED",
+            message="Patient appointment is outside the enrolled hospital.",
+            status_code=403,
+        )
+
+    idempotency_key = validate_idempotency_key(raw_idempotency_key)
+    appointment_id = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    reason_clean = (reason or "").strip()
+    if not reason_clean:
+        raise ValidationError({"reason": ["Cancellation reason cannot be blank."]})
+    request_sha256 = compute_request_sha256(
+        {"portal_user_id": str(actor.id), "appointment_id": str(appointment_id), "reason": reason_clean}
+    )
+    lease = acquire_idempotency_lease(
+        scope=f"FR-APT:restricted_cancel:{actor.id}:{appointment_id}",
+        actor_user=actor,
+        idempotency_key=idempotency_key,
+        request_sha256=request_sha256,
+    )
+    if lease.outcome == "replay":
+        return AppointmentMutationResult(status_code=200, payload=lease.cached_body or {})
+
+    now = timezone.now()
+
+    def _attempt_cancel():
+        with transaction.atomic():
+            appointment = (
+                Appointment.objects.select_for_update(of=("self",))
+                .select_related("doctor", "department", "portal_user")
+                .filter(
+                    id=appointment_id,
+                    portal_user_id=actor.id,
+                    patient__isnull=True,
+                    department__hospital_id=hospital_id,
+                )
+                .first()
+            )
+            if appointment is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND", message="Appointment was not found.", status_code=404
+                )
+            if appointment.status not in (AppointmentStatus.REQUESTED, AppointmentStatus.CONFIRMED):
+                raise NextCareApiError(
+                    code="APPOINTMENT_INVALID_TRANSITION",
+                    message=f"Appointment with status '{appointment.status}' cannot be cancelled from Patient Portal.",
+                    status_code=409,
+                )
+            before = {"status": appointment.status, "version": appointment.version}
+            appointment.status = AppointmentStatus.CANCELLED
+            appointment.cancel_reason = reason_clean
+            appointment.cancelled_by = actor
+            appointment.cancelled_at = now
+            appointment.version += 1
+            appointment.save(
+                update_fields=[
+                    "status", "cancel_reason", "cancelled_by", "cancelled_at", "version", "updated_at"
+                ]
+            )
+            from .serializers import PreRegistrationAppointmentStatusSerializer
+
+            response = PreRegistrationAppointmentStatusSerializer(appointment).data
+            record_audit_event(
+                request=request,
+                actor_user=actor,
+                actor_role_code="R-14",
+                action="appointment.cancelled",
+                module_code="FR-APT",
+                resource_type="Appointment",
+                resource_id=appointment.id,
+                outcome=AuditOutcome.SUCCESS,
+                before_snapshot=before,
+                after_snapshot={"status": appointment.status, "version": appointment.version},
+                reason=reason_clean,
+            )
+            _emit_appointment_notification_outbox(
+                appointment=appointment,
+                template_code="apt_cancelled",
+                correlation_id=getattr(request, "request_id", None),
+                occurred_at=now,
+            )
+            complete_idempotency_lease(
+                lease_id=lease.lease_id,
+                lease_token=lease.lease_token,
+                response_status=200,
+                response_body=response,
+            )
+            return response
+
+    try:
+        response = _run_with_pg_retry(_attempt_cancel)
+    except Exception as exc:
+        release_failed_idempotency_lease(
+            lease_id=lease.lease_id,
+            lease_token=lease.lease_token,
+            error_code=str(getattr(exc, "code", None) or type(exc).__name__),
+        )
+        _audit_restricted_appointment_denial(
+            request, reason=f"preregistration_cancel_denied:{getattr(exc, 'code', type(exc).__name__)}", resource_id=appointment_id
+        )
+        raise
+    return AppointmentMutationResult(status_code=200, payload=response)
 
 
 def reschedule_appointment(
@@ -1567,7 +1903,7 @@ def reschedule_appointment(
         with transaction.atomic():
             appt = (
                 Appointment.objects.select_for_update(of=("self",))
-                .select_related("patient", "doctor", "department", "service")
+                .select_related("patient", "portal_user", "doctor", "department", "service")
                 .filter(id=appt_uuid)
                 .first()
             )
@@ -1609,11 +1945,49 @@ def reschedule_appointment(
             target_department_id = (
                 validated_data.get("new_department_id") or new_doctor.department_id
             )
-            _, target_department = _assert_bookable_patient_and_department(
-                patient_id=appt.patient_id,
-                doctor=new_doctor,
-                department_id=target_department_id,
-            )
+            if appt.patient_id is not None:
+                _, target_department = _assert_bookable_patient_and_department(
+                    patient_id=appt.patient_id,
+                    doctor=new_doctor,
+                    department_id=target_department_id,
+                )
+            else:
+                if appt.portal_user_id is None:
+                    raise NextCareApiError(
+                        code="APPOINTMENT_IDENTITY_REQUIRED",
+                        message="Appointment account ownership is unavailable.",
+                        status_code=409,
+                    )
+                from apps.iam.services import (
+                    PatientEnrollmentError,
+                    require_verified_patient_enrollment,
+                )
+
+                try:
+                    require_verified_patient_enrollment(
+                        appt.portal_user, hospital=appt.department.hospital
+                    )
+                except PatientEnrollmentError as exc:
+                    raise NextCareApiError(
+                        code="PATIENT_ENROLLMENT_REQUIRED",
+                        message="The pre-registration account is no longer eligible for rescheduling.",
+                        status_code=409,
+                    ) from exc
+                if Patient.objects.filter(portal_user_id=appt.portal_user_id).exists():
+                    raise NextCareApiError(
+                        code="CLINICAL_BOOKING_REQUIRED",
+                        message="Linked patients must use the existing clinical appointment workflow.",
+                        status_code=409,
+                    )
+                target_department = _assert_bookable_department_and_doctor(
+                    doctor=new_doctor, department_id=target_department_id
+                )
+                if target_department.hospital_id != appt.department.hospital_id:
+                    raise NextCareApiError(
+                        code="HOSPITAL_SCOPE_DENIED",
+                        message="Pre-registration appointment cannot be moved to another hospital.",
+                        status_code=403,
+                    )
             resched_service, resched_service_code = _validate_reschedule_service(
                 appt=appt,
                 explicit_service_code=validated_data.get("service_code", ""),
@@ -2641,6 +3015,7 @@ def approve_appointment(
                 .select_related(
                     "patient",
                     "patient__portal_user",
+                    "portal_user",
                     "doctor",
                     "doctor__user",
                     "doctor__default_service",
@@ -2672,11 +3047,58 @@ def approve_appointment(
                     status_code=409,
                 )
 
-            _, department = _assert_bookable_patient_and_department(
-                patient_id=appt.patient_id,
-                doctor=doctor,
-                department_id=appt.department_id,
-            )
+            if appt.patient_id is None:
+                if appt.portal_user_id is None:
+                    raise NextCareApiError(
+                        code="APPOINTMENT_IDENTITY_REQUIRED",
+                        message="A verified appointment account is required.",
+                        status_code=409,
+                    )
+                from apps.iam.services import (
+                    PatientEnrollmentError,
+                    require_verified_patient_enrollment,
+                )
+
+                try:
+                    enrollment = require_verified_patient_enrollment(
+                        appt.portal_user, hospital=appt.department.hospital
+                    )
+                except PatientEnrollmentError as exc:
+                    raise NextCareApiError(
+                        code="PATIENT_ENROLLMENT_REQUIRED",
+                        message="The pre-registration account is no longer eligible for approval.",
+                        status_code=409,
+                    ) from exc
+                phone = "".join(
+                    character for character in str(appt.portal_user.phone or "")
+                    if character.isdigit()
+                )
+                if (
+                    enrollment.consumed_at is None
+                    or enrollment.enrollment_identifier != phone
+                    or str(appt.portal_user.username) != enrollment.enrollment_identifier
+                    or Patient.objects.filter(portal_user_id=appt.portal_user_id).exists()
+                ):
+                    raise NextCareApiError(
+                        code="PATIENT_ENROLLMENT_REQUIRED",
+                        message="The pre-registration account is no longer eligible for approval.",
+                        status_code=409,
+                    )
+                department = _assert_bookable_department_and_doctor(
+                    doctor=doctor, department_id=appt.department_id
+                )
+                if enrollment.hospital_id != department.hospital_id:
+                    raise NextCareApiError(
+                        code="HOSPITAL_SCOPE_DENIED",
+                        message="Appointment request is outside its enrolled hospital scope.",
+                        status_code=403,
+                    )
+            else:
+                _, department = _assert_bookable_patient_and_department(
+                    patient_id=appt.patient_id,
+                    doctor=doctor,
+                    department_id=appt.department_id,
+                )
             service, service_code = _validate_reschedule_service(
                 appt=appt,
                 explicit_service_code="",

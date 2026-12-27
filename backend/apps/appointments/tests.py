@@ -183,6 +183,7 @@ def seed_appointment_fixtures():
         PermissionAction.VIEW,
         PermissionAction.CREATE,
         PermissionAction.UPDATE,
+        PermissionAction.APPROVE,
         PermissionAction.CANCEL,
     ):
         perms[act], _ = Permission.objects.get_or_create(
