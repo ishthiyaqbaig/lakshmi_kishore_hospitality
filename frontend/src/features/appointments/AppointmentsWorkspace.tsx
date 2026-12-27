@@ -23,20 +23,26 @@ import {
   cancelAppointmentApi,
   checkInAppointmentApi,
   createAppointmentIdempotencyKey,
+  decideAppointmentRescheduleRequestApi,
   getAppointmentHistoryApi,
+  getFirstVisitVerificationStatusApi,
   getDoctorAvailabilityApi,
   listAppointmentDoctorsApi,
   listAppointmentsApi,
+  listReceptionRescheduleRequestsApi,
   markAppointmentNoShowApi,
   queueAppointmentReminderApi,
   rejectAppointmentApi,
+  requestFirstVisitVerificationApi,
   rescheduleAppointmentApi,
 } from "./api";
 import { DoctorScheduleManager } from "./DoctorScheduleManager";
 import type {
   AppointmentHistoryResponse,
   AppointmentItem,
+  AppointmentRescheduleRequest,
   AppointmentStatus,
+  FirstVisitVerificationStatus,
   AvailabilitySlot,
   BookingSource,
   DoctorProfileItem,
@@ -72,6 +78,13 @@ const LABELS = {
     noShowAction: "No-show",
     remindAction: "Remind",
     historyAction: "History",
+    firstVisitAction: "First-visit verification",
+    firstVisitHeading: "First-visit identity verification",
+    firstVisitSearch: "Search existing Patients by UHID, name or phone",
+    firstVisitCandidate: "Candidate clinical Patient",
+    firstVisitStart: "Submit verification request",
+    firstVisitPending: "Request recorded; separate verifier review is required.",
+    firstVisitLinkBlocked: "Clinical identity linkage is awaiting hospital policy approval.",
     tabBooking: "Booking & Queue",
     tabPending: "Pending Patient Requests",
     tabSchedules: "Doctors & Schedules",
@@ -106,6 +119,13 @@ const LABELS = {
     noShowAction: "రాని రోగి",
     remindAction: "రిమైండర్",
     historyAction: "చరిత్ర",
+    firstVisitAction: "మొదటి సందర్శన గుర్తింపు ధృవీకరణ",
+    firstVisitHeading: "మొదటి సందర్శన గుర్తింపు ధృవీకరణ",
+    firstVisitSearch: "UHID, పేరు లేదా ఫోన్‌తో ఇప్పటికే ఉన్న రోగిని వెతకండి",
+    firstVisitCandidate: "సంభావ్య వైద్య రోగి",
+    firstVisitStart: "ధృవీకరణ అభ్యర్థన పంపండి",
+    firstVisitPending: "అభ్యర్థన నమోదు అయింది; వేరే అధీకృత ధృవీకర్త సమీక్ష అవసరం.",
+    firstVisitLinkBlocked: "ఆమోదిత విధానం కాన్ఫిగర్ అయ్యే వరకు Patient Portal లింక్ నిలిపివేయబడుతుంది.",
     tabBooking: "బుకింగ్ & క్యూ",
     tabPending: "పెండింగ్ అభ్యర్థనలు",
     tabSchedules: "వైద్యులు & షెడ్యూల్స్",
@@ -177,6 +197,7 @@ export function AppointmentsWorkspace({
   const [loadingAvailability, setLoadingAvailability] = useState(false);
 
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
+  const [pendingRescheduleRequests, setPendingRescheduleRequests] = useState<AppointmentRescheduleRequest[]>([]);
   const [apptTotalCount, setApptTotalCount] = useState(0);
   const [apptSearch, setApptSearch] = useState("");
   const [apptStatusFilter, setApptStatusFilter] = useState("");
@@ -210,6 +231,12 @@ export function AppointmentsWorkspace({
   const [submittingReject, setSubmittingReject] = useState(false);
   const [historyData, setHistoryData] = useState<AppointmentHistoryResponse | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [firstVisitTarget, setFirstVisitTarget] = useState<AppointmentItem | null>(null);
+  const [firstVisitPatientQuery, setFirstVisitPatientQuery] = useState("");
+  const [firstVisitCandidates, setFirstVisitCandidates] = useState<PatientSummary[]>([]);
+  const [firstVisitCandidateId, setFirstVisitCandidateId] = useState("");
+  const [firstVisitStatus, setFirstVisitStatus] = useState<FirstVisitVerificationStatus | null>(null);
+  const [firstVisitBusy, setFirstVisitBusy] = useState(false);
 
   const bookIdempRef = useRef<{ fp: string; key: string } | null>(null);
   const checkInIdempRef = useRef<{ fp: string; key: string } | null>(null);
@@ -338,6 +365,61 @@ export function AppointmentsWorkspace({
       }
     } catch (err) {
       setError(extractErrorMessage(err));
+    }
+  };
+
+  const openFirstVisitVerification = async (appointment: AppointmentItem) => {
+    setFirstVisitTarget(appointment);
+    setFirstVisitStatus(null);
+    setFirstVisitCandidateId("");
+    setFirstVisitCandidates([]);
+    setFirstVisitPatientQuery("");
+    try {
+      const status = await getFirstVisitVerificationStatusApi(appointment.id);
+      setFirstVisitStatus(status);
+      setFirstVisitCandidateId(status.candidate_patient_id);
+    } catch (err) {
+      const code = (err as ApiErrorEnvelope)?.error?.code;
+      if (code !== "FIRST_VISIT_VERIFICATION_NOT_FOUND") {
+        setError(extractErrorMessage(err));
+      }
+    }
+  };
+
+  const searchFirstVisitCandidates = async () => {
+    setFirstVisitBusy(true);
+    setError(null);
+    try {
+      const result = await listPatientsApi({
+        search: firstVisitPatientQuery.trim() || undefined,
+        page_size: 20,
+      });
+      setFirstVisitCandidates(result.data);
+      setFirstVisitCandidateId("");
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setFirstVisitBusy(false);
+    }
+  };
+
+  const submitFirstVisitVerification = async () => {
+    if (!firstVisitTarget || !firstVisitCandidateId) return;
+    setFirstVisitBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await requestFirstVisitVerificationApi(
+        firstVisitTarget.id,
+        firstVisitCandidateId,
+        createAppointmentIdempotencyKey("first-visit-verification"),
+      );
+      setFirstVisitStatus(response.data);
+      setNotice(t.firstVisitPending);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setFirstVisitBusy(false);
     }
   };
 
@@ -635,6 +717,30 @@ export function AppointmentsWorkspace({
     }
   };
 
+  const handleRescheduleRequestDecision = async (
+    request: AppointmentRescheduleRequest,
+    decision: "approve" | "reject",
+  ) => {
+    setError(null);
+    setNotice(null);
+    try {
+      await decideAppointmentRescheduleRequestApi(
+        request.id,
+        { decision },
+        createAppointmentIdempotencyKey(`reschedule-${decision}`),
+      );
+      setNotice(`Reschedule request ${request.request_number} ${decision === "approve" ? "approved" : "rejected"}.`);
+      const [appointmentsResult, requestsResult] = await Promise.all([
+        loadAppointments(),
+        listReceptionRescheduleRequestsApi(),
+      ]);
+      void appointmentsResult;
+      setPendingRescheduleRequests(requestsResult.items);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    }
+  };
+
   const handleOpenHistory = async (appt: AppointmentItem) => {
     setError(null);
     setLoadingHistory(true);
@@ -685,6 +791,9 @@ export function AppointmentsWorkspace({
                   setSubTab("pending");
                   setApptStatusFilter("requested");
                   setPage(1);
+                  void listReceptionRescheduleRequestsApi()
+                    .then((result) => setPendingRescheduleRequests(result.items))
+                    .catch((reason) => setError(extractErrorMessage(reason)));
                 }}
               >
                 {t.tabPending}
@@ -1133,6 +1242,7 @@ export function AppointmentsWorkspace({
       )}
 
       {subTab !== "schedules" && (
+      <>
       <Card className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-semibold text-ink">
@@ -1218,8 +1328,16 @@ export function AppointmentsWorkspace({
                 header: "Patient",
                 render: (r) => (
                   <div>
-                    <div className="font-medium text-ink">{r.patient_name}</div>
-                    <div className="text-xs text-muted">{r.uhid}</div>
+                    <div className="font-medium text-ink">
+                      {r.patient_id === null && r.portal_user_id
+                        ? "Pre-registration account"
+                        : r.patient_name ?? "—"}
+                    </div>
+                    <div className="text-xs text-muted">
+                      {r.patient_id === null && r.portal_user_id
+                        ? "No UHID assigned"
+                        : r.uhid ?? "—"}
+                    </div>
                   </div>
                 ),
               },
@@ -1282,11 +1400,15 @@ export function AppointmentsWorkspace({
                       if (action === "reschedule") openReschedule(r);
                       if (action === "cancel") openCancel(r);
                       if (action === "history") void handleOpenHistory(r);
+                      if (action === "first-visit") void openFirstVisitVerification(r);
                     }}
                   >
                     <option value="" disabled>Choose action</option>
                     {!readOnly && r.status === "requested" && <option value="approve">{t.approveAction}</option>}
                     {!readOnly && r.status === "requested" && <option value="reject">{t.rejectAction}</option>}
+                    {!readOnly && r.status === "confirmed" && r.patient_id === null && r.portal_user_id && (
+                      <option value="first-visit">{t.firstVisitAction}</option>
+                    )}
                     {!readOnly && r.status === "confirmed" && <option value="check-in">{t.checkInAction}</option>}
                     {!readOnly && r.status === "confirmed" && <option value="no-show">{t.noShowAction}</option>}
                     {!readOnly && r.status === "confirmed" && <option value="remind">{t.remindAction}</option>}
@@ -1298,6 +1420,79 @@ export function AppointmentsWorkspace({
               },
             ]}
           />
+        )}
+
+        {firstVisitTarget && (
+          <Card className="mt-4 space-y-4 border-primary/40">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-semibold text-ink">{t.firstVisitHeading}</h3>
+                <p className="mt-1 text-sm text-muted">
+                  {firstVisitTarget.appointment_number} · {firstVisitTarget.patient_name ?? "Pre-registration account"}
+                </p>
+              </div>
+              <Button type="button" variant="secondary" onClick={() => setFirstVisitTarget(null)}>
+                Close
+              </Button>
+            </div>
+            {!firstVisitStatus && (
+              <>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <SearchInput
+                    value={firstVisitPatientQuery}
+                    onChange={setFirstVisitPatientQuery}
+                    placeholder={t.firstVisitSearch}
+                    ariaLabel={t.firstVisitSearch}
+                  />
+                  <Button type="button" variant="secondary" disabled={firstVisitBusy} onClick={() => void searchFirstVisitCandidates()}>
+                    Search Patients
+                  </Button>
+                </div>
+                <FormField id="first-visit-candidate" label={t.firstVisitCandidate} required>
+                  <select
+                    id="first-visit-candidate"
+                    value={firstVisitCandidateId}
+                    onChange={(event) => setFirstVisitCandidateId(event.target.value)}
+                    className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
+                  >
+                    <option value="">Select a clinical Patient record</option>
+                    {firstVisitCandidates.map((patient) => (
+                      <option key={patient.id} value={patient.id}>
+                        {patient.full_name} · {patient.uhid} · {patient.identity_status}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <Button
+                  type="button"
+                  disabled={firstVisitBusy || !firstVisitCandidateId}
+                  onClick={() => void submitFirstVisitVerification()}
+                >
+                  {firstVisitBusy ? "Submitting..." : t.firstVisitStart}
+                </Button>
+              </>
+            )}
+            {firstVisitStatus && (
+              <div className="space-y-2 text-sm">
+                <p className="text-ink">
+                  Selected clinical Patient: <span className="font-semibold">{firstVisitStatus.candidate_patient_name}</span>
+                  {" · UHID "}{firstVisitStatus.candidate_patient_uhid}
+                </p>
+                <p className="text-muted">Patient identity status: {firstVisitStatus.candidate_identity_status}</p>
+                <p className="text-ink">Verification request: <span className="font-semibold">{firstVisitStatus.state}</span></p>
+                <p className="text-muted">
+                  Authorized verifier review: {firstVisitStatus.reviewed_by_id ? "Decision recorded" : "Pending"}
+                  {firstVisitStatus.decision_code ? ` · ${firstVisitStatus.decision_code}` : ""}
+                  {firstVisitStatus.policy_version ? ` · Policy ${firstVisitStatus.policy_version}` : ""}
+                </p>
+                <p className="text-muted">
+                  Linkage status: {firstVisitStatus.link_available ? "Available" : "Disabled pending policy approval"}
+                </p>
+                <p className="text-muted">{t.firstVisitPending}</p>
+              </div>
+            )}
+            <p role="status" className="text-sm text-amber-800">{t.firstVisitLinkBlocked}</p>
+          </Card>
         )}
 
         {apptTotalCount > 20 && (
@@ -1322,6 +1517,45 @@ export function AppointmentsWorkspace({
           </div>
         )}
       </Card>
+      {!readOnly && subTab === "pending" && (
+        <Card className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-ink">Patient reschedule requests</h3>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void listReceptionRescheduleRequestsApi().then((result) => setPendingRescheduleRequests(result.items)).catch((reason) => setError(extractErrorMessage(reason)))}
+            >
+              <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              Refresh
+            </Button>
+          </div>
+          {pendingRescheduleRequests.length === 0 ? (
+            <EmptyState title="No pending reschedule requests" description="Patient requests for a new appointment time will appear here." />
+          ) : (
+            <div className="space-y-3">
+              {pendingRescheduleRequests.map((request) => (
+                <div key={request.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line p-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-ink">{request.appointment_number} · {request.request_number}</p>
+                    <p className="text-sm text-muted">
+                      {new Date(request.requested_start_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })} IST
+                      {request.requested_department_name ? ` · ${request.requested_department_name}` : ""}
+                    </p>
+                    <p className="text-xs text-muted">{request.reason}</p>
+                    {request.portal_user_id && <p className="text-xs text-muted">Pre-registration Patient Portal account</p>}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="button" disabled={submittingReject} onClick={() => void handleRescheduleRequestDecision(request, "approve")}>Approve</Button>
+                    <Button type="button" variant="secondary" disabled={submittingReject} onClick={() => void handleRescheduleRequestDecision(request, "reject")}>Reject</Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
+      </>
       )}
     </div>
   );

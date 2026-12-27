@@ -20,6 +20,7 @@ import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { extractApiErrorMessage } from "@/features/administration/api";
+import { useAuth } from "@/features/iam/authContextHelpers";
 import type { V4PortalMeta } from "@/features/iam/portals";
 import { triggerBlobDownload } from "@/features/payments/paymentUtils";
 import { getTabDisplayLabel, useI18n, type DashboardLanguage } from "@/lib/i18n/translations";
@@ -28,6 +29,7 @@ import { TelemedicinePortalBooking } from "@/features/telemedicine/TelemedicineP
 
 import {
   cancelPatientPortalAppointment,
+  cancelRestrictedPatientAppointment,
   createPatientAppointmentIdempotencyKey,
   downloadPatientInvoicePdf,
   downloadPatientLabReportPdf,
@@ -36,6 +38,9 @@ import {
   downloadPatientPrescriptionPdf,
   getPatientPortalAvailability,
   getPatientPortalOverview,
+  getPatientEnrollmentStatus,
+  getRestrictedPatientAvailability,
+  listPatientPortalRescheduleRequests,
   listPatientPortalAppointments,
   listPatientPortalDoctors,
   listPatientPortalInvoices,
@@ -44,8 +49,17 @@ import {
   listPatientPortalPayments,
   listPatientPortalPrescriptions,
   listPatientPortalQueueStatus,
+  listRestrictedPatientAppointmentStatus,
+  listRestrictedPatientRescheduleRequests,
+  listRestrictedPatientDepartments,
+  listRestrictedPatientDoctors,
+  requestRestrictedPatientAppointment,
+  requestRestrictedPatientReschedule,
   requestPatientPortalAppointment,
+  requestPatientPortalReschedule,
+  type PatientEnrollmentStatus,
   type PatientPortalAppointment,
+  type PatientPortalRescheduleRequest,
   type PatientPortalAvailabilitySlot,
   type PatientPortalDoctorOption,
   type PatientPortalInvoice,
@@ -55,6 +69,9 @@ import {
   type PatientPortalPayment,
   type PatientPortalPrescription,
   type PatientPortalQueueToken,
+  type RestrictedPatientAppointment,
+  type RestrictedPatientDepartment,
+  type RestrictedPatientDoctor,
 } from "./patientPortalApi";
 
 const TEXT = {
@@ -112,6 +129,7 @@ const TEXT = {
     requestRemarks: "Symptoms / Reason (optional)",
     submitRequestBtn: "Submit Appointment Request",
     submittingRequestBtn: "Submitting...",
+    rescheduleAction: "Reschedule",
     cancelSelfBtn: "Cancel",
     cancelReasonPrompt: "Reason for cancelling appointment",
     confirmCancelSelfBtn: "Confirm Cancel",
@@ -196,6 +214,7 @@ const TEXT = {
     requestRemarks: "కారణం / వ్యాఖ్యలు (ఐచ్ఛికం)",
     submitRequestBtn: "అపాయింట్‌మెంట్ అభ్యర్థన పంపండి",
     submittingRequestBtn: "పంపుతోంది...",
+    rescheduleAction: "\u0c2e\u0c33\u0c4d\u0c33\u0c40 \u0c38\u0c2e\u0c2f\u0c02 \u0c15\u0c4b\u0c30\u0c02\u0c21\u0c3f",
     cancelSelfBtn: "రద్దు చేయి",
     cancelReasonPrompt: "రద్దు చేయడానికి కారణం",
     confirmCancelSelfBtn: "రద్దు నిర్ధారించండి",
@@ -235,7 +254,7 @@ const PATIENT_HI = {
   contactChannelsNote: "इस प्रीव्यू के लिए सत्यापित रिसेप्शन फोन और ईमेल उपलब्ध नहीं हैं। नीचे डेमो अनुरोध फ़ॉर्म का उपयोग करें।",
   callReception: "रिसेप्शन को कॉल करें", emailReception: "रिसेप्शन को ईमेल करें",
   profileTitle: "मेरी प्रोफ़ाइल और स्वास्थ्य पहचान", editContact: "मोबाइल और पता संपादित करें", saveContact: "डेमो बदलाव सहेजें", cancelEdit: "रद्द करें", demoEditNote: "ये बदलाव केवल इस प्रीव्यू सत्र में सहेजे जाते हैं।", nameField: "पूरा नाम", dobAgeField: "जन्म तिथि / आयु", sexField: "लिंग", bloodField: "रक्त समूह", phoneField: "पंजीकृत मोबाइल", emailField: "ईमेल", addressField: "पता", languageField: "पसंदीदा भाषा", registeredAtField: "पंजीकरण तिथि (IST)", notRecorded: "दर्ज नहीं",
-  appointmentsTitle: "मेरे अपॉइंटमेंट", appointmentsEmpty: "प्रोफ़ाइल में अभी कोई अपॉइंटमेंट दर्ज नहीं है।", requestHeading: "अपॉइंटमेंट का अनुरोध", requestNotice: "अनुरोध रिसेप्शन की समीक्षा और स्वीकृति तक लंबित रहेगा।", requestDoctor: "डॉक्टर और विभाग", requestDate: "पसंदीदा तारीख (IST)", requestVisitType: "विज़िट का प्रकार", requestSlots: "उपलब्ध समय (IST)", requestRemarks: "लक्षण / कारण (वैकल्पिक)", submitRequestBtn: "अपॉइंटमेंट अनुरोध भेजें", submittingRequestBtn: "भेज रहे हैं…", cancelSelfBtn: "रद्द करें", cancelReasonPrompt: "रद्द करने का कारण", confirmCancelSelfBtn: "रद्द करना पक्का करें",
+  appointmentsTitle: "मेरे अपॉइंटमेंट", appointmentsEmpty: "प्रोफ़ाइल में अभी कोई अपॉइंटमेंट दर्ज नहीं है।", requestHeading: "अपॉइंटमेंट का अनुरोध", requestNotice: "अनुरोध रिसेप्शन की समीक्षा और स्वीकृति तक लंबित रहेगा।", requestDoctor: "डॉक्टर और विभाग", requestDate: "पसंदीदा तारीख (IST)", requestVisitType: "विज़िट का प्रकार", requestSlots: "उपलब्ध समय (IST)", requestRemarks: "लक्षण / कारण (वैकल्पिक)", submitRequestBtn: "अपॉइंटमेंट अनुरोध भेजें", submittingRequestBtn: "भेज रहे हैं…", rescheduleAction: "\u0938\u092e\u092f \u092c\u0926\u0932\u0947\u0902", cancelSelfBtn: "रद्द करें", cancelReasonPrompt: "रद्द करने का कारण", confirmCancelSelfBtn: "रद्द करना पक्का करें",
   queueTitle: "मेरी कतार स्थिति", queueEmpty: "आपकी प्रोफ़ाइल पर कोई कतार टोकन जारी नहीं हुआ।", prescriptionsTitle: "मेरे अंतिम नुस्खे", prescriptionsEmpty: "अभी कोई अंतिम नुस्खा उपलब्ध नहीं है।", nonFormularyBadge: "सूची-बाह्य दवा", nfReasonPrefix: "कारण", downloadPdf: "PDF डाउनलोड", downloading: "PDF तैयार हो रहा है…", invoicesTitle: "मेरे अंतिम बिल", invoicesEmpty: "कोई अंतिम बिल दर्ज नहीं है।", paymentsTitle: "मेरे भुगतान और रसीदें", paymentsEmpty: "अभी कोई पूर्ण भुगतान या रसीद दर्ज नहीं है।", downloadInvoicePdf: "बिल PDF", downloadReceiptPdf: "रसीद PDF",
   helpTitle: "अस्पताल सहायता", helpHospital: "लक्ष्मी किशोर सुपर स्पेशियलिटी अस्पताल", helpLocation: "आंध्र प्रदेश, भारत", helpGuidance: "नई बुकिंग, प्रोफ़ाइल सुधार, जांच संबंधी प्रश्न या भुगतान सहायता के लिए रिसेप्शन या बिलिंग डेस्क से संपर्क करें।", helpPortalNote: "यहाँ केवल अंतिम नुस्खे, बिल और पूर्ण भुगतान रसीदें दिखाई जाती हैं।", publicSiteLink: "अस्पताल की सार्वजनिक वेबसाइट देखें", unavailableNoticeTitle: "अस्पताल काउंटर पर उपलब्ध सेवाएँ", unavailableNoticeBody: "ऑनलाइन भुगतान और भर्ती रिकॉर्ड काउंटर से उपलब्ध हैं। अपॉइंटमेंट अनुरोध और जारी जांच रिपोर्ट पोर्टल में उपलब्ध हैं।",
 } satisfies Partial<typeof TEXT.en>;
@@ -246,7 +265,7 @@ const PATIENT_UR = {
   contactChannelsNote: "اس پیش نظارہ کے لیے تصدیق شدہ ریسیپشن فون اور ای میل موجود نہیں۔ نیچے ڈیمو درخواست فارم استعمال کریں۔",
   callReception: "ریسیپشن کو کال کریں", emailReception: "ریسیپشن کو ای میل کریں",
   profileTitle: "میری پروفائل اور صحت شناخت", editContact: "موبائل اور پتہ ترمیم کریں", saveContact: "ڈیمو تبدیلیاں محفوظ کریں", cancelEdit: "منسوخ کریں", demoEditNote: "یہ تبدیلیاں صرف اسی پیش نظارہ سیشن میں محفوظ ہوتی ہیں۔", nameField: "پورا نام", dobAgeField: "تاریخ پیدائش / عمر", sexField: "جنس", bloodField: "بلڈ گروپ", phoneField: "رجسٹرڈ موبائل", emailField: "ای میل", addressField: "پتہ", languageField: "پسندیدہ زبان", registeredAtField: "رجسٹریشن کی تاریخ (IST)", notRecorded: "درج نہیں",
-  appointmentsTitle: "میری اپائنٹمنٹس", appointmentsEmpty: "پروفائل پر ابھی کوئی اپائنٹمنٹ درج نہیں۔", requestHeading: "اپائنٹمنٹ کی درخواست", requestNotice: "درخواست ریسیپشن کی منظوری تک زیرِ التوا رہے گی۔", requestDoctor: "ڈاکٹر اور شعبہ", requestDate: "پسندیدہ تاریخ (IST)", requestVisitType: "ملاقات کی قسم", requestSlots: "دستیاب اوقات (IST)", requestRemarks: "علامات / وجہ (اختیاری)", submitRequestBtn: "اپائنٹمنٹ درخواست بھیجیں", submittingRequestBtn: "بھیجا جا رہا ہے…", cancelSelfBtn: "منسوخ کریں", cancelReasonPrompt: "منسوخی کی وجہ", confirmCancelSelfBtn: "منسوخی کی تصدیق",
+  appointmentsTitle: "میری اپائنٹمنٹس", appointmentsEmpty: "پروفائل پر ابھی کوئی اپائنٹمنٹ درج نہیں۔", requestHeading: "اپائنٹمنٹ کی درخواست", requestNotice: "درخواست ریسیپشن کی منظوری تک زیرِ التوا رہے گی۔", requestDoctor: "ڈاکٹر اور شعبہ", requestDate: "پسندیدہ تاریخ (IST)", requestVisitType: "ملاقات کی قسم", requestSlots: "دستیاب اوقات (IST)", requestRemarks: "علامات / وجہ (اختیاری)", submitRequestBtn: "اپائنٹمنٹ درخواست بھیجیں", submittingRequestBtn: "بھیجا جا رہا ہے…", rescheduleAction: "\u0648\u0642\u062a \u062a\u0628\u062f\u06cc\u0644 \u06a9\u0631\u06cc\u06ba", cancelSelfBtn: "منسوخ کریں", cancelReasonPrompt: "منسوخی کی وجہ", confirmCancelSelfBtn: "منسوخی کی تصدیق",
   queueTitle: "میری قطار کی حالت", queueEmpty: "آپ کی پروفائل پر کوئی قطار ٹوکن جاری نہیں ہوا۔", prescriptionsTitle: "میرے حتمی نسخے", prescriptionsEmpty: "ابھی کوئی حتمی نسخہ دستیاب نہیں۔", nonFormularyBadge: "غیر فہرستی", nfReasonPrefix: "وجہ", downloadPdf: "PDF ڈاؤن لوڈ", downloading: "PDF تیار ہو رہا ہے…", invoicesTitle: "میرے حتمی بل", invoicesEmpty: "کوئی حتمی بل درج نہیں۔", paymentsTitle: "میری ادائیگیاں اور رسیدیں", paymentsEmpty: "ابھی کوئی مکمل ادائیگی یا رسید درج نہیں۔", downloadInvoicePdf: "بل PDF", downloadReceiptPdf: "رسید PDF",
   helpTitle: "ہسپتال مدد اور معاونت", helpHospital: "لکشمی کشور سپر اسپیشلٹی ہسپتال", helpLocation: "آندھرا پردیش، بھارت", helpGuidance: "نئی بکنگ، پروفائل کی درستگی، تشخیصی سوالات یا ادائیگی کی مدد کے لیے ریسیپشن یا بلنگ ڈیسک سے رابطہ کریں۔", helpPortalNote: "یہاں صرف حتمی نسخے، بل اور مکمل ادائیگی کی رسیدیں دکھائی جاتی ہیں۔", publicSiteLink: "ہسپتال کی عوامی ویب سائٹ دیکھیں", unavailableNoticeTitle: "ہسپتال کاؤنٹر پر دستیاب خدمات", unavailableNoticeBody: "آن لائن ادائیگیاں اور داخلے کے ریکارڈ کاؤنٹر پر دستیاب ہیں۔ اپائنٹمنٹ درخواستیں اور جاری شدہ رپورٹیں پورٹل میں ہیں۔",
 } satisfies Partial<typeof TEXT.en>;
@@ -282,6 +301,7 @@ export function PatientPortalWorkspace({
   language?: DashboardLanguage;
   onNavigateTab?: (tab: string) => void;
 }) {
+  const { user } = useAuth();
   const { language: ctxLang } = useI18n();
   const lang: DashboardLanguage = language ?? (ctxLang === "te" ? "te" : "en");
   const t = { ...TEXT[lang === "te" ? "te" : "en"], ...(lang === "hi" ? PATIENT_HI : lang === "ur" ? PATIENT_UR : {}) };
@@ -303,6 +323,11 @@ export function PatientPortalWorkspace({
   const [prescriptionLoading, setPrescriptionLoading] = useState(false);
   const [invoices, setInvoices] = useState<PatientPortalInvoice[] | null>(null);
   const [payments, setPayments] = useState<PatientPortalPayment[] | null>(null);
+  const [enrollmentStatus, setEnrollmentStatus] = useState<PatientEnrollmentStatus | null>(null);
+  const [restrictedDepartments, setRestrictedDepartments] = useState<RestrictedPatientDepartment[]>([]);
+  const [restrictedDoctors, setRestrictedDoctors] = useState<RestrictedPatientDoctor[]>([]);
+  const [restrictedRequests, setRestrictedRequests] = useState<RestrictedPatientAppointment[]>([]);
+  const [rescheduleRequests, setRescheduleRequests] = useState<PatientPortalRescheduleRequest[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -311,6 +336,7 @@ export function PatientPortalWorkspace({
 
   const [doctorOptions, setDoctorOptions] = useState<PatientPortalDoctorOption[]>([]);
   const [reqDoctorId, setReqDoctorId] = useState("");
+  const [reqDepartmentId, setReqDepartmentId] = useState("");
   const [reqDateIst, setReqDateIst] = useState(todayIstIso);
   const [reqVisitType, setReqVisitType] = useState<"new" | "follow_up">("new");
   const [reqSlots, setReqSlots] = useState<PatientPortalAvailabilitySlot[]>([]);
@@ -319,8 +345,9 @@ export function PatientPortalWorkspace({
   const [reqRemarks, setReqRemarks] = useState("");
   const [submittingReq, setSubmittingReq] = useState(false);
 
-  const [cancelApptTarget, setCancelApptTarget] = useState<PatientPortalAppointment | null>(null);
+  const [cancelApptTarget, setCancelApptTarget] = useState<PatientPortalAppointment | RestrictedPatientAppointment | null>(null);
   const [cancelApptReason, setCancelApptReason] = useState("");
+  const [rescheduleApptTarget, setRescheduleApptTarget] = useState<PatientPortalAppointment | RestrictedPatientAppointment | null>(null);
   const [submittingSelfCancel, setSubmittingSelfCancel] = useState(false);
   const reqIdempRef = useRef<{ fp: string; key: string } | null>(null);
   const cancelIdempRef = useRef<{ fp: string; key: string } | null>(null);
@@ -329,7 +356,31 @@ export function PatientPortalWorkspace({
     setLoading(true);
     setError(null);
     try {
-      const [ov, appts, qTokens, rxs, labs, radiology, invs, pays] = await Promise.all([
+      const status = await getPatientEnrollmentStatus();
+      setEnrollmentStatus(status);
+      if (!status.clinical_linked || !status.grant_active || status.access_class !== "clinical") {
+        setOverview(null);
+        setAppointments(null);
+        setQueueTokens(null);
+        setPrescriptions(null);
+        setLabReports(null);
+        setRadiologyReports(null);
+        setInvoices(null);
+        setPayments(null);
+        if (status.access_class === "restricted" && status.grant_active) {
+          const [requests, reschedules] = await Promise.all([
+            listRestrictedPatientAppointmentStatus(),
+            listRestrictedPatientRescheduleRequests(),
+          ]);
+          setRestrictedRequests(requests.items);
+          setRescheduleRequests(reschedules.items);
+        } else {
+          setRestrictedRequests([]);
+          setRescheduleRequests([]);
+        }
+        return;
+      }
+      const [ov, appts, qTokens, rxs, labs, radiology, invs, pays, reschedules] = await Promise.all([
         getPatientPortalOverview(),
         listPatientPortalAppointments(1),
         listPatientPortalQueueStatus(1),
@@ -338,6 +389,7 @@ export function PatientPortalWorkspace({
         listPatientPortalRadiologyReports(1),
         listPatientPortalInvoices(1),
         listPatientPortalPayments(1),
+        listPatientPortalRescheduleRequests(1),
       ]);
       setOverview(ov);
       setAppointments(appts.items);
@@ -349,6 +401,7 @@ export function PatientPortalWorkspace({
       setPrescriptionCount(rxs.totalCount);
       setInvoices(invs.items);
       setPayments(pays.items);
+      setRescheduleRequests(reschedules.items);
     } catch (err) {
       setError(extractApiErrorMessage(err));
     } finally {
@@ -363,6 +416,27 @@ export function PatientPortalWorkspace({
   useEffect(() => {
     if (activeTab !== "Appointments") return;
     let active = true;
+    if (!enrollmentStatus) return;
+    if (enrollmentStatus.access_class === "restricted" && enrollmentStatus.grant_active) {
+      void Promise.all([listRestrictedPatientDepartments(), listRestrictedPatientDoctors()])
+        .then(([departments, doctors]) => {
+          if (!active) return;
+          setRestrictedDepartments(departments.items);
+          setRestrictedDoctors(doctors.items);
+          if (doctors.items.length > 0) {
+            const initialDepartmentId = doctors.items[0].department_id;
+            setReqDepartmentId((previous) => previous || initialDepartmentId);
+            setReqDoctorId((previous) => previous || doctors.items[0].id);
+          } else if (departments.items.length > 0) {
+            setReqDepartmentId((previous) => previous || departments.items[0].id);
+          }
+        })
+        .catch((reason) => {
+          if (active) setError(extractApiErrorMessage(reason));
+        });
+      return () => { active = false; };
+    }
+    if (!enrollmentStatus.clinical_linked || !enrollmentStatus.grant_active || enrollmentStatus.access_class !== "clinical") return;
     void listPatientPortalDoctors(1)
       .then((res) => {
         if (!active) return;
@@ -377,26 +451,55 @@ export function PatientPortalWorkspace({
     return () => {
       active = false;
     };
-  }, [activeTab]);
+  }, [activeTab, enrollmentStatus]);
 
   useEffect(() => {
-    if (activeTab !== "Appointments" || !reqDoctorId || !reqDateIst) return;
+    if (activeTab !== "Appointments" || !enrollmentStatus || !reqDoctorId || !reqDateIst) return;
     let active = true;
-    void getPatientPortalAvailability(reqDoctorId, reqDateIst)
+    const selectedRestrictedDoctor = restrictedDoctors.find((doctor) => doctor.id === reqDoctorId);
+    const availabilityRequest = enrollmentStatus.access_class === "restricted" && enrollmentStatus.grant_active
+      ? selectedRestrictedDoctor
+        ? getRestrictedPatientAvailability(reqDoctorId, reqDateIst, selectedRestrictedDoctor.department_id)
+        : Promise.resolve(null)
+      : enrollmentStatus.clinical_linked && enrollmentStatus.grant_active && enrollmentStatus.access_class === "clinical"
+        ? getPatientPortalAvailability(reqDoctorId, reqDateIst)
+        : Promise.resolve(null);
+    void availabilityRequest
       .then((res) => {
         if (!active) return;
-        setReqSlots(res.slots);
-        const firstOpen = res.slots.find((s) => s.status === "available");
+        const slots = res?.slots ?? [];
+        setReqSlots(slots);
+        const firstOpen = slots.find((s) => s.status === "available");
         setReqStartAt(firstOpen ? firstOpen.start_at : "");
         setReqEndAt(firstOpen ? firstOpen.end_at : "");
       })
-      .catch(() => {
-        if (active) setReqSlots([]);
+      .catch((reason) => {
+        if (!active) return;
+        setReqSlots([]);
+        if (enrollmentStatus.access_class === "restricted") {
+          setError(extractApiErrorMessage(reason));
+        }
       });
     return () => {
       active = false;
     };
-  }, [activeTab, reqDateIst, reqDoctorId]);
+  }, [activeTab, enrollmentStatus, reqDateIst, reqDoctorId, restrictedDoctors]);
+
+  const openPortalReschedule = (appointment: PatientPortalAppointment | RestrictedPatientAppointment) => {
+    setRescheduleApptTarget(appointment);
+    setReqDoctorId(appointment.doctor_id);
+    if (enrollmentStatus?.access_class === "restricted") {
+      const doctor = restrictedDoctors.find((item) => item.id === appointment.doctor_id);
+      setReqDepartmentId(doctor?.department_id ?? "");
+    } else {
+      setReqDepartmentId(doctorOptions.find((item) => item.id === appointment.doctor_id)?.department_id ?? "");
+    }
+    setReqDateIst(todayIstIso());
+    setReqStartAt("");
+    setReqEndAt("");
+    setReqRemarks("");
+    setActionNotice(`Choose a new available appointment time for ${appointment.appointment_number}.`);
+  };
 
   const handleSubmitAppointmentRequest = async (e: FormEvent) => {
     e.preventDefault();
@@ -406,10 +509,15 @@ export function PatientPortalWorkspace({
       setError("Select a doctor and available IST time slot.");
       return;
     }
+    if (rescheduleApptTarget && !reqRemarks.trim()) {
+      setError("A reason is required for an appointment reschedule request.");
+      return;
+    }
     const doc = doctorOptions.find((d) => d.id === reqDoctorId);
+    const restrictedDoctor = restrictedDoctors.find((doctor) => doctor.id === reqDoctorId);
     const payload = {
       doctor_id: reqDoctorId,
-      department_id: doc?.department_id,
+      department_id: restrictedDoctor?.department_id ?? doc?.department_id ?? reqDepartmentId,
       start_at: reqStartAt,
       end_at: reqEndAt || undefined,
       visit_type: reqVisitType,
@@ -419,17 +527,42 @@ export function PatientPortalWorkspace({
     if (!reqIdempRef.current || reqIdempRef.current.fp !== fp) {
       reqIdempRef.current = {
         fp,
-        key: createPatientAppointmentIdempotencyKey("request"),
+        key: createPatientAppointmentIdempotencyKey(rescheduleApptTarget ? "reschedule" : "request"),
       };
     }
     setSubmittingReq(true);
     try {
-      const created = await requestPatientPortalAppointment(payload, reqIdempRef.current.key);
+      let actionNotice: string;
+      if (rescheduleApptTarget) {
+        const reschedulePayload = {
+          new_doctor_id: reqDoctorId,
+          new_department_id: payload.department_id,
+          new_start_at: reqStartAt,
+          new_end_at: reqEndAt || undefined,
+          reason: reqRemarks.trim(),
+        };
+        const created = enrollmentStatus?.access_class === "restricted"
+          ? await requestRestrictedPatientReschedule(
+              rescheduleApptTarget.id,
+              reschedulePayload,
+              reqIdempRef.current.key,
+            )
+          : await requestPatientPortalReschedule(
+              rescheduleApptTarget.id,
+              reschedulePayload,
+              reqIdempRef.current.key,
+            );
+        actionNotice = `Reschedule request ${created.request_number} submitted for Reception approval.`;
+      } else {
+        const created = enrollmentStatus?.access_class === "restricted"
+          ? await requestRestrictedPatientAppointment(payload, reqIdempRef.current.key)
+          : await requestPatientPortalAppointment(payload, reqIdempRef.current.key);
+        actionNotice = `Request ${created.appointment_number} submitted with status '${created.status}' (pending Reception approval).`;
+      }
       reqIdempRef.current = null;
       setReqRemarks("");
-      setActionNotice(
-        `Request ${created.appointment_number} submitted with status '${created.status}' (pending Reception approval).`,
-      );
+      setActionNotice(actionNotice);
+      setRescheduleApptTarget(null);
       await loadData();
     } catch (err) {
       setError(extractApiErrorMessage(err));
@@ -456,11 +589,13 @@ export function PatientPortalWorkspace({
     setSubmittingSelfCancel(true);
     setError(null);
     try {
-      const updated = await cancelPatientPortalAppointment(
-        cancelApptTarget.id,
-        reason,
-        cancelIdempRef.current.key,
-      );
+      const updated = enrollmentStatus?.access_class === "restricted"
+        ? await cancelRestrictedPatientAppointment(
+            cancelApptTarget.id, reason, cancelIdempRef.current.key,
+          )
+        : await cancelPatientPortalAppointment(
+            cancelApptTarget.id, reason, cancelIdempRef.current.key,
+          );
       cancelIdempRef.current = null;
       setCancelApptTarget(null);
       setCancelApptReason("");
@@ -506,6 +641,139 @@ export function PatientPortalWorkspace({
   };
 
   const profile = overview?.profile ?? null;
+
+  if (!enrollmentStatus) {
+    return error
+      ? <ErrorState title={t.loadErrorTitle} message={error} onRetry={() => void loadData()} />
+      : <LoadingState message="Checking Patient Portal access..." />;
+  }
+
+  if (enrollmentStatus && (!enrollmentStatus.clinical_linked || !enrollmentStatus.grant_active || enrollmentStatus.access_class !== "clinical")) {
+    const canRequestAppointments = enrollmentStatus.access_class === "restricted" && enrollmentStatus.grant_active;
+    const accountDisplayName = user?.full_name ?? "Patient account";
+    const accountIdentifier = user?.username ?? "Not available";
+    const formatRestrictedAppointmentTime = (value: string) => new Intl.DateTimeFormat("en-IN", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "Asia/Kolkata",
+    }).format(new Date(value));
+
+    return (
+      <div className="space-y-5">
+        {error && <ErrorState title={t.loadErrorTitle} message={error} onRetry={() => void loadData()} />}
+        {activeTab === "Overview" || activeTab === "My Profile" ? (
+          <Card className="space-y-4 p-6">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted">Patient account</p>
+              <h2 className="mt-1 text-xl font-bold text-ink">{accountDisplayName}</h2>
+              <p className="mt-1 text-sm text-muted">Login identifier: {accountIdentifier}</p>
+            </div>
+            <div className="rounded-lg border border-line bg-canvas p-4">
+              <p className="text-xs font-semibold uppercase text-muted">Enrollment status</p>
+              <p className="mt-1 font-semibold capitalize text-ink">{enrollmentStatus.status}</p>
+              <p className="mt-2 text-sm text-muted">
+                Your clinical patient profile is not linked yet. Clinical records, prescriptions, reports and billing remain unavailable until the hospital completes identity verification and account linkage.
+              </p>
+            </div>
+            {activeTab === "Overview" && (
+              <Button type="button" variant="secondary" disabled={loading} onClick={() => void loadData()}>
+                <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+                {t.refresh}
+              </Button>
+            )}
+          </Card>
+        ) : null}
+
+        {activeTab === "Appointments" && canRequestAppointments ? (
+          <div className="space-y-4">
+            {actionNotice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">{actionNotice}</p>}
+            <Card className="space-y-4 p-6">
+              <div>
+                <h2 className="text-lg font-bold text-ink">{rescheduleApptTarget ? `Request a new time for ${rescheduleApptTarget.appointment_number}` : t.requestHeading}</h2>
+                <p className="mt-1 text-xs text-muted">{t.requestNotice}</p>
+              </div>
+              {restrictedDepartments.length > 0 && restrictedDoctors.length > 0 ? (
+                <form onSubmit={(event) => void handleSubmitAppointmentRequest(event)} className="space-y-4">
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <FormField id="restricted-department" label="Department" required>
+                      <select id="restricted-department" value={reqDepartmentId} onChange={(event) => {
+                        const departmentId = event.target.value;
+                        setReqDepartmentId(departmentId);
+                        setReqDoctorId(restrictedDoctors.find((doctor) => doctor.department_id === departmentId)?.id ?? "");
+                      }} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink">
+                        {restrictedDepartments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+                      </select>
+                    </FormField>
+                    <FormField id="restricted-doctor" label={t.requestDoctor} required>
+                      <select id="restricted-doctor" value={reqDoctorId} onChange={(event) => setReqDoctorId(event.target.value)} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink">
+                        {restrictedDoctors.filter((doctor) => doctor.department_id === reqDepartmentId).map((doctor) => <option key={doctor.id} value={doctor.id}>{doctor.display_name} ({doctor.department_name})</option>)}
+                      </select>
+                    </FormField>
+                    <FormField id="restricted-date" label={t.requestDate} required>
+                      <input id="restricted-date" type="date" value={reqDateIst} onChange={(event) => setReqDateIst(event.target.value)} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink" />
+                    </FormField>
+                  </div>
+                  <div className="space-y-2">
+                    <span className="text-sm font-medium text-ink">{t.requestSlots}</span>
+                    {reqSlots.length === 0 ? <p className="text-xs text-muted">No available appointment slots for this Doctor and date.</p> : <div className="flex flex-wrap gap-2">{reqSlots.map((slot) => {
+                      const selected = reqStartAt === slot.start_at;
+                      const disabled = slot.status !== "available";
+                      return <button key={slot.start_at} type="button" disabled={disabled} aria-pressed={selected} onClick={() => { setReqStartAt(slot.start_at); setReqEndAt(slot.end_at); }} className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${disabled ? "cursor-not-allowed border-line bg-canvas/50 text-muted line-through opacity-60" : selected ? "border-primary bg-primary text-white" : "border-line bg-canvas text-ink hover:border-primary"}`}>{slot.start_ist}–{slot.end_ist}</button>;
+                    })}</div>}
+                  </div>
+                  <FormField id="restricted-remarks" label={rescheduleApptTarget ? "Reason for rescheduling" : t.requestRemarks} required={Boolean(rescheduleApptTarget)}>
+                    <input id="restricted-remarks" type="text" maxLength={300} value={reqRemarks} onChange={(event) => setReqRemarks(event.target.value)} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink" />
+                  </FormField>
+                  <div className="flex justify-end gap-2">
+                    {rescheduleApptTarget && <Button type="button" variant="secondary" onClick={() => setRescheduleApptTarget(null)}>Cancel</Button>}
+                    <Button type="submit" disabled={submittingReq || !reqStartAt || !reqDepartmentId || !reqDoctorId}>{submittingReq ? t.submittingRequestBtn : rescheduleApptTarget ? "Submit reschedule request" : t.submitRequestBtn}</Button>
+                  </div>
+                </form>
+              ) : <LoadingState message="Loading available departments and Doctors..." />}
+            </Card>
+            <Card className="space-y-4 p-6">
+              <h2 className="text-lg font-bold text-ink">My appointment requests</h2>
+              {loading ? <LoadingState message={t.loading} /> : restrictedRequests.length === 0 ? <EmptyState title="No appointment requests" description="Your appointment requests will appear here." /> : (
+                <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b border-line text-xs uppercase text-muted"><tr><th className="py-2 pr-4">Reference</th><th className="py-2 pr-4">Date & Time (IST)</th><th className="py-2 pr-4">Department & Doctor</th><th className="py-2 pr-4">Reception status</th><th className="py-2 pr-4">Reschedule</th><th className="py-2">Actions</th></tr></thead><tbody className="divide-y divide-line">{restrictedRequests.map((request) => {
+                  const reschedule = rescheduleRequests.find((item) => item.appointment === request.id && item.status === "pending");
+                  const eligible = request.status === "requested" || request.status === "confirmed";
+                  return <tr key={request.id}>
+                    <td className="py-3 pr-4 font-mono text-xs">{request.appointment_number}</td>
+                    <td className="py-3 pr-4">{formatRestrictedAppointmentTime(request.start_at)}</td>
+                    <td className="py-3 pr-4"><div className="font-medium text-ink">{request.department_name}</div><div className="text-xs text-muted">{request.doctor_name}</div></td>
+                    <td className="py-3 pr-4"><StatusBadge label={request.status} tone={statusTone(request.status)} /></td>
+                    <td className="py-3 pr-4">{reschedule ? <StatusBadge label="pending Reception review" tone="warn" /> : <span className="text-xs text-muted">—</span>}</td>
+                    <td className="py-3"><div className="flex gap-2">{eligible && <>
+                      <Button type="button" variant="secondary" onClick={() => openPortalReschedule(request)}>Reschedule</Button>
+                      <Button type="button" variant="secondary" onClick={() => { setCancelApptTarget(request); setCancelApptReason(""); }}>Cancel</Button>
+                    </>}</div></td>
+                  </tr>;
+                })}</tbody></table></div>
+              )}
+            </Card>
+            {cancelApptTarget && (
+              <Card className="space-y-3 border-red-300 p-5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-ink">{t.cancelSelfBtn} {cancelApptTarget.appointment_number}</h3>
+                  <Button type="button" variant="secondary" onClick={() => setCancelApptTarget(null)}>Close</Button>
+                </div>
+                <form onSubmit={(event) => void handleSelfCancelSubmit(event)} className="space-y-3">
+                  <FormField id="restricted-cancel-reason" label="Cancellation reason" required>
+                    <input id="restricted-cancel-reason" value={cancelApptReason} onChange={(event) => setCancelApptReason(event.target.value)} maxLength={500} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink" />
+                  </FormField>
+                  <div className="flex justify-end"><Button type="submit" disabled={submittingSelfCancel || !cancelApptReason.trim()}>{submittingSelfCancel ? "Cancelling..." : t.cancelSelfBtn}</Button></div>
+                </form>
+              </Card>
+            )}
+          </div>
+        ) : null}
+
+        {!['Overview', 'My Profile', 'Appointments'].includes(activeTab) && (
+          <Card className="p-6"><h2 className="text-lg font-bold text-ink">Clinical portal access pending</h2><p className="mt-2 text-sm text-muted">This section becomes available after the hospital verifies and links your clinical patient identity.</p></Card>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -713,7 +981,7 @@ export function PatientPortalWorkspace({
             <div>
               <h2 className="text-lg font-bold text-ink flex items-center gap-2">
                 <Calendar className="h-5 w-5 text-primary" aria-hidden="true" />
-                {t.requestHeading}
+                {rescheduleApptTarget ? `Reschedule ${rescheduleApptTarget.appointment_number}` : t.requestHeading}
               </h2>
               <p className="mt-1 text-xs text-muted">{t.requestNotice}</p>
             </div>
@@ -746,7 +1014,7 @@ export function PatientPortalWorkspace({
                       className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm text-ink"
                     />
                   </FormField>
-                  <FormField id="pat-req-visit-type" label={t.requestVisitType}>
+                  {!rescheduleApptTarget && <FormField id="pat-req-visit-type" label={t.requestVisitType}>
                     <select
                       id="pat-req-visit-type"
                       value={reqVisitType}
@@ -758,7 +1026,7 @@ export function PatientPortalWorkspace({
                       <option value="new">New Consultation</option>
                       <option value="follow_up">Follow-up</option>
                     </select>
-                  </FormField>
+                  </FormField>}
                 </div>
 
                 <div className="space-y-2">
@@ -798,7 +1066,7 @@ export function PatientPortalWorkspace({
                   )}
                 </div>
 
-                <FormField id="pat-req-remarks" label={t.requestRemarks}>
+                <FormField id="pat-req-remarks" label={rescheduleApptTarget ? "Reason for rescheduling" : t.requestRemarks} required={Boolean(rescheduleApptTarget)}>
                   <input
                     id="pat-req-remarks"
                     type="text"
@@ -809,9 +1077,10 @@ export function PatientPortalWorkspace({
                   />
                 </FormField>
 
-                <div className="flex justify-end">
-                  <Button type="submit" disabled={submittingReq || !reqStartAt}>
-                    {submittingReq ? t.submittingRequestBtn : t.submitRequestBtn}
+                <div className="flex justify-end gap-2">
+                  {rescheduleApptTarget && <Button type="button" variant="secondary" onClick={() => setRescheduleApptTarget(null)}>Cancel</Button>}
+                  <Button type="submit" disabled={submittingReq || !reqStartAt || (Boolean(rescheduleApptTarget) && !reqRemarks.trim())}>
+                    {submittingReq ? t.submittingRequestBtn : rescheduleApptTarget ? "Submit reschedule request" : t.submitRequestBtn}
                   </Button>
                 </div>
               </form>
@@ -890,6 +1159,9 @@ export function PatientPortalWorkspace({
                         </td>
                         <td className="py-3 pr-4">
                           <StatusBadge label={appt.status} tone={statusTone(appt.status)} />
+                          {rescheduleRequests.find((request) => request.appointment === appt.id && request.status === "pending") && (
+                            <div className="mt-1"><StatusBadge label="reschedule pending" tone="warn" /></div>
+                          )}
                           {appt.reject_reason ? (
                             <div className="mt-1 text-xs text-red-700">
                               {appt.reject_reason}
@@ -903,16 +1175,21 @@ export function PatientPortalWorkspace({
                         </td>
                         <td className="py-3">
                           {appt.status === "requested" || appt.status === "confirmed" ? (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              onClick={() => {
-                                setCancelApptTarget(appt);
-                                setCancelApptReason("");
-                              }}
-                            >
-                              {t.cancelSelfBtn}
-                            </Button>
+                            <div className="flex flex-wrap gap-2">
+                              <Button type="button" variant="secondary" onClick={() => openPortalReschedule(appt)}>
+                                {t.rescheduleAction}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                onClick={() => {
+                                  setCancelApptTarget(appt);
+                                  setCancelApptReason("");
+                                }}
+                              >
+                                {t.cancelSelfBtn}
+                              </Button>
+                            </div>
                           ) : (
                             <span className="text-xs text-muted">—</span>
                           )}

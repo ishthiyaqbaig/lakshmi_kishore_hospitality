@@ -6,7 +6,9 @@ import type {
   AppointmentHistoryResponse,
   AppointmentItem,
   AppointmentReminderResponse,
+  AppointmentRescheduleRequest,
   AppointmentReschedulePayload,
+  FirstVisitVerificationStatus,
   DoctorAvailabilityResponse,
   DoctorProfileCreatePayload,
   DoctorProfileItem,
@@ -299,6 +301,55 @@ export async function getAppointmentHistoryApi(
 ): Promise<ApiSuccessEnvelope<AppointmentHistoryResponse>> {
   return apiRequest<AppointmentHistoryResponse>(
     `/appointments/${encodeURIComponent(appointmentId)}/history/`,
+  );
+}
+
+export async function listReceptionRescheduleRequestsApi(): Promise<{
+  items: AppointmentRescheduleRequest[];
+  totalCount: number;
+}> {
+  const res = await apiRequest<AppointmentRescheduleRequest[]>(
+    "/appointments/reschedule-requests/?page_size=100",
+  );
+  return { items: res.data, totalCount: extractTotalCount(res) };
+}
+
+export async function decideAppointmentRescheduleRequestApi(
+  requestId: string,
+  payload: { decision: "approve" | "reject"; remarks?: string },
+  idempotencyKey: string,
+): Promise<ApiSuccessEnvelope<AppointmentRescheduleRequest>> {
+  return apiRequest<AppointmentRescheduleRequest>(
+    `/appointments/reschedule-requests/${encodeURIComponent(requestId)}/decide/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function getFirstVisitVerificationStatusApi(
+  appointmentId: string,
+): Promise<FirstVisitVerificationStatus> {
+  const response = await apiRequest<FirstVisitVerificationStatus>(
+    `/patients/first-visit-appointments/${encodeURIComponent(appointmentId)}/verification/`,
+  );
+  return response.data;
+}
+
+export async function requestFirstVisitVerificationApi(
+  appointmentId: string,
+  candidatePatientId: string,
+  idempotencyKey: string,
+): Promise<ApiSuccessEnvelope<FirstVisitVerificationStatus>> {
+  return apiRequest<FirstVisitVerificationStatus>(
+    `/patients/first-visit-appointments/${encodeURIComponent(appointmentId)}/verification/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ candidate_patient_id: candidatePatientId }),
+    },
   );
 }
 

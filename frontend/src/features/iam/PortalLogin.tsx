@@ -5,8 +5,7 @@ import { Eye, EyeOff } from "lucide-react";
 import { usePreferences } from "@/app/usePreferences";
 import { extractApiErrorMessage, useAuth } from "./authContextHelpers";
 import { findPortalBySlug } from "./portals";
-import { apiRequest } from "@/lib/api/client";
-import { startDemoPatientPortal } from "@/features/patients/demoPatientPortalSession";
+import { apiRequest, apiRequestLive } from "@/lib/api/client";
 
 const roleLabelByIdentifier: Record<string, string> = {
   "doctor@gmail": "Doctor login",
@@ -113,32 +112,6 @@ const loginCopy = [
   },
 ];
 
-const registrationDemoCopy = [
-  {
-    label: "DEMO MODE — no real account will be created",
-    notice: "Use synthetic details only. This demo does not send an OTP or contact patient, IAM, or clinical APIs.",
-    otp: "Demo OTP: 123456. Verifying it opens only the static Demo Patient Portal.",
-    incorrect: "That demo code is incorrect. Enter 123456 to continue to the static demo portal.",
-  },
-  {
-    label: "డెమో మోడ్ — నిజమైన ఖాతా సృష్టించబడదు",
-    notice: "కల్పిత వివరాలను మాత్రమే ఉపయోగించండి. ఈ డెమో OTP పంపదు లేదా రోగి, IAM, వైద్య APIలను సంప్రదించదు.",
-    otp: "డెమో OTP: 123456. దీన్ని ధృవీకరిస్తే స్థిరమైన డెమో పేషెంట్ పోర్టల్ మాత్రమే తెరుచుకుంటుంది.",
-    incorrect: "డెమో కోడ్ తప్పు. స్థిరమైన డెమో పోర్టల్‌కు వెళ్లడానికి 123456 నమోదు చేయండి.",
-  },
-  {
-    label: "डेमो मोड — कोई वास्तविक खाता नहीं बनेगा",
-    notice: "केवल कृत्रिम विवरण इस्तेमाल करें। यह डेमो OTP नहीं भेजता और मरीज, IAM या चिकित्सकीय API से संपर्क नहीं करता।",
-    otp: "डेमो OTP: 123456। इसकी पुष्टि केवल स्थिर डेमो मरीज पोर्टल खोलेगी।",
-    incorrect: "डेमो कोड गलत है। स्थिर डेमो पोर्टल पर जाने के लिए 123456 दर्ज करें।",
-  },
-  {
-    label: "ڈیمو موڈ — کوئی حقیقی اکاؤنٹ نہیں بنے گا",
-    notice: "صرف مصنوعی تفصیلات استعمال کریں۔ یہ ڈیمو OTP نہیں بھیجتا اور مریض، IAM یا طبی API سے رابطہ نہیں کرتا۔",
-    otp: "ڈیمو OTP: 123456۔ تصدیق سے صرف جامد ڈیمو مریض پورٹل کھلے گا۔",
-    incorrect: "ڈیمو کوڈ غلط ہے۔ جامد ڈیمو پورٹل پر جانے کے لیے 123456 درج کریں۔",
-  },
-] as const;
 
 const modalCopy = [
   {
@@ -211,7 +184,6 @@ export function PortalLogin() {
   const { lang, dark, controls } = usePreferences();
   const copy = loginCopy[lang];
   const modal = modalCopy[lang];
-  const registrationDemo = registrationDemoCopy[lang];
   const demoAuthFlowsEnabled = isDemoAuthFlowsEnabled();
   const portal = findPortalBySlug(slug);
   const isUnifiedLogin = !slug;
@@ -234,6 +206,14 @@ export function PortalLogin() {
   const [recoveryValue, setRecoveryValue] = useState("");
   const [registrationName, setRegistrationName] = useState("");
   const [registrationPhone, setRegistrationPhone] = useState("");
+  const [registrationPassword, setRegistrationPassword] = useState("");
+  const [enrollmentChallengeId, setEnrollmentChallengeId] = useState("");
+  const [resendSeconds, setResendSeconds] = useState(0);
+  const [enrollmentSubmitting, setEnrollmentSubmitting] = useState(false);
+  const [accountCreatedNotice, setAccountCreatedNotice] = useState(() => {
+    const state = location.state as { patientEnrollmentNotice?: string } | null;
+    return state?.patientEnrollmentNotice ?? "";
+  });
   const [otpStage, setOtpStage] = useState<"details" | "verify" | "password">("details");
   const [otpCode, setOtpCode] = useState("");
   const [otpError, setOtpError] = useState("");
@@ -241,6 +221,12 @@ export function PortalLogin() {
   const [recoveryChallengeId, setRecoveryChallengeId] = useState("");
   const [resetProof, setResetProof] = useState("");
   const [newPassword, setNewPassword] = useState("");
+
+  useEffect(() => {
+    if (!accountOpen || otpStage !== "verify" || resendSeconds <= 0) return;
+    const timer = window.setTimeout(() => setResendSeconds((seconds) => Math.max(0, seconds - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [accountOpen, otpStage, resendSeconds]);
 
   useEffect(() => {
     const query = new URLSearchParams(location.search);
@@ -310,14 +296,15 @@ export function PortalLogin() {
     setRecoveryChallengeId("");
     setResetProof("");
     setNewPassword("");
+    setRegistrationPassword("");
+    setEnrollmentChallengeId("");
+    setResendSeconds(0);
+  };
+  const bootstrapEnrollmentCsrf = async () => {
+    await apiRequestLive<{ csrf_token: string }>("/auth/csrf/");
   };
   const beginOtp = async (event: FormEvent) => {
     event.preventDefault();
-    if (accountOpen && !demoAuthFlowsEnabled) {
-      setOtpError("");
-      setOtpSuccess("");
-      return;
-    }
     const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recoveryValue);
     const validPhone = /^[6-9]\d{9}$/.test(recoveryValue);
     const validRegistration =
@@ -342,7 +329,27 @@ export function PortalLogin() {
     setOtpError("");
     setOtpSuccess("");
     if (accountOpen) {
-      setOtpStage("verify");
+      setEnrollmentSubmitting(true);
+      try {
+        await bootstrapEnrollmentCsrf();
+        const response = await apiRequestLive<{ accepted: boolean; challenge_id: string; message: string }>(
+          "/auth/patient/enrollment/otp/request/",
+          { method: "POST", body: JSON.stringify({ phone: registrationPhone }) },
+        );
+        if (!response.data.accepted) {
+          setOtpError("Patient enrollment verification is unavailable. Please contact the hospital registration desk.");
+          return;
+        }
+        setEnrollmentChallengeId(response.data.challenge_id);
+        setOtpCode("");
+        setResendSeconds(30);
+        setOtpStage("verify");
+        setOtpSuccess(response.data.message);
+      } catch (error) {
+        setOtpError(extractApiErrorMessage(error));
+      } finally {
+        setEnrollmentSubmitting(false);
+      }
       return;
     }
     try {
@@ -360,21 +367,28 @@ export function PortalLogin() {
   const validateOtp = async (event: FormEvent) => {
     event.preventDefault();
     if (accountOpen) {
-      if (!demoAuthFlowsEnabled) {
+      setEnrollmentSubmitting(true);
+      try {
+        await apiRequestLive<{ challenge_id: string; verified: boolean }>(
+          "/auth/patient/enrollment/otp/verify/",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              challenge_id: enrollmentChallengeId,
+              phone: registrationPhone,
+              otp: otpCode,
+            }),
+          },
+        );
         setOtpError("");
         setOtpSuccess("");
-        setOtpStage("details");
-        return;
-      }
-      if (otpCode !== "123456") {
+        setOtpStage("password");
+      } catch (error) {
         setOtpSuccess("");
-        setOtpError(registrationDemo.incorrect);
-        return;
+        setOtpError(extractApiErrorMessage(error));
+      } finally {
+        setEnrollmentSubmitting(false);
       }
-      setOtpError("");
-      setOtpSuccess("");
-      startDemoPatientPortal(registrationName);
-      navigate("/demo/patient-portal");
       return;
     }
     try {
@@ -388,6 +402,52 @@ export function PortalLogin() {
     } catch (error) {
       setOtpSuccess("");
       setOtpError(extractApiErrorMessage(error));
+    }
+  };
+
+  const completePatientEnrollment = async (event: FormEvent) => {
+    event.preventDefault();
+    const fullName = registrationName.trim().split(/\s+/);
+    if (fullName[0].length < 2 || registrationPassword.length < 15) {
+      setOtpError(fullName[0].length < 2
+        ? "Enter your full name."
+        : "Choose a password or passphrase of at least 15 characters.");
+      return;
+    }
+    setEnrollmentSubmitting(true);
+    try {
+      const response = await apiRequestLive<{
+        user_id: string;
+        username: string;
+        enrollment_status: "restricted";
+        workspace_slug: "patient";
+      }>("/auth/patient/enrollment/complete/", {
+        method: "POST",
+        body: JSON.stringify({
+          challenge_id: enrollmentChallengeId,
+          phone: registrationPhone,
+          otp: otpCode,
+          first_name: fullName[0],
+          last_name: fullName.slice(1).join(" "),
+          password: registrationPassword,
+        }),
+      });
+      setAccountOpen(false);
+      setIdentifier(response.data.username);
+      setPassword("");
+      setRegistrationPassword("");
+      setAccountCreatedNotice("Account created. Sign in with your mobile number and chosen password.");
+      setEnrollmentChallengeId("");
+      setOtpCode("");
+      setOtpStage("details");
+      navigate("/login", {
+        replace: true,
+        state: { patientEnrollmentNotice: "Account created. Sign in with your mobile number and chosen password." },
+      });
+    } catch (error) {
+      setOtpError(extractApiErrorMessage(error));
+    } finally {
+      setEnrollmentSubmitting(false);
     }
   };
 
@@ -516,6 +576,9 @@ export function PortalLogin() {
                   {copy.hint}
                 </p>
               ) : null}
+              {accountCreatedNotice && (
+                <p role="status" className="auth-modal__success">{accountCreatedNotice}</p>
+              )}
               <button
                 type="submit"
                 disabled={submitting}
@@ -581,17 +644,10 @@ export function PortalLogin() {
                       : copy.recover}
               </h3>
               {otpStage === "details" ? (
-                accountOpen && !demoAuthFlowsEnabled ? (
-                  <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950">
-                    <h4 className="font-bold">{copy.enrollmentGuidanceTitle}</h4>
-                    <p>{copy.enrollmentGuidance}</p>
-                  </div>
-                ) : (
                   <form onSubmit={beginOtp} noValidate>
                   {accountOpen ? (
                     <>
-                      <p>{registrationDemo.notice}</p>
-                      <p className="auth-modal__demo-otp" role="status">{registrationDemo.label}</p>
+                      <p>{modal.accountHelp}</p>
                       <label>
                         {modal.fullName}
                         <input
@@ -685,11 +741,10 @@ export function PortalLogin() {
                       {otpError}
                     </p>
                   )}
-                  <button className="auth-modal__submit" type="submit">
-                    {copy.continue}
+                  <button className="auth-modal__submit" type="submit" disabled={accountOpen && enrollmentSubmitting}>
+                    {accountOpen && enrollmentSubmitting ? "Requesting..." : copy.continue}
                   </button>
                   </form>
-                )
               ) : otpStage === "verify" ? (
                 <form onSubmit={validateOtp} noValidate>
                   <p>
@@ -697,7 +752,6 @@ export function PortalLogin() {
                       ? "Enter the six-digit code sent to your registered mobile number."
                       : "Open the emailed link or enter the recovery code from that message."}
                   </p>
-                  {accountOpen && <p className="auth-modal__demo-otp" role="status">{registrationDemo.otp}</p>}
                   <label>
                     {modal.otpLabel}
                     <input
@@ -726,9 +780,43 @@ export function PortalLogin() {
                       {otpSuccess}
                     </p>
                   )}
-                  <button className="auth-modal__submit" type="submit">
-                    {modal.verify}
+                  <button className="auth-modal__submit" type="submit" disabled={accountOpen && enrollmentSubmitting}>
+                    {accountOpen && enrollmentSubmitting ? "Verifying..." : modal.verify}
                   </button>
+                  {accountOpen && (
+                    <button
+                      className="auth-modal__secondary"
+                      type="button"
+                          disabled={resendSeconds > 0 || enrollmentSubmitting}
+                      onClick={async () => {
+                        setOtpError("");
+                        try {
+                          const response = await apiRequestLive<{
+                            accepted: boolean;
+                            challenge_id: string;
+                            message: string;
+                          }>("/auth/patient/enrollment/otp/resend/", {
+                            method: "POST",
+                            body: JSON.stringify({
+                              challenge_id: enrollmentChallengeId,
+                              phone: registrationPhone,
+                            }),
+                          });
+                          if (!response.data.accepted) {
+                            setOtpError("The code could not be resent. Wait and try again if delivery is available.");
+                            return;
+                          }
+                          setOtpCode("");
+                          setResendSeconds(30);
+                          setOtpSuccess(response.data.message);
+                        } catch (error) {
+                          setOtpError(extractApiErrorMessage(error));
+                        }
+                      }}
+                    >
+                      {resendSeconds > 0 ? `Resend available in ${resendSeconds}s` : "Resend code"}
+                    </button>
+                  )}
                   <button
                     className="auth-modal__secondary"
                     type="button"
@@ -739,6 +827,23 @@ export function PortalLogin() {
                   >
                     {modal.different}
                   </button>
+                </form>
+              ) : accountOpen ? (
+                <form onSubmit={completePatientEnrollment} noValidate>
+                  <p>Choose a password or passphrase of at least 15 characters.</p>
+                  <label>
+                    Password
+                    <input
+                      type="password"
+                      value={registrationPassword}
+                      onChange={(event) => setRegistrationPassword(event.target.value)}
+                      minLength={15}
+                      maxLength={128}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                  {otpError && <p className="auth-modal__error" role="alert">{otpError}</p>}
+                  <button className="auth-modal__submit" type="submit" disabled={enrollmentSubmitting}>{enrollmentSubmitting ? "Creating account..." : "Create patient account"}</button>
                 </form>
               ) : (
                 <form onSubmit={completePasswordReset} noValidate>
