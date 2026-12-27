@@ -57,3 +57,4 @@ test-results/
 private_data/
 patient_data/
 .neon
+.env.local

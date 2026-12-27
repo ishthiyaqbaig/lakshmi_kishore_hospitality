@@ -1,0 +1,33 @@
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nextcare_test
+      POSTGRES_USER: nextcare_test_runner
+      POSTGRES_PASSWORD: nextcare_test_only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nextcare_test_runner -d nextcare_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+    networks: [nextcare-test]
+    tmpfs: [/var/lib/postgresql/data]
+
+  test-runner:
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.test
+      NEXTCARE_TEST_MODE: isolated
+      TEST_DATABASE_URL: postgresql://nextcare_test_runner:nextcare_test_only@postgres-test:5432/nextcare_test
+      CELERY_TASK_ALWAYS_EAGER: "true"
+      SMS_PROVIDER_ENABLED: "false"
+    depends_on:
+      postgres-test: { condition: service_healthy }
+    networks: [nextcare-test]
+    command: ["python", "manage.py", "test"]
+
+networks:
+  nextcare-test:
+    name: nextcare-test-network

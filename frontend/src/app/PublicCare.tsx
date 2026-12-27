@@ -116,7 +116,7 @@ function Directory({ lang }: { lang: number }) {
             </div>
             <a
               className="primary"
-              href={"/login?doctor=" + encodeURIComponent(d.id)}
+              href={"/login/patient?doctor=" + encodeURIComponent(d.id)}
             >
               {rows[2][lang]}
             </a>

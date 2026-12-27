@@ -34,6 +34,8 @@ import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import { QueueWorkspace } from "@/features/queue/QueueWorkspace";
+import { QualityOverview } from "@/features/quality/QualityOverview";
+import { QualityOperationalPanels } from "@/features/quality/QualityOperationalPanels";
 import { PharmacyQueue } from "@/features/pharmacy/PharmacyQueue";
 import { PharmacyBillingHandoff } from "@/features/pharmacy/PharmacyBillingHandoff";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
@@ -48,6 +50,7 @@ import { PreferencesContext } from "@/app/preferencesContext";
 import type { DashboardLanguage } from "@/lib/i18n/translations";
 import { PublicCare } from "@/app/PublicCare";
 import { ModuleDashboard, ModuleDirectory } from "@/features/modules/ModuleDashboards";
+import { OperationalModuleWorkspace } from "@/features/modules/OperationalModuleWorkspace";
 import { MODULE_BY_CODE, moduleRouteIsAuthorized } from "@/features/modules/moduleRegistry";
 import {
   getCoreText,
@@ -95,7 +98,7 @@ export function WorkspaceView({
   if (portal?.slug === "facilities" && !portal.tabs.includes("Ambulance")) {
     portal = { ...portal, tabs: [...portal.tabs, "Ambulance"] };
   }
-  const [activeTab, setActiveTab] = useState("Overview");
+  const [activeTab, setActiveTab] = useState(() => new URLSearchParams(window.location.search).get("tab") || "Overview");
   const [directoryRefreshKey, setDirectoryRefreshKey] = useState(0);
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
 
@@ -210,8 +213,10 @@ export function WorkspaceView({
       navigate("/portal/doctor/emergency-access");
       return;
     }
-    navigate(`/portal/${portal.slug}`);
+    navigate(`/portal/${portal.slug}?tab=${encodeURIComponent(tab)}`);
   };
+
+  const handleNavigateTab = (tab: string) => handleSelectTab(tab);
 
   return (
     <AppShell
@@ -247,7 +252,7 @@ export function WorkspaceView({
           portal={portal}
           activeTab={safeActiveTab}
           language={language}
-          onNavigateTab={setActiveTab}
+          onNavigateTab={handleNavigateTab}
         />
       ) : portal.slug === "management" ? (
         <ManagementWorkspace
@@ -353,7 +358,7 @@ export function WorkspaceView({
       ) : portal.slug === "medical-records" ? (
         <MockWorkspace portal={portal} activeTab={safeActiveTab} />
       ) : portal.slug === "quality" ? (
-        <MockWorkspace portal={portal} activeTab={safeActiveTab} />
+        safeActiveTab === "Overview" ? <><QualityOverview /><QualityOperationalPanels /></> : <OperationalModuleWorkspace moduleCode="QLT" effectivePermissions={user.effective_permissions ?? []} />
       ) : portal.slug === "emergency" ? (
         <ModuleDashboard
           module={MODULE_BY_CODE.get("ER")!}

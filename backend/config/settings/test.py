@@ -1,6 +1,20 @@
 import os
 
 from .base import *  # noqa: F403
+import os
+from urllib.parse import urlparse
+
+if os.environ.get("NEXTCARE_TEST_MODE") != "isolated":
+    raise RuntimeError("Test settings require NEXTCARE_TEST_MODE=isolated")
+test_database_url = os.environ.get("TEST_DATABASE_URL")
+if not test_database_url:
+    raise RuntimeError("TEST_DATABASE_URL is required; refusing shared or local database fallback")
+parsed = urlparse(test_database_url)
+if parsed.hostname in {"ep-aged-glitter-bimsnodm-pooler.c-5.ap-southeast-1.aws.neon.tech", "localhost", "127.0.0.1"} and parsed.hostname != "postgres-test":
+    raise RuntimeError("TEST_DATABASE_URL must target the dedicated postgres-test service")
+if parsed.hostname != "postgres-test" or (parsed.path or "").lstrip("/") != "nextcare_test":
+    raise RuntimeError("TEST_DATABASE_URL target is not the approved isolated test database")
+DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": "nextcare_test", "USER": "nextcare_test_runner", "PASSWORD": parsed.password or "", "HOST": "postgres-test", "PORT": parsed.port or "5432", "TEST": {"NAME": "nextcare_test_run"}}}
 
 DEBUG = False
 PASSWORD_HASHERS = [
