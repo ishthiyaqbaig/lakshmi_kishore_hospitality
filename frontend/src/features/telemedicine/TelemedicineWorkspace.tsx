@@ -9,6 +9,7 @@ import type { EffectivePermission } from "@/features/modules/moduleRegistry";
 import type { PreferredLanguage } from "@/features/patients/types";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import type { PrescriptionEncounterSummary } from "@/features/prescriptions/types";
+import type { ApiErrorEnvelope } from "@/lib/api/client";
 import {
   approveTelemedicineBooking,
   cancelTelemedicineSession,
@@ -18,6 +19,7 @@ import {
   createTelemedicineIdempotencyKey,
   getTelemedicineAvailability,
   getTelemedicineHistory,
+  getTelemedicineSession,
   listTelemedicineConsents,
   listTelemedicineDoctors,
   listTelemedicinePatients,
@@ -25,7 +27,6 @@ import {
   recordTelemedicineClinicalNote,
   requestTelemedicineJoinToken,
   scheduleTelemedicineFollowUp,
-  startTelemedicineSession,
   withdrawTelemedicineConsent,
   type TelemedicineAvailability,
   type TelemedicineConsent,
@@ -42,6 +43,30 @@ type Props = {
 function localDate() {
   const value = new Date();
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+}
+
+function getTelemedicineErrorMessage(cause: unknown, fallback: string) {
+  if (cause instanceof Error) return cause.message;
+  if (typeof cause !== "object" || cause === null || !("error" in cause))
+    return fallback;
+
+  const apiError = (cause as ApiErrorEnvelope).error;
+  if (apiError.message.includes("No active patient profile is linked to this account.")) {
+    return "Patient account linkage required. Contact hospital registration support to link your verified patient account.";
+  }
+  if (
+    apiError.code === "APPOINTMENT_SLOT_UNAVAILABLE" ||
+    apiError.code === "TELEMEDICINE_DISPATCH_CONFLICT"
+  ) {
+    return "This time slot is already booked. Please choose another available slot.";
+  }
+  if (
+    apiError.code === "TELEMEDICINE_PROVIDER_UNAVAILABLE" ||
+    apiError.code === "TELEMEDICINE_REGULATORY_APPROVAL_REQUIRED"
+  ) {
+    return "Video service is not configured or approved. The consultation was not started.";
+  }
+  return apiError.message || fallback;
 }
 
 export function TelemedicineWorkspace({
@@ -61,10 +86,12 @@ export function TelemedicineWorkspace({
   );
   const isPatient = roleCode === "R-14";
   const isDoctor = roleCode === "R-03";
+  const canCreateBooking = !isDoctor && can("booking", "create");
+  const canSearchPatients = canCreateBooking && !isPatient;
   const canJoinSession =
     can("session", "view") &&
     ["R-03", "R-14", "R-04", "R-05"].includes(roleCode);
-  const [tab, setTab] = useState<Tab>("booking");
+  const [tab, setTab] = useState<Tab>(isDoctor ? "sessions" : "booking");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -107,6 +134,7 @@ export function TelemedicineWorkspace({
   const [issueBillingCharge, setIssueBillingCharge] = useState(true);
   const patientGeneration = useRef(0);
   const availabilityGeneration = useRef(0);
+  const detailGeneration = useRef(0);
   const idempotencyKeys = useRef(
     new Map<string, { signature: string; key: string }>(),
   );
@@ -115,6 +143,8 @@ export function TelemedicineWorkspace({
     () => sessions.find((session) => session.id === selectedSession) ?? null,
     [sessions, selectedSession],
   );
+  const selectedConsultationId = selected?.id;
+  const selectedPatientId = selected?.patient;
   const prescriptionEncounterSummary = useMemo<PrescriptionEncounterSummary | null>(
     () => {
       const encounter = prescriptionEncounter;
@@ -145,10 +175,10 @@ export function TelemedicineWorkspace({
     const generation = patientGeneration.current;
     setError("");
     try {
-      if (can("booking", "create") || can("consent", "create")) {
+      if (canCreateBooking || (!isDoctor && can("consent", "create"))) {
         const [patientResponse, doctorResponse] = await Promise.all([
-          isPatient ? Promise.resolve(null) : listTelemedicinePatients(),
-          can("booking", "create")
+          canSearchPatients ? listTelemedicinePatients() : Promise.resolve(null),
+          canCreateBooking
             ? listTelemedicineDoctors()
             : Promise.resolve(null),
         ]);
@@ -165,13 +195,9 @@ export function TelemedicineWorkspace({
       }
     } catch (cause) {
       if (generation === patientGeneration.current)
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "Unable to load patient, doctor or consent data.",
-        );
+        setError(getTelemedicineErrorMessage(cause, "Unable to load patient, doctor or consent data."));
     }
-  }, [can, isPatient, patientId]);
+  }, [can, canCreateBooking, canSearchPatients, isDoctor, isPatient, patientId]);
 
   const loadSessions = useCallback(async () => {
     if (!can("session", "view")) return;
@@ -189,11 +215,7 @@ export function TelemedicineWorkspace({
       );
     } catch (cause) {
       if (generation === patientGeneration.current)
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "Unable to load teleconsultations.",
-        );
+        setError(getTelemedicineErrorMessage(cause, "Unable to load teleconsultations."));
     }
   }, [can, isPatient, patientId]);
 
@@ -234,7 +256,7 @@ export function TelemedicineWorkspace({
 
   useEffect(() => {
     let active = true;
-    const encounterId = selected?.encounter;
+    const encounterId = selected?.status === "in_progress" ? selected.encounter : null;
     setPrescriptionEncounter(null);
     setPrescriptionEncounterError("");
     if (!encounterId) {
@@ -249,9 +271,7 @@ export function TelemedicineWorkspace({
       .catch((cause: unknown) => {
         if (active) {
           setPrescriptionEncounterError(
-            cause instanceof Error
-              ? cause.message
-              : "The linked OPD encounter could not be loaded.",
+            getTelemedicineErrorMessage(cause, "The linked OPD encounter could not be loaded."),
           );
         }
       })
@@ -259,7 +279,24 @@ export function TelemedicineWorkspace({
         if (active) setPrescriptionEncounterLoading(false);
       });
     return () => { active = false; };
-  }, [selected?.encounter]);
+  }, [selected?.encounter, selected?.status]);
+
+  useEffect(() => {
+    let active = true;
+    setConsents([]);
+    if (!isDoctor || !selectedConsultationId || !selectedPatientId || !can("consent", "view")) {
+      return () => { active = false; };
+    }
+    listTelemedicineConsents({ patient_id: selectedPatientId })
+      .then((response) => {
+        if (active) setConsents(response.data);
+      })
+      .catch((cause: unknown) => {
+        if (active)
+          setError(getTelemedicineErrorMessage(cause, "Consent details could not be loaded."));
+      });
+    return () => { active = false; };
+  }, [can, isDoctor, selectedConsultationId, selectedPatientId]);
 
   const run = async (
     action: () => Promise<unknown>,
@@ -280,11 +317,7 @@ export function TelemedicineWorkspace({
       }
     } catch (cause) {
       if (generation !== patientGeneration.current) return;
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "The request was not completed.",
-      );
+      setError(getTelemedicineErrorMessage(cause, "The request was not completed."));
     } finally {
       setBusy(false);
     }
@@ -326,11 +359,7 @@ export function TelemedicineWorkspace({
       await loadSessions();
     } catch (cause) {
       if (generation !== patientGeneration.current) return;
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "The request was not completed.",
-      );
+      setError(getTelemedicineErrorMessage(cause, "The request was not completed."));
     } finally {
       setBusy(false);
     }
@@ -345,11 +374,7 @@ export function TelemedicineWorkspace({
       setPatients(response.data);
       setPatientId("");
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Patients could not be searched.",
-      );
+      setError(getTelemedicineErrorMessage(cause, "Patients could not be searched."));
     } finally {
       setBusy(false);
     }
@@ -367,7 +392,7 @@ export function TelemedicineWorkspace({
       if (generation === availabilityGeneration.current) setAvailability(response.data);
     } catch (cause) {
       if (generation === availabilityGeneration.current)
-        setError(cause instanceof Error ? cause.message : "Availability could not be loaded.");
+        setError(getTelemedicineErrorMessage(cause, "Availability could not be loaded."));
     } finally {
       if (generation === availabilityGeneration.current) setBusy(false);
     }
@@ -378,17 +403,15 @@ export function TelemedicineWorkspace({
     setBusy(true);
     setError("");
     try {
-      const response = await getTelemedicineHistory(
-        isPatient ? {} : patientId ? { patient_id: patientId } : {},
-      );
+      const response = isDoctor
+        ? await listTelemedicineSessions({ status: "completed" })
+        : await getTelemedicineHistory(
+            isPatient ? {} : patientId ? { patient_id: patientId } : {},
+          );
       if (generation === patientGeneration.current) setHistory(response.data);
     } catch (cause) {
       if (generation === patientGeneration.current)
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "Telemedicine history could not be loaded.",
-        );
+        setError(getTelemedicineErrorMessage(cause, "Telemedicine history could not be loaded."));
     } finally {
       setBusy(false);
     }
@@ -396,10 +419,16 @@ export function TelemedicineWorkspace({
 
   const chosenSlot = availability?.slots[Number(slotIndex)];
   const chosenConsent = consents.find((item) => item.id === consentId);
+  const selectedConsent = consents.find((item) => item.id === selected?.consent_record);
   const selectedDoctor = doctors.find((doctor) => doctor.id === doctorId);
   const activeConsent = (item: TelemedicineConsent) =>
     item.consent_status === "granted" &&
     (!item.valid_until || new Date(item.valid_until).getTime() > Date.now());
+  const visibleSessions = isDoctor
+    ? sessions.filter((item) =>
+        ["confirmed", "scheduled", "ready", "in_progress"].includes(item.status),
+      )
+    : sessions;
 
   const saveNote = () => {
     const payload = {
@@ -424,7 +453,7 @@ export function TelemedicineWorkspace({
           real approved vendor adapter is available.
         </p>
       </Card>
-      {(can("booking", "view") ||
+      {!isDoctor && (can("booking", "view") ||
         can("booking", "create") ||
         can("consent", "view")) && (
         <Card className="grid gap-3 md:grid-cols-2">
@@ -497,7 +526,10 @@ export function TelemedicineWorkspace({
         </Card>
       )}
       <nav aria-label="Telemedicine sections" className="flex flex-wrap gap-2">
-        {(["booking", "sessions", "history"] as const).map((name) => (
+        {(isDoctor
+          ? (["sessions", "history"] as const)
+          : (["booking", "sessions", "history"] as const)
+        ).map((name) => (
           <button
             className={`rounded-lg border px-3 py-2 text-sm ${tab === name ? "bg-teal/10 font-semibold" : ""}`}
             key={name}
@@ -540,7 +572,7 @@ export function TelemedicineWorkspace({
         </p>
       )}
 
-      {tab === "booking" && (
+      {tab === "booking" && !isDoctor && (
         <div className="grid gap-4 xl:grid-cols-2">
           <Card className="space-y-3">
             <h3 className="font-semibold">Doctor availability</h3>
@@ -837,11 +869,11 @@ export function TelemedicineWorkspace({
         <div className="grid gap-4 xl:grid-cols-2">
           <Card className="space-y-3">
             <h3 className="font-semibold">Consultations</h3>
-            {sessions.length === 0 ? (
+            {visibleSessions.length === 0 ? (
               <p className="text-sm text-muted">No consultations available.</p>
             ) : (
               <ul className="space-y-2">
-                {sessions.map((item) => (
+                {visibleSessions.map((item) => (
                   <li key={item.id}>
                     <button
                       aria-pressed={selectedSession === item.id}
@@ -849,6 +881,22 @@ export function TelemedicineWorkspace({
                       onClick={() => {
                         setSelectedSession(item.id);
                         setJoinTokenAvailable(false);
+                        if (isDoctor) {
+                          const generation = ++detailGeneration.current;
+                          void getTelemedicineSession(item.id)
+                            .then((response) => {
+                              if (generation !== detailGeneration.current) return;
+                              setSessions((current) =>
+                                current.map((session) =>
+                                  session.id === item.id ? response.data : session,
+                                ),
+                              );
+                            })
+                            .catch((cause: unknown) => {
+                              if (generation === detailGeneration.current)
+                                setError(getTelemedicineErrorMessage(cause, "Consultation details could not be loaded."));
+                            });
+                        }
                       }}
                       type="button"
                     >
@@ -862,7 +910,7 @@ export function TelemedicineWorkspace({
                 ))}
               </ul>
             )}
-            {can("booking", "approve") &&
+            {!isDoctor && can("booking", "approve") &&
               sessions
                 .filter((item) =>
                   ["requested", "scheduled"].includes(item.status),
@@ -898,32 +946,49 @@ export function TelemedicineWorkspace({
                   <div>
                     Patient: {selected.patient_name} ({selected.patient_uhid})
                   </div>
+                  {isDoctor && (
+                    <div>
+                      Patient phone: {selected.patient_phone ? (
+                        <a className="underline" href={`tel:${selected.patient_phone}`}>
+                          {selected.patient_phone}
+                        </a>
+                      ) : "No phone number is available on this patient record."}
+                    </div>
+                  )}
                   <div>Doctor: {selected.doctor_registration_number}</div>
                   <div>Department: {selected.department_name}</div>
                   <div>
                     Appointment: {selected.appointment_number} ·{" "}
                     {selected.appointment_start_at}
                   </div>
+                  <div>Reason for consultation: {selected.chief_complaint || "Not provided"}</div>
                   <div>Status: {selected.status}</div>
                   <div>Consent: {selected.consent_status}</div>
-                </dl>
-                {isDoctor && can("session", "create") &&
-                  ["confirmed", "scheduled"].includes(selected.status) && (
-                    <button
-                      className="rounded border px-3 py-2 text-sm"
-                      disabled={busy}
-                      onClick={() =>
-                        void run(
-                          () => startTelemedicineSession(selected.id),
-                          "Session start requested; provider readiness is checked by the backend.",
-                        )
-                      }
-                      type="button"
-                    >
-                      Start consultation
-                    </button>
+                  {isDoctor && selectedConsent && (
+                    <div>
+                      Consent type: {selectedConsent.consent_type} · captured {new Date(selectedConsent.captured_at).toLocaleString()}
+                      {selectedConsent.valid_until
+                        ? ` · ${activeConsent(selectedConsent) ? "valid until" : "expired at"} ${new Date(selectedConsent.valid_until).toLocaleString()}`
+                        : " · no expiry recorded"}
+                    </div>
                   )}
-                {canJoinSession &&
+                </dl>
+                {isDoctor &&
+                  ["confirmed", "scheduled"].includes(selected.status) && (
+                    <div className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                      <button
+                        className="rounded border px-3 py-2 font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                        disabled
+                        type="button"
+                      >
+                        Start Telemedicine
+                      </button>
+                      <p>
+                        Manual telephone start is awaiting hospital approval and an approved backend contract. The current session-start API requires an approved video provider. Before any future start, patient identity and current consent must be verified. This action will not start or record a consultation.
+                      </p>
+                    </div>
+                  )}
+                {!isDoctor && canJoinSession &&
                   ["confirmed", "scheduled", "in_progress"].includes(
                     selected.status,
                   ) && (
@@ -949,7 +1014,7 @@ export function TelemedicineWorkspace({
                       Request secure session access
                     </button>
                   )}
-                {joinTokenAvailable && (
+                {!isDoctor && joinTokenAvailable && (
                   <p role="status" className="rounded border p-2 text-sm">
                     The provider returned a participant credential, but no
                     approved vendor session client is available here to join the
@@ -990,7 +1055,7 @@ export function TelemedicineWorkspace({
                       </button>
                     </div>
                   )}
-                {isDoctor && can("clinical_note", "create") && (
+                {isDoctor && selected.status === "in_progress" && can("clinical_note", "create") && (
                   <div className="space-y-2 border-t pt-3">
                     <h4 className="font-medium">Clinical documentation</h4>
                     <label className="grid gap-1 text-sm">
@@ -1011,7 +1076,7 @@ export function TelemedicineWorkspace({
                     </button>
                   </div>
                 )}
-                {isDoctor && can("prescription", "create") && (
+                {isDoctor && selected.status === "in_progress" && can("prescription", "create") && (
                   <div className="space-y-2 border-t pt-3">
                     <h4 className="font-medium">Prescription</h4>
                     {!selected.encounter && (
@@ -1055,7 +1120,7 @@ export function TelemedicineWorkspace({
                     payment status.
                   </p>
                 )}
-                {isDoctor && can("follow_up", "create") && (
+                {isDoctor && selected.status === "in_progress" && can("follow_up", "create") && (
                   <div className="space-y-2 border-t pt-3">
                     <h4 className="font-medium">Follow-up</h4>
                     <input

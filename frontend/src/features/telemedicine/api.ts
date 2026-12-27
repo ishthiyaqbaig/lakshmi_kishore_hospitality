@@ -40,6 +40,8 @@ export interface TelemedicineConsultation {
   patient: string;
   patient_uhid: string;
   patient_name: string;
+  /** Returned by the assigned Doctor detail endpoint only; omitted from lists and other roles. */
+  patient_phone?: string | null;
   doctor: string;
   doctor_registration_number: string;
   department: string;

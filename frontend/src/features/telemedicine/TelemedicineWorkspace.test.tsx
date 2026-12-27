@@ -72,6 +72,7 @@ const consultation = {
 } satisfies TelemedicineConsultation;
 const linkedConsultation = {
   ...consultation,
+  status: "in_progress",
   encounter: "encounter-1",
   encounter_number: "OPD-001",
 } satisfies TelemedicineConsultation;
@@ -166,7 +167,13 @@ describe("TelemedicineWorkspace", () => {
         }) as never;
       if (path === "/telemedicine/bookings/") {
         bookingCalls += 1;
-        if (bookingCalls === 1) throw new Error("Temporary booking failure.");
+        if (bookingCalls === 1)
+          throw {
+            error: {
+              code: "APPOINTMENT_SLOT_UNAVAILABLE",
+              message: "Doctor slot overlaps an active booking.",
+            },
+          };
         return envelope(consultation) as never;
       }
       return envelope([]) as never;
@@ -208,7 +215,9 @@ describe("TelemedicineWorkspace", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Request appointment" }),
     );
-    await screen.findByText("Temporary booking failure.");
+    await screen.findByText(
+      "This time slot is already booked. Please choose another available slot.",
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Request appointment" }),
     );
@@ -301,7 +310,9 @@ describe("TelemedicineWorkspace", () => {
 
   it("hides clinical writes without permission while retaining authorized session reads and join access", async () => {
     vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) =>
-      path.startsWith("/telemedicine/sessions/")
+      path === `/telemedicine/sessions/${consultation.id}/`
+        ? (envelope(consultation) as never)
+        : path.startsWith("/telemedicine/sessions/")
         ? (envelope([consultation]) as never)
         : (envelope([]) as never),
     );
@@ -322,18 +333,16 @@ describe("TelemedicineWorkspace", () => {
       screen.queryByRole("heading", { name: "Clinical documentation" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Request secure session access" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: "Request secure session access" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("surfaces provider failure and does not claim a session started", async () => {
-    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
-      if (path.startsWith("/telemedicine/sessions/?"))
-        return envelope([consultation]) as never;
-      if (path.endsWith("/start/"))
-        throw new Error("No approved video-provider adapter is configured.");
-      return envelope([]) as never;
-    });
+  it("keeps phone start unavailable without a phone contract and does not call the video start endpoint", async () => {
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) =>
+      path.startsWith("/telemedicine/sessions/?")
+        ? (envelope([consultation]) as never)
+        : (envelope([]) as never),
+    );
     render(
       <TelemedicineWorkspace
         roleCode="R-03"
@@ -344,22 +353,108 @@ describe("TelemedicineWorkspace", () => {
         ]}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Consultations" }));
     await screen.findByText("TEL-001");
     fireEvent.click(screen.getByRole("button", { name: /TEL-001/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Start consultation" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "No approved video-provider adapter is configured.",
+    expect(screen.getByRole("button", { name: "Start Telemedicine" })).toBeDisabled();
+    expect(screen.getByText(/manual telephone start is awaiting hospital approval/i)).toBeInTheDocument();
+    expect(screen.getByText(/patient identity and current consent must be verified/i)).toBeInTheDocument();
+    expect(apiClient.apiRequestLive).not.toHaveBeenCalledWith(
+      "/telemedicine/sessions/consultation-1/start/",
+      expect.anything(),
     );
-    expect(screen.queryByText("Session started.")).not.toBeInTheDocument();
+  });
+
+  it("shows only assigned confirmed Doctor consultations and never shows Doctor booking controls", async () => {
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path.startsWith("/telemedicine/consents/?")) return envelope([consent]) as never;
+      if (path === `/telemedicine/sessions/${consultation.id}/`)
+        return envelope({ ...consultation, patient_phone: "+919876543210" }) as never;
+      if (path.startsWith("/telemedicine/sessions/?"))
+        return envelope([
+            consultation,
+            { ...consultation, id: "requested-1", consultation_number: "TEL-REQUESTED", status: "requested" },
+          ]) as never;
+      return envelope([]) as never;
+    });
+    render(
+      <TelemedicineWorkspace
+        roleCode="R-03"
+        language="en"
+        effectivePermissions={[
+          permission("booking", "create"),
+          permission("availability", "view"),
+          permission("consent", "view"),
+          permission("session", "view"),
+        ]}
+      />,
+    );
+    expect(await screen.findByRole("heading", { name: "Consultations" })).toBeInTheDocument();
+    expect(screen.getByText("TEL-001")).toBeInTheDocument();
+    expect(screen.queryByText("TEL-REQUESTED")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Availability & booking" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Doctor")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Search patient by UHID")).not.toBeInTheDocument();
+    expect(apiClient.apiRequestLive).not.toHaveBeenCalledWith("/appointments/doctors/?available_only=true&page_size=100");
+    expect(apiClient.apiRequestLive).not.toHaveBeenCalledWith("/patients/?page_size=100");
+    fireEvent.click(screen.getByRole("button", { name: /TEL-001/ }));
+    expect(await screen.findByRole("link", { name: "+919876543210" })).toHaveAttribute("href", "tel:+919876543210");
+    expect(await screen.findByText(/Consent type: telemedicine · captured/)).toBeInTheDocument();
+    expect(apiClient.apiRequestLive).toHaveBeenCalledWith("/telemedicine/consents/?patient_id=patient-1&page_size=100");
+  });
+
+  it("loads completed Doctor history through the assigned-session API", async () => {
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path === "/telemedicine/sessions/?status=completed&page_size=100")
+        return envelope([{ ...consultation, status: "completed" }]) as never;
+      if (path.startsWith("/telemedicine/sessions/?")) return envelope([]) as never;
+      return envelope([]) as never;
+    });
+    render(
+      <TelemedicineWorkspace
+        roleCode="R-03"
+        language="en"
+        effectivePermissions={[permission("session", "view")]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Telemedicine history" }));
+    expect(await screen.findByText("TEL-001")).toBeInTheDocument();
+    expect(apiClient.apiRequestLive).toHaveBeenCalledWith(
+      "/telemedicine/sessions/?status=completed&page_size=100",
+    );
+    expect(apiClient.apiRequestLive).not.toHaveBeenCalledWith(
+      "/telemedicine/history/?page_size=100",
+    );
+  });
+
+  it("shows patient account linkage guidance when the secured API reports no linked patient profile", async () => {
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path.startsWith("/telemedicine/sessions/?"))
+        throw {
+          error: {
+            code: "AUTH_PERMISSION_DENIED",
+            message: "No active patient profile is linked to this account.",
+          },
+        };
+      return envelope([]) as never;
+    });
+    render(
+      <TelemedicineWorkspace
+        roleCode="R-14"
+        language="en"
+        effectivePermissions={[permission("booking", "create"), permission("session", "view")]}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Patient account linkage required.");
   });
 
   it("loads the linked OPD encounter and passes its patient and encounter identity to the shared prescription panel", async () => {
-    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) =>
-      path.startsWith("/telemedicine/sessions/?")
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path === `/telemedicine/sessions/${linkedConsultation.id}/`)
+        return envelope(linkedConsultation) as never;
+      return path.startsWith("/telemedicine/sessions/?")
         ? (envelope([linkedConsultation]) as never)
-        : (envelope([]) as never),
-    );
+        : (envelope([]) as never);
+    });
     const opdRequest = vi
       .spyOn(apiClient, "apiRequest")
       .mockResolvedValue(envelope(encounter) as never);
