@@ -228,6 +228,17 @@ NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED = (
 NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER = os.environ.get(
     "NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER", ""
 ).strip()
+NEXTCARE_PATIENT_RESTRICTED_GRANT_ACTOR_USERNAME = os.environ.get(
+    "NEXTCARE_PATIENT_RESTRICTED_GRANT_ACTOR_USERNAME", ""
+).strip()
+# ENR-07A policy and linkage stay inactive until a hospital-approved adapter,
+# verifier authorization, evidence rules, and IAM grant-transition contract are
+# formally approved. A provider path alone cannot activate identity review.
+PATIENT_ENROLLMENT_POLICY_PROVIDER = (
+    os.environ.get("NEXTCARE_PATIENT_ENROLLMENT_POLICY_PROVIDER", "").strip() or None
+)
+PATIENT_ENROLLMENT_POLICY_APPROVED = False
+PATIENT_FINAL_LINKAGE_ENABLED = False
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "")
 
 CORS_ALLOW_CREDENTIALS = True

@@ -11,7 +11,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import PermissionDenied
 from django.core.mail import send_mail
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q, Sum
 from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.utils.module_loading import import_string
@@ -31,6 +31,7 @@ from .models import (
     PatientEnrollmentPurpose,
     PermissionAction,
     PortalAudience,
+    Role,
     RolePermission,
     ScopeType,
     User,
@@ -295,6 +296,237 @@ class PatientEnrollmentError(Exception):
     pass
 
 
+class PatientEnrollmentUnavailable(PatientEnrollmentError):
+    """Required hospital delivery or IAM provisioning configuration is absent."""
+
+
+def _normalize_enrollment_phone(identifier: str) -> str:
+    normalized = "".join(ch for ch in str(identifier or "") if ch.isdigit())
+    if len(normalized) != 10:
+        raise PatientEnrollmentError("invalid enrollment identifier")
+    return normalized
+
+
+def _enrollment_sends_in_last_hour(identifier: str, now) -> int:
+    recent = PatientEnrollmentChallenge.objects.filter(
+        enrollment_identifier=identifier,
+        purpose=PatientEnrollmentPurpose.ACCOUNT_ENROLLMENT,
+        created_at__gte=now - timedelta(hours=1),
+    )
+    return recent.count() + (recent.aggregate(total=Sum("resend_count"))["total"] or 0)
+
+
+def _submit_patient_enrollment_code(*, challenge, code: str) -> str:
+    sender_path = getattr(settings, "NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER", "").strip()
+    if not sender_path:
+        raise PatientEnrollmentUnavailable("SMS delivery is not configured")
+    sender = import_string(sender_path)
+    result = sender(
+        recipient=challenge.enrollment_identifier,
+        code=code,
+        expires_in_seconds=300,
+    )
+    if isinstance(result, dict):
+        reference = str(result.get("id", "")).strip()
+        if reference:
+            return reference
+        if result.get("accepted") is True:
+            return "accepted"
+    raise PatientEnrollmentUnavailable("SMS provider did not confirm submission")
+
+
+def request_patient_enrollment_otp(request, *, identifier: str, hospital) -> uuid.UUID:
+    """Submit an enrollment OTP, keeping response shape non-enumerating.
+
+    A per-identifier five-send/hour limit reuses the existing IAM recovery
+    request limit. Failed delivery invalidates the challenge, and the caller
+    always receives an opaque challenge id rather than delivery/account detail.
+    """
+    now = timezone.now()
+    try:
+        normalized = _normalize_enrollment_phone(identifier)
+    except PatientEnrollmentError:
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_request_denied",
+            resource_type="PatientEnrollmentChallenge",
+            outcome=AuditOutcome.DENIED,
+            reason="invalid_identifier",
+        )
+        return uuid.uuid4()
+
+    if hospital is None or _enrollment_sends_in_last_hour(normalized, now) >= RECOVERY_MAX_REQUESTS_PER_HOUR:
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_request_denied",
+            resource_type="PatientEnrollmentChallenge",
+            outcome=AuditOutcome.DENIED,
+            reason="rate_limited_or_hospital_unavailable",
+        )
+        return uuid.uuid4()
+
+    active = PatientEnrollmentChallenge.objects.filter(
+        enrollment_identifier=normalized,
+        purpose=PatientEnrollmentPurpose.ACCOUNT_ENROLLMENT,
+        consumed_at__isnull=True,
+        invalidated_at__isnull=True,
+        expires_at__gt=now,
+    ).first()
+    if active:
+        # A retry after a lost response reuses the live opaque challenge. A
+        # resend is a separate operation and must consume the send budget.
+        if active.hospital_id == hospital.id:
+            _record_audit(
+                request,
+                action="auth.patient_enrollment_otp_request_replayed",
+                resource_type="PatientEnrollmentChallenge",
+                resource_id=active.id,
+            )
+            return active.id
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_request_denied",
+            resource_type="PatientEnrollmentChallenge",
+            outcome=AuditOutcome.DENIED,
+            reason="challenge_scope_mismatch",
+        )
+        return uuid.uuid4()
+
+    try:
+        challenge_id, code = create_patient_enrollment_challenge(
+            identifier=normalized, hospital=hospital
+        )
+        challenge = PatientEnrollmentChallenge.objects.get(id=challenge_id)
+        provider_reference = _submit_patient_enrollment_code(
+            challenge=challenge, code=code
+        )[:255]
+        sent_at = timezone.now()
+        PatientEnrollmentChallenge.objects.filter(id=challenge.id).update(
+            delivery_status="submitted",
+            provider_reference=provider_reference,
+            last_sent_at=sent_at,
+        )
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_requested",
+            resource_type="PatientEnrollmentChallenge",
+            resource_id=challenge.id,
+        )
+        return challenge.id
+    except Exception as exc:
+        if "challenge" in locals():
+            PatientEnrollmentChallenge.objects.filter(id=challenge.id).update(
+                delivery_status="failed", invalidated_at=timezone.now()
+            )
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_delivery_failed",
+            resource_type="PatientEnrollmentChallenge",
+            resource_id=getattr(locals().get("challenge", None), "id", None),
+            outcome=AuditOutcome.FAILURE,
+            reason=type(exc).__name__,
+        )
+        return uuid.uuid4()
+
+
+def resend_patient_enrollment_otp(
+    request, *, challenge_id, identifier: str, hospital
+) -> bool:
+    """Replace and redeliver an unverified challenge within the hourly limit."""
+    now = timezone.now()
+    try:
+        normalized = _normalize_enrollment_phone(identifier)
+    except PatientEnrollmentError:
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_resend_denied",
+            resource_type="PatientEnrollmentChallenge",
+            resource_id=challenge_id,
+            outcome=AuditOutcome.DENIED,
+            reason="invalid_identifier",
+        )
+        return False
+    challenge = None
+    try:
+        with transaction.atomic():
+            challenge = (
+                PatientEnrollmentChallenge.objects.select_for_update()
+                .filter(
+                    id=challenge_id,
+                    enrollment_identifier=normalized,
+                    purpose=PatientEnrollmentPurpose.ACCOUNT_ENROLLMENT,
+                    hospital=hospital,
+                    consumed_at__isnull=True,
+                    verified_at__isnull=True,
+                    invalidated_at__isnull=True,
+                    revoked_at__isnull=True,
+                    delivery_status="submitted",
+                )
+                .first()
+            )
+            if (
+                challenge is None
+                or hospital is None
+                or _enrollment_sends_in_last_hour(normalized, now)
+                >= RECOVERY_MAX_REQUESTS_PER_HOUR
+            ):
+                _record_audit(
+                    request,
+                    action="auth.patient_enrollment_otp_resend_denied",
+                    resource_type="PatientEnrollmentChallenge",
+                    resource_id=getattr(challenge, "id", challenge_id),
+                    outcome=AuditOutcome.DENIED,
+                    reason="invalid_challenge_or_rate_limited",
+                )
+                return False
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            challenge.otp_hash = make_password(code)
+            challenge.expires_at = now + timedelta(minutes=5)
+            challenge.attempt_count = 0
+            challenge.resend_count += 1
+            challenge.last_sent_at = now
+            challenge.delivery_status = "pending"
+            challenge.provider_reference = ""
+            challenge.save(
+                update_fields=[
+                    "otp_hash",
+                    "expires_at",
+                    "attempt_count",
+                    "resend_count",
+                    "last_sent_at",
+                    "delivery_status",
+                    "provider_reference",
+                ]
+            )
+        provider_reference = _submit_patient_enrollment_code(
+            challenge=challenge, code=code
+        )[:255]
+        PatientEnrollmentChallenge.objects.filter(
+            id=challenge.id, delivery_status="pending"
+        ).update(delivery_status="submitted", provider_reference=provider_reference)
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_resent",
+            resource_type="PatientEnrollmentChallenge",
+            resource_id=challenge.id,
+        )
+        return True
+    except Exception as exc:
+        if challenge is not None:
+            PatientEnrollmentChallenge.objects.filter(id=challenge.id).update(
+                delivery_status="failed", invalidated_at=timezone.now()
+            )
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_resend_failed",
+            resource_type="PatientEnrollmentChallenge",
+            resource_id=getattr(challenge, "id", challenge_id),
+            outcome=AuditOutcome.FAILURE,
+            reason=type(exc).__name__,
+        )
+        return False
+
+
 def deliver_patient_enrollment_sms(*, identifier: str, hospital=None):
     """Create and submit enrollment OTP through the approved IAM SMS sender."""
     sender_path = getattr(settings, "NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER", "").strip()
@@ -342,21 +574,42 @@ def create_patient_enrollment_challenge(*, identifier: str, hospital=None):
     return challenge.id, code
 
 
-def verify_patient_enrollment_challenge(*, challenge_id, identifier: str, otp: str, hospital=None):
+def verify_patient_enrollment_challenge(
+    *, challenge_id, identifier: str, otp: str, hospital=None, request=None
+):
     normalized = "".join(ch for ch in str(identifier) if ch.isdigit())
     now = timezone.now()
-    with transaction.atomic():
-        challenge = PatientEnrollmentChallenge.objects.select_for_update().filter(id=challenge_id).first()
-        if not challenge or challenge.delivery_status != "submitted" or challenge.enrollment_identifier != normalized or challenge.purpose != PatientEnrollmentPurpose.ACCOUNT_ENROLLMENT or challenge.hospital_id != getattr(hospital, "id", None) or challenge.consumed_at or challenge.invalidated_at or challenge.expires_at <= now or challenge.verified_at or challenge.attempt_count >= challenge.max_attempts:
-            raise PatientEnrollmentError("invalid enrollment challenge")
-        if not check_password(str(otp), challenge.otp_hash):
-            challenge.attempt_count += 1
-            if challenge.attempt_count >= challenge.max_attempts:
-                challenge.invalidated_at = now
-            challenge.save(update_fields=["attempt_count", "invalidated_at"])
-            raise PatientEnrollmentError("invalid enrollment challenge")
-        challenge.verified_at = now
-        challenge.save(update_fields=["verified_at"])
+    challenge = None
+    try:
+        with transaction.atomic():
+            challenge = PatientEnrollmentChallenge.objects.select_for_update().filter(id=challenge_id).first()
+            if not challenge or challenge.delivery_status != "submitted" or challenge.enrollment_identifier != normalized or challenge.purpose != PatientEnrollmentPurpose.ACCOUNT_ENROLLMENT or challenge.hospital_id != getattr(hospital, "id", None) or challenge.consumed_at or challenge.invalidated_at or challenge.expires_at <= now or challenge.attempt_count >= challenge.max_attempts:
+                raise PatientEnrollmentError("invalid enrollment challenge")
+            if not check_password(str(otp), challenge.otp_hash):
+                challenge.attempt_count += 1
+                if challenge.attempt_count >= challenge.max_attempts:
+                    challenge.invalidated_at = now
+                challenge.save(update_fields=["attempt_count", "invalidated_at"])
+                raise PatientEnrollmentError("invalid enrollment challenge")
+            if challenge.verified_at is None:
+                challenge.verified_at = now
+                challenge.save(update_fields=["verified_at"])
+    except PatientEnrollmentError:
+        _record_audit(
+            request,
+            action="auth.patient_enrollment_otp_verify_failed",
+            resource_type="PatientEnrollmentChallenge",
+            resource_id=getattr(challenge, "id", challenge_id),
+            outcome=AuditOutcome.DENIED,
+            reason="invalid_or_expired_challenge",
+        )
+        raise
+    _record_audit(
+        request,
+        action="auth.patient_enrollment_otp_verified",
+        resource_type="PatientEnrollmentChallenge",
+        resource_id=challenge.id,
+    )
     return challenge.id
 
 
@@ -385,14 +638,142 @@ def require_verified_patient_enrollment(user: User, *, hospital=None) -> Patient
     return challenge
 
 
+RESTRICTED_PATIENT_OPERATIONS = frozenset(
+    {
+        "account_profile.view",
+        "enrollment_status.view",
+        "notifications.read",
+        "appointment_departments.view",
+        "appointment_doctors.view",
+        "appointment_availability.view",
+        "appointment_request.create",
+        "appointment_status.view",
+        "appointment_request.cancel",
+        "appointment_reschedule.request",
+    }
+)
+
+
+def restricted_patient_grant_is_valid(grant: WorkspaceGrant) -> bool:
+    """Validate a restricted patient grant against its hospital-bound enrollment."""
+    if (
+        grant is None
+        or grant.access_class != "restricted"
+        or not grant.hospital_id
+        or grant.workspace.slug != "patient"
+        or grant.workspace.audience != PortalAudience.PATIENT
+        or grant.user_role.role.code != "R-14"
+        or grant.user_role.user.identity_type != IdentityType.PATIENT
+        or not grant.user_role.user.is_active
+        or grant.user_role.user.account_state != AccountState.ACTIVE
+    ):
+        return False
+    if PatientEnrollmentChallenge.objects.filter(
+        enrolled_user_id=grant.user_role.user_id,
+        hospital_id=grant.hospital_id,
+        purpose=PatientEnrollmentPurpose.ACCOUNT_ENROLLMENT,
+        delivery_status="submitted",
+        verified_at__isnull=False,
+        consumed_at__isnull=False,
+        invalidated_at__isnull=True,
+        revoked_at__isnull=True,
+    ).exists() is False:
+        return False
+    # A restricted identity must be upgraded through an explicit clinical-link
+    # workflow; existence of a Patient row alone never grants clinical access.
+    from apps.patients.models import Patient
+
+    return not Patient.objects.filter(portal_user_id=grant.user_role.user_id).exists()
+
+
+def restricted_patient_operation_allowed(grant: WorkspaceGrant, operation: str) -> bool:
+    return operation in RESTRICTED_PATIENT_OPERATIONS and restricted_patient_grant_is_valid(grant)
+
+
+def provision_restricted_patient_workspace(*, user: User, hospital, request=None) -> WorkspaceGrant:
+    """Provision a hospital-bound restricted Patient workspace through an IAM actor.
+
+    Provisioning fails closed unless a configured active IAM service administrator
+    can be resolved. The enrollment user is never recorded as their own approver.
+    """
+    if hospital is None or user.identity_type != IdentityType.PATIENT:
+        raise PatientEnrollmentError("restricted patient grant requires a hospital and patient identity")
+    actor_name = str(getattr(settings, "NEXTCARE_PATIENT_RESTRICTED_GRANT_ACTOR_USERNAME", "")).strip()
+    actor = User.objects.filter(username=actor_name, is_active=True, account_state=AccountState.ACTIVE).first() if actor_name else None
+    if actor is None or actor.identity_type != IdentityType.STAFF:
+        raise PatientEnrollmentUnavailable("restricted patient grant provisioning is not configured")
+    try:
+        actor_role_code = _assert_iam_admin_actor(actor)
+    except PermissionDenied as exc:
+        raise PatientEnrollmentUnavailable("restricted patient grant provisioning is not configured") from exc
+
+    role = Role.objects.filter(code="R-14", is_active=True).first()
+    workspace = Workspace.objects.filter(slug="patient", audience=PortalAudience.PATIENT, is_enabled=True, requires_grant=True).first()
+    if role is None or workspace is None:
+        raise PatientEnrollmentUnavailable("restricted patient workspace is unavailable")
+
+    existing_assignment = UserRole.objects.filter(
+        user=user, role=role, department__isnull=True, is_active=True
+    ).first()
+    if existing_assignment is None:
+        existing_assignment = UserRole(
+            user=user,
+            role=role,
+            department=None,
+            valid_from=timezone.now(),
+            assigned_by=actor,
+            is_active=True,
+        )
+        admin_save_user_role(actor_user=actor, user_role=existing_assignment, request=request)
+
+    existing_grant = WorkspaceGrant.objects.filter(
+        user_role=existing_assignment,
+        workspace=workspace,
+        revoked_at__isnull=True,
+    ).first()
+    if existing_grant:
+        if existing_grant.access_class == "restricted" and existing_grant.hospital_id == hospital.id and restricted_patient_grant_is_valid(existing_grant):
+            return existing_grant
+        raise PatientEnrollmentError("conflicting patient workspace grant")
+
+    grant = WorkspaceGrant(
+        user_role=existing_assignment,
+        workspace=workspace,
+        valid_from=timezone.now(),
+        approved_by=actor,
+        access_class="restricted",
+        hospital=hospital,
+    )
+    admin_save_workspace_grant(
+        actor_user=actor, grant=grant, change=False, request=request
+    )
+    _record_audit(
+        request,
+        actor_user=actor,
+        actor_role_code=actor_role_code,
+        action="iam.restricted_patient_grant_provisioned",
+        resource_type="WorkspaceGrant",
+        resource_id=grant.id,
+        outcome=AuditOutcome.SUCCESS,
+        reason=f"hospital:{hospital.id}",
+    )
+    return grant
+
+
 def create_unlinked_patient_portal_account(*, challenge_id, identifier: str, otp: str, first_name: str, last_name: str = "", password: str, hospital=None, request=None):
     """Create a restricted IAM patient identity without a clinical Patient record."""
-    if not first_name.strip():
+    if not first_name.strip() or hospital is None:
         raise PatientEnrollmentError("invalid registration details")
     validate_password(password)
     normalized = "".join(ch for ch in str(identifier) if ch.isdigit())
     with transaction.atomic():
-        verify_patient_enrollment_challenge(challenge_id=challenge_id, identifier=normalized, otp=otp, hospital=hospital)
+        verify_patient_enrollment_challenge(
+            challenge_id=challenge_id,
+            identifier=normalized,
+            otp=otp,
+            hospital=hospital,
+            request=request,
+        )
         challenge = PatientEnrollmentChallenge.objects.select_for_update().get(id=challenge_id)
         if User.objects.filter(phone=normalized).exists() or User.objects.filter(username=normalized).exists():
             raise PatientEnrollmentError("account cannot be created")
@@ -409,6 +790,7 @@ def create_unlinked_patient_portal_account(*, challenge_id, identifier: str, otp
         challenge.enrolled_user = user
         challenge.save(update_fields=["enrolled_user"])
         consume_patient_enrollment_challenge(challenge_id=challenge.id, identifier=normalized, hospital=hospital)
+        provision_restricted_patient_workspace(user=user, hospital=hospital, request=request)
         _record_audit(request, actor_user=user, action="auth.patient_enrollment_account_created", resource_type="PatientPortalAccount", resource_id=user.id)
     return user
 
@@ -668,9 +1050,9 @@ def end_break_glass(request, *, event: BreakGlassEvent, reason: str, revoked: bo
 
 def active_grants_for_user(user: User):
     now = timezone.now()
-    return (
+    grants = (
         WorkspaceGrant.objects.select_related(
-            "workspace", "user_role__role", "user_role__department"
+            "workspace", "hospital", "user_role__role", "user_role__department", "user_role__user"
         )
         .filter(
             user_role__user=user,
@@ -683,6 +1065,38 @@ def active_grants_for_user(user: User):
         )
         .filter(Q(user_role__valid_until__isnull=True) | Q(user_role__valid_until__gt=now))
         .filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now))
+    )
+    enrollment = PatientEnrollmentChallenge.objects.filter(
+        enrolled_user_id=OuterRef("user_role__user_id"),
+        hospital_id=OuterRef("hospital_id"),
+        purpose=PatientEnrollmentPurpose.ACCOUNT_ENROLLMENT,
+        delivery_status="submitted",
+        verified_at__isnull=False,
+        consumed_at__isnull=False,
+        invalidated_at__isnull=True,
+        revoked_at__isnull=True,
+    )
+    from apps.patients.models import Patient
+
+    linked_patient = Patient.objects.filter(portal_user_id=OuterRef("user_role__user_id"))
+    return (
+        grants.annotate(
+            _has_verified_enrollment=Exists(enrollment),
+            _has_clinical_patient_link=Exists(linked_patient),
+        )
+        .filter(
+            Q(access_class="clinical")
+            | Q(
+                access_class="restricted",
+                hospital__isnull=False,
+                workspace__slug="patient",
+                workspace__audience=PortalAudience.PATIENT,
+                user_role__role__code="R-14",
+                user_role__user__identity_type=IdentityType.PATIENT,
+                _has_verified_enrollment=True,
+                _has_clinical_patient_link=False,
+            )
+        )
     )
 
 
@@ -699,6 +1113,9 @@ def has_scoped_permission(
     if not user or not user.is_active or user.account_state != AccountState.ACTIVE:
         return False
     if grant is None or grant.revoked_at is not None:
+        return False
+    if grant.access_class == "restricted":
+        # Restricted patient grants never inherit clinical RolePermission bindings.
         return False
 
     bindings = RolePermission.objects.select_related("permission").filter(
@@ -746,6 +1163,11 @@ def is_workspace_department_authorized(
     if user.account_state != AccountState.ACTIVE or grant is None:
         return False
     if grant.workspace.slug != workspace_slug:
+        return False
+    if grant.access_class == "restricted":
+        # Workspace sockets join broadcast groups; restricted users use only the
+        # recipient-scoped notifications REST endpoints until a private socket
+        # channel contract exists.
         return False
 
     if department_id is None:
@@ -1028,6 +1450,15 @@ def logout_session(request) -> None:
 
 def select_workspace_grant(request, *, grant_id) -> WorkspaceGrant:
     grant = active_grants_for_user(request.user).filter(id=grant_id).first()
+    current_session = getattr(request, "auth", None)
+    if current_session and current_session.active_grant_id:
+        current_grant = WorkspaceGrant.objects.filter(
+            id=current_session.active_grant_id,
+            user_role__user=request.user,
+            access_class="restricted",
+        ).first()
+        if current_grant and (grant is None or grant.id != current_grant.id):
+            grant = None
     if grant is None:
         _record_audit(
             request,

@@ -1,3 +1,5 @@
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -34,6 +36,52 @@ class UnifiedLoginRequestSerializer(serializers.Serializer):
     audience = serializers.ChoiceField(
         choices=("patient", "staff"), required=False, default=None
     )
+
+
+class PatientEnrollmentOtpRequestSerializer(serializers.Serializer):
+    phone = serializers.RegexField(regex=r"^\d{10}$", max_length=10, trim_whitespace=True)
+
+
+class PatientEnrollmentOtpResendSerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField()
+    phone = serializers.RegexField(regex=r"^\d{10}$", max_length=10, trim_whitespace=True)
+
+
+class PatientEnrollmentOtpVerifySerializer(PatientEnrollmentOtpResendSerializer):
+    otp = serializers.RegexField(
+        regex=r"^\d{6}$", write_only=True, min_length=6, max_length=6, trim_whitespace=True
+    )
+
+
+class PatientEnrollmentCompleteSerializer(PatientEnrollmentOtpVerifySerializer):
+    first_name = serializers.CharField(min_length=2, max_length=100, trim_whitespace=True)
+    last_name = serializers.CharField(max_length=100, required=False, allow_blank=True, trim_whitespace=True)
+    password = serializers.CharField(write_only=True, min_length=15, max_length=128, trim_whitespace=False)
+
+    def validate_password(self, value):
+        try:
+            validate_password(value)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(list(exc.messages)) from exc
+        return value
+
+
+class PatientEnrollmentOtpResponseSerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField()
+    accepted = serializers.BooleanField()
+    message = serializers.CharField()
+
+
+class PatientEnrollmentOtpVerifiedResponseSerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField()
+    verified = serializers.BooleanField()
+
+
+class PatientEnrollmentCompleteResponseSerializer(serializers.Serializer):
+    user_id = serializers.UUIDField()
+    username = serializers.CharField()
+    enrollment_status = serializers.ChoiceField(choices=("restricted",))
+    workspace_slug = serializers.ChoiceField(choices=("patient",))
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
@@ -213,6 +261,8 @@ class WorkspaceGrantSummarySerializer(serializers.Serializer):
     portal_index = serializers.IntegerField()
     role_code = serializers.CharField()
     department_id = serializers.UUIDField(allow_null=True)
+    hospital_id = serializers.UUIDField(allow_null=True)
+    access_class = serializers.CharField()
 
 
 class PortalSummarySerializer(serializers.Serializer):
@@ -448,6 +498,8 @@ class AdminWorkspaceGrantSummarySerializer(serializers.ModelSerializer):
             "workspace",
             "workspace_slug",
             "workspace_name",
+            "hospital_id",
+            "access_class",
             "valid_from",
             "valid_until",
             "approved_by",

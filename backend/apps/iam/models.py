@@ -289,6 +289,13 @@ class WorkspaceGrant(models.Model):
     )
     revoked_at = models.DateTimeField(null=True, blank=True)
     access_class = models.CharField(max_length=16, default="clinical")
+    hospital = models.ForeignKey(
+        "administration.HospitalProfile",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="workspace_grants",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -306,6 +313,10 @@ class WorkspaceGrant(models.Model):
             models.CheckConstraint(
                 condition=Q(access_class__in=["clinical", "restricted"]),
                 name="ck_iam_grant_access_class",
+            ),
+            models.CheckConstraint(
+                condition=~Q(access_class="restricted") | Q(hospital__isnull=False),
+                name="ck_iam_restricted_grant_hospital",
             ),
         ]
 
