@@ -1,5 +1,12 @@
 from django.urls import path
 
+from .enrollment_views import (
+    FirstVisitVerificationReviewView,
+    FirstVisitVerificationView,
+    PatientIdentityVerificationDecisionView,
+    PatientIdentityVerificationRequestView,
+    PatientPortalEnrollmentRequestView,
+)
 from .views import (
     PatientCollectionView,
     PatientConsentCollectionView,
@@ -17,7 +24,22 @@ from .views import (
 )
 
 urlpatterns = [
+    path(
+        "first-visit-appointments/<str:appointment_id>/verification/",
+        FirstVisitVerificationView.as_view(),
+        name="patients-first-visit-verification",
+    ),
+    path(
+        "first-visit-verifications/<str:verification_id>/review/",
+        FirstVisitVerificationReviewView.as_view(),
+        name="patients-first-visit-verification-review",
+    ),
     path("", PatientCollectionView.as_view(), name="patients-collection"),
+    path(
+        "enrollments/",
+        PatientPortalEnrollmentRequestView.as_view(),
+        name="patients-portal-enrollment-request",
+    ),
     path(
         "duplicate-candidates/",
         PatientDuplicateCandidatesView.as_view(),
@@ -37,6 +59,16 @@ urlpatterns = [
         "<str:patient_id>/",
         PatientDetailView.as_view(),
         name="patients-detail",
+    ),
+    path(
+        "<str:patient_id>/identity-verifications/",
+        PatientIdentityVerificationRequestView.as_view(),
+        name="patients-identity-verification-request",
+    ),
+    path(
+        "<str:patient_id>/identity-verifications/<str:verification_request_id>/decision/",
+        PatientIdentityVerificationDecisionView.as_view(),
+        name="patients-identity-verification-decision",
     ),
     path(
         "<str:patient_id>/portal-reactivate/",

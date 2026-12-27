@@ -64,6 +64,7 @@ class PatientPortalProfileSerializer(serializers.ModelSerializer):
 
 
 class PatientPortalAppointmentSerializer(serializers.ModelSerializer):
+    doctor_id = serializers.UUIDField(read_only=True)
     department_name = serializers.CharField(source="department.name", read_only=True)
     doctor_name = serializers.SerializerMethodField()
     consultation_room_label = serializers.CharField(
@@ -77,6 +78,7 @@ class PatientPortalAppointmentSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "appointment_number",
+            "doctor_id",
             "appointment_date",
             "start_at",
             "end_at",
@@ -496,6 +498,7 @@ class PatientPortalRescheduleRequestSerializer(serializers.ModelSerializer):
     requested_department_name = serializers.CharField(
         source="requested_department.name", read_only=True, allow_null=True
     )
+    portal_user_id = serializers.UUIDField(read_only=True, allow_null=True)
 
     class Meta:
         model = PatientAppointmentRescheduleRequest
@@ -505,6 +508,7 @@ class PatientPortalRescheduleRequestSerializer(serializers.ModelSerializer):
             "appointment",
             "appointment_number",
             "patient",
+            "portal_user_id",
             "requested_doctor",
             "requested_department",
             "requested_department_name",

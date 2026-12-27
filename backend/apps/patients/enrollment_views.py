@@ -1,0 +1,421 @@
+"""PAT HTTP boundary for policy-gated patient Portal enrollment operations."""
+
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.views import APIView
+
+from apps.appointments.models import Appointment
+from apps.audit.models import AuditOutcome
+from apps.common.audit import record_audit_event
+from apps.common.exceptions import api_error
+from apps.common.responses import api_success
+from apps.iam.models import IdentityType, PermissionAction
+from apps.iam.permissions import PortalPermission
+
+from .dependencies import validate_idempotency_key_header
+from .enrollment_serializers import (
+    FirstVisitVerificationRequestSerializer,
+    FirstVisitVerificationReviewSerializer,
+    FirstVisitVerificationStatusSerializer,
+    PatientIdentityVerificationDecisionResponseSerializer,
+    PatientIdentityVerificationDecisionSerializer,
+    PatientIdentityVerificationRequestSerializer,
+    PatientIdentityVerificationResponseSerializer,
+    PatientPortalEnrollmentRequestSerializer,
+    PatientPortalEnrollmentResponseSerializer,
+)
+from .enrollment_services import (
+    EnrollmentConflict,
+    EnrollmentPolicyUnavailable,
+    decide_identity_verification,
+    get_first_visit_verification_status,
+    request_first_visit_verification,
+    request_identity_verification,
+    request_patient_portal_enrollment,
+    review_first_visit_verification,
+)
+from .services import get_patient_detail_or_404
+
+IDEMPOTENCY_PARAMETER = OpenApiParameter(
+    name="Idempotency-Key",
+    location=OpenApiParameter.HEADER,
+    required=True,
+    type=str,
+    description="Client-generated key; retries must use the same key and payload.",
+)
+
+
+def _grant_hospital_id(grant):
+    if grant is None:
+        return None
+    department = getattr(getattr(grant, "user_role", None), "department", None)
+    department_hospital_id = getattr(department, "hospital_id", None)
+    if grant.hospital_id and department_hospital_id and grant.hospital_id != department_hospital_id:
+        return None
+    return grant.hospital_id or department_hospital_id
+
+
+class PatientEnrollmentStaffPermission(PortalPermission):
+    """Require an active IAM grant, existing PAT update scope, and staff identity.
+
+    This is only a coarse HTTP gate. The configured enrollment policy adapter
+    remains responsible for deciding which staff roles may verify or enroll.
+    """
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if getattr(request.user, "identity_type", None) != IdentityType.STAFF:
+            record_audit_event(
+                request=request,
+                actor_user=request.user,
+                action="auth.permission_denied",
+                module_code="FR-PAT",
+                resource_type="PatientEnrollment",
+                outcome=AuditOutcome.DENIED,
+                reason="staff_identity_required",
+            )
+            raise PermissionDenied("Active staff identity is required.")
+        return True
+
+
+class _PatientEnrollmentStaffView(APIView):
+    permission_classes = [PatientEnrollmentStaffPermission]
+    permission_map = {
+        "POST": [("FR-PAT", "patient", PermissionAction.UPDATE)],
+    }
+    audit_module_code = "FR-PAT"
+    audit_resource_type = "PatientEnrollment"
+
+    @staticmethod
+    def _domain_error(request, exc):
+        if isinstance(exc, EnrollmentPolicyUnavailable):
+            return api_error(
+                code="PATIENT_ENROLLMENT_POLICY_UNAVAILABLE",
+                message="Patient enrollment policy is not available.",
+                status_code=503,
+                request=request,
+                retryable=False,
+            )
+        if isinstance(exc, EnrollmentConflict):
+            return api_error(
+                code="PATIENT_ENROLLMENT_CONFLICT",
+                message=str(exc),
+                status_code=409,
+                request=request,
+                retryable=False,
+            )
+        return None
+
+
+class PatientIdentityVerificationRequestView(_PatientEnrollmentStaffView):
+    @extend_schema(
+        summary="Request authorized verification of a registered patient identity",
+        parameters=[IDEMPOTENCY_PARAMETER],
+        request=PatientIdentityVerificationRequestSerializer,
+        responses={201: PatientIdentityVerificationResponseSerializer, 200: PatientIdentityVerificationResponseSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict, 503: dict},
+        tags=["Patients"],
+    )
+    def post(self, request, patient_id: str):
+        serializer = PatientIdentityVerificationRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        patient = get_patient_detail_or_404(patient_id, request)
+        try:
+            record, created = request_identity_verification(
+                request,
+                patient=patient,
+                actor=request.user,
+                hospital_id=patient.hospital_id,
+                idempotency_key=validate_idempotency_key_header(
+                    request.headers.get("Idempotency-Key")
+                ),
+                evidence_references=serializer.validated_data["evidence_references"],
+            )
+        except (EnrollmentConflict, EnrollmentPolicyUnavailable) as exc:
+            return self._domain_error(request, exc)
+        response_data = {
+            "id": record.id,
+            "patient_id": record.patient_id,
+            "hospital_id": record.hospital_id,
+            "state": record.state,
+            "created": created,
+            "requested_at": record.requested_at,
+        }
+        return api_success(
+            PatientIdentityVerificationResponseSerializer(response_data).data,
+            request=request,
+            status=201 if created else 200,
+        )
+
+
+class PatientIdentityVerificationDecisionView(_PatientEnrollmentStaffView):
+    @extend_schema(
+        summary="Record an authorized patient identity-verification decision",
+        parameters=[IDEMPOTENCY_PARAMETER],
+        request=PatientIdentityVerificationDecisionSerializer,
+        responses={200: PatientIdentityVerificationDecisionResponseSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict, 503: dict},
+        tags=["Patients"],
+    )
+    def post(self, request, patient_id: str, verification_request_id: str):
+        serializer = PatientIdentityVerificationDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        patient = get_patient_detail_or_404(patient_id, request)
+        try:
+            record = decide_identity_verification(
+                request,
+                verification_request_id=verification_request_id,
+                patient_id=patient.id,
+                actor=request.user,
+                hospital_id=patient.hospital_id,
+                outcome=serializer.validated_data["outcome"],
+                decision_code=serializer.validated_data["decision_code"],
+                idempotency_key=validate_idempotency_key_header(
+                    request.headers.get("Idempotency-Key")
+                ),
+            )
+        except (EnrollmentConflict, EnrollmentPolicyUnavailable) as exc:
+            return self._domain_error(request, exc)
+        response_data = {
+            "id": record.id,
+            "patient_id": record.patient_id,
+            "hospital_id": record.hospital_id,
+            "state": record.state,
+            "decision_code": record.decision_code,
+            "policy_version": record.policy_version,
+            "decided_at": record.decided_at,
+        }
+        return api_success(
+            PatientIdentityVerificationDecisionResponseSerializer(response_data).data,
+            request=request,
+        )
+
+
+class PatientPortalEnrollmentRequestView(_PatientEnrollmentStaffView):
+    @extend_schema(
+        summary="Request Patient Portal enrollment for a verified patient",
+        parameters=[IDEMPOTENCY_PARAMETER],
+        request=PatientPortalEnrollmentRequestSerializer,
+        responses={201: PatientPortalEnrollmentResponseSerializer, 200: PatientPortalEnrollmentResponseSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict, 503: dict},
+        tags=["Patients"],
+    )
+    def post(self, request):
+        serializer = PatientPortalEnrollmentRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        patient = get_patient_detail_or_404(str(serializer.validated_data["patient_id"]), request)
+        try:
+            record, created = request_patient_portal_enrollment(
+                request,
+                patient=patient,
+                actor=request.user,
+                hospital_id=patient.hospital_id,
+                idempotency_key=validate_idempotency_key_header(
+                    request.headers.get("Idempotency-Key")
+                ),
+            )
+        except (EnrollmentConflict, EnrollmentPolicyUnavailable) as exc:
+            return self._domain_error(request, exc)
+        response_data = {
+            "id": record.id,
+            "patient_id": record.patient_id,
+            "hospital_id": record.hospital_id,
+            "state": record.state,
+            "created": created,
+            "requested_at": record.requested_at,
+        }
+        return api_success(
+            PatientPortalEnrollmentResponseSerializer(response_data).data,
+            request=request,
+            status=201 if created else 200,
+        )
+
+
+class FirstVisitVerificationView(_PatientEnrollmentStaffView):
+    """Reception request/status for a pre-registration appointment's first visit."""
+
+    permission_classes = [PortalPermission]
+    permission_map = {
+        "GET": [("FR-APT", "appointment", PermissionAction.VIEW)],
+        "POST": [("FR-APT", "appointment", PermissionAction.UPDATE)],
+    }
+    allowed_workspaces = ("reception",)
+    allowed_role_codes = ("R-05",)
+    audit_module_code = "FR-PAT"
+    audit_resource_type = "FirstVisitVerificationRequest"
+
+    def get_permission_department_id(self, request):
+        return (
+            Appointment.objects.filter(id=self.kwargs.get("appointment_id"))
+            .values_list("department_id", flat=True)
+            .first()
+        )
+
+    @extend_schema(
+        summary="Get first-visit identity-verification status for a pre-registration appointment",
+        responses={200: FirstVisitVerificationStatusSerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Patients"],
+    )
+    def get(self, request, appointment_id: str):
+        grant = request.active_grant
+        hospital_id = _grant_hospital_id(grant)
+        appointment = (
+            Appointment.objects.select_related("department")
+            .filter(id=appointment_id)
+            .first()
+        )
+        if appointment is None or hospital_id is None or appointment.department.hospital_id != hospital_id:
+            return api_error(
+                code="FIRST_VISIT_VERIFICATION_NOT_FOUND",
+                message="First-visit verification status is not available.",
+                status_code=404,
+                request=request,
+                retryable=False,
+            )
+        record = get_first_visit_verification_status(
+            request,
+            appointment=appointment,
+            actor=request.user,
+            hospital_id=hospital_id,
+        )
+        if record is None:
+            return api_error(
+                code="FIRST_VISIT_VERIFICATION_NOT_FOUND",
+                message="No first-visit verification request exists for this appointment.",
+                status_code=404,
+                request=request,
+                retryable=False,
+            )
+        return api_success(
+            FirstVisitVerificationStatusSerializer(_first_visit_status_payload(record)).data,
+            request=request,
+        )
+
+    @extend_schema(
+        summary="Initiate a first-visit verification request for a selected clinical Patient",
+        parameters=[IDEMPOTENCY_PARAMETER],
+        request=FirstVisitVerificationRequestSerializer,
+        responses={201: FirstVisitVerificationStatusSerializer, 200: FirstVisitVerificationStatusSerializer, 400: dict, 401: dict, 403: dict, 409: dict},
+        tags=["Patients"],
+    )
+    def post(self, request, appointment_id: str):
+        serializer = FirstVisitVerificationRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        grant = request.active_grant
+        hospital_id = _grant_hospital_id(grant)
+        appointment = (
+            Appointment.objects.select_related("department")
+            .filter(id=appointment_id)
+            .first()
+        )
+        if appointment is None or hospital_id is None or appointment.department.hospital_id != hospital_id:
+            return api_error(
+                code="APPOINTMENT_NOT_FOUND",
+                message="Appointment is not available in this hospital context.",
+                status_code=404,
+                request=request,
+                retryable=False,
+            )
+        try:
+            record, created = request_first_visit_verification(
+                request,
+                appointment_id=appointment.id,
+                candidate_patient_id=serializer.validated_data["candidate_patient_id"],
+                actor=request.user,
+                hospital_id=hospital_id,
+                idempotency_key=validate_idempotency_key_header(
+                    request.headers.get("Idempotency-Key")
+                ),
+            )
+        except (EnrollmentConflict, EnrollmentPolicyUnavailable) as exc:
+            return self._domain_error(request, exc)
+        response_data = _first_visit_status_payload(record)
+        response_data["created"] = created
+        return api_success(
+            FirstVisitVerificationStatusSerializer(response_data).data,
+            request=request,
+            status=201 if created else 200,
+        )
+
+
+class FirstVisitVerificationReviewView(_PatientEnrollmentStaffView):
+    """Separately authorized verifier review; policy adapter owns verifier rules."""
+
+    def get_permission_department_id(self, request):
+        from .models import FirstVisitVerificationRequest
+
+        return (
+            FirstVisitVerificationRequest.objects.filter(id=self.kwargs.get("verification_id"))
+            .values_list("appointment__department_id", flat=True)
+            .first()
+        )
+
+    @extend_schema(
+        summary="Record a separately authorized first-visit identity and account-ownership review",
+        parameters=[IDEMPOTENCY_PARAMETER],
+        request=FirstVisitVerificationReviewSerializer,
+        responses={200: FirstVisitVerificationStatusSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict, 503: dict},
+        tags=["Patients"],
+    )
+    def post(self, request, verification_id: str):
+        serializer = FirstVisitVerificationReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        record = None
+        from .models import FirstVisitVerificationRequest
+
+        record = (
+            FirstVisitVerificationRequest.objects.select_related("appointment__department")
+            .filter(id=verification_id)
+            .first()
+        )
+        grant_hospital_id = _grant_hospital_id(request.active_grant)
+        if record is None or grant_hospital_id is None or record.hospital_id != grant_hospital_id:
+            return api_error(
+                code="FIRST_VISIT_VERIFICATION_NOT_FOUND",
+                message="First-visit verification request is not available.",
+                status_code=404,
+                request=request,
+                retryable=False,
+            )
+        try:
+            record = review_first_visit_verification(
+                request,
+                verification_id=verification_id,
+                actor=request.user,
+                hospital_id=record.hospital_id,
+                outcome=serializer.validated_data["outcome"],
+                decision_code=serializer.validated_data["decision_code"],
+                evidence_references=serializer.validated_data["evidence_references"],
+                idempotency_key=validate_idempotency_key_header(
+                    request.headers.get("Idempotency-Key")
+                ),
+            )
+        except (EnrollmentConflict, EnrollmentPolicyUnavailable) as exc:
+            return self._domain_error(request, exc)
+        return api_success(
+            FirstVisitVerificationStatusSerializer(_first_visit_status_payload(record)).data,
+            request=request,
+        )
+
+
+def _first_visit_status_payload(record):
+    patient = record.candidate_patient
+    patient_name = " ".join(
+        part for part in (patient.first_name, patient.middle_name, patient.last_name) if part
+    )
+    return {
+        "id": record.id,
+        "appointment_id": record.appointment_id,
+        "candidate_patient_id": record.candidate_patient_id,
+        "candidate_patient_name": patient_name,
+        "candidate_patient_uhid": patient.uhid,
+        "candidate_identity_status": patient.identity_status,
+        "hospital_id": record.hospital_id,
+        "state": record.state,
+        "requested_by_id": record.requested_by_id,
+        "requested_at": record.requested_at,
+        "reviewed_by_id": record.reviewed_by_id,
+        "reviewed_at": record.reviewed_at,
+        "decision_code": record.decision_code,
+        "policy_version": record.policy_version,
+        "link_available": False,
+        "link_blocker": "FINAL_LINK_POLICY_REQUIRED",
+    }
