@@ -13,6 +13,8 @@ import type {
   LabTest,
   LabTestPackage,
   LabTestCategory,
+  LabTurnaroundRow,
+  LabWorkloadRow,
 } from "./types";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
@@ -96,16 +98,26 @@ export async function createLabTestPackage(payload: {
   })).data;
 }
 
-export async function listLabOrders(search = "") {
+export async function listLabOrders(search = "", encounterId = "") {
   const params = new URLSearchParams({ page_size: "100" });
   if (search) params.set("search", search);
+  if (encounterId) params.set("encounter_id", encounterId);
   return (await apiRequest<LabOrder[]>(`/lab/orders/?${params}`)).data;
 }
 
-export async function listLabOrdersPage(search = "", page = 1) {
+export async function listLabOrdersPage(search = "", page = 1, status = "", encounterId = "") {
   const params = new URLSearchParams({ page: String(page) });
   if (search) params.set("search", search);
+  if (status) params.set("status", status);
+  if (encounterId) params.set("encounter_id", encounterId);
   return requestLabPage<LabOrder>(`/lab/orders/?${params}`);
+}
+
+export async function cancelLabOrder(id: string, reason: string) {
+  return (await apiRequest<LabOrder>(`/lab/orders/${id}/cancel/`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  })).data;
 }
 
 export async function createLabOrder(payload: {
@@ -189,6 +201,18 @@ export async function createLabResult(payload: {
   return (await apiRequest<LabResult>("/lab/results/", { method: "POST", body: JSON.stringify(payload) })).data;
 }
 
+export async function updateLabResult(
+  id: string,
+  payload: {
+    result_value?: string;
+    numeric_value?: string | null;
+    unit?: string;
+    processing_notes?: string;
+  },
+) {
+  return (await apiRequest<LabResult>(`/lab/results/${id}/`, { method: "PATCH", body: JSON.stringify(payload) })).data;
+}
+
 export async function listLabResultHistory(id: string) {
   return (await apiRequest<LabResultHistory>(`/lab/results/${id}/history/`)).data;
 }
@@ -208,9 +232,10 @@ export async function verifyLabResult(id: string, decision: "verified" | "reject
   })).data;
 }
 
-export async function listLabReports(search = "") {
+export async function listLabReports(search = "", encounterId = "") {
   const params = new URLSearchParams({ page_size: "100" });
   if (search) params.set("search", search);
+  if (encounterId) params.set("encounter_id", encounterId);
   return (await apiRequest<LabReport[]>(`/lab/reports/?${params}`)).data;
 }
 
@@ -235,12 +260,26 @@ export async function correctLabReport(id: string, correctionReason: string) {
   })).data;
 }
 
-export async function listCriticalLabResults() {
-  return (await apiRequest<LabResult[]>("/lab/critical-results/?page_size=100")).data;
+export async function listCriticalLabResults(encounterId = "") {
+  const params = new URLSearchParams({ page_size: "100" });
+  if (encounterId) params.set("encounter_id", encounterId);
+  return (await apiRequest<LabResult[]>(`/lab/critical-results/?${params}`)).data;
 }
 
 export async function listCriticalLabResultsPage(page = 1) {
   return requestLabPage<LabResult>(`/lab/critical-results/?page=${page}`);
+}
+
+export async function getLabTurnaround(dateFrom = "", dateTo = "") {
+  const params = new URLSearchParams();
+  if (dateFrom) params.set("date_from", dateFrom);
+  if (dateTo) params.set("date_to", dateTo);
+  const qs = params.toString();
+  return (await apiRequest<LabTurnaroundRow[]>(`/lab/reports/turnaround/${qs ? `?${qs}` : ""}`)).data;
+}
+
+export async function getLabWorkload() {
+  return (await apiRequest<LabWorkloadRow[]>("/lab/reports/workload/")).data;
 }
 
 export async function acknowledgeCriticalLabResult(id: string, note = "") {
