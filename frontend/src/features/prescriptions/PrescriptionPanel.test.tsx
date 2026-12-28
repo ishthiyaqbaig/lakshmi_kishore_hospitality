@@ -714,4 +714,95 @@ describe("PrescriptionPanel", () => {
     unmount();
     vi.unstubAllGlobals();
   });
+
+  it("supports prescription search and status filtering in Pharmacist read-only view", async () => {
+    mockApi.listPrescriptionsApi.mockResolvedValue({
+      items: [FINALIZED_RX],
+      totalCount: 1,
+    });
+
+    render(<PrescriptionPanel roleCode="R-06" readOnly language="en" />);
+    const searchInput = await screen.findByPlaceholderText(
+      "Search prescription number or patient",
+    );
+    expect(searchInput).toHaveAttribute("type", "text");
+    fireEvent.change(searchInput, { target: { value: "NC-2026-000010" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    await waitFor(() => {
+      expect(mockApi.listPrescriptionsApi).toHaveBeenCalledWith({
+        page_size: "50",
+        search: "NC-2026-000010",
+      });
+    });
+
+    fireEvent.change(screen.getByLabelText("Filter prescriptions by status"), {
+      target: { value: "finalized" },
+    });
+    await waitFor(() => {
+      expect(mockApi.listPrescriptionsApi).toHaveBeenCalledWith({
+        page_size: "50",
+        search: "NC-2026-000010",
+        status: "finalized",
+      });
+    });
+
+    // Clear resets filters
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await waitFor(() => {
+      expect(mockApi.listPrescriptionsApi).toHaveBeenLastCalledWith({
+        page_size: "50",
+      });
+    });
+  });
+
+  it("shows empty-search state and paginates searched prescriptions cleanly", async () => {
+    mockApi.listPrescriptionsApi
+      .mockResolvedValueOnce({
+        items: [FINALIZED_RX],
+        totalCount: 75,
+        page: 1,
+        pageSize: 50,
+        totalPages: 2,
+        hasNext: true,
+        hasPrevious: false,
+      })
+      .mockResolvedValueOnce({
+        items: [FINALIZED_RX],
+        totalCount: 75,
+        page: 2,
+        pageSize: 50,
+        totalPages: 2,
+        hasNext: false,
+        hasPrevious: true,
+      })
+      .mockResolvedValueOnce({
+        items: [],
+        totalCount: 0,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+        hasNext: false,
+        hasPrevious: false,
+      });
+
+    render(<PrescriptionPanel roleCode="R-06" readOnly language="en" />);
+    expect(await screen.findByText("Page 1 of 2 (75 prescriptions)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await waitFor(() => {
+      expect(mockApi.listPrescriptionsApi).toHaveBeenCalledWith({
+        page_size: "50",
+        page: 2,
+      });
+    });
+
+    fireEvent.change(screen.getByLabelText("Search prescriptions"), {
+      target: { value: "NO-MATCH-999" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(
+      await screen.findByText("No prescriptions match your search or status filter."),
+    ).toBeInTheDocument();
+  });
 });

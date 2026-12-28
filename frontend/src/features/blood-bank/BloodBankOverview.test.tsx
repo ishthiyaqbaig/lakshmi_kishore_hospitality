@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { apiRequest } from "@/lib/api/client";
 import { BloodBankOverview } from "./BloodBankOverview";
@@ -89,13 +89,27 @@ it("does not fail the overview in mock mode when optional /blood-bank/units/ fai
   expect(screen.getByText("Policy-blocked (no live API)")).toBeInTheDocument();
 });
 
-it("displays permission error message returned by the backend", async () => {
-  vi.mocked(apiRequest).mockRejectedValue({
-    error: { code: "PERMISSION_DENIED", message: "Hospital scope could not be resolved." },
+it("displays permission error message returned by the backend and recovers on retry", async () => {
+  let attempt = 0;
+  vi.mocked(apiRequest).mockImplementation(async () => {
+    attempt += 1;
+    if (attempt <= 3) {
+      throw {
+        error: { code: "PERMISSION_DENIED", message: "Hospital scope could not be resolved." },
+      };
+    }
+    return {
+      data: [],
+      meta: { request_id: null, timestamp: "", pagination: { count: 0 } },
+      links: null,
+    };
   });
 
   render(<BloodBankOverview language="en" onNavigateTab={vi.fn()} />);
   expect(await screen.findByText("Hospital scope could not be resolved.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+  expect(await screen.findByText("Blood bank at a glance")).toBeInTheDocument();
+  expect(screen.getByText("Policy-blocked (no live API)")).toBeInTheDocument();
 });
 
 it("renders dynamic recent request status for pending_review, missing status, and custom status", async () => {

@@ -1,6 +1,6 @@
 from django.db import transaction
 from django.db.models import Q
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.views import APIView
@@ -19,11 +19,13 @@ from apps.opd.services import get_authorized_encounter_for_doctor
 from .models import BloodRequest
 
 ALLOWED_PRIORITIES = ("routine", "urgent")
+ALLOWED_STATUSES = ("pending_review",)
 ALLOWED_QUEUE_ROLES = ("R-01", "R-17")
 
 QUEUE_QUERY_PARAMETERS = [
     OpenApiParameter(name="search", required=False, type=str),
     OpenApiParameter(name="priority", required=False, type=str, enum=list(ALLOWED_PRIORITIES)),
+    OpenApiParameter(name="status", required=False, type=str, enum=list(ALLOWED_STATUSES)),
     OpenApiParameter(name="page", required=False, type=int),
     OpenApiParameter(name="page_size", required=False, type=int),
 ]
@@ -51,6 +53,16 @@ class BloodRequestInput(serializers.Serializer):
         return cleaned
 
 
+class BloodRequestTrackingOutput(serializers.Serializer):
+    """Read-only workflow tracking snapshot derived strictly from approved intake state."""
+
+    current_stage = serializers.CharField()
+    intake_recorded_at = serializers.DateTimeField()
+    fulfillment_blocked = serializers.BooleanField()
+    next_gate = serializers.CharField()
+    blocked_gates = serializers.ListField(child=serializers.CharField())
+
+
 class BloodRequestOutput(serializers.ModelSerializer):
     """Read-only blood request representation.
 
@@ -58,27 +70,58 @@ class BloodRequestOutput(serializers.ModelSerializer):
     so every intake record intentionally reports the `pending_review` queue state.
     """
 
-    patient_uhid = serializers.CharField(source="encounter.patient.uhid")
-    encounter_number = serializers.CharField(source="encounter.encounter_number")
-    clinician = serializers.CharField(source="requested_by.full_name")
+    encounter_id = serializers.UUIDField(source="encounter.id", read_only=True)
+    patient_uhid = serializers.CharField(source="encounter.patient.uhid", read_only=True)
+    encounter_number = serializers.CharField(
+        source="encounter.encounter_number", read_only=True
+    )
+    encounter_status = serializers.CharField(source="encounter.status", read_only=True)
+    department_code = serializers.CharField(
+        source="encounter.department.code", read_only=True
+    )
+    department_name = serializers.CharField(
+        source="encounter.department.name", read_only=True
+    )
+    clinician = serializers.CharField(source="requested_by.full_name", read_only=True)
     status = serializers.SerializerMethodField()
+    tracking = serializers.SerializerMethodField()
 
     def get_status(self, obj) -> str:
         return "pending_review"
+
+    @extend_schema_field(BloodRequestTrackingOutput)
+    def get_tracking(self, obj) -> dict:
+        return {
+            "current_stage": "intake_recorded",
+            "intake_recorded_at": obj.created_at,
+            "fulfillment_blocked": True,
+            "next_gate": "clinical_governance_and_lab_screening",
+            "blocked_gates": [
+                "inventory_custody_unavailable",
+                "fr_lab_screening_contract_unavailable",
+                "transfusion_release_policy_pending",
+            ],
+        }
 
     class Meta:
         model = BloodRequest
         fields = (
             "id",
+            "encounter_id",
             "patient_uhid",
             "encounter_number",
+            "encounter_status",
+            "department_code",
+            "department_name",
             "clinician",
             "component",
             "quantity",
             "indication",
             "priority",
             "status",
+            "tracking",
             "created_at",
+            "updated_at",
         )
 
 
@@ -96,16 +139,22 @@ class BloodBankView(APIView):
 
 
 def request_rows():
-    return BloodRequest.objects.select_related("encounter__patient", "requested_by")
+    return BloodRequest.objects.select_related(
+        "encounter__patient",
+        "encounter__department",
+        "requested_by",
+    )
 
 
 def _filter_requests(queryset, request):
-    """Apply validated search and priority filters without widening tenant scope."""
+    """Apply validated search, priority, and status filters without widening tenant scope."""
     search = (request.query_params.get("search") or "").strip()
     if search:
         queryset = queryset.filter(
             Q(encounter__patient__uhid__icontains=search)
             | Q(encounter__encounter_number__icontains=search)
+            | Q(encounter__department__code__icontains=search)
+            | Q(encounter__department__name__icontains=search)
             | Q(component__icontains=search)
             | Q(indication__icontains=search)
             | Q(requested_by__first_name__icontains=search)
@@ -118,6 +167,11 @@ def _filter_requests(queryset, request):
                 {"priority": "Priority must be 'routine' or 'urgent'."}
             )
         queryset = queryset.filter(priority=priority)
+    status_filter = (request.query_params.get("status") or "").strip().lower()
+    if status_filter and status_filter not in ALLOWED_STATUSES:
+        raise ValidationError(
+            {"status": "Status must be 'pending_review'."}
+        )
     return queryset
 
 

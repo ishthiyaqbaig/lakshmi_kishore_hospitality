@@ -2437,3 +2437,54 @@ def test_ot_room_status_history_lifecycle_concurrency_and_duration_math():
     assert part_row["unrecorded_minutes"] == 600.0
     assert part_row["verified_out_of_service_minutes"] == 840.0
     assert part_row["verified_available_minutes"] == 0.0
+
+
+@pytest.mark.django_db
+def test_ot_portal_permission_resolves_department_scope_for_r03_and_r04():
+    env = _setup_ot_env()
+    now = timezone.now()
+    RolePermission.objects.filter(
+        role__code__in=["R-03", "R-04"],
+        permission__module_code="FR-OT",
+        scope_type=ScopeType.HOSPITAL,
+    ).delete()
+    for role_code, resource, action in [
+        ("R-03", "surgery", PermissionAction.VIEW),
+        ("R-03", "room", PermissionAction.VIEW),
+        ("R-04", "room", PermissionAction.VIEW),
+        ("R-04", "surgery", PermissionAction.VIEW),
+    ]:
+        perm, _ = Permission.objects.get_or_create(
+            module_code="FR-OT",
+            resource_code=resource,
+            action=action,
+        )
+        RolePermission.objects.get_or_create(
+            role=Role.objects.get(code=role_code),
+            permission=perm,
+            scope_type=ScopeType.DEPARTMENT,
+        )
+
+    surgeon_client = env["client_for"](env["surgeon_user"], env["surgeon_grant"])
+    nurse_client = env["client_for"](env["ot_nurse_user"], env["ot_nurse_grant"])
+    assert surgeon_client.get("/api/v1/ot/surgeries/").status_code == 200
+    assert surgeon_client.get("/api/v1/ot/rooms/").status_code == 200
+    assert nurse_client.get("/api/v1/ot/rooms/").status_code == 200
+    assert nurse_client.get("/api/v1/ot/surgeries/").status_code == 200
+
+    # Department-less R-04 binding must fail closed under ScopeType.DEPARTMENT
+    deptless_ur = UserRole.objects.create(
+        user=env["ot_nurse_user"],
+        role=Role.objects.get(code="R-04"),
+        department=None,
+        assigned_by=env["admin_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    deptless_grant = WorkspaceGrant.objects.create(
+        user_role=deptless_ur,
+        workspace=env["ot_ws"],
+        approved_by=env["admin_user"],
+        valid_from=now - timedelta(days=1),
+    )
+    assert env["client_for"](env["ot_nurse_user"], deptless_grant).get("/api/v1/ot/rooms/").status_code == 403

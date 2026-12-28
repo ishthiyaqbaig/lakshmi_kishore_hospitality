@@ -677,9 +677,13 @@ def test_phm_end_to_end_queue_fefo_dispense_history_returns_and_isolation():
     first_hist = next(d for d in hist_data["dispenses"] if d["movement_id"] == first_movement_id)
     assert first_hist["returned_quantity"] == "1.000"
     assert first_hist["remaining_returnable_quantity"] == "2.000"
+    assert first_hist["store_name"]
+    assert first_hist["performed_by_name"]
     assert len(first_hist["returns"]) == 1
+    assert first_hist["returns"][0]["returned_by_name"]
     assert first_hist["billing_status"]["charge_status"] is not None
     assert len(hist_data["returns"]) == 1
+    assert hist_data["returns"][0]["returned_by_name"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -900,3 +904,282 @@ def test_phm_stock_expired_blocked_disposed_zero_stock_and_billing_isolation_gua
         format="json",
         HTTP_IDEMPOTENCY_KEY="phm-cross-ret",
     ).status_code == 404
+
+
+@pytest.mark.django_db(transaction=True)
+def test_phm_permission_blocks_users_without_department_and_preserves_r06_and_r01():
+    env = _seed_phm_integration_env()
+    now = timezone.now()
+    rx, item = _create_finalized_rx(env, suffix="PERM", quantity=Decimal("3.000"))
+
+    phm_client = APIClient()
+    _attach_session(phm_client, env["phm_user"], env["phm_grant"])
+
+    # R-06 with PHM department can access queue, stock, dispense, history, returns,
+    # and cannot override department_id to another department
+    assert phm_client.get("/api/v1/pharmacy/queue/").status_code == 200
+    assert phm_client.get("/api/v1/pharmacy/stock/").status_code == 200
+    assert phm_client.get(f"/api/v1/prescriptions/?department_id={env['opd_dept'].id}").status_code == 403
+    disp = phm_client.post(
+        f"/api/v1/pharmacy/prescriptions/{rx.id}/dispense/",
+        data={"item_id": str(item.id), "quantity": "1.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-perm-disp-1",
+    )
+    assert disp.status_code == 201
+    mov_id = disp.json()["data"]["issue_movements"][0]["movement_id"]
+    assert phm_client.get(f"/api/v1/pharmacy/prescriptions/{rx.id}/history/").status_code == 200
+
+    # R-06 user WITHOUT a department is denied 403 across all Pharmacy endpoints
+    r06 = Role.objects.get(code="R-06")
+    phm_ws = Workspace.objects.get(slug="pharmacy")
+    null_user = User.objects.create(
+        username="phm.no.dept",
+        first_name="NoDept",
+        last_name="Pharm",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    null_ur = UserRole.objects.create(
+        user=null_user,
+        role=r06,
+        department=None,
+        valid_from=now,
+        assigned_by=env["rec_user"],
+        is_active=True,
+    )
+    null_grant = WorkspaceGrant.objects.create(
+        user_role=null_ur,
+        workspace=phm_ws,
+        valid_from=now,
+        approved_by=env["rec_user"],
+    )
+    null_client = APIClient()
+    _attach_session(null_client, null_user, null_grant)
+
+    assert null_client.get("/api/v1/pharmacy/queue/").status_code == 403
+    assert null_client.get("/api/v1/pharmacy/stock/").status_code == 403
+    assert null_client.post(
+        f"/api/v1/pharmacy/prescriptions/{rx.id}/dispense/",
+        data={"item_id": str(item.id), "quantity": "1.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-null-disp",
+    ).status_code == 403
+    assert null_client.get(f"/api/v1/pharmacy/prescriptions/{rx.id}/history/").status_code == 403
+    assert null_client.post(
+        f"/api/v1/pharmacy/dispensations/{mov_id}/returns/",
+        data={"quantity": "1.000", "disposition": "quarantine", "reason": "Unauthorized check"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-null-ret",
+    ).status_code == 403
+
+    # R-01 Admin (hospital-scoped) preserves billing-mapping access without department
+    adm_role, _ = Role.objects.get_or_create(
+        code="R-01",
+        defaults={"name": "Administrator", "is_system_role": True, "is_active": True},
+    )
+    adm_ws, _ = Workspace.objects.get_or_create(
+        slug="administration",
+        defaults={"portal_index": 0, "name": "Administration", "audience": "staff", "requires_grant": True},
+    )
+    adm_perm_view, _ = Permission.objects.get_or_create(
+        module_code="FR-RX", resource_code="medicine", action=PermissionAction.VIEW
+    )
+    RolePermission.objects.get_or_create(
+        role=adm_role, permission=adm_perm_view, scope_type=ScopeType.HOSPITAL
+    )
+    adm_user = User.objects.create(
+        username="adm.phm.check",
+        first_name="Admin",
+        last_name="Checker",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    adm_ur = UserRole.objects.create(
+        user=adm_user,
+        role=adm_role,
+        department=None,
+        valid_from=now,
+        assigned_by=env["rec_user"],
+        is_active=True,
+    )
+    adm_grant = WorkspaceGrant.objects.create(
+        user_role=adm_ur,
+        workspace=adm_ws,
+        valid_from=now,
+        approved_by=env["rec_user"],
+    )
+    adm_client = APIClient()
+    _attach_session(adm_client, adm_user, adm_grant)
+    assert adm_client.get("/api/v1/prescriptions/pharmacy-billing-mappings/").status_code == 200
+    assert adm_client.get("/api/v1/pharmacy/queue/").status_code == 403
+    assert adm_client.get("/api/v1/pharmacy/stock/").status_code == 403
+
+    # R-06 return works cleanly with valid PHM department
+    assert (
+        phm_client.post(
+            f"/api/v1/pharmacy/dispensations/{mov_id}/returns/",
+            data={"quantity": "1.000", "disposition": "restock", "reason": "Verified return"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="phm-perm-ret-1",
+        ).status_code
+        == 201
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_phm_dispensing_history_list_blocked_batches_and_billing_readiness():
+    env = _seed_phm_integration_env()
+    now = timezone.now()
+    today = timezone.localdate()
+
+    # Add a recalled/blocked batch to verify exclusion from FEFO & summary accounting
+    StockBatch.objects.create(
+        inventory_item=env["inv_item"],
+        store=env["phm_store"],
+        batch_number="BATCH-RECALLED-BLOCKED",
+        received_at=now - timedelta(days=15),
+        expiry_date=today + timedelta(days=10),
+        unit_cost=Decimal("4.50"),
+        quantity_on_hand=Decimal("25.000"),
+        status=StockBatchStatus.BLOCKED,
+        quarantine_reason="Manufacturer recall hold",
+    )
+
+    # Register an unmapped active inventory medicine without PharmacyBillingServiceMapping
+    Medicine.objects.create(
+        medicine_code="MED-UNMAPPED-01",
+        generic_name="Unmapped Syrup",
+        strength="100 ml",
+        dosage_form=MedicineDosageForm.SYRUP,
+        is_active=True,
+        created_by=env["rec_user"],
+        updated_by=env["rec_user"],
+    )
+    unmapped_cat, _ = InventoryCategory.objects.get_or_create(
+        code="PHARMA",
+        defaults={"hospital": env["hospital"], "name": "Pharmaceuticals", "is_active": True},
+    )
+    unmapped_inv = InventoryItem.objects.create(
+        item_code="MED-UNMAPPED-01",
+        item_name="Unmapped Syrup",
+        category="PHARMA",
+        category_ref=unmapped_cat,
+        unit_of_measure="bottle",
+        reorder_level=Decimal("5.000"),
+        fefo_enabled=True,
+        is_batch_tracked=True,
+        is_expiry_tracked=True,
+        is_active=True,
+    )
+    StockBatch.objects.create(
+        inventory_item=unmapped_inv,
+        store=env["phm_store"],
+        batch_number="BATCH-UNMAPPED-01",
+        received_at=now - timedelta(days=2),
+        expiry_date=today + timedelta(days=120),
+        unit_cost=Decimal("10.00"),
+        quantity_on_hand=Decimal("8.000"),
+        status=StockBatchStatus.AVAILABLE,
+    )
+
+    phm_client = APIClient()
+    _attach_session(phm_client, env["phm_user"], env["phm_grant"])
+
+    # Stock summary excludes blocked batch from available stock & exposes billing mapping status
+    stock_res = phm_client.get("/api/v1/pharmacy/stock/")
+    assert stock_res.status_code == 200
+    stock_data = stock_res.json()["data"]
+    assert stock_data["summary"]["blocked_batches"] == 1
+    assert stock_data["summary"]["unmapped_billing_items"] == 1
+    by_code = {row["item_code"]: row for row in stock_data["items"]}
+    assert by_code[env["med"].medicine_code]["total_available_quantity"] == "7.000"
+    assert by_code[env["med"].medicine_code]["has_billing_mapping"] is True
+    assert by_code["MED-UNMAPPED-01"]["has_billing_mapping"] is False
+
+    # Dispense 5.000 (consumes 3.000 from BATCH-EARLY and 2.000 from BATCH-LATE)
+    rx, item = _create_finalized_rx(env, suffix="HIST1", quantity=Decimal("5.000"))
+    disp_res = phm_client.post(
+        f"/api/v1/pharmacy/prescriptions/{rx.id}/dispense/",
+        data={"item_id": str(item.id), "quantity": "5.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-hist-disp-1",
+    )
+    assert disp_res.status_code == 201
+    movements = disp_res.json()["data"]["issue_movements"]
+    assert len(movements) == 2
+
+    early_mov_id = next(
+        m["movement_id"]
+        for m in movements
+        if m["batch_id"] == str(env["batch_early"].id)
+    )
+    ret_res = phm_client.post(
+        f"/api/v1/pharmacy/dispensations/{early_mov_id}/returns/",
+        data={"quantity": "3.000", "disposition": "quarantine", "reason": "Seal damaged"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-hist-ret-1",
+    )
+    assert ret_res.status_code == 201
+
+    # Department-wide Dispensing History API returns paginated, linked records
+    hist_res = phm_client.get("/api/v1/pharmacy/dispensations/")
+    assert hist_res.status_code == 200
+    rows = hist_res.json()["data"]
+    assert len(rows) == 2
+    assert {row["prescription_number"] for row in rows} == {rx.prescription_number}
+    assert {row["patient_uhid"] for row in rows} == {"UHID-PHM-HIST1"}
+    by_batch = {row["batch_number"]: row for row in rows}
+    assert by_batch["BATCH-EARLY"]["returned_quantity"] == "3.000"
+    assert by_batch["BATCH-EARLY"]["remaining_returnable_quantity"] == "0.000"
+    assert by_batch["BATCH-EARLY"]["returns"][0]["disposition"] == "quarantine"
+    assert by_batch["BATCH-EARLY"]["billing_status"]["outbox_status"] in ("pending", "published")
+    assert by_batch["BATCH-EARLY"]["billing_status"]["charge_status"] is not None
+    assert by_batch["BATCH-LATE"]["remaining_returnable_quantity"] == "2.000"
+
+    # Search, date range, and return_status filters
+    from zoneinfo import ZoneInfo
+
+    ist_today = now.astimezone(ZoneInfo("Asia/Kolkata")).date()
+    assert len(phm_client.get("/api/v1/pharmacy/dispensations/?search=BATCH-EARLY").json()["data"]) == 1
+    assert len(phm_client.get("/api/v1/pharmacy/dispensations/?search=UHID-PHM-HIST1").json()["data"]) == 2
+    assert len(phm_client.get("/api/v1/pharmacy/dispensations/?return_status=has_returns").json()["data"]) == 1
+    assert len(phm_client.get("/api/v1/pharmacy/dispensations/?return_status=fully_returned").json()["data"]) == 1
+    assert len(phm_client.get("/api/v1/pharmacy/dispensations/?return_status=returnable").json()["data"]) == 1
+    assert len(phm_client.get(f"/api/v1/pharmacy/dispensations/?date_from={ist_today.isoformat()}&date_to={ist_today.isoformat()}").json()["data"]) == 2
+    assert phm_client.get("/api/v1/pharmacy/dispensations/?date_from=2026-12-10&date_to=2026-12-01").status_code == 400
+    assert phm_client.get("/api/v1/pharmacy/dispensations/?return_status=invalid").status_code == 400
+
+    # Unauthorized non-R-06 role and isolated foreign pharmacy department
+    doc_client = APIClient()
+    _attach_session(doc_client, env["doc_user_1"], env["doc1_grant"])
+    assert doc_client.get("/api/v1/pharmacy/dispensations/").status_code == 403
+
+    r06 = Role.objects.get(code="R-06")
+    phm_ws = Workspace.objects.get(slug="pharmacy")
+    other_dept = Department.objects.create(
+        hospital=env["hospital"],
+        code="PHM-ALT",
+        name="Alt Pharmacy",
+        is_clinical=False,
+        is_active=True,
+    )
+    other_u = User.objects.create(
+        username="phm.alt.dept",
+        first_name="Alt",
+        last_name="Pharm",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    other_ur = UserRole.objects.create(
+        user=other_u, role=r06, department=other_dept, valid_from=now, assigned_by=env["rec_user"], is_active=True
+    )
+    other_grant = WorkspaceGrant.objects.create(
+        user_role=other_ur, workspace=phm_ws, valid_from=now, approved_by=env["rec_user"]
+    )
+    other_client = APIClient()
+    _attach_session(other_client, other_u, other_grant)
+    assert other_client.get("/api/v1/pharmacy/dispensations/").json()["data"] == []

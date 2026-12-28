@@ -1,11 +1,13 @@
 import uuid
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import F, Q, Sum
+from django.db.models import DecimalField, F, Q, Sum, Value
+from django.db.models.functions import Abs, Coalesce
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
@@ -16,10 +18,10 @@ from apps.billing.models import BillingChargeRequest, OutpatientPayerSelection
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import execute_idempotent_operation
+from apps.common.pagination import NextCarePageNumberPagination
 from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
-from apps.iam.permissions import PortalPermission
 from apps.integration.models import IntegrationOutbox
 from apps.integration.services import schedule_outbox_dispatch
 from apps.inventory.contracts import (
@@ -51,8 +53,16 @@ from .models import (
     PrescriptionItem,
     PrescriptionStatus,
 )
+from .permissions import PharmacyPortalPermission
 from .serializers import PrescriptionSerializer
 from .services import list_prescriptions_queryset
+
+
+def _actor_display_name(user) -> str:
+    if user is None:
+        return ""
+    full = f"{getattr(user, 'first_name', '')} {getattr(user, 'last_name', '')}".strip()
+    return full or getattr(user, "username", "") or ""
 
 
 def _dispense_remaining_quantity(*, prescribed, issued, reserved, requested):
@@ -143,7 +153,7 @@ def _emit_dispense_billing_events(*, issues, item, prescription, mapping, admiss
 
 
 class PharmacyQueueView(APIView):
-    permission_classes = [PortalPermission]
+    permission_classes = [PharmacyPortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
     required_permissions = [("FR-RX", "prescription", PermissionAction.VIEW)]
@@ -173,7 +183,7 @@ class PharmacyDispenseSerializer(serializers.Serializer):
 
 
 class PharmacyDispenseView(APIView):
-    permission_classes = [PortalPermission]
+    permission_classes = [PharmacyPortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
     required_permissions = [("FR-PHM", "dispensation", PermissionAction.DISPENSE)]
@@ -440,8 +450,147 @@ class PharmacyDispenseView(APIView):
         return api_success(result, request=request, status=status_code)
 
 
+def _build_dispense_history_rows(
+    *,
+    movements: list[StockMovement],
+    hospital_id: uuid.UUID,
+    rx_context_by_item_id: dict[uuid.UUID, PrescriptionItem] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    movement_ids = [row.id for row in movements]
+    returns_by_movement: dict[uuid.UUID, list[StockReturn]] = {}
+    all_returns_rows = []
+    if movement_ids:
+        returns_qs = (
+            StockReturn.objects.filter(
+                original_movement_id__in=movement_ids,
+                return_source=ReturnSource.PHARMACY,
+                store__hospital_id=hospital_id,
+            )
+            .select_related(
+                "stock_batch",
+                "inventory_item",
+                "original_movement",
+                "returned_by",
+            )
+            .order_by("created_at", "id")
+        )
+        for ret in returns_qs:
+            returns_by_movement.setdefault(ret.original_movement_id, []).append(ret)
+            all_returns_rows.append(
+                {
+                    "return_id": str(ret.id),
+                    "return_number": ret.return_number,
+                    "original_movement_id": str(ret.original_movement_id),
+                    "original_movement_number": ret.original_movement.movement_number,
+                    "prescription_item_id": str(ret.original_movement.reference_id),
+                    "item_code": ret.inventory_item.item_code,
+                    "item_name": ret.inventory_item.item_name,
+                    "batch_number": ret.stock_batch.batch_number,
+                    "quantity": format(ret.quantity, "f"),
+                    "disposition": ret.disposition,
+                    "reason": ret.reason,
+                    "returned_by_name": _actor_display_name(ret.returned_by),
+                    "returned_at": ret.created_at.isoformat(),
+                }
+            )
+
+    event_ids = [
+        uuid.uuid5(uuid.NAMESPACE_URL, f"nextcare:phm:dispense:{m_id}")
+        for m_id in movement_ids
+    ]
+    outboxes_by_event = (
+        {
+            row.event_id: row
+            for row in IntegrationOutbox.objects.filter(event_id__in=event_ids)
+        }
+        if event_ids
+        else {}
+    )
+    charges_by_movement: dict[uuid.UUID, BillingChargeRequest] = {}
+    if movement_ids:
+        for charge in BillingChargeRequest.objects.filter(
+            source_module="FR-PHM",
+            source_record_id__in=movement_ids,
+        ).order_by("is_reversed", "-created_at"):
+            charges_by_movement.setdefault(charge.source_record_id, charge)
+
+    rows = []
+    for row in movements:
+        issued_qty = abs(row.quantity_delta)
+        mov_returns = returns_by_movement.get(row.id, [])
+        returned_qty = sum((ret.quantity for ret in mov_returns), Decimal("0.000"))
+        remaining_returnable = max(Decimal("0.000"), issued_qty - returned_qty)
+        event_id = uuid.uuid5(uuid.NAMESPACE_URL, f"nextcare:phm:dispense:{row.id}")
+        outbox = outboxes_by_event.get(event_id)
+        charge = charges_by_movement.get(row.id)
+        billing_status = {
+            "outbox_status": outbox.status if outbox else "not_emitted",
+            "charge_status": charge.status if charge else None,
+            "service_code": charge.service_code if charge else None,
+            "payer_category": charge.payer_category if charge else None,
+            "net_amount": format(charge.net_amount, "f") if charge else None,
+            "last_error_code": (
+                outbox.last_error_code if outbox and outbox.last_error_code else None
+            ),
+        }
+        entry = {
+            "movement_id": str(row.id),
+            "movement_number": row.movement_number,
+            "prescription_item_id": str(row.reference_id),
+            "item_code": row.inventory_item.item_code,
+            "item_name": row.inventory_item.item_name,
+            "batch_number": row.stock_batch.batch_number,
+            "expiry_date": (
+                row.stock_batch.expiry_date.isoformat()
+                if row.stock_batch.expiry_date
+                else None
+            ),
+            "store_code": row.store.store_code,
+            "store_name": row.store.name,
+            "performed_by_name": _actor_display_name(row.performed_by),
+            "quantity": format(issued_qty, "f"),
+            "returned_quantity": format(returned_qty, "f"),
+            "remaining_returnable_quantity": format(remaining_returnable, "f"),
+            "returns": [
+                {
+                    "return_id": str(ret.id),
+                    "return_number": ret.return_number,
+                    "quantity": format(ret.quantity, "f"),
+                    "disposition": ret.disposition,
+                    "reason": ret.reason,
+                    "returned_by_name": _actor_display_name(ret.returned_by),
+                    "returned_at": ret.created_at.isoformat(),
+                }
+                for ret in mov_returns
+            ],
+            "billing_status": billing_status,
+            "occurred_at": row.occurred_at.isoformat(),
+        }
+        if rx_context_by_item_id is not None:
+            rx_item = rx_context_by_item_id.get(row.reference_id)
+            if rx_item is not None and rx_item.prescription is not None:
+                rx = rx_item.prescription
+                pat = rx.patient
+                pat_name = (
+                    f"{getattr(pat, 'first_name', '')} {getattr(pat, 'last_name', '')}".strip()
+                    if pat is not None
+                    else ""
+                )
+                entry["prescription_id"] = str(rx.id)
+                entry["prescription_number"] = rx.prescription_number
+                entry["patient_uhid"] = pat.uhid if pat is not None else ""
+                entry["patient_name"] = pat_name
+            else:
+                entry["prescription_id"] = ""
+                entry["prescription_number"] = row.reference_number or ""
+                entry["patient_uhid"] = ""
+                entry["patient_name"] = ""
+        rows.append(entry)
+    return rows, all_returns_rows
+
+
 class PharmacyDispenseHistoryView(APIView):
-    permission_classes = [PortalPermission]
+    permission_classes = [PharmacyPortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
     required_permissions = [("FR-PHM", "dispensation", PermissionAction.DISPENSE)]
@@ -486,112 +635,13 @@ class PharmacyDispenseHistoryView(APIView):
                 reference_id__in=item_ids,
                 store__hospital_id=department.hospital_id,
             )
-            .select_related("inventory_item", "stock_batch", "store")
+            .select_related("inventory_item", "stock_batch", "store", "performed_by")
             .order_by("occurred_at", "id")
         )
-        movement_ids = [row.id for row in movements]
-        returns_by_movement: dict[uuid.UUID, list[StockReturn]] = {}
-        all_returns_rows = []
-        if movement_ids:
-            returns_qs = (
-                StockReturn.objects.filter(
-                    original_movement_id__in=movement_ids,
-                    return_source=ReturnSource.PHARMACY,
-                    store__hospital_id=department.hospital_id,
-                )
-                .select_related("stock_batch", "inventory_item", "original_movement")
-                .order_by("created_at", "id")
-            )
-            for ret in returns_qs:
-                returns_by_movement.setdefault(ret.original_movement_id, []).append(ret)
-                all_returns_rows.append(
-                    {
-                        "return_id": str(ret.id),
-                        "return_number": ret.return_number,
-                        "original_movement_id": str(ret.original_movement_id),
-                        "original_movement_number": ret.original_movement.movement_number,
-                        "prescription_item_id": str(ret.original_movement.reference_id),
-                        "item_code": ret.inventory_item.item_code,
-                        "item_name": ret.inventory_item.item_name,
-                        "batch_number": ret.stock_batch.batch_number,
-                        "quantity": format(ret.quantity, "f"),
-                        "disposition": ret.disposition,
-                        "reason": ret.reason,
-                        "returned_at": ret.created_at.isoformat(),
-                    }
-                )
-
-        event_ids = [
-            uuid.uuid5(uuid.NAMESPACE_URL, f"nextcare:phm:dispense:{m_id}")
-            for m_id in movement_ids
-        ]
-        outboxes_by_event = (
-            {
-                row.event_id: row
-                for row in IntegrationOutbox.objects.filter(event_id__in=event_ids)
-            }
-            if event_ids
-            else {}
+        rows, all_returns_rows = _build_dispense_history_rows(
+            movements=movements,
+            hospital_id=department.hospital_id,
         )
-        charges_by_movement: dict[uuid.UUID, BillingChargeRequest] = {}
-        if movement_ids:
-            for charge in BillingChargeRequest.objects.filter(
-                source_module="FR-PHM",
-                source_record_id__in=movement_ids,
-            ).order_by("is_reversed", "-created_at"):
-                charges_by_movement.setdefault(charge.source_record_id, charge)
-
-        rows = []
-        for row in movements:
-            issued_qty = abs(row.quantity_delta)
-            mov_returns = returns_by_movement.get(row.id, [])
-            returned_qty = sum((ret.quantity for ret in mov_returns), Decimal("0"))
-            remaining_returnable = max(Decimal("0"), issued_qty - returned_qty)
-            event_id = uuid.uuid5(uuid.NAMESPACE_URL, f"nextcare:phm:dispense:{row.id}")
-            outbox = outboxes_by_event.get(event_id)
-            charge = charges_by_movement.get(row.id)
-            billing_status = {
-                "outbox_status": outbox.status if outbox else "not_emitted",
-                "charge_status": charge.status if charge else None,
-                "service_code": charge.service_code if charge else None,
-                "payer_category": charge.payer_category if charge else None,
-                "net_amount": format(charge.net_amount, "f") if charge else None,
-                "last_error_code": (
-                    outbox.last_error_code if outbox and outbox.last_error_code else None
-                ),
-            }
-            rows.append(
-                {
-                    "movement_id": str(row.id),
-                    "movement_number": row.movement_number,
-                    "prescription_item_id": str(row.reference_id),
-                    "item_code": row.inventory_item.item_code,
-                    "item_name": row.inventory_item.item_name,
-                    "batch_number": row.stock_batch.batch_number,
-                    "expiry_date": (
-                        row.stock_batch.expiry_date.isoformat()
-                        if row.stock_batch.expiry_date
-                        else None
-                    ),
-                    "store_code": row.store.store_code,
-                    "quantity": format(issued_qty, "f"),
-                    "returned_quantity": format(returned_qty, "f"),
-                    "remaining_returnable_quantity": format(remaining_returnable, "f"),
-                    "returns": [
-                        {
-                            "return_id": str(ret.id),
-                            "return_number": ret.return_number,
-                            "quantity": format(ret.quantity, "f"),
-                            "disposition": ret.disposition,
-                            "reason": ret.reason,
-                            "returned_at": ret.created_at.isoformat(),
-                        }
-                        for ret in mov_returns
-                    ],
-                    "billing_status": billing_status,
-                    "occurred_at": row.occurred_at.isoformat(),
-                }
-            )
         return api_success(
             {
                 "prescription_id": str(prescription.id),
@@ -603,6 +653,153 @@ class PharmacyDispenseHistoryView(APIView):
         )
 
 
+class PharmacyDispenseHistoryListView(APIView):
+    permission_classes = [PharmacyPortalPermission]
+    allowed_workspaces = ("pharmacy",)
+    allowed_role_codes = ("R-06",)
+    required_permissions = [("FR-PHM", "dispensation", PermissionAction.DISPENSE)]
+    audit_module_code = "FR-PHM"
+    audit_resource_type = "StockMovement"
+
+    @extend_schema(
+        summary="List paginated dispensing and return history for the active pharmacy store",
+        parameters=[
+            OpenApiParameter("search", str),
+            OpenApiParameter("date_from", str),
+            OpenApiParameter("date_to", str),
+            OpenApiParameter("return_status", str),
+        ],
+        responses={200: dict, 400: dict, 403: dict},
+        tags=["Pharmacy"],
+    )
+    def get(self, request):
+        department = request.active_grant.user_role.department
+        if department is None or department.hospital_id is None:
+            raise NextCareApiError(
+                code="PHARMACY_DEPARTMENT_REQUIRED",
+                message="An active hospital pharmacy department is required.",
+                status_code=403,
+            )
+
+        ist = ZoneInfo("Asia/Kolkata")
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        date_from = None
+        date_to = None
+        if raw_from:
+            date_from = parse_date(raw_from)
+            if date_from is None:
+                raise ValidationError({"date_from": "Use YYYY-MM-DD format."})
+        if raw_to:
+            date_to = parse_date(raw_to)
+            if date_to is None:
+                raise ValidationError({"date_to": "Use YYYY-MM-DD format."})
+        if date_from and date_to and date_from > date_to:
+            raise ValidationError(
+                {"date_to": "date_to must be on or after date_from."}
+            )
+
+        return_status = (request.query_params.get("return_status") or "").strip().lower()
+        if return_status and return_status not in {
+            "returnable",
+            "has_returns",
+            "fully_returned",
+        }:
+            raise ValidationError(
+                {
+                    "return_status": "Must be one of: returnable, has_returns, fully_returned."
+                }
+            )
+
+        qs = (
+            StockMovement.objects.filter(
+                source_module="FR-PHM",
+                movement_type=StockMovementType.ISSUE,
+                reference_type="Dispensation",
+                store__hospital_id=department.hospital_id,
+                store__department_id=department.id,
+                store__store_type=StoreType.PHARMACY,
+            )
+            .select_related("inventory_item", "stock_batch", "store", "performed_by")
+            .order_by("-occurred_at", "-id")
+        )
+        if date_from:
+            qs = qs.filter(occurred_at__gte=datetime.combine(date_from, time.min, tzinfo=ist))
+        if date_to:
+            qs = qs.filter(occurred_at__lte=datetime.combine(date_to, time.max, tzinfo=ist))
+
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            matching_item_ids = list(
+                PrescriptionItem.objects.filter(
+                    prescription__patient__hospital_id=department.hospital_id
+                )
+                .filter(
+                    Q(prescription__prescription_number__icontains=search)
+                    | Q(prescription__patient__uhid__icontains=search)
+                    | Q(prescription__patient__first_name__icontains=search)
+                    | Q(prescription__patient__last_name__icontains=search)
+                    | Q(medicine_name_snapshot__icontains=search)
+                    | Q(medicine_code_snapshot__icontains=search)
+                )
+                .values_list("id", flat=True)
+            )
+            qs = qs.filter(
+                Q(movement_number__icontains=search)
+                | Q(reference_number__icontains=search)
+                | Q(inventory_item__item_code__icontains=search)
+                | Q(inventory_item__item_name__icontains=search)
+                | Q(stock_batch__batch_number__icontains=search)
+                | Q(reference_id__in=matching_item_ids)
+            )
+
+        if return_status:
+            qs = qs.annotate(
+                issued_qty=Abs(
+                    F("quantity_delta"),
+                    output_field=DecimalField(max_digits=12, decimal_places=3),
+                ),
+                returned_total=Coalesce(
+                    Sum(
+                        "returns__quantity",
+                        filter=Q(
+                            returns__return_source=ReturnSource.PHARMACY,
+                            returns__store__hospital_id=department.hospital_id,
+                        ),
+                    ),
+                    Value(Decimal("0.000")),
+                    output_field=DecimalField(max_digits=12, decimal_places=3),
+                ),
+            )
+            if return_status == "returnable":
+                qs = qs.filter(issued_qty__gt=F("returned_total"))
+            elif return_status == "has_returns":
+                qs = qs.filter(returned_total__gt=Decimal("0.000"))
+            elif return_status == "fully_returned":
+                qs = qs.filter(issued_qty__lte=F("returned_total"))
+
+        paginator = NextCarePageNumberPagination()
+        page_movements = list(paginator.paginate_queryset(qs, request))
+        ref_ids = [m.reference_id for m in page_movements if m.reference_id is not None]
+        rx_item_map = (
+            {
+                item.id: item
+                for item in PrescriptionItem.objects.filter(
+                    id__in=ref_ids,
+                    prescription__patient__hospital_id=department.hospital_id,
+                ).select_related("prescription", "prescription__patient")
+            }
+            if ref_ids
+            else {}
+        )
+        rows, _ = _build_dispense_history_rows(
+            movements=page_movements,
+            hospital_id=department.hospital_id,
+            rx_context_by_item_id=rx_item_map,
+        )
+        return paginator.get_paginated_response(rows)
+
+
 class PharmacyReturnSerializer(serializers.Serializer):
     quantity = serializers.DecimalField(
         max_digits=12, decimal_places=3, min_value=Decimal("0.001")
@@ -612,7 +809,7 @@ class PharmacyReturnSerializer(serializers.Serializer):
 
 
 class PharmacyDispenseReturnView(APIView):
-    permission_classes = [PortalPermission]
+    permission_classes = [PharmacyPortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
     required_permissions = [("FR-PHM", "dispensation", PermissionAction.DISPENSE)]
@@ -700,7 +897,7 @@ class PharmacyDispenseReturnView(APIView):
 
 
 class PharmacyStockView(APIView):
-    permission_classes = [PortalPermission]
+    permission_classes = [PharmacyPortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
     required_permissions = [("FR-PHM", "dispensation", PermissionAction.DISPENSE)]
@@ -747,7 +944,9 @@ class PharmacyStockView(APIView):
                         "near_expiry_batches": 0,
                         "expired_batches": 0,
                         "quarantined_batches": 0,
+                        "blocked_batches": 0,
                         "low_stock_items": 0,
+                        "unmapped_billing_items": 0,
                     },
                 },
                 request=request,
@@ -799,6 +998,7 @@ class PharmacyStockView(APIView):
         near_expiry_count = 0
         expired_count = 0
         quarantined_count = 0
+        blocked_count = 0
 
         for batch in all_store_batches:
             is_expired = batch.status == StockBatchStatus.EXPIRED or (
@@ -815,6 +1015,8 @@ class PharmacyStockView(APIView):
             )
             if batch.status == StockBatchStatus.QUARANTINED:
                 quarantined_count += 1
+            elif batch.status == StockBatchStatus.BLOCKED:
+                blocked_count += 1
             elif is_expired and batch.quantity_on_hand > Decimal("0"):
                 expired_count += 1
             elif is_dispensable and batch.available_quantity > Decimal("0"):
@@ -902,14 +1104,26 @@ class PharmacyStockView(APIView):
             ):
                 inv_by_code.setdefault(inv.item_code.upper(), inv)
 
+        billing_service_by_code = {
+            row.medicine.medicine_code.upper(): row.service.service_code
+            for row in PharmacyBillingServiceMapping.objects.filter(
+                hospital_id=department.hospital_id,
+                is_active=True,
+                service__is_active=True,
+            ).select_related("medicine", "service")
+        }
+
         seen_resolved: set[str] = set()
         items_payload = []
         low_stock_count = 0
+        unmapped_billing_count = 0
         for code in codes_to_resolve:
             upper_code = code.upper()
             if upper_code in seen_resolved:
                 continue
             seen_resolved.add(upper_code)
+            mapped_service_code = billing_service_by_code.get(upper_code)
+            has_billing_mapping = mapped_service_code is not None
             try:
                 avail = get_pharmacy_stock_availability(
                     hospital_id=department.hospital_id,
@@ -927,6 +1141,8 @@ class PharmacyStockView(APIView):
                 is_low_stock = reorder_dec > Decimal("0") and total_avail_dec <= reorder_dec
                 if is_low_stock:
                     low_stock_count += 1
+                if not has_billing_mapping:
+                    unmapped_billing_count += 1
                 items_payload.append(
                     {
                         "item_id": avail["item_id"],
@@ -936,6 +1152,8 @@ class PharmacyStockView(APIView):
                         "reorder_level": reorder_str,
                         "is_low_stock": is_low_stock,
                         "registered_in_inventory": True,
+                        "has_billing_mapping": has_billing_mapping,
+                        "billing_service_code": mapped_service_code,
                         "total_available_quantity": avail["total_available_quantity"],
                         "batches": avail["batches"],
                     }
@@ -952,6 +1170,8 @@ class PharmacyStockView(APIView):
                         "reorder_level": "0.000",
                         "is_low_stock": False,
                         "registered_in_inventory": False,
+                        "has_billing_mapping": has_billing_mapping,
+                        "billing_service_code": mapped_service_code,
                         "total_available_quantity": "0.000",
                         "batches": [],
                     }
@@ -974,7 +1194,9 @@ class PharmacyStockView(APIView):
                     "near_expiry_batches": near_expiry_count,
                     "expired_batches": expired_count,
                     "quarantined_batches": quarantined_count,
+                    "blocked_batches": blocked_count,
                     "low_stock_items": low_stock_count,
+                    "unmapped_billing_items": unmapped_billing_count,
                 },
             },
             request=request,

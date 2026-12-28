@@ -695,9 +695,10 @@ export function OtSurgeryDetailPanel({
           <button
             key={key}
             type="button"
-            className={`rounded-full border px-3 py-1.5 text-sm font-medium ${
+            aria-current={section === key ? "page" : undefined}
+            className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
               section === key
-                ? "border-teal bg-teal text-white"
+                ? "border-primary bg-primary text-primary-foreground shadow-sm"
                 : "border-line text-ink hover:bg-canvas"
             }`}
             onClick={() => setSection(key)}

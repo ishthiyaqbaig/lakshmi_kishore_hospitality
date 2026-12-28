@@ -1626,3 +1626,162 @@ def test_rx_amendment_lineage_doses_unit_retry_safety_and_pdf_verification():
     )
     assert c1.status_code == 200 and c2.status_code == 200
     assert c1.json()["data"]["version"] == c2.json()["data"]["version"] == 4
+
+
+@pytest.mark.django_db
+def test_rx_department_scope_preserves_r06_r01_and_blocks_cross_dept_or_null_dept():
+    fx = seed_appointment_fixtures()
+    _grant_que_permissions()
+    _seed_approved_counters(fx["opd_dept"], fx["rec_dept"])
+    rx_fx = _seed_rx_fixtures(fx)
+    _, enc = _checked_in_encounter(fx, hour=14, minute=0, key_suffix="scope1")
+    now = timezone.now()
+    admin_user = fx["rec_grant"].approved_by
+    phm_dept = rx_fx["phm_grant"].user_role.department
+
+    doc1 = APIClient()
+    _attach_session(doc1, fx["doc_user_1"], fx["doc1_grant"])
+    phm = APIClient()
+    _attach_session(phm, rx_fx["phm_user"], rx_fx["phm_grant"])
+    adm = APIClient()
+    _attach_session(adm, admin_user, rx_fx["adm_grant"])
+
+    # R-03 doctor creates and finalizes a prescription
+    create_res = doc1.post(
+        "/api/v1/prescriptions/",
+        data={
+            "encounter_id": str(enc.id),
+            "clinical_instructions": "Take after meals",
+            "items": [
+                {
+                    "medicine_id": str(rx_fx["med_para"].id),
+                    "dose": "1",
+                    "dose_unit": "tablet",
+                    "route": "oral",
+                    "frequency": "BD",
+                    "duration": 3,
+                    "duration_unit": "days",
+                    "quantity": "6",
+                }
+            ],
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-scope-create",
+    )
+    assert create_res.status_code == 201
+    rx_id = create_res.json()["data"]["id"]
+    assert (
+        doc1.post(
+            f"/api/v1/prescriptions/{rx_id}/finalize/",
+            data={},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rx-scope-fin",
+        ).status_code
+        == 200
+    )
+
+    # 1. R-06 Pharmacist with PHM department passes Overview, Prescriptions, Queue, Detail, and PDF APIs
+    meds_overview = phm.get("/api/v1/prescriptions/medicines/?page_size=10")
+    assert meds_overview.status_code == 200
+    rx_overview = phm.get("/api/v1/prescriptions/?status=finalized&page_size=10")
+    assert rx_overview.status_code == 200
+    assert any(row["id"] == rx_id for row in rx_overview.json()["data"])
+    assert phm.get("/api/v1/prescriptions/medicines/?page_size=50").status_code == 200
+    assert phm.get("/api/v1/prescriptions/?status=finalized&page_size=50").status_code == 200
+    assert phm.get(f"/api/v1/prescriptions/{rx_id}/").status_code == 200
+    assert phm.get(f"/api/v1/prescriptions/{rx_id}/pdf/").status_code == 200
+
+    # 2. Explicit department filter outside caller's assigned department is rejected (403)
+    assert (
+        phm.get(f"/api/v1/prescriptions/?department_id={fx['opd_dept'].id}").status_code
+        == 403
+    )
+    assert (
+        doc1.get(f"/api/v1/prescriptions/?department_id={phm_dept.id}").status_code
+        == 403
+    )
+
+    # 3. R-01 Admin (hospital-scoped, department=None) keeps full medicine master access
+    assert adm.get("/api/v1/prescriptions/medicines/").status_code == 200
+    assert (
+        adm.post(
+            "/api/v1/prescriptions/medicines/",
+            data={
+                "medicine_code": f"MED-ADM-{uuid.uuid4().hex[:6]}",
+                "generic_name": "Cetirizine",
+                "strength": "10 mg",
+                "dosage_form": "tablet",
+                "applicable_routes": ["oral"],
+                "default_route": "oral",
+            },
+            format="json",
+        ).status_code
+        == 201
+    )
+
+    # 4. Users WITHOUT a department (department=None) are denied department-scoped RX access
+    sfx = uuid.uuid4().hex[:6]
+    phm_null_user = User.objects.create_user(
+        username=f"phm.nodept.{sfx}",
+        password="SyntheticPassword123!",
+        first_name="NoDept",
+        last_name="Pharm",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    phm_null_ur = UserRole.objects.create(
+        user=phm_null_user,
+        role=Role.objects.get(code="R-06"),
+        department=None,
+        valid_from=now,
+        assigned_by=admin_user,
+        is_active=True,
+    )
+    phm_null_grant = WorkspaceGrant.objects.create(
+        workspace=Workspace.objects.get(slug="pharmacy"),
+        user_role=phm_null_ur,
+        valid_from=now,
+        approved_by=admin_user,
+    )
+    phm_null = APIClient()
+    _attach_session(phm_null, phm_null_user, phm_null_grant)
+
+    assert phm_null.get("/api/v1/prescriptions/medicines/?page_size=10").status_code == 403
+    assert phm_null.get("/api/v1/prescriptions/?status=finalized&page_size=10").status_code == 403
+    assert phm_null.get(f"/api/v1/prescriptions/{rx_id}/").status_code == 403
+    assert phm_null.get(f"/api/v1/prescriptions/{rx_id}/pdf/").status_code == 403
+    assert (
+        phm_null.get(
+            f"/api/v1/prescriptions/?department_id={phm_dept.id}"
+        ).status_code
+        == 403
+    )
+
+    doc_null_user = User.objects.create_user(
+        username=f"doc.nodept.{sfx}",
+        password="SyntheticPassword123!",
+        first_name="NoDept",
+        last_name="Doctor",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    doc_null_ur = UserRole.objects.create(
+        user=doc_null_user,
+        role=Role.objects.get(code="R-03"),
+        department=None,
+        valid_from=now,
+        assigned_by=admin_user,
+        is_active=True,
+    )
+    doc_null_grant = WorkspaceGrant.objects.create(
+        workspace=Workspace.objects.get(slug="doctor"),
+        user_role=doc_null_ur,
+        valid_from=now,
+        approved_by=admin_user,
+    )
+    doc_null = APIClient()
+    _attach_session(doc_null, doc_null_user, doc_null_grant)
+    assert doc_null.get("/api/v1/prescriptions/medicines/").status_code == 403
+    assert doc_null.get("/api/v1/prescriptions/").status_code == 403

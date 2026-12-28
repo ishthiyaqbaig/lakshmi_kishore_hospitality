@@ -1654,3 +1654,47 @@ def test_maternity_collection_dashboard_and_read_endpoints():
     chg_list = obgyn_client.get(f"/api/v1/maternity/episodes/{ep_id}/charges/")
     assert chg_list.status_code == 200, _err_ctx(chg_list)
     assert len(chg_list.data["data"]["items"]) == 1
+
+
+@pytest.mark.django_db
+def test_maternity_portal_permission_resolves_department_scope_for_r03_and_r04():
+    env = _setup_mat_env()
+    now = timezone.now()
+    RolePermission.objects.filter(
+        role__code__in=["R-03", "R-04"],
+        permission__module_code="FR-MAT",
+        scope_type=ScopeType.HOSPITAL,
+    ).delete()
+    for role_code in ("R-03", "R-04"):
+        perm, _ = Permission.objects.get_or_create(
+            module_code="FR-MAT",
+            resource_code="admission",
+            action=PermissionAction.VIEW,
+        )
+        RolePermission.objects.get_or_create(
+            role=Role.objects.get(code=role_code),
+            permission=perm,
+            scope_type=ScopeType.DEPARTMENT,
+        )
+
+    obgyn_client = env["client_for"](env["obgyn_user"], env["obgyn_grant"])
+    midwife_client = env["client_for"](env["midwife_user"], env["midwife_grant"])
+    assert obgyn_client.get("/api/v1/maternity/episodes/").status_code == 200
+    assert midwife_client.get("/api/v1/maternity/episodes/").status_code == 200
+
+    # Department-less R-04 binding must fail closed under ScopeType.DEPARTMENT
+    deptless_ur = UserRole.objects.create(
+        user=env["midwife_user"],
+        role=Role.objects.get(code="R-04"),
+        department=None,
+        assigned_by=env["admin_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    deptless_grant = WorkspaceGrant.objects.create(
+        user_role=deptless_ur,
+        workspace=env["mat_ws"],
+        approved_by=env["admin_user"],
+        valid_from=now - timedelta(days=1),
+    )
+    assert env["client_for"](env["midwife_user"], deptless_grant).get("/api/v1/maternity/episodes/").status_code == 403

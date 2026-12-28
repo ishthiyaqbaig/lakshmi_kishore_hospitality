@@ -33,6 +33,15 @@ import type {
 
 type MatWorkspaceTab = "overview" | "episodes" | "newborns" | "postnatal" | "blood" | "billing";
 
+function mapSidebarTabToMatTab(tab?: string): MatWorkspaceTab {
+  if (tab === "Maternity Episodes" || tab === "Patients") return "episodes";
+  if (tab === "Newborn Register" || tab === "Delivery") return "newborns";
+  if (tab === "Postnatal Checkups") return "postnatal";
+  if (tab === "Blood Requests") return "blood";
+  if (tab === "Billing Traces") return "billing";
+  return "overview";
+}
+
 function hasMatPerm(
   perms: readonly EffectivePermission[],
   resource: string,
@@ -46,9 +55,13 @@ function hasMatPerm(
 export function MaternityWorkspace({
   effectivePermissions,
   roleCode,
+  activeTab: externalTab,
+  onSelectPortalTab,
 }: {
   effectivePermissions: readonly EffectivePermission[];
   roleCode: string;
+  activeTab?: string;
+  onSelectPortalTab?: (tab: MatWorkspaceTab) => void;
 }) {
   const canViewAdmissions = hasMatPerm(effectivePermissions, "admission", "view");
   const canCreateAdmission = hasMatPerm(effectivePermissions, "admission", "create");
@@ -57,9 +70,16 @@ export function MaternityWorkspace({
   const canViewPostnatal = hasMatPerm(effectivePermissions, "postnatal", "view");
   const canViewBlood = hasMatPerm(effectivePermissions, "blood_request", "view");
 
-  const [activeTab, setActiveTab] = useState<MatWorkspaceTab>(
+  const [localTab, setLocalTab] = useState<MatWorkspaceTab>(
     canViewAdmissions ? "overview" : canViewNewborns ? "newborns" : "overview",
   );
+  const activeTab: MatWorkspaceTab =
+    externalTab !== undefined ? mapSidebarTabToMatTab(externalTab) : localTab;
+
+  function setActiveTab(next: MatWorkspaceTab) {
+    setLocalTab(next);
+    onSelectPortalTab?.(next);
+  }
   const [selectedEpisodeId, setSelectedEpisodeId] = useState<string | null>(null);
   const [selectedEpisodeSection, setSelectedEpisodeSection] = useState<
     "overview" | "labour" | "newborns" | "postnatal" | "blood" | "billing" | "discharge"
@@ -386,9 +406,10 @@ export function MaternityWorkspace({
             <button
               key={tab}
               type="button"
-              className={`rounded-full border px-3 py-1.5 text-sm font-medium ${
+              aria-current={activeTab === tab ? "page" : undefined}
+              className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
                 activeTab === tab
-                  ? "border-teal bg-teal text-white"
+                  ? "border-primary bg-primary text-primary-foreground shadow-sm"
                   : "border-line text-ink hover:bg-canvas"
               }`}
               onClick={() => {
@@ -545,7 +566,7 @@ export function MaternityWorkspace({
                 doctorLookupUnavailable ||
                 bedLookupUnavailable ||
                 deptLookupUnavailable) && (
-                <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <div role="status" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
                   <p className="font-semibold">
                     External directory permission/lookup errors in {roleCode} (`maternity` workspace) — enter authorized UUIDs below or retry:
                   </p>

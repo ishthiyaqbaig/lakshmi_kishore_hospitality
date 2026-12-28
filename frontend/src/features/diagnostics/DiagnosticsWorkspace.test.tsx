@@ -114,14 +114,33 @@ describe("DiagnosticsWorkspace", () => {
     expect(await screen.findByRole("button", { name: "Verify" })).toBeInTheDocument();
   });
 
-  it("renders the configured test catalogue rather than hardcoded production rows", async () => {
+  it("renders the configured test catalogue for R-07 without requesting R-08 billing services", async () => {
     vi.mocked(labApi.listLabTestsPage).mockResolvedValue({ items: [testRow], pagination: null });
     vi.mocked(labApi.listLabCategories).mockResolvedValue([{ id: "category-1", code: "HAEM", name: "Haematology", description: "", is_active: true }]);
-    vi.mocked(labApi.listLabBillingServices).mockResolvedValue([{ id: "service-1", service_code: "LAB-CBC", name: "CBC Billing", tax_code: "", tariff_options: [{ payer_category: "SELF_PAY", unit_price: "350.00" }] }]);
     vi.mocked(labApi.listLabTestPackages).mockResolvedValue([]);
     render(<DiagnosticsWorkspace activeTab="Test Catalog" roleCode="R-07" language="en" />);
     expect(await screen.findByText("Complete Blood Count")).toBeInTheDocument();
     expect(screen.getByText("CBC")).toBeInTheDocument();
+    expect(labApi.listLabBillingServices).not.toHaveBeenCalled();
+  });
+
+  it("loads billing services on Test Catalog for R-08 approver and reads critical results read-only for R-07", async () => {
+    vi.mocked(labApi.listLabTestsPage).mockResolvedValue({ items: [testRow], pagination: null });
+    vi.mocked(labApi.listLabCategories).mockResolvedValue([{ id: "category-1", code: "HAEM", name: "Haematology", description: "", is_active: true }]);
+    vi.mocked(labApi.listLabBillingServices).mockResolvedValue([{ id: "service-1", service_code: "LAB-CBC", name: "CBC Billing", tax_code: "", tariff_options: [{ payer_category: "SELF_PAY", unit_price: "350.00" }] }]);
+    vi.mocked(labApi.listLabTestPackages).mockResolvedValue([]);
+    const catalogView = render(<DiagnosticsWorkspace activeTab="Test Catalog" roleCode="R-08" language="en" />);
+    expect(await screen.findByText("Complete Blood Count")).toBeInTheDocument();
+    expect(labApi.listLabBillingServices).toHaveBeenCalledTimes(1);
+    catalogView.unmount();
+
+    vi.mocked(labApi.listCriticalLabResultsPage).mockResolvedValue({
+      items: [{ ...resultRow, is_critical: true, result_value: "35", numeric_value: "35" }],
+      pagination: null,
+    });
+    render(<DiagnosticsWorkspace activeTab="Critical Results" roleCode="R-07" language="en" />);
+    expect(await screen.findByText("Awaiting clinician acknowledgement")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /acknowledge|approve|verify/i })).not.toBeInTheDocument();
   });
 });
 

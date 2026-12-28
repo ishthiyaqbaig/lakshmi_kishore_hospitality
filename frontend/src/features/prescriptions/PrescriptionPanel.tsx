@@ -353,6 +353,15 @@ export function PrescriptionPanel({
 
   const [prescriptions, setPrescriptions] = useState<PrescriptionRecord[]>([]);
   const [selectedRxId, setSelectedRxId] = useState<string | null>(null);
+  const [rxSearchInput, setRxSearchInput] = useState<string>("");
+  const [committedRxSearch, setCommittedRxSearch] = useState<string>("");
+  const [rxStatusFilter, setRxStatusFilter] = useState<string>("");
+  const [rxPage, setRxPage] = useState<number>(1);
+  const [rxTotalCount, setRxTotalCount] = useState<number>(0);
+  const [rxTotalPages, setRxTotalPages] = useState<number>(1);
+  const [rxHasNext, setRxHasNext] = useState<boolean>(false);
+  const [rxHasPrevious, setRxHasPrevious] = useState<boolean>(false);
+  const [loadingRxList, setLoadingRxList] = useState<boolean>(false);
 
   // Compose / draft editor state
   const [draftItems, setDraftItems] = useState<DraftItemRow[]>([]);
@@ -529,15 +538,43 @@ export function PrescriptionPanel({
   ]);
 
   const loadPrescriptions = useCallback(
-    async (encId: string, medList: MedicineRecord[], keepSelection = true) => {
-      const filters: { encounter_id?: string; page_size: string } = {
+    async (
+      encId: string,
+      medList: MedicineRecord[],
+      keepSelection = true,
+      searchTerm = committedRxSearch,
+      statusFilter = rxStatusFilter,
+      pageNum = rxPage,
+    ) => {
+      const filters: {
+        encounter_id?: string;
+        search?: string;
+        status?: string;
+        page?: number;
+        page_size: string;
+      } = {
         page_size: "50",
       };
       if (encId) {
         filters.encounter_id = encId;
       }
-      const { items } = await listPrescriptionsApi(filters);
+      if (searchTerm.trim()) {
+        filters.search = searchTerm.trim();
+      }
+      if (statusFilter) {
+        filters.status = statusFilter;
+      }
+      if (pageNum > 1) {
+        filters.page = pageNum;
+      }
+      const res = await listPrescriptionsApi(filters);
+      const { items } = res;
       setPrescriptions(items);
+      setRxTotalCount(res.totalCount);
+      setRxPage(res.page ?? pageNum);
+      setRxTotalPages(res.totalPages ?? 1);
+      setRxHasNext(Boolean(res.hasNext));
+      setRxHasPrevious(Boolean(res.hasPrevious));
       if (items.length === 0) {
         setSelectedRxId(null);
         hydrateComposerFromRx(null, medList);
@@ -550,8 +587,35 @@ export function PrescriptionPanel({
       setSelectedRxId(target.id);
       hydrateComposerFromRx(target, medList);
     },
-    [hydrateComposerFromRx, selectedRxId],
+    [committedRxSearch, hydrateComposerFromRx, rxPage, rxStatusFilter, selectedRxId],
   );
+
+  const handleFilterPrescriptions = async (
+    nextSearch: string,
+    nextStatus: string,
+    nextPage = 1,
+  ) => {
+    const trimmed = nextSearch.trim();
+    setCommittedRxSearch(trimmed);
+    setRxStatusFilter(nextStatus);
+    setRxPage(nextPage);
+    setLoadingRxList(true);
+    setActionError(null);
+    try {
+      await loadPrescriptions(
+        isDoctorWriter ? effectiveEncounterId : "",
+        medicines,
+        false,
+        trimmed,
+        nextStatus,
+        nextPage,
+      );
+    } catch (err) {
+      setActionError(extractRxApiError(err));
+    } finally {
+      setLoadingRxList(false);
+    }
+  };
 
   const loadInitialContext = useCallback(async () => {
     setLoadingContext(true);
@@ -1236,7 +1300,7 @@ export function PrescriptionPanel({
         a.click();
         document.body.removeChild(a);
         if (typeof URL.revokeObjectURL === "function") {
-          URL.revokeObjectURL(url);
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
       }
       setActionNotice(`Downloaded ${rx.prescription_number}.pdf.`);
@@ -2299,9 +2363,81 @@ export function PrescriptionPanel({
       )}
 
       <Card className="space-y-3">
-        <h3 className="text-base font-semibold text-ink">{t.existingRxTitle}</h3>
-        {prescriptions.length === 0 ? (
-          <EmptyState title={t.noRxYet} description={t.subtitle} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold text-ink">{t.existingRxTitle}</h3>
+          <span className="text-xs text-muted">
+            {rxTotalCount || prescriptions.length} prescription
+            {(rxTotalCount || prescriptions.length) === 1 ? "" : "s"}
+          </span>
+        </div>
+
+        <form
+          className="flex flex-col sm:flex-row sm:items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleFilterPrescriptions(rxSearchInput, rxStatusFilter, 1);
+          }}
+        >
+          <input
+            id="rx-list-search"
+            name="rxSearch"
+            type="text"
+            aria-label="Search prescriptions"
+            placeholder="Search prescription number or patient"
+            value={rxSearchInput}
+            onChange={(e) => setRxSearchInput(e.target.value)}
+            className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-muted focus:border-primary focus:outline-none"
+          />
+          <select
+            id="rx-list-status"
+            name="rxStatus"
+            aria-label="Filter prescriptions by status"
+            value={rxStatusFilter}
+            onChange={(e) => {
+              void handleFilterPrescriptions(rxSearchInput, e.target.value, 1);
+            }}
+            className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink focus:border-primary focus:outline-none sm:w-44"
+          >
+            <option value="">All statuses</option>
+            {isDoctorWriter && <option value="draft">Draft</option>}
+            <option value="finalized">Finalized</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button type="submit" variant="secondary" disabled={loadingRxList}>
+              Search
+            </Button>
+            {(rxSearchInput.trim() || committedRxSearch || rxStatusFilter) && (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={loadingRxList}
+                onClick={() => {
+                  setRxSearchInput("");
+                  void handleFilterPrescriptions("", "", 1);
+                }}
+              >
+                Clear
+              </Button>
+            )}
+          </div>
+        </form>
+
+        {loadingRxList ? (
+          <LoadingState message="Searching prescriptions..." />
+        ) : prescriptions.length === 0 ? (
+          <EmptyState
+            title={
+              committedRxSearch || rxStatusFilter
+                ? "No prescriptions match your search or status filter."
+                : t.noRxYet
+            }
+            description={
+              committedRxSearch || rxStatusFilter
+                ? "Try clearing filters or searching by prescription number, UHID, encounter, or patient name."
+                : t.subtitle
+            }
+          />
         ) : (
           <div className="space-y-2">
             {prescriptions.map((rx) => {
@@ -2352,6 +2488,43 @@ export function PrescriptionPanel({
                 </div>
               );
             })}
+            {rxTotalPages > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs text-muted">
+                <span>
+                  Page {rxPage} of {rxTotalPages} ({rxTotalCount} prescription{rxTotalCount === 1 ? "" : "s"})
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={!rxHasPrevious || loadingRxList}
+                    onClick={() =>
+                      void handleFilterPrescriptions(
+                        committedRxSearch,
+                        rxStatusFilter,
+                        Math.max(1, rxPage - 1),
+                      )
+                    }
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={!rxHasNext || loadingRxList}
+                    onClick={() =>
+                      void handleFilterPrescriptions(
+                        committedRxSearch,
+                        rxStatusFilter,
+                        rxPage + 1,
+                      )
+                    }
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </Card>

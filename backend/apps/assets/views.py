@@ -13,7 +13,7 @@ from apps.common.queries import paginate_queryset, parse_bool_param
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction, RolePermission, ScopeType, UserRole
 from apps.iam.permissions import PortalPermission
-from apps.iam.services import has_scoped_permission
+from apps.iam.services import active_grants_for_user, has_scoped_permission
 
 from .models import (
     Asset,
@@ -84,6 +84,21 @@ def _get_or_404(model_or_qs, pk, label: str = "Record"):
     if obj is None:
         raise NotFound(f"{label} not found.")
     return obj
+
+
+def _resolve_grant_department_id(request):
+    grant = getattr(request, "active_grant", None)
+    if grant is None:
+        user = getattr(request, "user", None)
+        session = getattr(request, "auth", None)
+        if not user or not getattr(user, "is_authenticated", False) or not session:
+            return None
+        grant = (
+            active_grants_for_user(user)
+            .filter(id=getattr(session, "active_grant_id", None))
+            .first()
+        )
+    return getattr(getattr(grant, "user_role", None), "department_id", None)
 
 
 def _has_ast_perm(request, resource: str, action: str) -> bool:
@@ -204,8 +219,7 @@ class AssetOverviewView(APIView):
     permission_map = {"GET": [("FR-AST", "asset", PermissionAction.VIEW)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(responses={200: OpenApiTypes.OBJECT}, tags=["Assets (FR-AST)"])
     def get(self, request):
@@ -267,8 +281,7 @@ class AssetListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         parameters=[
@@ -357,8 +370,7 @@ class AssetDetailView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(responses={200: OpenApiTypes.OBJECT}, tags=["Assets (FR-AST)"])
     def get(self, request, asset_id):
@@ -422,8 +434,7 @@ class AssetAllocateView(APIView):
     permission_map = {"POST": [("FR-AST", "asset", PermissionAction.UPDATE)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         request=AssetAllocateSerializer,
@@ -478,8 +489,7 @@ class AssetStatusTransitionView(APIView):
     permission_map = {"POST": [("FR-AST", "asset", PermissionAction.UPDATE)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         request=AssetStatusTransitionSerializer,
@@ -510,8 +520,7 @@ class AssetRegisterCsvExportView(APIView):
     permission_map = {"GET": [("FR-AST", "report", PermissionAction.VIEW)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(responses={200: OpenApiTypes.STR}, tags=["Assets (FR-AST)"])
     def get(self, request):
@@ -532,8 +541,7 @@ class AssetTransferListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(responses={200: AssetTransferSerializer(many=True)}, tags=["Assets (FR-AST)"])
     def get(self, request):
@@ -606,8 +614,7 @@ class AssetTransferActionView(APIView):
     permission_map = {"POST": [("FR-AST", "transfer", PermissionAction.UPDATE)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         operation_id="ast_transfer_action",
@@ -683,8 +690,7 @@ class MaintenancePlanListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(responses={200: MaintenancePlanSerializer(many=True)}, tags=["Assets (FR-AST)"])
     def get(self, request):
@@ -740,8 +746,7 @@ class GenerateDuePreventiveWorkOrdersView(APIView):
     permission_map = {"POST": [("FR-AST", "maintenance", PermissionAction.CREATE)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         request=None,
@@ -774,8 +779,7 @@ class BreakdownListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(responses={200: BreakdownRecordSerializer(many=True)}, tags=["Assets (FR-AST)"])
     def get(self, request):
@@ -819,8 +823,7 @@ class WorkOrderListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         responses={200: MaintenanceWorkOrderSerializer(many=True)},
@@ -896,8 +899,7 @@ class WorkOrderCloseView(APIView):
     permission_map = {"POST": [("FR-AST", "maintenance", PermissionAction.UPDATE)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         request=WorkOrderCloseSerializer,
@@ -933,8 +935,7 @@ class CalibrationListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(responses={200: CalibrationRecordSerializer(many=True)}, tags=["Assets (FR-AST)"])
     def get(self, request):
@@ -980,8 +981,7 @@ class WarrantyAmcContractListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         responses={200: WarrantyAmcContractSerializer(many=True)},
@@ -1032,8 +1032,7 @@ class WarrantyAmcContractDetailView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         responses={200: WarrantyAmcContractSerializer},
@@ -1082,8 +1081,7 @@ class AssetVerificationListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         responses={200: AssetVerificationSerializer(many=True)},
@@ -1146,8 +1144,7 @@ class AssetVerificationResultCreateView(APIView):
     permission_map = {"POST": [("FR-AST", "verification", PermissionAction.CREATE)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         request=AssetVerificationResultSerializer,
@@ -1183,8 +1180,7 @@ class AssetDisposalListCreateView(APIView):
     }
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         responses={200: AssetDisposalRecordSerializer(many=True)},
@@ -1239,8 +1235,7 @@ class AssetDisposalApproveView(APIView):
     permission_map = {"POST": [("FR-AST", "disposal", PermissionAction.APPROVE)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         operation_id="ast_disposal_approve",
@@ -1269,8 +1264,7 @@ class AssetDisposalRejectView(APIView):
     permission_map = {"POST": [("FR-AST", "disposal", PermissionAction.APPROVE)]}
 
     def get_permission_department_id(self, request):
-        grant = getattr(request, "active_grant", None)
-        return getattr(getattr(grant, "user_role", None), "department_id", None)
+        return _resolve_grant_department_id(request)
 
     @extend_schema(
         operation_id="ast_disposal_reject",

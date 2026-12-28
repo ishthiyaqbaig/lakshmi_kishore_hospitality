@@ -459,7 +459,35 @@ def test_blood_bank_invalid_patient_hospital_and_maternity_integration_fail_clos
     queue_res = r17_client.get("/api/v1/blood-bank/requests/?search=ENC-BBK-MAT-INT")
     assert queue_res.status_code == 200
     assert queue_res.data["meta"]["pagination"]["count"] == 1
-    assert queue_res.data["data"][0]["status"] == "pending_review"
+    row = queue_res.data["data"][0]
+    assert row["status"] == "pending_review"
+    assert row["encounter_id"] == str(enc_ok.id)
+    assert row["encounter_status"] == EncounterStatus.IN_PROGRESS
+    assert row["department_code"] == fixtures["opd_dept"].code
+    assert row["department_name"] == fixtures["opd_dept"].name
+    assert row["updated_at"] is not None
+    assert row["tracking"]["current_stage"] == "intake_recorded"
+    assert row["tracking"]["fulfillment_blocked"] is True
+    assert row["tracking"]["next_gate"] == "clinical_governance_and_lab_screening"
+    assert "inventory_custody_unavailable" in row["tracking"]["blocked_gates"]
+    assert "fr_lab_screening_contract_unavailable" in row["tracking"]["blocked_gates"]
+    assert "transfusion_release_policy_pending" in row["tracking"]["blocked_gates"]
+
+    # Department search and validated status query filtering
+    dept_search = r17_client.get(
+        f"/api/v1/blood-bank/requests/?search={fixtures['opd_dept'].code}&status=pending_review"
+    )
+    assert dept_search.status_code == 200
+    assert dept_search.data["meta"]["pagination"]["count"] == 1
+    assert r17_client.get("/api/v1/blood-bank/requests/?status=issued").status_code == 400
+    assert (
+        r17_client.post(
+            "/api/v1/blood-bank/requests/",
+            {"component": "PRBC", "quantity": 1},
+            format="json",
+        ).status_code
+        == 405
+    )
 
     # Zero active hospitals fails closed (403)
     HospitalProfile.objects.update(is_active=False)

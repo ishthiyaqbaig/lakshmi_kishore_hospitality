@@ -145,8 +145,10 @@ export function PharmacyStockPanel() {
               <p className="text-xl font-bold text-red-700">{stock.summary.expired_batches}</p>
             </Card>
             <Card className="space-y-1">
-              <p className="text-xs text-muted">Quarantined</p>
-              <p className="text-xl font-bold text-amber-700">{stock.summary.quarantined_batches}</p>
+              <p className="text-xs text-muted">Quarantined / Blocked</p>
+              <p className="text-xl font-bold text-amber-700">
+                {stock.summary.quarantined_batches} / {stock.summary.blocked_batches ?? 0}
+              </p>
             </Card>
             <Card className="space-y-1">
               <p className="text-xs text-muted">Low-Stock SKUs</p>
@@ -166,6 +168,7 @@ export function PharmacyStockPanel() {
                       <th className="px-2 py-2">Available</th>
                       <th className="px-2 py-2">Reorder Level</th>
                       <th className="px-2 py-2">Indicator</th>
+                      <th className="px-2 py-2">Billing Mapping</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
@@ -184,6 +187,16 @@ export function PharmacyStockPanel() {
                             <StatusBadge label="Out of stock" tone="error" />
                           ) : (
                             <StatusBadge label="In stock" tone="ok" />
+                          )}
+                        </td>
+                        <td className="px-2 py-2 text-xs">
+                          {item.has_billing_mapping ? (
+                            <StatusBadge
+                              label={item.billing_service_code ?? "Mapped"}
+                              tone="ok"
+                            />
+                          ) : (
+                            <StatusBadge label="Mapping missing" tone="warn" />
                           )}
                         </td>
                       </tr>

@@ -403,3 +403,251 @@ def test_end_to_end_radiology_api_lifecycle_attachments_scheduling_billing_and_e
     with pytest.raises(RuntimeError):
         settings.RADIOLOGY_PACS_ADAPTER = "orthanc"
         get_pacs_adapter()
+
+
+@pytest.mark.django_db
+def test_radiologist_department_scoped_orders_isolation_and_restricted_actions():
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from rest_framework.test import APIClient
+
+    from apps.administration.models import Department, HospitalProfile, ServiceCatalog
+    from apps.appointments.tests import _attach_session, seed_appointment_fixtures
+    from apps.iam.models import (
+        AccountState,
+        IdentityType,
+        PermissionAction,
+        Role,
+        User,
+        UserRole,
+        Workspace,
+        WorkspaceGrant,
+    )
+    from apps.opd.models import Encounter, EncounterStatus
+    from apps.patients.models import Patient
+    from apps.radiology.models import ImagingModality, ImagingOrder, ImagingProcedure
+
+    fixtures = seed_appointment_fixtures()
+    now = timezone.now()
+    hospital = fixtures["hospital"]
+
+    rad_dept, _ = Department.objects.get_or_create(
+        hospital=hospital,
+        code="RAD",
+        defaults={"name": "Radiology", "is_clinical": True},
+    )
+    other_rad_dept, _ = Department.objects.get_or_create(
+        hospital=hospital,
+        code="RAD-2",
+        defaults={"name": "Nuclear Medicine", "is_clinical": True},
+    )
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="OTH",
+        hospital_name="Other Synthetic Hospital",
+        currency_code="INR",
+        is_active=True,
+    )
+    other_hosp_dept = Department.objects.create(
+        hospital=other_hospital,
+        code="RAD-OTH",
+        name="Other Hospital Radiology",
+        is_clinical=True,
+    )
+
+    rad_ws, _ = Workspace.objects.get_or_create(
+        slug="radiology",
+        defaults={"portal_index": 11, "name": "Radiology", "requires_grant": True},
+    )
+    r09, _ = Role.objects.get_or_create(code="R-09", defaults={"name": "Radiologist"})
+    r03 = Role.objects.get(code="R-03")
+    _grant_rad_permissions(
+        r09,
+        [
+            ("procedure", PermissionAction.VIEW),
+            ("order", PermissionAction.VIEW),
+            ("order", PermissionAction.UPDATE),
+            ("report", PermissionAction.VIEW),
+            ("report", PermissionAction.CREATE),
+            ("report", PermissionAction.APPROVE),
+        ],
+    )
+    _grant_rad_permissions(
+        r03,
+        [("order", PermissionAction.VIEW), ("procedure", PermissionAction.VIEW)],
+    )
+
+    rad_user = User.objects.create_user(
+        username="rad.tester.unit",
+        password="SyntheticTest!Pass99",
+        first_name="Rad",
+        last_name="Tester",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    rad_user_role = UserRole.objects.create(
+        user=rad_user,
+        role=r09,
+        department=rad_dept,
+        assigned_by=fixtures["rec_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    rad_grant = WorkspaceGrant.objects.create(
+        user_role=rad_user_role,
+        workspace=rad_ws,
+        approved_by=fixtures["rec_user"],
+        valid_from=now - timedelta(days=1),
+    )
+
+    encounter = Encounter.objects.create(
+        encounter_number="ENC-RAD-001",
+        patient=fixtures["patient_1"],
+        doctor=fixtures["doc_profile_1"],
+        department=fixtures["opd_dept"],
+        created_by=fixtures["doc_user_1"],
+        status=EncounterStatus.IN_PROGRESS,
+    )
+    rad_service = ServiceCatalog.objects.create(
+        service_code="RAD-XR-01",
+        name="Chest X-Ray",
+        service_category="RADIOLOGY",
+        department=rad_dept,
+    )
+    modality = ImagingModality.objects.create(
+        hospital=hospital,
+        code="XR",
+        name="X-Ray",
+        created_by=rad_user,
+    )
+    procedure = ImagingProcedure.objects.create(
+        hospital=hospital,
+        modality=modality,
+        service=rad_service,
+        code="XR-CHEST",
+        name="Chest PA",
+        created_by=rad_user,
+    )
+    own_order = ImagingOrder.objects.create(
+        hospital=hospital,
+        order_number="RAD-27-000001",
+        patient=fixtures["patient_1"],
+        encounter=encounter,
+        procedure=procedure,
+        ordered_by=fixtures["doc_user_1"],
+        ordering_department=fixtures["opd_dept"],
+        radiology_department=rad_dept,
+        clinical_indication="Cough",
+        idempotency_key="rad-own-1",
+        created_by=fixtures["doc_user_1"],
+    )
+    other_dept_order = ImagingOrder.objects.create(
+        hospital=hospital,
+        order_number="RAD-27-000002",
+        patient=fixtures["patient_1"],
+        encounter=encounter,
+        procedure=procedure,
+        ordered_by=fixtures["doc_user_1"],
+        ordering_department=fixtures["opd_dept"],
+        radiology_department=other_rad_dept,
+        clinical_indication="Follow-up",
+        idempotency_key="rad-other-dept-1",
+        created_by=fixtures["doc_user_1"],
+    )
+
+    other_patient = Patient.objects.create(
+        hospital=other_hospital,
+        uhid="OTH-RAD-0001",
+        first_name="Other",
+        last_name="Patient",
+        age_years_estimate=40,
+    )
+    other_hosp_service = ServiceCatalog.objects.create(
+        service_code="RAD-XR-OTH",
+        name="Other Chest X-Ray",
+        service_category="RADIOLOGY",
+        department=other_hosp_dept,
+    )
+    other_hosp_modality = ImagingModality.objects.create(
+        hospital=other_hospital,
+        code="XR",
+        name="X-Ray",
+        created_by=rad_user,
+    )
+    other_hosp_proc = ImagingProcedure.objects.create(
+        hospital=other_hospital,
+        modality=other_hosp_modality,
+        service=other_hosp_service,
+        code="XR-CHEST",
+        name="Chest PA",
+        created_by=rad_user,
+    )
+    other_hosp_order = ImagingOrder.objects.create(
+        hospital=other_hospital,
+        order_number="RAD-27-000003",
+        patient=other_patient,
+        encounter=encounter,
+        procedure=other_hosp_proc,
+        ordered_by=fixtures["doc_user_1"],
+        ordering_department=fixtures["opd_dept"],
+        radiology_department=other_hosp_dept,
+        clinical_indication="Foreign hospital",
+        idempotency_key="rad-other-hosp-1",
+        created_by=fixtures["doc_user_1"],
+    )
+
+    rad_client = APIClient()
+    _attach_session(rad_client, rad_user, rad_grant)
+
+    for allowed_get in (
+        "/api/v1/radiology/orders/",
+        f"/api/v1/radiology/orders/{own_order.id}/",
+        f"/api/v1/radiology/orders/{own_order.id}/history/",
+        "/api/v1/radiology/modalities/",
+        "/api/v1/radiology/procedures/",
+        "/api/v1/radiology/reports/",
+    ):
+        resp = rad_client.get(allowed_get)
+        assert resp.status_code == 200, f"Expected 200 on {allowed_get}, got {resp.status_code}: {resp.data}"
+
+    listed_ids = {row["id"] for row in rad_client.get("/api/v1/radiology/orders/").data["data"]}
+    assert str(own_order.id) in listed_ids
+    assert str(other_dept_order.id) not in listed_ids
+    assert str(other_hosp_order.id) not in listed_ids
+
+    assert rad_client.get(f"/api/v1/radiology/orders/{other_dept_order.id}/").status_code == 404
+    assert rad_client.get(f"/api/v1/radiology/orders/{other_hosp_order.id}/").status_code == 404
+
+    # Doctor-only POST on /orders/ stays forbidden for R-09 in radiology workspace
+    assert rad_client.post("/api/v1/radiology/orders/", {}, format="json").status_code == 403
+
+    # Department-less R-09 role fails closed under ScopeType.DEPARTMENT
+    deptless_ur = UserRole.objects.create(
+        user=rad_user,
+        role=r09,
+        department=None,
+        assigned_by=fixtures["rec_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    deptless_grant = WorkspaceGrant.objects.create(
+        user_role=deptless_ur,
+        workspace=rad_ws,
+        approved_by=fixtures["rec_user"],
+        valid_from=now - timedelta(days=1),
+    )
+    deptless_client = APIClient()
+    _attach_session(deptless_client, rad_user, deptless_grant)
+    assert deptless_client.get("/api/v1/radiology/orders/").status_code == 403
+
+    # Doctor cannot perform radiology-only actions, and billing role cannot read radiology orders
+    doc_client = APIClient()
+    _attach_session(doc_client, fixtures["doc_user_1"], fixtures["doc1_grant"])
+    assert doc_client.get("/api/v1/radiology/orders/").status_code == 200
+    assert doc_client.post(f"/api/v1/radiology/orders/{own_order.id}/schedule/", {}, format="json").status_code == 403
+    assert doc_client.post("/api/v1/radiology/reports/", {}, format="json").status_code == 403
+
+    bil_client = APIClient()
+    _attach_session(bil_client, fixtures["bil_user"], fixtures["bil_grant"])
+    assert bil_client.get("/api/v1/radiology/orders/").status_code == 403

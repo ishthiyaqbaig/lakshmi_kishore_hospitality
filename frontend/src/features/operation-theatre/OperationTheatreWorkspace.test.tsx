@@ -788,4 +788,136 @@ describe("OperationTheatreWorkspace", () => {
     expect(screen.getAllByText("partial").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/120 \/ 360/)).toBeInTheDocument();
   });
+
+  it("switches cleanly between OT Dashboard, Surgery Worklist, and OT Checklists without fabricating checklists", async () => {
+    const apiSpy = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path, init) => {
+      if (path.startsWith("/ot/surgeries/?")) {
+        return {
+          data: [{ ...SAMPLE_SURGERY, status: "preop_ready", who_checklist_completed: false }],
+          meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: { page: 1, page_size: 20, total_count: 1, total_pages: 1, has_next: false, has_previous: false } },
+          links: null,
+        } as never;
+      }
+      if (path.startsWith("/ot/rooms/?")) {
+        return { data: SAMPLE_ROOMS, meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null }, links: null } as never;
+      }
+      if (path === "/ot/surgeries/surg-1/") {
+        return { data: SAMPLE_DETAIL, meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null }, links: null } as never;
+      }
+      if (path === "/ot/surgeries/surg-1/checklist/" && init?.method === "POST") {
+        return {
+          data: {
+            id: "chk-1",
+            surgery: "surg-1",
+            sign_in_completed: true,
+            sign_in_identity_site_confirmed: true,
+            sign_in_consent_confirmed: true,
+            sign_in_allergy_airway_checked: true,
+            sign_in_anaesthesia_safety_checked: true,
+            sign_in_by: "n1",
+            sign_in_at: "2026-12-17T08:50:00Z",
+            time_out_completed: false,
+            time_out_team_introduced: false,
+            time_out_procedure_site_confirmed: false,
+            time_out_antibiotic_prophylaxis_confirmed: false,
+            time_out_critical_events_reviewed: false,
+            time_out_sterile_batch_verified: null,
+            time_out_by: null,
+            time_out_at: null,
+            sign_out_completed: false,
+            sign_out_procedure_recorded: false,
+            sign_out_counts_reconciled: false,
+            sign_out_specimens_labelled: false,
+            sign_out_equipment_issues_notes: "",
+            sign_out_by: null,
+            sign_out_at: null,
+            notes: "Verified sign-in",
+          },
+          meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null },
+          links: null,
+        } as never;
+      }
+      if (path === "/ot/surgeries/surg-1/checklist/") {
+        return { data: null, meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null }, links: null } as never;
+      }
+      return { data: [], meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null }, links: null } as never;
+    });
+
+    const { rerender } = render(
+      <OperationTheatreWorkspace
+        effectivePermissions={FULL_OT_PERMS}
+        roleCode="R-04"
+        activeTab="Overview"
+      />,
+    );
+
+    expect(await screen.findByText("Operation Theatre Dashboard")).toBeInTheDocument();
+    expect(screen.queryByText("Surgical Case Schedule")).toBeNull();
+    expect(screen.getByText("0 / 1")).toBeInTheDocument();
+    expect(screen.getByText("1 cleaning required")).toBeInTheDocument();
+    expect(await screen.findByText("WHO Checklist Pending")).toBeInTheDocument();
+
+    rerender(
+      <OperationTheatreWorkspace
+        effectivePermissions={FULL_OT_PERMS}
+        roleCode="R-04"
+        activeTab="Schedule"
+      />,
+    );
+    expect(await screen.findByText("Surgical Case Schedule")).toBeInTheDocument();
+    expect(screen.queryByText("Operation Theatre Dashboard")).toBeNull();
+
+    rerender(
+      <OperationTheatreWorkspace
+        effectivePermissions={FULL_OT_PERMS}
+        roleCode="R-04"
+        activeTab="Checklists"
+      />,
+    );
+    expect(await screen.findByText("WHO Surgical Safety Checklists")).toBeInTheDocument();
+    expect(screen.queryByText("Surgical Case Schedule")).toBeNull();
+    expect(await screen.findByText("Phase 1 · Sign-In")).toBeInTheDocument();
+    expect(screen.getAllByText("Pending").length).toBeGreaterThanOrEqual(3);
+
+    // Must never auto-POST checklist on load
+    expect(
+      apiSpy.mock.calls.filter(([p, o]) => p.includes("/checklist/") && o?.method === "POST"),
+    ).toHaveLength(0);
+
+    // Authorized update submits explicit phase payload
+    fireEvent.click(screen.getByLabelText(/Identity & surgical site confirmed/));
+    fireEvent.click(screen.getByRole("button", { name: "Save checklist phase" }));
+    await screen.findByText("WHO checklist phase 'sign_in' saved.");
+    expect(apiSpy).toHaveBeenCalledWith(
+      "/ot/surgeries/surg-1/checklist/",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("enforces checklist permission boundaries and shows empty state when no surgeries exist", async () => {
+    vi.spyOn(apiClient, "apiRequestLive").mockResolvedValue({
+      data: [],
+      meta: { request_id: null, timestamp: "2026-12-17T00:00:00Z", pagination: null },
+      links: null,
+    } as never);
+
+    const readOnlyPerms = FULL_OT_PERMS.filter((p) => p.resource_code !== "checklist");
+    const { rerender } = render(
+      <OperationTheatreWorkspace
+        effectivePermissions={readOnlyPerms}
+        roleCode="R-04"
+        activeTab="Checklists"
+      />,
+    );
+    expect(await screen.findByText("WHO safety checklists restricted")).toBeInTheDocument();
+
+    rerender(
+      <OperationTheatreWorkspace
+        effectivePermissions={FULL_OT_PERMS}
+        roleCode="R-04"
+        activeTab="Checklists"
+      />,
+    );
+    expect(await screen.findByText("No surgical cases available for checklists")).toBeInTheDocument();
+  });
 });

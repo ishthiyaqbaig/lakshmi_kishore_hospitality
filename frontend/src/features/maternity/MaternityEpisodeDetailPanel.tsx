@@ -654,9 +654,10 @@ export function MaternityEpisodeDetailPanel({
           <button
             key={key}
             type="button"
-            className={`rounded-full border px-3 py-1 text-xs font-semibold ${
+            aria-current={section === key ? "page" : undefined}
+            className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
               section === key
-                ? "border-teal bg-teal text-white"
+                ? "border-primary bg-primary text-primary-foreground shadow-sm"
                 : "border-line bg-surface text-ink hover:bg-canvas"
             }`}
             onClick={() => setSection(key)}
