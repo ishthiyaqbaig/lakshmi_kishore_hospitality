@@ -12,6 +12,8 @@ from apps.common.responses import api_success
 from apps.iam.models import PermissionAction, RolePermission, ScopeType
 from apps.iam.permissions import PortalPermission
 from apps.iam.services import active_grants_for_user
+from apps.notifications.models import NotificationPriority
+from apps.notifications.services import try_notify_scoped_recipients
 
 from .contracts import (
     get_ap_pending_handoffs_contract,
@@ -37,6 +39,7 @@ from .serializers import (
     GoodsReceiptSerializer,
     ProcurementApprovalPolicyCreateSerializer,
     ProcurementApprovalPolicySerializer,
+    ProcurementApprovalPolicyUpdateSerializer,
     PurchaseOrderCreateSerializer,
     PurchaseOrderSerializer,
     PurchaseRequisitionCreateSerializer,
@@ -310,6 +313,66 @@ class ApprovalPolicyListCreateView(APIView):
         )
         return api_success(data, request=request, status=code)
 
+class ApprovalPolicyDetailView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain", "administration")
+    allowed_role_codes = ("R-01", "R-02", "R-13", "R-15", "R-16")
+    permission_map = {
+        "GET": [("FR-PRO", "approval_policies", PermissionAction.VIEW)],
+        "PATCH": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
+        "DELETE": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)],
+    }
+    audit_module_code = "FR-PRO"
+    audit_resource_type = "ProcurementApprovalPolicy"
+
+    @extend_schema(
+        operation_id="api_v1_procurement_approval_policy_retrieve",
+        summary="Retrieve a procurement approval policy",
+        responses={200: ProcurementApprovalPolicySerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Procurement"],
+    )
+    def get(self, request, policy_id):
+        _require_hospital_scope(request, "approval_policies", PermissionAction.VIEW)
+        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
+
+    @extend_schema(
+        operation_id="api_v1_procurement_approval_policy_update",
+        summary="Update a procurement approval policy and return it to pending approval",
+        request=ProcurementApprovalPolicyUpdateSerializer,
+        responses={200: ProcurementApprovalPolicySerializer, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Procurement"],
+    )
+    def patch(self, request, policy_id):
+        _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
+        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        serializer = ProcurementApprovalPolicyUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        for field, value in serializer.validated_data.items():
+            setattr(policy, field, value)
+        policy.is_approved = False
+        policy.approved_by = None
+        policy.approved_at = None
+        policy.configured_by = request.user
+        policy.save()
+        return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
+
+    @extend_schema(
+        operation_id="api_v1_procurement_approval_policy_deactivate",
+        summary="Deactivate a procurement approval policy",
+        responses={200: ProcurementApprovalPolicySerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Procurement"],
+    )
+    def delete(self, request, policy_id):
+        _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
+        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy.is_active = False
+        policy.is_approved = False
+        policy.approved_by = None
+        policy.approved_at = None
+        policy.save(update_fields=["is_active", "is_approved", "approved_by", "approved_at", "updated_at"])
+        return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
+
 
 class ApprovalPolicyApproveView(APIView):
     permission_classes = [PortalPermission]
@@ -348,6 +411,43 @@ class ApprovalPolicyApproveView(APIView):
             ),
         )
         return api_success(data, request=request, status=code)
+
+
+class ApprovalPolicyRequestApprovalView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain", "administration", "management")
+    allowed_role_codes = ("R-01", "R-02", "R-13", "R-15", "R-16")
+    permission_map = {"POST": [("FR-PRO", "approval_policies", PermissionAction.CONFIGURE)]}
+    audit_module_code = "FR-PRO"
+    audit_resource_type = "ProcurementApprovalPolicy"
+
+    @extend_schema(
+        operation_id="api_v1_procurement_approval_policy_request_approval",
+        summary="Request approval for a pending procurement policy",
+        request=None,
+        responses={202: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Procurement"],
+    )
+    def post(self, request, policy_id):
+        _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
+        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        if policy.is_approved:
+            return api_error(code="POLICY_ALREADY_APPROVED", message="This policy is already approved.", status_code=409, request=request)
+        created = try_notify_scoped_recipients(
+            workspace_slug="supply-chain",
+            event_type="procurement.policy.approval_requested",
+            event_key=f"procurement-policy-approval:{policy.id}",
+            title="Procurement policy approval requested",
+            message=f"{policy.policy_code} requires administrator approval.",
+            resource_type="ProcurementApprovalPolicy",
+            resource_id=policy.id,
+            module_code="FR-PRO",
+            role_codes=("R-01", "R-02"),
+            priority=NotificationPriority.HIGH,
+            action_path="/portal/supply-chain?section=purchase-orders&view=policy",
+            created_by=request.user,
+        )
+        return api_success({"requested": True, "notifications_created": len(created)}, request=request, status=202)
 
 
 class SupplierListCreateView(APIView):
@@ -1227,6 +1327,11 @@ class GoodsReceiptListCreateView(GoodsReceiptDepartmentScopeMixin, APIView):
             request=request,
             scope="procurement.grn.create",
             payload=request.data,
+            # A receipt creates an immutable GRN and contributes to the PO's
+            # cumulative received quantity.  It must therefore be retriable
+            # only with the caller's stable operation key; otherwise a network
+            # retry could create a second receipt before the client sees 201.
+            require_key=True,
             work_fn=lambda: (
                 status.HTTP_201_CREATED,
                 GoodsReceiptSerializer(

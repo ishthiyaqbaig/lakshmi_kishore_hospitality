@@ -38,7 +38,7 @@ from apps.iam.models import (
 )
 from apps.integration.models import IntegrationOutbox
 from apps.opd.models import Encounter, EncounterStatus, OpdFollowUpPlan
-from apps.patients.models import ConsentStatus, PatientConsent
+from apps.patients.models import ConsentStatus, IdentityStatus, PatientConsent
 from apps.prescriptions.models import Prescription
 
 from .adapters import VideoSessionProvisionResult
@@ -197,7 +197,8 @@ def _setup_tel_env():
     # Bind pat_user as portal user for patient_1 and configure active Tariffs for consultation billing
     p1 = fx["patient_1"]
     p1.portal_user = fx["pat_user"]
-    p1.save(update_fields=["portal_user"])
+    p1.identity_status = IdentityStatus.VERIFIED
+    p1.save(update_fields=["portal_user", "identity_status"])
 
     now = timezone.now()
     for svc, price in (
@@ -1037,6 +1038,16 @@ def test_tel_rbac_ownership_department_isolation_and_audit():
     assert it_cli.get("/api/v1/telemedicine/sessions/").status_code == 403
     assert doc1.get(f"/api/v1/telemedicine/sessions/{cid}/").status_code == 200
     assert pat.get(f"/api/v1/telemedicine/sessions/{cid}/").status_code == 200
+
+    # A department permission with no department on the active grant must not
+    # become hospital-wide when TEL supplies resource scope from the session.
+    doc1_user_role = env["doc1_grant"].user_role
+    assigned_department_id = doc1_user_role.department_id
+    doc1_user_role.department = None
+    doc1_user_role.save(update_fields=["department"])
+    assert doc1.get(f"/api/v1/telemedicine/sessions/{cid}/").status_code == 403
+    doc1_user_role.department_id = assigned_department_id
+    doc1_user_role.save(update_fields=["department"])
 
     assert AuditEvent.objects.filter(
         module_code="FR-TEL", outcome=AuditOutcome.DENIED

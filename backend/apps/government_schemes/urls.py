@@ -6,6 +6,7 @@ from .views import (
     GovAuthorizationSubmitView,
     GovBeneficiaryCollectionView,
     GovBeneficiaryExternalVerifyView,
+    GovBeneficiaryReviewView,
     GovClaimCollectionView,
     GovClaimContributionCollectView,
     GovClaimDetailView,
@@ -28,6 +29,11 @@ urlpatterns = [
         "beneficiaries/<str:beneficiary_id>/verify-external/",
         GovBeneficiaryExternalVerifyView.as_view(),
         name="gov-beneficiary-verify-external",
+    ),
+    path(
+        "beneficiaries/<str:beneficiary_id>/review/",
+        GovBeneficiaryReviewView.as_view(),
+        name="gov-beneficiary-review",
     ),
     path("authorizations/", GovAuthorizationCollectionView.as_view(), name="gov-authorizations"),
     path(

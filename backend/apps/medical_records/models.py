@@ -649,6 +649,13 @@ class MrdAccessAuditLog(BaseUUIDModel):
 
     objects = AppendOnlyMrdManager()
 
+    hospital = models.ForeignKey(
+        "administration.HospitalProfile",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="mrd_access_audit_logs",
+    )
     record = models.ForeignKey(
         MedicalRecordIndex,
         on_delete=models.PROTECT,

@@ -43,7 +43,7 @@ export function AppShell({
   onSwitchGrant,
   children,
 }: AppShellProps) {
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
   const { lang, setLang } = usePreferences();
   const dashboardLanguage = (["en", "te", "hi", "ur"][lang] ?? "en") as DashboardLanguage;
   const portalDisplayName = getPortalDisplayName(portal.slug, portal.name, dashboardLanguage);
@@ -65,6 +65,8 @@ export function AppShell({
         grants={grants}
         activeGrantId={activeGrantId}
         onSwitchGrant={onSwitchGrant}
+        effectivePermissions={user?.effective_permissions ?? []}
+        onNavigatePath={onNavigatePath}
         language={dashboardLanguage}
         collapsed={collapsed}
         onToggleCollapsed={() => setCollapsed((value) => !value)}

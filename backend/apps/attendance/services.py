@@ -715,11 +715,14 @@ def build_monthly_attendance_report(
     department_id: str | None = None,
     employee_id: str | None = None,
     status: str | None = None,
+    hospital_id=None,
 ) -> dict[str, list[dict[str, Any]]]:
     qs = AttendanceRecord.objects.select_related("employee", "department").filter(
         attendance_date__gte=start_date,
         attendance_date__lte=end_date,
     )
+    if hospital_id is not None:
+        qs = qs.filter(department__hospital_id=hospital_id)
     if department_id:
         qs = qs.filter(department_id=department_id)
     if employee_id:
@@ -780,6 +783,10 @@ def build_monthly_attendance_report(
         start_date__lte=end_date,
         end_date__gte=start_date,
     )
+    if hospital_id is not None:
+        approved_leaves = approved_leaves.filter(
+            employee__department__hospital_id=hospital_id
+        )
     if department_id:
         approved_leaves = approved_leaves.filter(employee__department_id=department_id)
     if employee_id:

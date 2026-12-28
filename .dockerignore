@@ -1,0 +1,15 @@
+﻿.git/
+.neon/
+.env
+.env.*
+**/.pytest_cache/
+**/__pycache__/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.tox/
+**/.venv/
+**/venv/
+**/node_modules/
+**/.vite-cache/
+**/*.py[cod]
+**/*.log

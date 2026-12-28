@@ -38,6 +38,7 @@ from apps.patients.dependencies import (
 )
 from apps.patients.models import (
     ConsentStatus,
+    IdentityStatus,
     Patient,
     PatientConsent,
     PatientEmergencyContact,
@@ -290,6 +291,9 @@ def test_patient_model_constraints_and_non_deletable_protection():
 @pytest.mark.django_db
 def test_registration_optional_phone_email_and_cr02_separation():
     fx = _seed_iam_patient_fixtures()
+    patient_account_count_before = User.objects.filter(
+        identity_type=IdentityType.PATIENT
+    ).count()
     rf = RequestFactory()
     req = rf.post("/api/v1/patients/")
     req.user = fx["rec_user"]
@@ -338,6 +342,13 @@ def test_registration_optional_phone_email_and_cr02_separation():
     assert PatientGuardian.objects.filter(patient_id=result.payload["id"]).count() == 0
     assert PatientEmergencyContact.objects.filter(patient_id=result.payload["id"]).count() == 1
     assert PatientConsent.objects.filter(patient_id=result.payload["id"]).count() == 0
+    registered_patient = Patient.objects.get(id=result.payload["id"])
+    assert registered_patient.identity_status == IdentityStatus.UNVERIFIED
+    assert registered_patient.portal_user_id is None
+    assert (
+        User.objects.filter(identity_type=IdentityType.PATIENT).count()
+        == patient_account_count_before
+    )
     with pytest.raises(PermissionError):
         PatientEmergencyContact.objects.all().delete()
     assert AuditEvent.objects.filter(action="patient.registered", patient_id=result.payload["id"]).count() == 1

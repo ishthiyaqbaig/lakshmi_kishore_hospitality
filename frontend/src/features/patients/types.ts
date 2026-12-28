@@ -158,6 +158,7 @@ export interface PatientIdentifierItem {
 }
 
 export interface PatientDetail extends PatientSummary {
+  hospital_name?: string;
   middle_name: string | null;
   gender_identity: string | null;
   blood_group: string | null;

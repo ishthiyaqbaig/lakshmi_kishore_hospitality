@@ -148,6 +148,11 @@ class ProcurementApprovalPolicyCreateSerializer(serializers.Serializer):
         return clean
 
 
+class ProcurementApprovalPolicyUpdateSerializer(ProcurementApprovalPolicyCreateSerializer):
+    policy_code = serializers.CharField(max_length=40, required=False)
+    name = serializers.CharField(max_length=160, required=False)
+
+
 class ApprovalDecisionSerializer(serializers.Serializer):
     notes = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
 

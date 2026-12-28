@@ -10,8 +10,10 @@ from .views import (
     ServiceCatalogListCreateView,
     SpecializationListCreateView,
     TariffDetailPatchView,
+    TariffHistoryView,
     TariffListCreateView,
     TariffResolveView,
+    TariffRevisionCreateView,
 )
 
 urlpatterns = [
@@ -26,6 +28,11 @@ urlpatterns = [
         "specializations/",
         SpecializationListCreateView.as_view(),
         name="admin-specializations",
+    ),
+    path(
+        "specializations/<uuid:pk>/",
+        SpecializationListCreateView.as_view(),
+        name="admin-specialization-detail",
     ),
     path(
         "service-catalog/",
@@ -44,6 +51,8 @@ urlpatterns = [
         TariffDetailPatchView.as_view(),
         name="admin-tariff-detail",
     ),
+    path("tariffs/<uuid:pk>/revisions/", TariffRevisionCreateView.as_view(), name="admin-tariff-revision"),
+    path("tariffs/<uuid:pk>/history/", TariffHistoryView.as_view(), name="admin-tariff-history"),
     path(
         "document-sequences/",
         DocumentSequenceListCreateView.as_view(),

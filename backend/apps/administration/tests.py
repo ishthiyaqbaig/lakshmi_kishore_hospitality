@@ -601,7 +601,7 @@ def test_fr_adm_and_fr_iam_17_endpoints_rbac_and_audit(db):
     for iam_client in (admin_client, aud_client, it_client):
         roles_res = iam_client.get("/api/v1/iam/roles/?page_size=20")
         assert roles_res.status_code == 200
-        assert roles_res.data["meta"]["pagination"]["count"] == 16
+        assert roles_res.data["meta"]["pagination"]["count"] == 17
         perms_res = iam_client.get("/api/v1/iam/permissions/?module_code=FR-ADM")
         assert perms_res.status_code == 200
         assert perms_res.data["meta"]["pagination"]["count"] >= 5

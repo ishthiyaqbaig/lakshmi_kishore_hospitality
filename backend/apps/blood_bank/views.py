@@ -1,9 +1,11 @@
 from django.db import transaction
-from drf_spectacular.utils import extend_schema
+from django.db.models import Q
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.views import APIView
 
+from apps.administration.models import HospitalProfile
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.queries import paginate_queryset
@@ -16,16 +18,46 @@ from apps.opd.services import get_authorized_encounter_for_doctor
 
 from .models import BloodRequest
 
+ALLOWED_PRIORITIES = ("routine", "urgent")
+ALLOWED_QUEUE_ROLES = ("R-01", "R-17")
+
+QUEUE_QUERY_PARAMETERS = [
+    OpenApiParameter(name="search", required=False, type=str),
+    OpenApiParameter(name="priority", required=False, type=str, enum=list(ALLOWED_PRIORITIES)),
+    OpenApiParameter(name="page", required=False, type=int),
+    OpenApiParameter(name="page_size", required=False, type=int),
+]
+
 
 class BloodRequestInput(serializers.Serializer):
-    component = serializers.CharField(max_length=120)
+    """Validated clinician input for OPD blood component intake."""
+
+    component = serializers.CharField(max_length=120, trim_whitespace=True)
     quantity = serializers.IntegerField(min_value=1, max_value=32767)
-    indication = serializers.CharField(max_length=4000)
-    priority = serializers.ChoiceField(choices=["routine", "urgent"])
+    indication = serializers.CharField(max_length=4000, trim_whitespace=True)
+    priority = serializers.ChoiceField(choices=list(ALLOWED_PRIORITIES))
     submission_id = serializers.UUIDField()
+
+    def validate_component(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("Requested component cannot be blank.")
+        return cleaned
+
+    def validate_indication(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("Clinical indication cannot be blank.")
+        return cleaned
 
 
 class BloodRequestOutput(serializers.ModelSerializer):
+    """Read-only blood request representation.
+
+    Fulfillment transitions remain fail-closed pending transfusion governance,
+    so every intake record intentionally reports the `pending_review` queue state.
+    """
+
     patient_uhid = serializers.CharField(source="encounter.patient.uhid")
     encounter_number = serializers.CharField(source="encounter.encounter_number")
     clinician = serializers.CharField(source="requested_by.full_name")
@@ -67,6 +99,55 @@ def request_rows():
     return BloodRequest.objects.select_related("encounter__patient", "requested_by")
 
 
+def _filter_requests(queryset, request):
+    """Apply validated search and priority filters without widening tenant scope."""
+    search = (request.query_params.get("search") or "").strip()
+    if search:
+        queryset = queryset.filter(
+            Q(encounter__patient__uhid__icontains=search)
+            | Q(encounter__encounter_number__icontains=search)
+            | Q(component__icontains=search)
+            | Q(indication__icontains=search)
+            | Q(requested_by__first_name__icontains=search)
+            | Q(requested_by__last_name__icontains=search)
+        )
+    priority = (request.query_params.get("priority") or "").strip().lower()
+    if priority:
+        if priority not in ALLOWED_PRIORITIES:
+            raise ValidationError(
+                {"priority": "Priority must be 'routine' or 'urgent'."}
+            )
+        queryset = queryset.filter(priority=priority)
+    return queryset
+
+
+def _resolve_hospital_id_for_queue(user_role):
+    """Resolve hospital scope safely for department-bound and hospital-wide BBK grants.
+
+    Seeded R-17 (Blood Bank Officer) and R-01 (Hospital Administrator) grants may
+    omit a department in single-hospital deployments. Multi-hospital deployments
+    fail closed whenever `user_role.department` is unset.
+    """
+    department = user_role.department
+    if department is not None:
+        if not HospitalProfile.objects.filter(
+            id=department.hospital_id, is_active=True
+        ).exists():
+            raise PermissionDenied("An active hospital-linked department is required.")
+        return department.hospital_id
+
+    active_hospital_ids = list(
+        HospitalProfile.objects.filter(is_active=True)
+        .order_by("created_at")
+        .values_list("id", flat=True)[:2]
+    )
+    if len(active_hospital_ids) != 1:
+        raise PermissionDenied(
+            "Hospital scope could not be resolved; a hospital-linked department is required."
+        )
+    return active_hospital_ids[0]
+
+
 class EncounterBloodRequestsView(BloodBankView):
     allowed_workspaces = ("doctor",)
     allowed_role_codes = ("R-03",)
@@ -75,16 +156,19 @@ class EncounterBloodRequestsView(BloodBankView):
         "POST": [("FR-OPD", "encounter", "update")],
     }
 
-    @extend_schema(responses=BloodRequestOutput(many=True), tags=["Blood Bank"])
+    @extend_schema(
+        parameters=QUEUE_QUERY_PARAMETERS,
+        responses=BloodRequestOutput(many=True),
+        tags=["Blood Bank"],
+    )
     def get(self, request, encounter_id):
         encounter, _ = get_authorized_encounter_for_doctor(
             encounter_id, request=request
         )
         if encounter.patient.hospital_id != encounter.department.hospital_id:
             raise PermissionDenied("Patient and encounter hospital must match.")
-        return paginate_queryset(
-            request_rows().filter(encounter=encounter), request, BloodRequestOutput
-        )
+        rows = _filter_requests(request_rows().filter(encounter=encounter), request)
+        return paginate_queryset(rows, request, BloodRequestOutput)
 
     @extend_schema(
         request=BloodRequestInput,
@@ -138,14 +222,16 @@ class EncounterBloodRequestsView(BloodBankView):
 
 class BloodBankQueueView(BloodBankView):
     allowed_workspaces = ("blood-bank",)
+    allowed_role_codes = ALLOWED_QUEUE_ROLES
     required_permissions = [("FR-BBK", "blood_request", "view")]
 
-    @extend_schema(responses=BloodRequestOutput(many=True), tags=["Blood Bank"])
+    @extend_schema(
+        parameters=QUEUE_QUERY_PARAMETERS,
+        responses=BloodRequestOutput(many=True),
+        tags=["Blood Bank"],
+    )
     def get(self, request):
         user_role = request.active_grant.user_role
-        department = user_role.department
-        if department is None:
-            raise PermissionDenied("A hospital-linked department is required.")
         if not RolePermission.objects.filter(
             role=user_role.role,
             permission__module_code="FR-BBK",
@@ -153,9 +239,13 @@ class BloodBankQueueView(BloodBankView):
             permission__action="view",
             scope_type=ScopeType.HOSPITAL,
         ).exists():
-            raise PermissionDenied("Hospital-scoped blood request review permission is required.")
+            raise PermissionDenied(
+                "Hospital-scoped blood request review permission is required."
+            )
+        hospital_id = _resolve_hospital_id_for_queue(user_role)
         rows = request_rows().filter(
-            encounter__department__hospital_id=department.hospital_id,
-            encounter__patient__hospital_id=department.hospital_id,
+            encounter__department__hospital_id=hospital_id,
+            encounter__patient__hospital_id=hospital_id,
         )
+        rows = _filter_requests(rows, request)
         return paginate_queryset(rows, request, BloodRequestOutput)

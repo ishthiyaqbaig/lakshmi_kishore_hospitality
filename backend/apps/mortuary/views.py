@@ -486,7 +486,14 @@ class MortuaryDocumentUploadUnavailableView(APIView):
     allowed_role_codes = MORTUARY_STAFF_ROLE_CODES
 
     def post(self, request, record_id):
-        get_record(request, record_id)
+        record = get_record(request, record_id)
+        audit(
+            request,
+            action="mortuary.document_upload_blocked",
+            resource_type="MortuaryRecord",
+            resource_id=record.id,
+            after={"reason": "document_service_unavailable"},
+        )
         return Response({"error": {"code": "DOCUMENT_SERVICE_UNAVAILABLE", "message": "Secure document upload is unavailable until the hospital DocumentFile service is integrated.", "details": None, "request_id": getattr(request, "request_id", None), "retryable": True, "field_errors": None}}, status=424)
 
 

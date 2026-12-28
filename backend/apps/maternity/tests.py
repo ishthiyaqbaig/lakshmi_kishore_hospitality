@@ -13,6 +13,7 @@ from rest_framework.test import APIClient
 from apps.administration.models import (
     Department,
     DocumentNumberSequence,
+    HospitalProfile,
     ServiceCatalog,
     Tariff,
 )
@@ -1283,3 +1284,373 @@ def test_concurrent_newborn_birth_order_and_maternal_admission_plus_seed_demo_id
     call_command("seed_demo")
     assert Permission.objects.filter(module_code="FR-MAT").count() == perm_count_1 == 15
     assert Ward.objects.filter(code="WARD-MAT").count() == ward_count_1 == 1
+
+
+@pytest.mark.django_db
+def test_maternity_multi_hospital_fail_closed_and_cross_hospital_isolation():
+    env = _setup_mat_env()
+    mother = env["mk_patient"]("M_ISO", "Vasudha", "Rao")
+    obgyn_client = env["client_for"](env["obgyn_user"], env["obgyn_grant"])
+
+    ep_res = obgyn_client.post(
+        "/api/v1/maternity/episodes/",
+        {
+            "patient_id": str(mother.id),
+            "department_id": str(env["mat_dept"].id),
+            "bed_id": str(env["mat_bed_1"].id),
+            "admission_indication": "Routine term admission",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"iso-ep-{uuid.uuid4()}",
+    )
+    assert ep_res.status_code == 201, _err_ctx(ep_res)
+    ep_id = ep_res.data["data"]["id"]
+
+    # Department-null admin succeeds cleanly when exactly 1 active hospital exists
+    admin_client = env["client_for"](env["admin_user"], env["admin_grant"])
+    ok_list = admin_client.get("/api/v1/maternity/episodes/")
+    assert ok_list.status_code == 200, _err_ctx(ok_list)
+
+    # Multi-hospital setup: department-null user must fail closed with 403 + AuditEvent
+    hosp_2 = HospitalProfile.objects.create(
+        hospital_code="HOSP-02",
+        hospital_name="NextCare Branch II",
+        is_active=True,
+    )
+    dept_2 = Department.objects.create(
+        hospital=hosp_2,
+        code="MAT-H2",
+        name="Maternity Branch II",
+        is_clinical=True,
+        allows_appointments=True,
+        is_active=True,
+    )
+    r03 = Role.objects.get(code="R-03")
+    h2_user = User.objects.create(
+        username="mat.h2.doc",
+        first_name="Branch",
+        last_name="Doc",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    h2_ur = UserRole.objects.create(
+        user=h2_user,
+        role=r03,
+        department=dept_2,
+        is_active=True,
+        valid_from=timezone.now(),
+        assigned_by=env["fx"]["rec_grant"].approved_by,
+    )
+    h2_grant = WorkspaceGrant.objects.create(
+        user_role=h2_ur,
+        workspace=env["mat_ws"],
+        valid_from=timezone.now(),
+        approved_by=env["fx"]["rec_grant"].approved_by,
+    )
+    h2_client = env["client_for"](h2_user, h2_grant)
+
+    denied_ambiguous = admin_client.get("/api/v1/maternity/episodes/")
+    assert denied_ambiguous.status_code == 403, _err_ctx(denied_ambiguous)
+    assert AuditEvent.objects.filter(
+        actor_user=env["admin_user"],
+        outcome=AuditOutcome.DENIED,
+        reason="ambiguous_hospital_scope_without_department",
+    ).exists()
+
+    # Branch II clinician must get 404 when reading/mutating Branch I episode
+    assert h2_client.get(f"/api/v1/maternity/episodes/{ep_id}/").status_code == 404
+    assert h2_client.get(f"/api/v1/maternity/episodes/{ep_id}/labour-delivery/").status_code == 404
+    assert h2_client.get(f"/api/v1/maternity/episodes/{ep_id}/charges/").status_code == 404
+    assert h2_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/discharge/",
+        {"discharge_type": "routine", "final_diagnosis": "x", "hospital_course": "y"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"h2-disch-{uuid.uuid4()}",
+    ).status_code == 404
+
+    # 0 active hospitals fails closed with 409 HOSPITAL_NOT_CONFIGURED
+    HospitalProfile.objects.update(is_active=False)
+    zero_hosp = h2_client.get("/api/v1/maternity/dashboard/")
+    assert zero_hosp.status_code == 409, _err_ctx(zero_hosp)
+
+
+@pytest.mark.django_db
+def test_maternity_clinical_state_and_cross_hospital_doctor_guards():
+    env = _setup_mat_env()
+    mother = env["mk_patient"]("M_GUARD", "Priya", "Nair")
+    obgyn_client = env["client_for"](env["obgyn_user"], env["obgyn_grant"])
+
+    # Doctor from another hospital must be rejected when assigned as attending obstetrician
+    hosp_2 = HospitalProfile.objects.create(
+        hospital_code="HOSP-DOC2",
+        hospital_name="Other Hospital",
+        is_active=True,
+    )
+    dept_2 = Department.objects.create(
+        hospital=hosp_2,
+        code="OBG-H2",
+        name="OBG H2",
+        is_clinical=True,
+        allows_appointments=True,
+        is_active=True,
+    )
+    ext_doc_user = User.objects.create(
+        username="ext.h2.obgyn",
+        first_name="Ext",
+        last_name="Doctor",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    ext_doc = DoctorProfile.objects.create(
+        user=ext_doc_user,
+        department=dept_2,
+        registration_number="REG-H2-999",
+        consultation_duration_minutes=20,
+        consultation_room_label="Suite H2",
+        is_available_for_booking=True,
+    )
+    bad_doc_res = obgyn_client.post(
+        "/api/v1/maternity/episodes/",
+        {
+            "patient_id": str(mother.id),
+            "department_id": str(env["mat_dept"].id),
+            "bed_id": str(env["mat_bed_1"].id),
+            "attending_obstetrician_id": str(ext_doc.id),
+            "admission_indication": "Cross-hospital doc check",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"bad-doc-{uuid.uuid4()}",
+    )
+    assert bad_doc_res.status_code == 409, _err_ctx(bad_doc_res)
+    assert bad_doc_res.data["error"]["code"] == "INVALID_DOCTOR_HOSPITAL"
+
+    # High-risk admission emits urgent notification
+    notif_before = Notification.objects.count()
+    ep_res = obgyn_client.post(
+        "/api/v1/maternity/episodes/",
+        {
+            "patient_id": str(mother.id),
+            "department_id": str(env["mat_dept"].id),
+            "bed_id": str(env["mat_bed_1"].id),
+            "risk_category": MaternityRiskCategory.HIGH_RISK,
+            "admission_indication": "Twin gestation high risk",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"hr-ep-{uuid.uuid4()}",
+    )
+    assert ep_res.status_code == 201, _err_ctx(ep_res)
+    ep_id = ep_res.data["data"]["id"]
+    assert Notification.objects.count() > notif_before
+
+    # Labour delivery timestamps and delivery_mode validation
+    now = timezone.now()
+    no_mode = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/labour-delivery/",
+        {
+            "labour_onset_type": LabourOnsetType.SPONTANEOUS,
+            "labour_started_at": (now - timedelta(hours=3)).isoformat(),
+            "delivery_completed_at": now.isoformat(),
+            "placenta_delivered_complete": True,
+            "maternal_outcome": MaternalDeliveryOutcome.STABLE,
+        },
+        format="json",
+    )
+    assert no_mode.status_code == 400, _err_ctx(no_mode)
+
+    bad_chronology = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/labour-delivery/",
+        {
+            "labour_onset_type": LabourOnsetType.SPONTANEOUS,
+            "labour_started_at": now.isoformat(),
+            "delivery_completed_at": (now - timedelta(hours=2)).isoformat(),
+            "delivery_mode": DeliveryMode.NORMAL_VAGINAL,
+            "placenta_delivered_complete": True,
+            "maternal_outcome": MaternalDeliveryOutcome.STABLE,
+        },
+        format="json",
+    )
+    assert bad_chronology.status_code == 400, _err_ctx(bad_chronology)
+
+    valid_del = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/labour-delivery/",
+        {
+            "labour_onset_type": LabourOnsetType.SPONTANEOUS,
+            "labour_started_at": (now - timedelta(hours=4)).isoformat(),
+            "delivery_completed_at": now.isoformat(),
+            "delivery_mode": DeliveryMode.NORMAL_VAGINAL,
+            "placenta_delivered_complete": True,
+            "maternal_outcome": MaternalDeliveryOutcome.STABLE,
+        },
+        format="json",
+    )
+    assert valid_del.status_code == 201, _err_ctx(valid_del)
+
+    # Episode moved forward to delivered_postnatal; backwards transition must fail closed (409)
+    back_res = obgyn_client.patch(
+        f"/api/v1/maternity/episodes/{ep_id}/",
+        {"status": MaternityEpisodeStatus.IN_LABOUR},
+        format="json",
+    )
+    assert back_res.status_code == 409, _err_ctx(back_res)
+    assert back_res.data["error"]["code"] == "INVALID_MATERNITY_STATE"
+
+    # Terminal newborn status locks further clinical updates
+    nb_res = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/newborns/",
+        {
+            "birth_order": 1,
+            "plurality_total": 1,
+            "sex": SexAtRegistration.MALE,
+            "birth_weight_grams": 2950,
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"nb-lock-{uuid.uuid4()}",
+    )
+    assert nb_res.status_code == 201, _err_ctx(nb_res)
+    nb_id = nb_res.data["data"]["id"]
+
+    term_res = obgyn_client.patch(
+        f"/api/v1/maternity/newborns/{nb_id}/",
+        {"care_status": NewbornCareStatus.DISCHARGED},
+        format="json",
+    )
+    assert term_res.status_code == 200, _err_ctx(term_res)
+
+    locked_res = obgyn_client.patch(
+        f"/api/v1/maternity/newborns/{nb_id}/",
+        {"feeding_initiated": NewbornFeedingMethod.FORMULA_MEDICALLY_INDICATED},
+        format="json",
+    )
+    assert locked_res.status_code == 409, _err_ctx(locked_res)
+    assert locked_res.data["error"]["code"] == "INVALID_NEWBORN_STATE"
+
+
+@pytest.mark.django_db
+def test_maternity_collection_dashboard_and_read_endpoints():
+    env = _setup_mat_env()
+    mother = env["mk_patient"]("M_READ", "Kavita", "Menon")
+    obgyn_client = env["client_for"](env["obgyn_user"], env["obgyn_grant"])
+    maternal_only_client = env["client_for"](env["maternal_only_user"], env["maternal_only_grant"])
+
+    ep_res = obgyn_client.post(
+        "/api/v1/maternity/episodes/",
+        {
+            "patient_id": str(mother.id),
+            "department_id": str(env["mat_dept"].id),
+            "bed_id": str(env["mat_bed_1"].id),
+            "admission_indication": "Term induction",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"read-ep-{uuid.uuid4()}",
+    )
+    assert ep_res.status_code == 201, _err_ctx(ep_res)
+    ep_id = ep_res.data["data"]["id"]
+    enc_id = ep_res.data["data"]["encounter"]
+
+    # GET labour-delivery returns null data before recording, then record after POST
+    pre_lab = obgyn_client.get(f"/api/v1/maternity/episodes/{ep_id}/labour-delivery/")
+    assert pre_lab.status_code == 200, _err_ctx(pre_lab)
+    assert pre_lab.data["data"] is None
+
+    # Register newborn + record maternal and newborn postnatal checks + charge + BBK link
+    nb_res = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/newborns/",
+        {"birth_order": 1, "plurality_total": 1, "sex": SexAtRegistration.FEMALE},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"read-nb-{uuid.uuid4()}",
+    )
+    assert nb_res.status_code == 201, _err_ctx(nb_res)
+    nb_id = nb_res.data["data"]["id"]
+
+    m_chk = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/postnatal-checks/",
+        {"subject_type": PostnatalSubjectType.MATERNAL, "clinical_observations": "Mother vitals stable"},
+        format="json",
+    )
+    assert m_chk.status_code == 201, _err_ctx(m_chk)
+
+    n_chk = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/postnatal-checks/",
+        {
+            "subject_type": PostnatalSubjectType.NEWBORN,
+            "newborn_id": nb_id,
+            "newborn_cord_clean": True,
+            "escalation_needed": True,
+            "clinical_observations": "Mild tachypnoea check",
+        },
+        format="json",
+    )
+    assert n_chk.status_code == 201, _err_ctx(n_chk)
+
+    sub_uuid = str(uuid.uuid4())
+    BloodRequest.objects.create(
+        encounter_id=enc_id,
+        requested_by=env["obgyn_user"],
+        component="PRBC",
+        quantity=1,
+        indication="Standby",
+        priority="urgent",
+        submission_id=sub_uuid,
+    )
+    link_res = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/blood-requests/",
+        {
+            "component": "PRBC",
+            "quantity": 1,
+            "indication_category": MaternityBloodIndication.SURGICAL_STANDBY,
+            "indication": "Standby",
+            "priority": "urgent",
+            "submission_id": sub_uuid,
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"read-br-{uuid.uuid4()}",
+    )
+    assert link_res.status_code == 201, _err_ctx(link_res)
+
+    chg_res = obgyn_client.post(
+        f"/api/v1/maternity/episodes/{ep_id}/charges/",
+        {
+            "service_code": "MAT-DEL-NVD",
+            "charge_key": f"CHG-{uuid.uuid4().hex[:8]}",
+            "quantity": "1.000",
+            "description": "Delivery charge",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"read-chg-{uuid.uuid4()}",
+    )
+    assert chg_res.status_code == 201, _err_ctx(chg_res)
+
+    # Dashboard aggregates
+    dash = obgyn_client.get("/api/v1/maternity/dashboard/")
+    assert dash.status_code == 200, _err_ctx(dash)
+    assert dash.data["data"]["active_episodes_count"] >= 1
+    assert dash.data["data"]["total_newborns_count"] >= 1
+    assert dash.data["data"]["postnatal_escalations_count"] >= 1
+    assert dash.data["data"]["blood_requests_count"] >= 1
+    assert dash.data["data"]["bbk_fulfillment_available"] is False
+
+    # Newborn collection & maternal-only separation
+    nb_list = obgyn_client.get("/api/v1/maternity/newborns/?search=Kavita")
+    assert nb_list.status_code == 200, _err_ctx(nb_list)
+    assert len(nb_list.data["data"]) == 1
+    assert maternal_only_client.get("/api/v1/maternity/newborns/").status_code == 403
+
+    # Postnatal collection hides newborn checks from maternal-only actors
+    obgyn_pn = obgyn_client.get("/api/v1/maternity/postnatal-checks/")
+    assert obgyn_pn.status_code == 200, _err_ctx(obgyn_pn)
+    assert len(obgyn_pn.data["data"]) == 2
+    mat_only_pn = maternal_only_client.get("/api/v1/maternity/postnatal-checks/")
+    assert mat_only_pn.status_code == 200, _err_ctx(mat_only_pn)
+    assert all(row["subject_type"] == PostnatalSubjectType.MATERNAL for row in mat_only_pn.data["data"])
+
+    # Blood requests collection + priority filter
+    br_list = obgyn_client.get("/api/v1/maternity/blood-requests/?priority=urgent")
+    assert br_list.status_code == 200, _err_ctx(br_list)
+    assert len(br_list.data["data"]) == 1
+
+    # Charges collection GET
+    chg_list = obgyn_client.get(f"/api/v1/maternity/episodes/{ep_id}/charges/")
+    assert chg_list.status_code == 200, _err_ctx(chg_list)
+    assert len(chg_list.data["data"]["items"]) == 1

@@ -64,19 +64,23 @@ class OpdActionResult:
 
 def list_referral_targets(request) -> dict[str, Any]:
     """Return active clinical departments and available doctors for internal referrals."""
-    resolve_active_r03_doctor_context(
+    ctx = resolve_active_r03_doctor_context(
         request=request,
         required_permissions=DEFAULT_OPD_READ_PERMISSIONS,
         audit_module_code="FR-OPD",
         audit_resource_type="OpdReferral",
     )
+    hospital_id = ctx.doctor_profile.department.hospital_id
     depts = list(
-        Department.objects.filter(is_active=True, is_clinical=True)
+        Department.objects.filter(
+            hospital_id=hospital_id, is_active=True, is_clinical=True
+        )
         .order_by("name")
         .values("id", "code", "name")
     )
     docs = (
         DoctorProfile.objects.filter(
+            department__hospital_id=hospital_id,
             department__is_active=True,
             department__is_clinical=True,
             user__is_active=True,
@@ -101,6 +105,21 @@ def list_referral_targets(request) -> dict[str, Any]:
             for doc in docs
         ],
     }
+
+
+def _deny_cross_hospital_target(request, ctx, *, resource_type: str, resource_id) -> None:
+    record_audit_event(
+        request=request,
+        actor_user=ctx.user,
+        actor_role_code=ctx.role_code,
+        action="auth.permission_denied",
+        module_code="FR-OPD",
+        resource_type=resource_type,
+        resource_id=resource_id,
+        outcome=AuditOutcome.DENIED,
+        reason="cross_hospital_clinical_target",
+    )
+    raise PermissionDenied("Cross-hospital OPD clinical actions are not permitted.")
 
 
 def _get_authorized_encounter_for_action(
@@ -232,6 +251,37 @@ def create_opd_referral(
     clinical_summary = (validated_data.get("clinical_summary") or "").strip()
     urgency = validated_data["urgency"]
 
+    # Reject cross-hospital targets before acquiring a lease or entering the
+    # mutation transaction so the security-denial audit survives the rejection.
+    if ref_type != ReferralType.EXTERNAL:
+        if target_doc_id is not None:
+            preflight_doctor = DoctorProfile.objects.select_related("department").filter(
+                id=target_doc_id
+            ).first()
+            if (
+                preflight_doctor is not None
+                and preflight_doctor.department.hospital_id
+                != encounter.department.hospital_id
+            ):
+                _deny_cross_hospital_target(
+                    request,
+                    ctx,
+                    resource_type="OpdReferral",
+                    resource_id=preflight_doctor.id,
+                )
+        elif target_dept_id is not None:
+            preflight_department = Department.objects.filter(id=target_dept_id).first()
+            if (
+                preflight_department is not None
+                and preflight_department.hospital_id != encounter.department.hospital_id
+            ):
+                _deny_cross_hospital_target(
+                    request,
+                    ctx,
+                    resource_type="OpdReferral",
+                    resource_id=preflight_department.id,
+                )
+
     req_hash = compute_request_sha256(
         {
             "encounter_id": str(encounter.id),
@@ -290,6 +340,13 @@ def create_opd_referral(
                             message="Target specialist profile was not found or is inactive.",
                             status_code=404,
                         )
+                    if target_doc.department.hospital_id != locked_enc.department.hospital_id:
+                        _deny_cross_hospital_target(
+                            request,
+                            ctx,
+                            resource_type="OpdReferral",
+                            resource_id=target_doc.id,
+                        )
                     if target_doc.id == ctx.doctor_profile.id:
                         raise ValidationError(
                             {"target_doctor_id": ["Cannot refer patient to yourself."]}
@@ -312,6 +369,13 @@ def create_opd_referral(
                             code="RESOURCE_NOT_FOUND",
                             message="Target clinical department was not found or is inactive.",
                             status_code=404,
+                        )
+                    if target_dept.hospital_id != locked_enc.department.hospital_id:
+                        _deny_cross_hospital_target(
+                            request,
+                            ctx,
+                            resource_type="OpdReferral",
+                            resource_id=target_dept.id,
                         )
                 else:
                     raise ValidationError(
@@ -637,6 +701,17 @@ def create_admission_recommendation(
     )
 
     rec_dept_id = validated_data.get("recommended_department_id") or encounter.department_id
+    preflight_department = Department.objects.filter(id=rec_dept_id).first()
+    if (
+        preflight_department is not None
+        and preflight_department.hospital_id != encounter.department.hospital_id
+    ):
+        _deny_cross_hospital_target(
+            request,
+            ctx,
+            resource_type="OpdAdmissionRecommendation",
+            resource_id=preflight_department.id,
+        )
     prov_diag = validated_data["provisional_diagnosis"].strip()
     clin_ind = validated_data["clinical_indication"].strip()
     adm_type = validated_data["admission_type"]
@@ -682,6 +757,13 @@ def create_admission_recommendation(
                     code="RESOURCE_NOT_FOUND",
                     message="Recommended clinical department was not found or is inactive.",
                     status_code=404,
+                )
+            if rec_dept.hospital_id != locked_enc.department.hospital_id:
+                _deny_cross_hospital_target(
+                    request,
+                    ctx,
+                    resource_type="OpdAdmissionRecommendation",
+                    resource_id=rec_dept.id,
                 )
             if OpdAdmissionRecommendation.objects.filter(
                 encounter=locked_enc, status__in=ACTIVE_ADMISSION_REC_STATUSES
@@ -1168,6 +1250,10 @@ def upsert_follow_up_plan(
             message="Follow-up clinical department was not found or is inactive.",
             status_code=404,
         )
+    if fu_dept.hospital_id != encounter.department.hospital_id:
+        _deny_cross_hospital_target(
+            request, ctx, resource_type="OpdFollowUpPlan", resource_id=fu_dept.id
+        )
     instructions = validated_data["instructions"].strip()
     warning_signs = (validated_data.get("warning_signs") or "").strip()
 
@@ -1179,6 +1265,15 @@ def upsert_follow_up_plan(
                 message="Completed encounter cannot be modified.",
                 status_code=409,
             )
+        previous_plan = OpdFollowUpPlan.objects.filter(encounter=locked_enc).first()
+        preserved_free_text = (locked_enc.follow_up or "").strip()
+        if previous_plan:
+            previous_summary = (
+                f"{previous_plan.follow_up_date.isoformat()} "
+                f"({previous_plan.follow_up_department.name}): {previous_plan.instructions}"
+            )
+            if preserved_free_text.startswith(previous_summary):
+                preserved_free_text = preserved_free_text[len(previous_summary):].lstrip("\r\n ")
         plan, created = OpdFollowUpPlan.objects.update_or_create(
             encounter=locked_enc,
             defaults={
@@ -1196,7 +1291,15 @@ def upsert_follow_up_plan(
         )
         # Keep Encounter.follow_up readable for longitudinal displays
         summary_line = f"{follow_up_date.isoformat()} ({fu_dept.name}): {instructions}"
-        locked_enc.follow_up = summary_line[:4000]
+        if preserved_free_text:
+            separator = "\n\n"
+            max_summary_length = max(0, 4000 - len(preserved_free_text) - len(separator))
+            if max_summary_length:
+                locked_enc.follow_up = f"{summary_line[:max_summary_length]}{separator}{preserved_free_text}"
+            else:
+                locked_enc.follow_up = preserved_free_text[:4000]
+        else:
+            locked_enc.follow_up = summary_line[:4000]
         locked_enc.save(update_fields=["follow_up", "updated_at"])
 
         record_audit_event(

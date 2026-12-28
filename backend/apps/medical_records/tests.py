@@ -11,10 +11,15 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.db import IntegrityError, connections, transaction
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient, APIRequestFactory
 
-from apps.administration.models import Department, DocumentNumberSequence
+from apps.administration.models import (
+    Department,
+    DocumentNumberSequence,
+    HospitalProfile,
+)
 from apps.appointments.tests import _attach_session, seed_appointment_fixtures
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.common.exceptions import NextCareApiError
@@ -90,6 +95,7 @@ from apps.medical_records.serializers import (
     MrdRetentionPolicyUpsertSerializer,
 )
 from apps.medical_records.services import (
+    resolve_hospital,
     upload_scanned_document_fail_closed,
     validate_uploaded_filename,
 )
@@ -1295,8 +1301,13 @@ def test_mrd_rbac_department_isolation_and_mortuary_contract():
     )
 
     # Cross-department isolation for R-03 Doctor 1 (scoped to opd_dept)
-    assert env["doc1_client"].get(f"/api/v1/mrd/records/{opd_rec_id}/").status_code == 200
-    assert env["doc1_client"].get(f"/api/v1/mrd/records/{card_rec_id}/").status_code == 403
+    opd_detail = env["doc1_client"].get(f"/api/v1/mrd/records/{opd_rec_id}/")
+    assert opd_detail.status_code == 200, _err_ctx(opd_detail)
+    cross_department_detail = env["doc1_client"].get(
+        f"/api/v1/mrd/records/{card_rec_id}/"
+    )
+    assert cross_department_detail.status_code == 403, _err_ctx(cross_department_detail)
+    assert cross_department_detail.data["error"]["code"] == "AUTH_PERMISSION_DENIED"
 
     # Developer D FR-MOR pre-mortuary clearance contract:
     # 1. Fail closed before evaluation
@@ -1570,3 +1581,58 @@ def test_mrd_transaction_rollback_concurrency_and_seed_demo_idempotency(
         "MRD_MORTUARY_CLEARANCE",
     ):
         assert DocumentNumberSequence.objects.filter(document_type=seq_type).exists()
+
+@pytest.mark.django_db
+def test_mrd_hospital_resolution_uses_configured_hospital_and_fails_closed():
+    _setup_mrd_env()
+    configured_hospital = HospitalProfile.objects.create(
+        hospital_code="MRD-CONFIGURED",
+        hospital_name="Configured MRD Hospital",
+        timezone_name="Asia/Kolkata",
+    )
+    request = SimpleNamespace(
+        active_grant=SimpleNamespace(user_role=SimpleNamespace(department=None))
+    )
+
+    with override_settings(NEXTCARE_HOSPITAL_CODE=configured_hospital.hospital_code):
+        assert resolve_hospital(request) == configured_hospital
+
+    with (
+        override_settings(NEXTCARE_HOSPITAL_CODE="MRD-MISSING"),
+        pytest.raises(NextCareApiError) as exc_info,
+    ):
+        resolve_hospital(request)
+    assert exc_info.value.code == "HOSPITAL_NOT_CONFIGURED"
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.django_db
+def test_mrd_recordless_access_logs_are_hospital_scoped():
+    env = _setup_mrd_env()
+    foreign_hospital = HospitalProfile.objects.create(
+        hospital_code="MRD-FOREIGN",
+        hospital_name="Other MRD Hospital",
+        timezone_name="Asia/Kolkata",
+    )
+    own_log = MrdAccessAuditLog.objects.create(
+        hospital=env["hospital"],
+        actor_user=env["admin_user"],
+        actor_role_code="R-01",
+        workspace_slug="medical-records",
+        access_type=MrdAccessType.INDEX_SEARCH,
+        details={"match_count": 0},
+    )
+    foreign_log = MrdAccessAuditLog.objects.create(
+        hospital=foreign_hospital,
+        actor_user=env["admin_user"],
+        actor_role_code="R-01",
+        workspace_slug="medical-records",
+        access_type=MrdAccessType.INDEX_SEARCH,
+        details={"match_count": 1},
+    )
+
+    response = env["admin_client"].get("/api/v1/mrd/access-logs/")
+    assert response.status_code == 200, _err_ctx(response)
+    visible_ids = {row["id"] for row in _data(response)}
+    assert str(own_log.id) in visible_ids
+    assert str(foreign_log.id) not in visible_ids

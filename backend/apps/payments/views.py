@@ -373,7 +373,7 @@ class CollectionsSummaryView(APIView):
     permission_classes = [PortalPermission]
     required_permissions = [("FR-PAY", "payment", PermissionAction.VIEW)]
     allowed_workspaces = ("billing", "finance", "management")
-    allowed_role_codes = ("R-10", "R-11", "R-15")
+    allowed_role_codes = ("R-10", "R-11", "R-15", "R-FIN-LOCAL-DEMO")
     audit_module_code = "FR-PAY"
     audit_resource_type = "Payment"
 

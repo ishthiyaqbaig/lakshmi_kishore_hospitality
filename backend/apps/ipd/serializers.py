@@ -4,6 +4,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.billing.models import CHARGE_KEY_VALIDATOR
+from apps.opd.models import OpdAdmissionRecommendation
 
 from .models import (
     Admission,
@@ -21,6 +22,33 @@ from .models import (
     IpdChargeType,
     IpdProgressNoteType,
 )
+
+
+class AdmissionRecommendationInboxSerializer(serializers.ModelSerializer):
+    """Read-only IPD inbox projection of the existing OPD recommendation record."""
+
+    patient_name = serializers.SerializerMethodField()
+    originating_doctor = serializers.CharField(source="recommended_by_doctor.display_name", read_only=True)
+    clinical_department = serializers.CharField(source="recommended_department.name", read_only=True)
+
+    class Meta:
+        model = OpdAdmissionRecommendation
+        fields = [
+            "id",
+            "recommendation_number",
+            "patient_id",
+            "patient_name",
+            "originating_doctor",
+            "clinical_department",
+            "admission_type",
+            "preferred_ward_type",
+            "status",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_patient_name(self, obj: OpdAdmissionRecommendation) -> str:
+        return obj.patient.full_name
 
 
 def _user_label(user) -> str:

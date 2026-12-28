@@ -11,7 +11,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Avg, Count, Q
+from django.db import models
+from django.db.models import Avg, Count, Q, F, Case, When, Value
+from django.db.models.functions import TruncDay
 from django.utils import timezone
 from redis.exceptions import RedisError
 from rest_framework.exceptions import PermissionDenied
@@ -653,6 +655,15 @@ def _resolve_clinical_context_links(
         dept = dept or mrd_rec.department
 
     return {
+        "priority_attention": {
+            "critical_unresolved_incidents": inc_qs.filter(severity=QualitySeverity.CRITICAL_SENTINEL).exclude(status=IncidentStatus.CLOSED).count(),
+            "overdue_capa": capa_qs.filter(status__in=[CapaStatus.OPEN, CapaStatus.IN_PROGRESS], due_date__lt=today_ist).count(),
+            "awaiting_capa_verification": capa_qs.filter(status=CapaStatus.IMPLEMENTED).count(),
+            "unresolved_grievances": grv_qs.exclude(status=GrievanceStatus.CLOSED).count(),
+            "infection_reports_requiring_review": inf_qs.exclude(status=InfectionControlStatus.CLOSED).count(),
+        },
+        "recent_activity": list(QualityStatusHistory.objects.filter(hospital=actor.hospital).order_by("-occurred_at", "-id").values("id", "entity_type", "entity_id", "action_code", "to_status", "occurred_at")[:25]),
+        "quality_measurements": {"status": "unavailable", "measurements": []},
         "department": dept,
         "patient": patient,
         "encounter": encounter,
@@ -1810,18 +1821,28 @@ def close_incident(
                 message="Incident reporter cannot self-close major/critical or director-gated incidents.",
                 status_code=409,
             )
-        open_capas = (
-            locked.category_config.require_capa_before_closure
-            and locked.capa_actions.filter(
+        if locked.category_config.require_capa_before_closure:
+            linked_capas = locked.capa_actions.all()
+            if not linked_capas.exists():
+                raise NextCareApiError(
+                    code="REQUIRED_CAPA_MISSING",
+                    message="This incident requires at least one linked CAPA action before closure.",
+                    status_code=409,
+                )
+            if linked_capas.filter(
                 status__in=[CapaStatus.OPEN, CapaStatus.IN_PROGRESS, CapaStatus.IMPLEMENTED]
-            ).exists()
-        )
-        if open_capas:
-            raise NextCareApiError(
-                code="OPEN_CAPA_PENDING",
-                message="All linked CAPA actions must be verified or cancelled before closing the incident.",
-                status_code=409,
-            )
+            ).exists():
+                raise NextCareApiError(
+                    code="OPEN_CAPA_PENDING",
+                    message="All linked CAPA actions must be completed and independently verified before closing the incident.",
+                    status_code=409,
+                )
+            if linked_capas.exclude(status__in=[CapaStatus.VERIFIED, CapaStatus.CANCELLED]).exists():
+                raise NextCareApiError(
+                    code="CAPA_VERIFICATION_PENDING",
+                    message="Every required CAPA must be verified or cancelled before incident closure.",
+                    status_code=409,
+                )
 
         prev_status = locked.status
         now = timezone.now()
@@ -2514,6 +2535,12 @@ def update_capa_status(
             )
             if locked.owner_user_id != actor.user.id and not is_approver:
                 raise PermissionDenied("Only the assigned CAPA owner or quality lead may update progress.")
+        if target_status == CapaStatus.IMPLEMENTED and not (data.get("implementation_notes") or "").strip():
+            raise NextCareApiError(
+                code="VALIDATION_ERROR",
+                message="implementation_notes are required when marking a CAPA implemented.",
+                status_code=400,
+            )
         if target_status == CapaStatus.VERIFIED:
             if locked.owner_user_id == actor.user.id:
                 raise NextCareApiError(
@@ -2938,32 +2965,50 @@ def get_quality_indicators(request) -> dict[str, Any]:
                 code="VALIDATION_ERROR", message="date_to must be YYYY-MM-DD.", status_code=400
             ) from exc
         end_utc = datetime.combine(d_to, time.max, tzinfo=IST_ZONE)
+    if start_utc is not None and end_utc is not None and start_utc > end_utc:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="date_from must be earlier than or equal to date_to.",
+            status_code=400,
+        )
 
     grv_qs = QualityGrievance.objects.filter(hospital=actor.hospital)
+    grv_resolution_qs = QualityGrievance.objects.filter(hospital=actor.hospital)
     inc_qs = QualityIncident.objects.filter(hospital=actor.hospital)
+    # Closure analytics are scoped to the same authorized hospital/department,
+    # but their reporting period is based on closed_at rather than occurred_at.
+    inc_closed_qs = QualityIncident.objects.filter(hospital=actor.hospital)
     inf_qs = InfectionControlRecord.objects.filter(hospital=actor.hospital)
     capa_qs = QualityCapaAction.objects.filter(hospital=actor.hospital)
+    capa_ageing_qs = QualityCapaAction.objects.filter(hospital=actor.hospital)
     run_qs = QualityAuditRun.objects.filter(hospital=actor.hospital)
     fb_qs = PatientPortalFeedback.objects.filter(hospital=actor.hospital)
 
     if dept_filter_id is not None:
         grv_qs = grv_qs.filter(Q(department_id=dept_filter_id) | Q(assigned_department_id=dept_filter_id))
+        grv_resolution_qs = grv_resolution_qs.filter(Q(department_id=dept_filter_id) | Q(assigned_department_id=dept_filter_id))
         inc_qs = inc_qs.filter(department_id=dept_filter_id)
+        inc_closed_qs = inc_closed_qs.filter(department_id=dept_filter_id)
         inf_qs = inf_qs.filter(department_id=dept_filter_id)
         capa_qs = capa_qs.filter(target_department_id=dept_filter_id)
+        capa_ageing_qs = capa_ageing_qs.filter(target_department_id=dept_filter_id)
         run_qs = run_qs.filter(department_id=dept_filter_id)
         fb_qs = fb_qs.filter(encounter__department_id=dept_filter_id)
 
     if start_utc is not None:
         grv_qs = grv_qs.filter(created_at__gte=start_utc)
+        grv_resolution_qs = grv_resolution_qs.filter(resolved_at__gte=start_utc)
         inc_qs = inc_qs.filter(occurred_at__gte=start_utc)
+        inc_closed_qs = inc_closed_qs.filter(closed_at__gte=start_utc)
         inf_qs = inf_qs.filter(detected_at__gte=start_utc)
         capa_qs = capa_qs.filter(created_at__gte=start_utc)
         run_qs = run_qs.filter(audited_at__gte=start_utc)
         fb_qs = fb_qs.filter(submitted_at__gte=start_utc)
     if end_utc is not None:
         grv_qs = grv_qs.filter(created_at__lte=end_utc)
+        grv_resolution_qs = grv_resolution_qs.filter(resolved_at__lte=end_utc)
         inc_qs = inc_qs.filter(occurred_at__lte=end_utc)
+        inc_closed_qs = inc_closed_qs.filter(closed_at__lte=end_utc)
         inf_qs = inf_qs.filter(detected_at__lte=end_utc)
         capa_qs = capa_qs.filter(created_at__lte=end_utc)
         run_qs = run_qs.filter(audited_at__lte=end_utc)
@@ -2971,6 +3016,24 @@ def get_quality_indicators(request) -> dict[str, Any]:
 
     now = timezone.now()
     today_ist = now.astimezone(IST_ZONE).date()
+    outstanding_incidents = QualityIncident.objects.filter(hospital=actor.hospital)
+    if dept_filter_id is not None:
+        outstanding_incidents = outstanding_incidents.filter(department_id=dept_filter_id)
+    activity_qs = QualityStatusHistory.objects.filter(hospital=actor.hospital)
+    if dept_filter_id is not None:
+        activity_qs = activity_qs.filter(
+            Q(entity_type="QualityIncident", entity_id__in=inc_qs.values("id"))
+            | Q(entity_type="QualityGrievance", entity_id__in=grv_qs.values("id"))
+            | Q(entity_type="InfectionControlRecord", entity_id__in=inf_qs.values("id"))
+            | Q(entity_type="QualityCapaAction", entity_id__in=capa_ageing_qs.values("id"))
+        )
+    else:
+        activity_qs = activity_qs.filter(
+            Q(entity_type="QualityIncident", entity_id__in=QualityIncident.objects.filter(hospital=actor.hospital).values("id"))
+            | Q(entity_type="QualityGrievance", entity_id__in=QualityGrievance.objects.filter(hospital=actor.hospital).values("id"))
+            | Q(entity_type="InfectionControlRecord", entity_id__in=InfectionControlRecord.objects.filter(hospital=actor.hospital).values("id"))
+            | Q(entity_type="QualityCapaAction", entity_id__in=QualityCapaAction.objects.filter(hospital=actor.hospital).values("id"))
+        )
     return {
         "hospital_id": str(actor.hospital.id),
         "department_id": str(dept_filter_id) if dept_filter_id else None,
@@ -2985,6 +3048,8 @@ def get_quality_indicators(request) -> dict[str, Any]:
             "by_status": list(
                 grv_qs.values("status").annotate(count=Count("id")).order_by("status")
             ),
+            "trend": list(grv_qs.annotate(day=TruncDay("created_at")).values("day").annotate(received=Count("id")).order_by("day")),
+            "resolution_trend": list(grv_resolution_qs.filter(resolved_at__isnull=False).annotate(day=TruncDay("resolved_at")).values("day").annotate(resolved=Count("id")).order_by("day")),
         },
         "portal_feedback": {
             "total": fb_qs.count(),
@@ -3006,6 +3071,10 @@ def get_quality_indicators(request) -> dict[str, Any]:
                 .annotate(count=Count("id"))
                 .order_by("incident_domain")
             ),
+            "trend": list(inc_qs.annotate(day=TruncDay("occurred_at")).values("day").annotate(reported=Count("id")).order_by("day")),
+            "closed_trend": list(inc_closed_qs.filter(closed_at__isnull=False).annotate(day=TruncDay("closed_at")).values("day").annotate(closed=Count("id")).order_by("day")),
+            "by_department": list(inc_qs.values("department_id", department_name=F("department__name")).annotate(count=Count("id")).order_by("department_name")),
+            "by_category": list(inc_qs.values("category_config_id", category_name=F("category_config__name")).annotate(count=Count("id")).order_by("category_name")),
         },
         "infection_control": {
             "total": inf_qs.count(),
@@ -3017,6 +3086,7 @@ def get_quality_indicators(request) -> dict[str, Any]:
                 .annotate(count=Count("id"))
                 .order_by("infection_type")
             ),
+            "trend": list(inf_qs.annotate(day=TruncDay("detected_at")).values("day").annotate(reported=Count("id")).order_by("day")),
         },
         "capas": {
             "total": capa_qs.count(),
@@ -3024,9 +3094,18 @@ def get_quality_indicators(request) -> dict[str, Any]:
                 status__in=[CapaStatus.OPEN, CapaStatus.IN_PROGRESS, CapaStatus.IMPLEMENTED]
             ).count(),
             "verified_count": capa_qs.filter(status=CapaStatus.VERIFIED).count(),
-            "overdue_open_count": capa_qs.filter(
+            "overdue_open_count": capa_ageing_qs.filter(
                 status__in=[CapaStatus.OPEN, CapaStatus.IN_PROGRESS], due_date__lt=today_ist
             ).count(),
+            "by_status": list(capa_qs.values("status").annotate(count=Count("id")).order_by("status")),
+            "ageing": list(capa_ageing_qs.filter(status__in=[CapaStatus.OPEN, CapaStatus.IN_PROGRESS, CapaStatus.IMPLEMENTED]).annotate(age_bucket=Case(
+                When(due_date__isnull=True, then=Value("no_deadline")),
+                When(due_date__gte=today_ist, then=Value("not_overdue")),
+                When(due_date__gte=today_ist - timedelta(days=7), then=Value("1_7_days")),
+                When(due_date__gte=today_ist - timedelta(days=14), then=Value("8_14_days")),
+                When(due_date__gte=today_ist - timedelta(days=30), then=Value("15_30_days")),
+                default=Value("over_30_days"), output_field=models.CharField(),
+            )).values("age_bucket").annotate(count=Count("id")).order_by("age_bucket")),
         },
         "audit_checklists": {
             "total_runs": run_qs.count(),
@@ -3035,4 +3114,13 @@ def get_quality_indicators(request) -> dict[str, Any]:
                 float(run_qs.aggregate(avg=Avg("score_percent"))["avg"] or 0.0), 2
             ),
         },
+        "priority_attention": {
+            "critical_unresolved_incidents": outstanding_incidents.filter(severity=QualitySeverity.CRITICAL_SENTINEL).exclude(status=IncidentStatus.CLOSED).count(),
+            "overdue_capa": capa_ageing_qs.filter(status__in=[CapaStatus.OPEN, CapaStatus.IN_PROGRESS], due_date__lt=today_ist).count(),
+            "awaiting_capa_verification": capa_ageing_qs.filter(status=CapaStatus.IMPLEMENTED).count(),
+            "unresolved_grievances": grv_resolution_qs.exclude(status=GrievanceStatus.CLOSED).count(),
+            "infection_reports_requiring_review": inf_qs.exclude(status=InfectionControlStatus.CLOSED).count(),
+        },
+        "recent_activity": list(activity_qs.order_by("-occurred_at", "-id").values("id", "entity_type", "entity_id", "action_code", "to_status", "occurred_at")[:25]),
+        "quality_measurements": {"status": "unavailable", "measurements": []},
     }

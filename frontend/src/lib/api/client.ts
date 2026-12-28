@@ -23,6 +23,12 @@ export interface ApiErrorEnvelope {
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
+/** Resolve an API-relative download URL using the same base as apiRequest. */
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path) || path.startsWith("/api/")) return path;
+  return `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
 function getCookie(name: string): string | null {
   const match = document.cookie.match(new RegExp(`(^| )${name}=([^;]+)`));
   return match ? decodeURIComponent(match[2]) : null;

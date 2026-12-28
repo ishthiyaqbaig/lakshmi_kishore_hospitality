@@ -322,6 +322,16 @@ class AppointmentCollectionView(APIView):
 
     def get_permission_department_id(self, request):
         if request.method.upper() == "GET":
+            active_grant = getattr(request.auth, "active_grant", None)
+            if (
+                active_grant is not None
+                and active_grant.user_role.role.code == "R-03"
+            ):
+                return (
+                    DoctorProfile.objects.filter(user_id=request.user.id)
+                    .values_list("department_id", flat=True)
+                    .first()
+                )
             return request.query_params.get("department_id") or None
         return None
 

@@ -44,12 +44,26 @@ class RuralPortalPermission(BasePermission):
         allowed_role_codes = role_map.get(
             method, getattr(view, "allowed_role_codes", RUR_ASSISTED_ROLE_CODES)
         )
+        # Establish the active workspace and role first. Views that operate on
+        # department-scoped resources may then resolve a canonical department
+        # from same-hospital database state before IAM evaluates the permission.
         check_portal_permission(
             request,
-            required_permissions=required_permissions,
             allowed_workspaces=allowed_workspaces,
             allowed_role_codes=allowed_role_codes,
             audit_module_code="FR-RUR",
             audit_resource_type=getattr(view, "audit_resource_type", "RuralCamp"),
         )
+        department_getter = getattr(view, "get_permission_department_id", None)
+        department_id = department_getter(request) if callable(department_getter) else None
+        if required_permissions:
+            check_portal_permission(
+                request,
+                required_permissions=required_permissions,
+                allowed_workspaces=allowed_workspaces,
+                allowed_role_codes=allowed_role_codes,
+                department_id=department_id,
+                audit_module_code="FR-RUR",
+                audit_resource_type=getattr(view, "audit_resource_type", "RuralCamp"),
+            )
         return True

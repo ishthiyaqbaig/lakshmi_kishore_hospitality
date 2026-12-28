@@ -18,6 +18,7 @@ from .serializers import (
     AdmissionCreateSerializer,
     AdmissionProgressNoteCreateSerializer,
     AdmissionProgressNoteSerializer,
+    AdmissionRecommendationInboxSerializer,
     AdmissionSerializer,
     AdmissionTeamAddSerializer,
     AdmissionTeamMemberSerializer,
@@ -39,6 +40,7 @@ from .services import (
     get_authorized_discharge_pdf_admission,
     initiate_discharge,
     list_admission_charges,
+    list_admission_recommendations,
     list_admissions,
     list_inpatient_orders,
     list_progress_notes,
@@ -111,6 +113,23 @@ class AdmissionListCreateView(APIView):
             raw_idempotency_key=request.headers.get("Idempotency-Key"),
         )
         return api_success(body, request=request, status=code)
+
+
+class AdmissionRecommendationInboxView(APIView):
+    """List OPD admission recommendations received by the active IPD scope."""
+
+    permission_classes = [IpdPortalPermission]
+    permission_map = {"GET": [("FR-IPD", "admission", PermissionAction.VIEW)]}
+
+    @extend_schema(
+        summary="List incoming OPD admission recommendations for IPD",
+        parameters=[OpenApiParameter(name="status", required=False, type=str)],
+        responses={200: AdmissionRecommendationInboxSerializer(many=True), 401: dict, 403: dict},
+        tags=["IPD"],
+    )
+    def get(self, request):
+        qs = list_admission_recommendations(request, status_filter=request.query_params.get("status"))
+        return paginate_queryset(qs, request, AdmissionRecommendationInboxSerializer)
 
 
 class AdmissionDetailView(APIView):

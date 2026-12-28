@@ -21,6 +21,7 @@ from .serializers import (
     PreservationInspectionSerializer,
 )
 from .services import allocate_storage, release_blockers
+from .views import MortuaryDocumentUploadUnavailableView
 
 
 class MortuaryValidationTests(SimpleTestCase):
@@ -132,3 +133,22 @@ class MortuaryStoragePostgresTests(TransactionTestCase):
         self.assertIsNotNone(allocations.first().released_at)
         first.refresh_from_db()
         self.assertEqual(first.status, StorageUnitStatus.AVAILABLE)
+
+class MortuaryUploadAuditTests(SimpleTestCase):
+    @patch("apps.mortuary.views.audit")
+    @patch("apps.mortuary.views.get_record")
+    def test_unavailable_upload_is_fail_closed_and_audited(self, get_record, audit):
+        record = SimpleNamespace(id="synthetic-record-id")
+        get_record.return_value = record
+        request = SimpleNamespace(request_id="synthetic-request-id", user=object())
+
+        response = MortuaryDocumentUploadUnavailableView().post(request, record.id)
+
+        self.assertEqual(response.status_code, 424)
+        audit.assert_called_once_with(
+            request,
+            action="mortuary.document_upload_blocked",
+            resource_type="MortuaryRecord",
+            resource_id=record.id,
+            after={"reason": "document_service_unavailable"},
+        )

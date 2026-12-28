@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.views import APIView
 
 from apps.common.exceptions import NextCareApiError, api_error
+from apps.common.openapi import api_error_schema, api_success_schema
 from apps.common.queries import (
     paginate_queryset,
     parse_bool_param,
@@ -40,10 +41,12 @@ from .serializers import (
     ServiceCatalogPatchSerializer,
     ServiceCatalogSerializer,
     SpecializationCreateSerializer,
+    SpecializationPatchSerializer,
     SpecializationSerializer,
     TariffCreateSerializer,
     TariffPatchSerializer,
     TariffResolveSerializer,
+    TariffRevisionCreateSerializer,
     TariffSerializer,
 )
 from .services import (
@@ -52,7 +55,9 @@ from .services import (
     create_document_sequence,
     create_service,
     create_specialization,
+    update_specialization,
     create_tariff,
+    create_tariff_revision,
     resolve_active_tariff,
     update_department,
     update_document_sequence,
@@ -284,10 +289,12 @@ class SpecializationListCreateView(APIView):
     permission_map = {
         "GET": [("FR-ADM", "specializations", PermissionAction.VIEW)],
         "POST": [("FR-ADM", "master_data", PermissionAction.CONFIGURE)],
+        "PATCH": [("FR-ADM", "master_data", PermissionAction.CONFIGURE)],
     }
     allowed_role_codes_map = {
         "GET": ("R-01", "R-16", "R-05", "R-03"),
         "POST": ("R-01", "R-16"),
+        "PATCH": ("R-01", "R-16"),
     }
     audit_module_code = "FR-ADM"
     audit_resource_type = "Specialization"
@@ -341,6 +348,24 @@ class SpecializationListCreateView(APIView):
             status=status.HTTP_201_CREATED,
         )
 
+    @extend_schema(
+        summary="Update or activate/deactivate clinical specialization",
+        request=SpecializationPatchSerializer,
+        responses={200: SpecializationSerializer, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Administration"],
+    )
+    def patch(self, request, pk=None):
+        if pk is None:
+            return api_error("A specialization id is required.", status_code=status.HTTP_400_BAD_REQUEST, request=request)
+        serializer = SpecializationPatchSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            spec = update_specialization(request=request, specialization_id=pk, validated_data=dict(serializer.validated_data))
+        except Specialization.DoesNotExist:
+            return api_error("Specialization not found.", status_code=status.HTTP_404_NOT_FOUND, request=request)
+        _notify_adm_master_changed(request, resource_type="specialization", resource_id=spec.id, label=f"Specialization {spec.code}", operation="updated")
+        return api_success(SpecializationSerializer(spec).data, request=request)
+
 
 class ServiceCatalogListCreateView(APIView):
     permission_classes = [PortalPermission]
@@ -361,7 +386,7 @@ class ServiceCatalogListCreateView(APIView):
         tags=["Administration"],
     )
     def get(self, request):
-        queryset = ServiceCatalog.objects.select_related("department").all()
+        queryset = ServiceCatalog.objects.select_related("department").prefetch_related("departments").all()
         search = (request.query_params.get("search") or "").strip()
         if search:
             queryset = queryset.filter(
@@ -378,7 +403,7 @@ class ServiceCatalogListCreateView(APIView):
                 raise ValidationError(
                     {"department_id": "Must be a valid UUID."}
                 ) from exc
-            queryset = queryset.filter(department_id=parsed_dept)
+            queryset = queryset.filter(Q(department_id=parsed_dept) | Q(departments__id=parsed_dept)).distinct()
         active_only = parse_bool_param(request, "active_only")
         if active_only:
             queryset = queryset.filter(is_active=True)
@@ -424,6 +449,15 @@ class ServiceCatalogDetailPatchView(APIView):
     allowed_role_codes = ("R-01", "R-16")
     audit_module_code = "FR-ADM"
     audit_resource_type = "ServiceCatalog"
+
+    @extend_schema(
+        summary="Retrieve master service catalog entry",
+        responses={200: ServiceCatalogSerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Administration"],
+    )
+    def get(self, request, pk):
+        svc = _get_object_or_404(ServiceCatalog.objects.select_related("department").prefetch_related("departments"), pk, resource_name="ServiceCatalog")
+        return api_success(ServiceCatalogSerializer(svc).data, request=request)
 
     @extend_schema(
         summary="Update master service catalog entry",
@@ -590,6 +624,59 @@ class TariffDetailPatchView(APIView):
             operation="updated",
         )
         return api_success(TariffSerializer(updated).data, request=request)
+
+
+class TariffRevisionCreateView(APIView):
+    permission_classes = [PortalPermission]
+    required_permissions = [("FR-ADM", "tariff", PermissionAction.CONFIGURE)]
+    allowed_role_codes = ("R-01",)
+    audit_module_code = "FR-ADM"
+    audit_resource_type = "Tariff"
+
+    @extend_schema(
+        summary="Schedule a new INR tariff version",
+        request=TariffRevisionCreateSerializer,
+        responses={201: TariffSerializer, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Administration"],
+    )
+    def post(self, request, pk):
+        tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
+        serializer = TariffRevisionCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        revision = create_tariff_revision(
+            request=request, tariff=tariff, validated_data=dict(serializer.validated_data)
+        )
+        _notify_adm_master_changed(
+            request, resource_type="tariff", resource_id=revision.id,
+            label=f"Tariff {revision.service.service_code}", operation="versioned",
+        )
+        return api_success(TariffSerializer(revision).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class TariffHistoryView(APIView):
+    permission_classes = [PortalPermission]
+    required_permissions = [("FR-ADM", "tariff", PermissionAction.VIEW)]
+    allowed_role_codes = ("R-01", "R-10", "R-11", "R-05")
+    audit_module_code = "FR-ADM"
+    audit_resource_type = "Tariff"
+
+    @extend_schema(
+        operation_id="administration_tariff_history_list",
+        request=None,
+        responses={
+            200: api_success_schema("AdministrationTariffHistoryEnvelope", TariffSerializer(many=True)),
+            401: api_error_schema(),
+            403: api_error_schema(),
+            404: api_error_schema(),
+        },
+        tags=["Administration"],
+    )
+    def get(self, request, pk):
+        tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
+        versions = Tariff.objects.select_related("service").filter(
+            service=tariff.service, payer_category=tariff.payer_category
+        ).order_by("-effective_from", "-created_at")
+        return api_success(TariffSerializer(versions, many=True).data, request=request)
 
 
 class DocumentSequenceListCreateView(APIView):

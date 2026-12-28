@@ -4,6 +4,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 
+from apps.administration.models import HospitalProfile
 from apps.common.models import BaseUUIDModel, DecoupledAuditableModel
 from apps.hr.models import Designation, Employee, EmploymentType
 
@@ -649,13 +650,20 @@ class PayrollPayment(DecoupledAuditableModel):
 
 
 class PayrollAccountingBatch(DecoupledAuditableModel):
-    """Finance GL integration boundary & journal summary for an approved PayrollRun."""
+    """Hospital-scoped Finance summary for an approved PayrollRun."""
 
     batch_reference = models.CharField(max_length=48, unique=True)
-    payroll_run = models.OneToOneField(
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payroll_accounting_batches",
+    )
+    payroll_run = models.ForeignKey(
         PayrollRun,
         on_delete=models.PROTECT,
-        related_name="accounting_batch",
+        related_name="accounting_batches",
     )
     status = models.CharField(
         max_length=24,
@@ -672,3 +680,9 @@ class PayrollAccountingBatch(DecoupledAuditableModel):
     class Meta:
         db_table = "prl_accounting_batches"
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["payroll_run", "hospital"],
+                name="uq_prl_batch_run_hospital",
+            )
+        ]

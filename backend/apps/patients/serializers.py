@@ -646,6 +646,7 @@ class PatientPatchRequestSerializer(serializers.Serializer):
 
 
 class PatientDetailSerializer(serializers.ModelSerializer):
+    hospital_name = serializers.CharField(source="hospital.hospital_name", read_only=True)
     approximate_age = serializers.IntegerField(source="age_years_estimate", allow_null=True)
     sex = serializers.CharField(source="sex_at_registration", allow_null=True)
     phone = serializers.CharField(source="mobile_primary", allow_null=True)
@@ -662,6 +663,7 @@ class PatientDetailSerializer(serializers.ModelSerializer):
         model = Patient
         fields = [
             "id",
+            "hospital_name",
             "uhid",
             "patient_type",
             "first_name",

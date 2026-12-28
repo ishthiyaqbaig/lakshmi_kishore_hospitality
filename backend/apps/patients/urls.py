@@ -24,6 +24,11 @@ urlpatterns = [
         name="patients-duplicate-candidates",
     ),
     path(
+        "delegations/",
+        PatientDelegationStaffVerifyView.as_view(),
+        name="patients-delegation-pending-list",
+    ),
+    path(
         "delegations/<str:delegation_id>/verify/",
         PatientDelegationStaffVerifyView.as_view(),
         name="patients-delegation-verify",

@@ -417,8 +417,8 @@ class GovSchemeAuthorization(BaseUUIDModel):
                 condition=~Q(
                     status__in=(GovAuthStatus.APPROVED, GovAuthStatus.PARTIALLY_APPROVED)
                 )
-                | (Q(approved_amount__gt=Decimal("0.00")) & ~Q(govt_auth_reference="")),
-                name="ck_gov_auth_approved_ref",
+                | Q(approved_amount__gt=Decimal("0.00")),
+                name="ck_gov_auth_approved_amount",
             ),
         ]
 

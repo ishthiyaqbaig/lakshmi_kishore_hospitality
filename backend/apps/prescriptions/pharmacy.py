@@ -1,14 +1,18 @@
 import uuid
+from datetime import timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
+from rest_framework.exceptions import ValidationError
 from rest_framework.views import APIView
 
 from apps.audit.models import AuditOutcome
+from apps.billing.models import BillingChargeRequest, OutpatientPayerSelection
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import execute_idempotent_operation
@@ -25,16 +29,23 @@ from apps.inventory.contracts import (
     reverse_pharmacy_issue_contract,
 )
 from apps.inventory.models import (
+    InventoryItem,
     ReservationStatus,
     ReturnDisposition,
+    ReturnSource,
+    StockBatch,
+    StockBatchStatus,
     StockMovement,
     StockMovementType,
     StockReservation,
+    StockReturn,
     Store,
     StoreType,
 )
+from apps.ipd.models import Admission, AdmissionStatus
 
 from .models import (
+    Medicine,
     PharmacyBillingServiceMapping,
     Prescription,
     PrescriptionItem,
@@ -56,13 +67,16 @@ def _dispense_remaining_quantity(*, prescribed, issued, reserved, requested):
 
 
 def _resolve_pharmacy_payer_context(*, prescription, hospital_id):
-    from apps.billing.models import OutpatientPayerSelection
-    from apps.ipd.models import Admission
-
-    admission = Admission.objects.select_for_update().filter(
-        encounter_id=prescription.encounter_id, patient_id=prescription.patient_id,
-        hospital_id=hospital_id,
-    ).first()
+    admission = (
+        Admission.objects.select_for_update()
+        .filter(
+            encounter_id=prescription.encounter_id,
+            patient_id=prescription.patient_id,
+            hospital_id=hospital_id,
+        )
+        .exclude(status=AdmissionStatus.CANCELLED)
+        .first()
+    )
     if admission:
         return admission.id, admission.insurance_payer_category.strip().upper()
     selection = OutpatientPayerSelection.objects.select_for_update().filter(
@@ -195,9 +209,24 @@ class PharmacyDispenseView(APIView):
             department__hospital_id=department.hospital_id,
             encounter__department__hospital_id=department.hospital_id,
         ).first()
+        if prescription is None:
+            raise NextCareApiError(
+                code="PRESCRIPTION_NOT_FOUND",
+                message="Prescription was not found.",
+                status_code=404,
+            )
+        encounter = getattr(prescription, "encounter", None)
+        if encounter is not None and (
+            encounter.patient_id != prescription.patient_id
+            or encounter.department_id != prescription.department_id
+        ):
+            raise NextCareApiError(
+                code="PRESCRIPTION_CONTEXT_MISMATCH",
+                message="Prescription patient or department does not match its encounter.",
+                status_code=409,
+            )
         if (
-            prescription is None
-            or prescription.status != PrescriptionStatus.FINALIZED
+            prescription.status != PrescriptionStatus.FINALIZED
             or prescription.finalized_at is None
             or (
                 prescription.valid_until is not None
@@ -247,6 +276,16 @@ class PharmacyDispenseView(APIView):
             locked_prescription = Prescription.objects.select_for_update().get(
                 id=prescription.id
             )
+            locked_encounter = getattr(locked_prescription, "encounter", None)
+            if locked_encounter is not None and (
+                locked_encounter.patient_id != locked_prescription.patient_id
+                or locked_encounter.department_id != locked_prescription.department_id
+            ):
+                raise NextCareApiError(
+                    code="PRESCRIPTION_CONTEXT_MISMATCH",
+                    message="Prescription patient or department does not match its encounter.",
+                    status_code=409,
+                )
             if (
                 locked_prescription.status != PrescriptionStatus.FINALIZED
                 or locked_prescription.finalized_at is None
@@ -289,10 +328,30 @@ class PharmacyDispenseView(APIView):
                 requested=quantity,
             )
 
+            # Lock the pharmacy store before checking stock availability to align with
+            # FR-INV's Store -> StockBatch locking order and prevent overselling races.
+            locked_store = (
+                Store.objects.select_for_update()
+                .filter(
+                    id=store.id,
+                    hospital_id=department.hospital_id,
+                    department_id=department.id,
+                    store_type=StoreType.PHARMACY,
+                    is_active=True,
+                )
+                .first()
+            )
+            if locked_store is None:
+                raise NextCareApiError(
+                    code="PHARMACY_STORE_UNAVAILABLE",
+                    message="No active pharmacy store is assigned to this department.",
+                    status_code=424,
+                )
+
             availability = get_pharmacy_stock_availability(
                 hospital_id=department.hospital_id,
                 item_code=locked_item.medicine_code_snapshot,
-                store_id=store.id,
+                store_id=locked_store.id,
             )
             available = Decimal(availability["total_available_quantity"])
             fulfill_quantity = min(quantity, available)
@@ -322,7 +381,7 @@ class PharmacyDispenseView(APIView):
 
             reservation = reserve_stock_for_pharmacy_fefo(
                 hospital_id=department.hospital_id,
-                store_id=store.id,
+                store_id=locked_store.id,
                 item_code=locked_item.medicine_code_snapshot,
                 quantity=fulfill_quantity,
                 reference_id=locked_item.id,
@@ -406,6 +465,9 @@ class PharmacyDispenseHistoryView(APIView):
             id=prescription_id,
             patient__hospital_id=department.hospital_id,
             department__hospital_id=department.hospital_id,
+            encounter__department__hospital_id=department.hospital_id,
+            encounter__patient_id=F("patient_id"),
+            encounter__department_id=F("department_id"),
         ).first()
         if prescription is None:
             raise NextCareApiError(
@@ -416,31 +478,126 @@ class PharmacyDispenseHistoryView(APIView):
         item_ids = list(
             prescription.items.values_list("id", flat=True)
         )
-        movements = StockMovement.objects.filter(
-            source_module="FR-PHM",
-            movement_type=StockMovementType.ISSUE,
-            reference_type="Dispensation",
-            reference_id__in=item_ids,
-            store__hospital_id=department.hospital_id,
-        ).select_related("inventory_item", "stock_batch").order_by("occurred_at", "id")
-        rows = [
-            {
-                "movement_id": str(row.id),
-                "movement_number": row.movement_number,
-                "prescription_item_id": str(row.reference_id),
-                "item_code": row.inventory_item.item_code,
-                "item_name": row.inventory_item.item_name,
-                "batch_number": row.stock_batch.batch_number,
-                "quantity": format(abs(row.quantity_delta), "f"),
-                "occurred_at": row.occurred_at.isoformat(),
-            }
-            for row in movements
+        movements = list(
+            StockMovement.objects.filter(
+                source_module="FR-PHM",
+                movement_type=StockMovementType.ISSUE,
+                reference_type="Dispensation",
+                reference_id__in=item_ids,
+                store__hospital_id=department.hospital_id,
+            )
+            .select_related("inventory_item", "stock_batch", "store")
+            .order_by("occurred_at", "id")
+        )
+        movement_ids = [row.id for row in movements]
+        returns_by_movement: dict[uuid.UUID, list[StockReturn]] = {}
+        all_returns_rows = []
+        if movement_ids:
+            returns_qs = (
+                StockReturn.objects.filter(
+                    original_movement_id__in=movement_ids,
+                    return_source=ReturnSource.PHARMACY,
+                    store__hospital_id=department.hospital_id,
+                )
+                .select_related("stock_batch", "inventory_item", "original_movement")
+                .order_by("created_at", "id")
+            )
+            for ret in returns_qs:
+                returns_by_movement.setdefault(ret.original_movement_id, []).append(ret)
+                all_returns_rows.append(
+                    {
+                        "return_id": str(ret.id),
+                        "return_number": ret.return_number,
+                        "original_movement_id": str(ret.original_movement_id),
+                        "original_movement_number": ret.original_movement.movement_number,
+                        "prescription_item_id": str(ret.original_movement.reference_id),
+                        "item_code": ret.inventory_item.item_code,
+                        "item_name": ret.inventory_item.item_name,
+                        "batch_number": ret.stock_batch.batch_number,
+                        "quantity": format(ret.quantity, "f"),
+                        "disposition": ret.disposition,
+                        "reason": ret.reason,
+                        "returned_at": ret.created_at.isoformat(),
+                    }
+                )
+
+        event_ids = [
+            uuid.uuid5(uuid.NAMESPACE_URL, f"nextcare:phm:dispense:{m_id}")
+            for m_id in movement_ids
         ]
+        outboxes_by_event = (
+            {
+                row.event_id: row
+                for row in IntegrationOutbox.objects.filter(event_id__in=event_ids)
+            }
+            if event_ids
+            else {}
+        )
+        charges_by_movement: dict[uuid.UUID, BillingChargeRequest] = {}
+        if movement_ids:
+            for charge in BillingChargeRequest.objects.filter(
+                source_module="FR-PHM",
+                source_record_id__in=movement_ids,
+            ).order_by("is_reversed", "-created_at"):
+                charges_by_movement.setdefault(charge.source_record_id, charge)
+
+        rows = []
+        for row in movements:
+            issued_qty = abs(row.quantity_delta)
+            mov_returns = returns_by_movement.get(row.id, [])
+            returned_qty = sum((ret.quantity for ret in mov_returns), Decimal("0"))
+            remaining_returnable = max(Decimal("0"), issued_qty - returned_qty)
+            event_id = uuid.uuid5(uuid.NAMESPACE_URL, f"nextcare:phm:dispense:{row.id}")
+            outbox = outboxes_by_event.get(event_id)
+            charge = charges_by_movement.get(row.id)
+            billing_status = {
+                "outbox_status": outbox.status if outbox else "not_emitted",
+                "charge_status": charge.status if charge else None,
+                "service_code": charge.service_code if charge else None,
+                "payer_category": charge.payer_category if charge else None,
+                "net_amount": format(charge.net_amount, "f") if charge else None,
+                "last_error_code": (
+                    outbox.last_error_code if outbox and outbox.last_error_code else None
+                ),
+            }
+            rows.append(
+                {
+                    "movement_id": str(row.id),
+                    "movement_number": row.movement_number,
+                    "prescription_item_id": str(row.reference_id),
+                    "item_code": row.inventory_item.item_code,
+                    "item_name": row.inventory_item.item_name,
+                    "batch_number": row.stock_batch.batch_number,
+                    "expiry_date": (
+                        row.stock_batch.expiry_date.isoformat()
+                        if row.stock_batch.expiry_date
+                        else None
+                    ),
+                    "store_code": row.store.store_code,
+                    "quantity": format(issued_qty, "f"),
+                    "returned_quantity": format(returned_qty, "f"),
+                    "remaining_returnable_quantity": format(remaining_returnable, "f"),
+                    "returns": [
+                        {
+                            "return_id": str(ret.id),
+                            "return_number": ret.return_number,
+                            "quantity": format(ret.quantity, "f"),
+                            "disposition": ret.disposition,
+                            "reason": ret.reason,
+                            "returned_at": ret.created_at.isoformat(),
+                        }
+                        for ret in mov_returns
+                    ],
+                    "billing_status": billing_status,
+                    "occurred_at": row.occurred_at.isoformat(),
+                }
+            )
         return api_success(
             {
                 "prescription_id": str(prescription.id),
                 "prescription_number": prescription.prescription_number,
                 "dispenses": rows,
+                "returns": all_returns_rows,
             },
             request=request,
         )
@@ -504,6 +661,13 @@ class PharmacyDispenseReturnView(APIView):
                 message="Original pharmacy issue was not found.",
                 status_code=404,
             )
+        movement_delta = getattr(movement, "quantity_delta", None)
+        if movement_delta is not None and serializer.validated_data["quantity"] > abs(movement_delta):
+            raise NextCareApiError(
+                code="RETURN_EXCEEDS_ISSUED",
+                message="Return quantity exceeds original issued quantity.",
+                status_code=409,
+            )
 
         correlation_id = getattr(request, "request_id", None)
         try:
@@ -533,3 +697,285 @@ class PharmacyDispenseReturnView(APIView):
                 after_snapshot=result,
             )
         return api_success(result, request=request, status=201)
+
+
+class PharmacyStockView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("pharmacy",)
+    allowed_role_codes = ("R-06",)
+    required_permissions = [("FR-PHM", "dispensation", PermissionAction.DISPENSE)]
+    audit_module_code = "FR-PHM"
+    audit_resource_type = "StockBatch"
+
+    @extend_schema(
+        summary="Read FEFO stock availability and batch status for the active pharmacy store",
+        parameters=[
+            OpenApiParameter("item_codes", str),
+            OpenApiParameter("search", str),
+            OpenApiParameter("status", str),
+        ],
+        responses={200: dict, 403: dict},
+        tags=["Pharmacy"],
+    )
+    def get(self, request):
+        department = request.active_grant.user_role.department
+        if department is None or department.hospital_id is None:
+            raise NextCareApiError(
+                code="PHARMACY_DEPARTMENT_REQUIRED",
+                message="An active hospital pharmacy department is required.",
+                status_code=403,
+            )
+        today = timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date()
+        horizon = today + timedelta(days=30)
+        store = Store.objects.filter(
+            hospital_id=department.hospital_id,
+            department_id=department.id,
+            store_type=StoreType.PHARMACY,
+            is_active=True,
+        ).first()
+        if store is None:
+            return api_success(
+                {
+                    "store_configured": False,
+                    "store": None,
+                    "as_of_date": today.isoformat(),
+                    "items": [],
+                    "batches": [],
+                    "summary": {
+                        "total_batches": 0,
+                        "available_batches": 0,
+                        "near_expiry_batches": 0,
+                        "expired_batches": 0,
+                        "quarantined_batches": 0,
+                        "low_stock_items": 0,
+                    },
+                },
+                request=request,
+            )
+
+        raw_codes = (request.query_params.get("item_codes") or "").strip()
+        requested_codes = [c.strip() for c in raw_codes.split(",") if c.strip()]
+        search = (request.query_params.get("search") or "").strip()
+        status_filter = (request.query_params.get("status") or "").strip().lower()
+
+        batch_qs = (
+            StockBatch.objects.filter(store=store)
+            .select_related("inventory_item", "store")
+            .order_by("expiry_date", "batch_number", "id")
+        )
+        if requested_codes:
+            code_query = Q()
+            for code in requested_codes:
+                code_query |= Q(inventory_item__item_code__iexact=code)
+            batch_qs = batch_qs.filter(code_query)
+        if search:
+            batch_qs = batch_qs.filter(
+                Q(inventory_item__item_code__icontains=search)
+                | Q(inventory_item__item_name__icontains=search)
+                | Q(batch_number__icontains=search)
+            )
+        if status_filter:
+            valid_statuses = {choice for choice, _ in StockBatchStatus.choices}
+            if status_filter not in valid_statuses:
+                raise ValidationError(
+                    {"status": f"Status must be one of: {', '.join(sorted(valid_statuses))}."}
+                )
+            if status_filter == StockBatchStatus.AVAILABLE:
+                batch_qs = batch_qs.filter(status=StockBatchStatus.AVAILABLE).filter(
+                    Q(expiry_date__isnull=True) | Q(expiry_date__gte=today)
+                )
+            elif status_filter == StockBatchStatus.EXPIRED:
+                batch_qs = batch_qs.filter(
+                    Q(status=StockBatchStatus.EXPIRED)
+                    | (Q(status=StockBatchStatus.AVAILABLE) & Q(expiry_date__lt=today))
+                )
+            else:
+                batch_qs = batch_qs.filter(status=status_filter)
+
+        all_store_batches = list(batch_qs)
+        item_map: dict[str, dict] = {}
+        batch_rows = []
+        available_batches_count = 0
+        near_expiry_count = 0
+        expired_count = 0
+        quarantined_count = 0
+
+        for batch in all_store_batches:
+            is_expired = batch.status == StockBatchStatus.EXPIRED or (
+                batch.expiry_date is not None and batch.expiry_date < today
+            )
+            is_dispensable = (
+                batch.status == StockBatchStatus.AVAILABLE and not is_expired
+            )
+            effective_avail = batch.available_quantity if is_dispensable else Decimal("0.000")
+            is_near_expiry = (
+                is_dispensable
+                and batch.expiry_date is not None
+                and today <= batch.expiry_date <= horizon
+            )
+            if batch.status == StockBatchStatus.QUARANTINED:
+                quarantined_count += 1
+            elif is_expired and batch.quantity_on_hand > Decimal("0"):
+                expired_count += 1
+            elif is_dispensable and batch.available_quantity > Decimal("0"):
+                available_batches_count += 1
+                if is_near_expiry:
+                    near_expiry_count += 1
+
+            effective_status = (
+                StockBatchStatus.EXPIRED
+                if is_expired and batch.status == StockBatchStatus.AVAILABLE
+                else batch.status
+            )
+            batch_rows.append(
+                {
+                    "batch_id": str(batch.id),
+                    "store_id": str(store.id),
+                    "store_code": store.store_code,
+                    "store_name": store.name,
+                    "item_code": batch.inventory_item.item_code,
+                    "item_name": batch.inventory_item.item_name,
+                    "unit_of_measure": batch.inventory_item.unit_of_measure,
+                    "batch_number": batch.batch_number,
+                    "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,
+                    "quantity_on_hand": format(batch.quantity_on_hand, "f"),
+                    "reserved_quantity": format(batch.reserved_quantity, "f"),
+                    "available_quantity": format(effective_avail, "f"),
+                    "status": effective_status,
+                    "is_expired": is_expired,
+                    "is_near_expiry": is_near_expiry,
+                    "quarantine_reason": batch.quarantine_reason or "",
+                }
+            )
+            code_key = batch.inventory_item.item_code.upper()
+            if code_key not in item_map:
+                item_map[code_key] = {
+                    "item_id": str(batch.inventory_item_id),
+                    "item_code": batch.inventory_item.item_code,
+                    "item_name": batch.inventory_item.item_name,
+                    "unit_of_measure": batch.inventory_item.unit_of_measure,
+                    "reorder_level": format(batch.inventory_item.reorder_level, "f"),
+                    "registered_in_inventory": True,
+                    "total_available_quantity": Decimal("0"),
+                    "eligible_batches": [],
+                }
+            if is_dispensable and batch.available_quantity > Decimal("0"):
+                item_map[code_key]["total_available_quantity"] += batch.available_quantity
+
+        inv_by_code: dict[str, InventoryItem] = {}
+        active_inv_qs = InventoryItem.objects.filter(is_active=True)
+        if requested_codes:
+            code_filter = Q()
+            for code in requested_codes:
+                code_filter |= Q(item_code__iexact=code)
+            for inv in active_inv_qs.filter(code_filter):
+                inv_by_code[inv.item_code.upper()] = inv
+            codes_to_resolve = requested_codes
+        else:
+            codes_to_resolve = [entry["item_code"] for entry in item_map.values()]
+            if not status_filter:
+                medicine_codes = list(
+                    Medicine.objects.filter(is_active=True).values_list("medicine_code", flat=True)
+                )
+                med_filter = (
+                    Q(category__iexact="MEDICINE")
+                    | Q(category__iexact="PHARMACY")
+                    | Q(category__iexact="PHARMA")
+                )
+                for med_code in medicine_codes:
+                    med_filter |= Q(item_code__iexact=med_code)
+                moved_item_ids = StockMovement.objects.filter(store=store).values_list(
+                    "inventory_item_id", flat=True
+                )
+                zero_qs = active_inv_qs.filter(med_filter | Q(id__in=moved_item_ids))
+                if search:
+                    zero_qs = zero_qs.filter(
+                        Q(item_code__icontains=search) | Q(item_name__icontains=search)
+                    )
+                for inv in zero_qs.order_by("item_code"):
+                    upper_code = inv.item_code.upper()
+                    inv_by_code[upper_code] = inv
+                    if upper_code not in item_map:
+                        codes_to_resolve.append(inv.item_code)
+            for inv in active_inv_qs.filter(
+                item_code__in=[entry["item_code"] for entry in item_map.values()]
+            ):
+                inv_by_code.setdefault(inv.item_code.upper(), inv)
+
+        seen_resolved: set[str] = set()
+        items_payload = []
+        low_stock_count = 0
+        for code in codes_to_resolve:
+            upper_code = code.upper()
+            if upper_code in seen_resolved:
+                continue
+            seen_resolved.add(upper_code)
+            try:
+                avail = get_pharmacy_stock_availability(
+                    hospital_id=department.hospital_id,
+                    item_code=code,
+                    store_id=store.id,
+                    as_of_date=today,
+                )
+                meta = item_map.get(upper_code, {})
+                inv_obj = inv_by_code.get(upper_code)
+                reorder_str = meta.get("reorder_level") or (
+                    format(inv_obj.reorder_level, "f") if inv_obj is not None else "0.000"
+                )
+                reorder_dec = Decimal(reorder_str)
+                total_avail_dec = Decimal(avail["total_available_quantity"])
+                is_low_stock = reorder_dec > Decimal("0") and total_avail_dec <= reorder_dec
+                if is_low_stock:
+                    low_stock_count += 1
+                items_payload.append(
+                    {
+                        "item_id": avail["item_id"],
+                        "item_code": avail["item_code"],
+                        "item_name": avail["item_name"],
+                        "unit_of_measure": avail["unit_of_measure"],
+                        "reorder_level": reorder_str,
+                        "is_low_stock": is_low_stock,
+                        "registered_in_inventory": True,
+                        "total_available_quantity": avail["total_available_quantity"],
+                        "batches": avail["batches"],
+                    }
+                )
+            except NextCareApiError as exc:
+                if exc.code != "INVENTORY_ITEM_NOT_FOUND":
+                    raise
+                items_payload.append(
+                    {
+                        "item_id": None,
+                        "item_code": code,
+                        "item_name": code,
+                        "unit_of_measure": "",
+                        "reorder_level": "0.000",
+                        "is_low_stock": False,
+                        "registered_in_inventory": False,
+                        "total_available_quantity": "0.000",
+                        "batches": [],
+                    }
+                )
+
+        return api_success(
+            {
+                "store_configured": True,
+                "store": {
+                    "id": str(store.id),
+                    "store_code": store.store_code,
+                    "name": store.name,
+                },
+                "as_of_date": today.isoformat(),
+                "items": items_payload,
+                "batches": batch_rows,
+                "summary": {
+                    "total_batches": len(batch_rows),
+                    "available_batches": available_batches_count,
+                    "near_expiry_batches": near_expiry_count,
+                    "expired_batches": expired_count,
+                    "quarantined_batches": quarantined_count,
+                    "low_stock_items": low_stock_count,
+                },
+            },
+            request=request,
+        )

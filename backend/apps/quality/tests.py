@@ -822,6 +822,16 @@ def test_qlt_incidents_med_safety_severity_investigation_capa_and_closure():
     assert _data(inv)["status"] == IncidentStatus.INVESTIGATION_REVIEWED
     assert _data(inv)["severity"] == QualitySeverity.CRITICAL_SENTINEL
 
+    # Backend closure guard: a required CAPA cannot be omitted, even when the
+    # incident investigation itself is complete.
+    no_capa_close = director.post(
+        f"/api/v1/quality/incidents/{inc_id}/close/",
+        {"closure_summary": "Premature close must be rejected."},
+        format="json",
+    )
+    assert no_capa_close.status_code == 409, _err_ctx(no_capa_close)
+    assert no_capa_close.data["error"]["code"] == "REQUIRED_CAPA_MISSING"
+
     # Create CAPA -> transitions incident to capa_pending
     capa_res = admin.post(
         "/api/v1/quality/capas/",
@@ -849,6 +859,13 @@ def test_qlt_incidents_med_safety_severity_investigation_capa_and_closure():
         ).status_code
         == 200
     )
+    pending_close = director.post(
+        f"/api/v1/quality/incidents/{inc_id}/close/",
+        {"closure_summary": "Unverified CAPA must block closure."},
+        format="json",
+    )
+    assert pending_close.status_code == 409, _err_ctx(pending_close)
+    assert pending_close.data["error"]["code"] == "OPEN_CAPA_PENDING"
     self_ver = admin.post(
         f"/api/v1/quality/capas/{capa_id}/status/",
         {"status": CapaStatus.VERIFIED, "verification_notes": "Admin checks."},

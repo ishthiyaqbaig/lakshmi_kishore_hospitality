@@ -10,6 +10,7 @@ from .views import (
     AdmissionListCreateView,
     AdmissionOrderCollectionView,
     AdmissionProgressNoteCollectionView,
+    AdmissionRecommendationInboxView,
     AdmissionTeamCollectionView,
     AdmissionTransferBedView,
     InpatientOrderDetailView,
@@ -17,6 +18,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("recommendations/", AdmissionRecommendationInboxView.as_view(), name="ipd-recommendation-inbox"),
     path("admissions/", AdmissionListCreateView.as_view(), name="ipd-admission-collection"),
     path("admissions/<str:admission_id>/", AdmissionDetailView.as_view(), name="ipd-admission-detail"),
     path(

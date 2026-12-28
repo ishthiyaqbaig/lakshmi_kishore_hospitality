@@ -453,6 +453,7 @@ class RecordPayrollPaymentSerializer(serializers.Serializer):
 
 
 class PayrollAccountingBatchSerializer(serializers.ModelSerializer):
+    hospital_id = serializers.UUIDField(read_only=True, allow_null=True)
     run_number = serializers.CharField(source="payroll_run.run_number", read_only=True)
 
     class Meta:
@@ -460,6 +461,7 @@ class PayrollAccountingBatchSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "batch_reference",
+            "hospital_id",
             "payroll_run",
             "run_number",
             "status",

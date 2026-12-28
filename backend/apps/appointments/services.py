@@ -40,6 +40,20 @@ from .models import (
     DoctorSchedule,
     VisitType,
 )
+
+
+def require_clinical_patient_for_appointment(appointment: Appointment) -> Patient:
+    """Clinical workflow boundary: portal ownership never substitutes for identity."""
+    if appointment.patient_id is None:
+        raise NextCareApiError(
+            code="CLINICAL_IDENTITY_REQUIRED",
+            message="Clinical patient verification is required before this operation.",
+            status_code=409,
+        )
+    patient = appointment.patient
+    if patient.hospital_id != appointment.department.hospital_id:
+        raise NextCareApiError(code="PATIENT_HOSPITAL_MISMATCH", message="Patient is outside the appointment hospital scope.", status_code=403)
+    return patient
 from .serializers import AppointmentDetailSerializer
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
@@ -132,6 +146,116 @@ def _enforce_r03_department_scope(
             reason=f"cross_department_access:{target_department_id}",
         )
         raise PermissionDenied("Cross-department appointment access is not permitted.")
+
+
+def _active_r03_doctor_profile(request) -> DoctorProfile:
+    """Resolve and validate the authenticated doctor's active scheduling scope."""
+    grant = getattr(request, "active_grant", None)
+    role_code, grant_dept_id = _caller_role_and_dept(request)
+    doctor = (
+        DoctorProfile.objects.select_related("department__hospital")
+        .filter(user_id=request.user.id)
+        .first()
+    )
+    if (
+        grant is None
+        or grant.workspace.slug != "doctor"
+        or role_code != "R-03"
+        or doctor is None
+        or grant_dept_id is None
+        or grant_dept_id != doctor.department_id
+        or not doctor.department.is_active
+        or not doctor.department.is_clinical
+        or not doctor.department.hospital.is_active
+    ):
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=role_code,
+            action="auth.permission_denied",
+            module_code="FR-APT",
+            resource_type="Appointment",
+            outcome=AuditOutcome.DENIED,
+            reason="doctor_profile_or_department_grant_mismatch",
+        )
+        raise PermissionDenied(
+            "Doctor appointment access requires an active profile and matching department grant."
+        )
+    return doctor
+
+
+def _enforce_r03_appointment_owner(request, *, doctor_profile_id) -> None:
+    role_code, _ = _caller_role_and_dept(request)
+    if role_code != "R-03":
+        return
+    doctor = _active_r03_doctor_profile(request)
+    if doctor.id == doctor_profile_id:
+        return
+    record_audit_event(
+        request=request,
+        actor_user=request.user,
+        actor_role_code=role_code,
+        action="auth.permission_denied",
+        module_code="FR-APT",
+        resource_type="Appointment",
+        resource_id=doctor_profile_id,
+        outcome=AuditOutcome.DENIED,
+        reason="doctor_requested_other_profile_appointments",
+    )
+    raise PermissionDenied("Doctors may only read appointments assigned to themselves.")
+
+
+def _reception_hospital_id(request) -> uuid.UUID | None:
+    """Derive the R-05 hospital boundary from its assigned Reception department."""
+    role_code, grant_dept_id = _caller_role_and_dept(request)
+    if role_code != "R-05":
+        return None
+    if grant_dept_id is None:
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=role_code,
+            action="auth.permission_denied",
+            module_code="FR-APT",
+            resource_type="HospitalScope",
+            outcome=AuditOutcome.DENIED,
+            reason="reception_grant_missing_department",
+        )
+        raise PermissionDenied("Reception access requires a hospital-associated department grant.")
+    hospital_id = Department.objects.filter(id=grant_dept_id).values_list(
+        "hospital_id", flat=True
+    ).first()
+    if hospital_id is None:
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=role_code,
+            action="auth.permission_denied",
+            module_code="FR-APT",
+            resource_type="HospitalScope",
+            outcome=AuditOutcome.DENIED,
+            reason="reception_department_missing_hospital",
+        )
+        raise PermissionDenied("Reception department has no hospital scope.")
+    return hospital_id
+
+
+def _enforce_reception_hospital_scope(request, hospital_id: uuid.UUID) -> None:
+    scoped_hospital_id = _reception_hospital_id(request)
+    if scoped_hospital_id is None or str(scoped_hospital_id) == str(hospital_id):
+        return
+    role_code, _ = _caller_role_and_dept(request)
+    record_audit_event(
+        request=request,
+        actor_user=request.user,
+        actor_role_code=role_code,
+        action="auth.permission_denied",
+        module_code="FR-APT",
+        resource_type="HospitalScope",
+        outcome=AuditOutcome.DENIED,
+        reason=f"cross_hospital_appointment_access:{hospital_id}",
+    )
+    raise PermissionDenied("Cross-hospital appointment access is not permitted.")
 
 
 def _validate_consultation_service_candidate(
@@ -425,6 +549,13 @@ def _assert_bookable_patient_and_department(
             status_code=409,
         )
 
+    if patient.hospital_id != department.hospital_id:
+        raise NextCareApiError(
+            code="APPOINTMENT_INVALID_CONTEXT",
+            message="Patient and appointment department belong to different hospitals.",
+            status_code=409,
+        )
+
     return patient, department
 
 
@@ -436,11 +567,6 @@ def create_telemedicine_appointment(
     patient, department = _assert_bookable_patient_and_department(
         patient_id=patient.pk, doctor=doctor, department_id=department.pk
     )
-    if patient.hospital_id != department.hospital_id:
-        raise NextCareApiError(
-            code="APPOINTMENT_INVALID_CONTEXT", message="Patient and department hospital mismatch.",
-            status_code=409,
-        )
     if booking_source == BookingSource.ASSISTED:
         schedule = None
         ist_date = start_at.astimezone(IST_ZONE).date()
@@ -547,9 +673,9 @@ def _emit_appointment_notification_outbox(
         "reminder_key": reminder_key,
         "appointment_version": appointment.version,
         "recipient_user_id": str(appointment.doctor.user_id),
-        "patient_id": str(appointment.patient_id),
+        "patient_id": str(appointment.patient_id) if appointment.patient_id else None,
         "preferred_channel": "in_app",
-        "language": appointment.patient.preferred_language or "en",
+        "language": appointment.patient.preferred_language if appointment.patient_id else "en",
         "safe_variables": {
             "appointment_number": appointment.appointment_number,
             "scheduled_date_ist": start_ist.date().isoformat(),
@@ -738,6 +864,8 @@ def list_bookable_doctors(request):
     role_code, grant_dept_id = _caller_role_and_dept(request)
     if role_code == "R-03":
         queryset = queryset.filter(department_id=grant_dept_id)
+    elif role_code == "R-05":
+        queryset = queryset.filter(department__hospital_id=_reception_hospital_id(request))
 
     dept_id_raw = (request.query_params.get("department_id") or "").strip()
     if dept_id_raw:
@@ -802,6 +930,9 @@ def get_doctor_availability(request) -> dict[str, Any]:
 
     _enforce_r03_department_scope(
         request, target_department_id=doctor.department_id, resource_type="DoctorProfile"
+    )
+    _enforce_reception_hospital_scope(
+        request, hospital_id=doctor.department.hospital_id
     )
 
     if dept_raw:
@@ -875,7 +1006,26 @@ def list_appointments_queryset(request):
     queryset = _appointment_detail_queryset()
     role_code, grant_dept_id = _caller_role_and_dept(request)
     if role_code == "R-03":
-        queryset = queryset.filter(department_id=grant_dept_id)
+        doctor = _active_r03_doctor_profile(request)
+
+        requested_doctor_id = (request.query_params.get("doctor_id") or "").strip()
+        requested_doctor_uuid = (
+            _parse_uuid_or_404(requested_doctor_id, "DoctorProfile")
+            if requested_doctor_id
+            else None
+        )
+        if requested_doctor_uuid:
+            _enforce_r03_appointment_owner(
+                request, doctor_profile_id=requested_doctor_uuid
+            )
+
+        queryset = queryset.filter(
+            doctor_id=doctor.id,
+            department_id=doctor.department_id,
+            department__hospital_id=doctor.department.hospital_id,
+        )
+    elif role_code == "R-05":
+        queryset = queryset.filter(department__hospital_id=_reception_hospital_id(request))
 
     date_raw = (request.query_params.get("date") or "").strip()
     if date_raw:
@@ -931,7 +1081,136 @@ def get_appointment_detail_or_404(request, appointment_id_raw: str) -> Appointme
             status_code=404,
         )
     _enforce_r03_department_scope(request, target_department_id=appt.department_id)
+    _enforce_r03_appointment_owner(request, doctor_profile_id=appt.doctor_id)
+    _enforce_reception_hospital_scope(request, hospital_id=appt.department.hospital_id)
     return appt
+
+
+def _validate_appointment_booking_resources(*, doctor_id, department_id, start_at, end_at=None, service_code="", booking_source="counter"):
+    """Validate scheduling resources without requiring a clinical Patient identity."""
+    doctor = DoctorProfile.objects.select_related("department", "default_service").filter(id=doctor_id).first()
+    if doctor is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Doctor profile was not found.", status_code=404)
+    department = Department.objects.filter(id=department_id, is_active=True).first()
+    if department is None or doctor.department_id != department.id:
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Doctor and department do not match.", status_code=400)
+    service, resolved_service_code = _validate_configured_service(raw_service_code=service_code, department=department, doctor=doctor)
+    schedule, resolved_start, resolved_end, ist_date = _resolve_schedule_and_slot_window(
+        doctor=doctor, department=department, start_at=start_at, end_at=end_at, booking_source=booking_source
+    )
+    return {"doctor": doctor, "department": department, "service": service, "service_code": resolved_service_code, "schedule": schedule, "start_at": resolved_start, "end_at": resolved_end, "appointment_date": ist_date}
+
+
+def _persist_appointment_booking(
+    request,
+    *,
+    actor_user: User,
+    actor_role_code: str,
+    patient: Patient | None,
+    portal_user: User | None,
+    doctor: DoctorProfile,
+    validated_data: dict[str, Any],
+    shared: dict[str, Any],
+    status: str,
+    audit_action: str,
+    notification_template_code: str | None,
+    occurred_at: datetime,
+) -> dict[str, Any]:
+    """Persist a validated booking inside the caller's transaction and audit it."""
+    start_at = shared["start_at"]
+    end_at = shared["end_at"]
+    department = shared["department"]
+    if patient is None and portal_user is None:
+        raise NextCareApiError(
+            code="APPOINTMENT_IDENTITY_REQUIRED",
+            message="A verified booking identity is required.",
+            status_code=403,
+        )
+
+    overlap_exists = Appointment.objects.filter(
+        doctor=doctor,
+        status__in=ACTIVE_APPOINTMENT_STATUSES,
+        start_at__lt=end_at,
+        end_at__gt=start_at,
+    ).exists()
+    if overlap_exists:
+        raise NextCareApiError(
+            code="APPOINTMENT_SLOT_UNAVAILABLE",
+            message="Selected doctor slot overlaps an existing active booking.",
+            status_code=409,
+            details={"doctor_id": str(doctor.id), "start_at": start_at.isoformat()},
+        )
+
+    appointment_number, _, _ = allocate_sequence_number(
+        "APPOINTMENT", default_prefix="APT", default_padding=6
+    )
+    appointment = Appointment(
+        appointment_number=appointment_number,
+        patient=patient,
+        portal_user=portal_user,
+        doctor=doctor,
+        department=department,
+        schedule=shared["schedule"],
+        service=shared["service"],
+        service_code=shared["service_code"],
+        appointment_date=shared["appointment_date"],
+        start_at=start_at,
+        end_at=end_at,
+        visit_type=validated_data["visit_type"],
+        booking_source=validated_data["booking_source"],
+        status=status,
+        remarks=validated_data["remarks"],
+        booked_by=actor_user,
+    )
+    appointment.full_clean()
+    try:
+        with transaction.atomic():
+            appointment.save()
+    except IntegrityError as exc:
+        if _is_exclusion_overlap_error(exc):
+            raise NextCareApiError(
+                code="APPOINTMENT_SLOT_UNAVAILABLE",
+                message="Selected doctor slot overlaps an existing active booking.",
+                status_code=409,
+                details={"doctor_id": str(doctor.id), "start_at": start_at.isoformat()},
+            ) from exc
+        raise
+
+    appointment = _appointment_detail_queryset().get(id=appointment.id)
+    detail = AppointmentDetailSerializer(appointment).data
+    after_snapshot = {
+        "appointment_number": appointment.appointment_number,
+        "patient_id": str(patient.id) if patient else None,
+        "doctor_id": str(doctor.id),
+        "department_id": str(department.id),
+        "start_at": start_at.isoformat(),
+        "end_at": end_at.isoformat(),
+        "booking_source": appointment.booking_source,
+        "visit_type": appointment.visit_type,
+        "service_code": appointment.service_code,
+        "status": appointment.status,
+    }
+    if portal_user is not None:
+        after_snapshot["portal_user_id"] = str(portal_user.id)
+    record_audit_event(
+        request=request,
+        actor_user=actor_user,
+        actor_role_code=actor_role_code,
+        action=audit_action,
+        module_code="FR-APT",
+        resource_type="Appointment",
+        resource_id=appointment.id,
+        outcome=AuditOutcome.SUCCESS,
+        after_snapshot=after_snapshot,
+    )
+    if notification_template_code:
+        _emit_appointment_notification_outbox(
+            appointment=appointment,
+            template_code=notification_template_code,
+            correlation_id=getattr(request, "request_id", None),
+            occurred_at=occurred_at,
+        )
+    return detail
 
 
 def book_appointment(
@@ -985,107 +1264,33 @@ def book_appointment(
                     status_code=404,
                 )
 
+            _enforce_reception_hospital_scope(
+                request, hospital_id=doctor.department.hospital_id
+            )
+
             patient, department = _assert_bookable_patient_and_department(
                 patient_id=validated_data["patient_id"],
                 doctor=doctor,
                 department_id=validated_data["department_id"],
             )
-            service, resolved_service_code = _validate_configured_service(
-                raw_service_code=validated_data["service_code"],
-                department=department,
-                doctor=doctor,
-            )
-            schedule, start_at, end_at, ist_date = _resolve_schedule_and_slot_window(
-                doctor=doctor,
-                department=department,
-                start_at=validated_data["start_at"],
-                end_at=validated_data.get("end_at"),
-                booking_source=validated_data["booking_source"],
+            shared = _validate_appointment_booking_resources(
+                doctor_id=doctor.id, department_id=department.id,
+                start_at=validated_data["start_at"], end_at=validated_data.get("end_at"),
+                service_code=validated_data["service_code"], booking_source=validated_data["booking_source"],
             )
 
-            overlap_exists = Appointment.objects.filter(
-                doctor=doctor,
-                status__in=ACTIVE_APPOINTMENT_STATUSES,
-                start_at__lt=end_at,
-                end_at__gt=start_at,
-            ).exists()
-            if overlap_exists:
-                raise NextCareApiError(
-                    code="APPOINTMENT_SLOT_UNAVAILABLE",
-                    message="Selected doctor slot overlaps an existing active booking.",
-                    status_code=409,
-                    details={
-                        "doctor_id": str(doctor.id),
-                        "start_at": start_at.isoformat(),
-                    },
-                )
-
-            appt_number, _, _ = allocate_sequence_number(
-                "APPOINTMENT", default_prefix="APT", default_padding=6
-            )
-            appointment = Appointment(
-                appointment_number=appt_number,
-                patient=patient,
-                doctor=doctor,
-                department=department,
-                schedule=schedule,
-                service=service,
-                service_code=resolved_service_code,
-                appointment_date=ist_date,
-                start_at=start_at,
-                end_at=end_at,
-                visit_type=validated_data["visit_type"],
-                booking_source=validated_data["booking_source"],
-                status=AppointmentStatus.CONFIRMED,
-                remarks=validated_data["remarks"],
-                booked_by=actor_user,
-            )
-            appointment.full_clean()
-            try:
-                with transaction.atomic():
-                    appointment.save()
-            except IntegrityError as exc:
-                if _is_exclusion_overlap_error(exc):
-                    raise NextCareApiError(
-                        code="APPOINTMENT_SLOT_UNAVAILABLE",
-                        message="Selected doctor slot overlaps an existing active booking.",
-                        status_code=409,
-                        details={
-                            "doctor_id": str(doctor.id),
-                            "start_at": start_at.isoformat(),
-                        },
-                    ) from exc
-                raise
-
-            appointment = _appointment_detail_queryset().get(id=appointment.id)
-            detail = AppointmentDetailSerializer(appointment).data
-
-            record_audit_event(
-                request=request,
+            detail = _persist_appointment_booking(
+                request,
                 actor_user=actor_user,
                 actor_role_code=role_code,
-                action="appointment.booked",
-                module_code="FR-APT",
-                resource_type="Appointment",
-                resource_id=appointment.id,
-                outcome=AuditOutcome.SUCCESS,
-                after_snapshot={
-                    "appointment_number": appointment.appointment_number,
-                    "patient_id": str(patient.id),
-                    "doctor_id": str(doctor.id),
-                    "department_id": str(department.id),
-                    "start_at": start_at.isoformat(),
-                    "end_at": end_at.isoformat(),
-                    "booking_source": appointment.booking_source,
-                    "visit_type": appointment.visit_type,
-                    "service_code": appointment.service_code,
-                    "status": appointment.status,
-                },
-            )
-            _emit_appointment_notification_outbox(
-                appointment=appointment,
-                template_code="apt_confirmed",
-                correlation_id=getattr(request, "request_id", None),
+                patient=patient,
+                portal_user=None,
+                doctor=doctor,
+                validated_data=validated_data,
+                shared=shared,
+                status=AppointmentStatus.CONFIRMED,
+                audit_action="appointment.booked",
+                notification_template_code="apt_confirmed",
                 occurred_at=now,
             )
             complete_idempotency_lease(
@@ -1110,6 +1315,206 @@ def book_appointment(
     return AppointmentMutationResult(status_code=201, payload=detail)
 
 
+def create_preregistration_appointment(
+    request, validated_data: dict[str, Any], *, raw_idempotency_key: str | None
+) -> AppointmentMutationResult:
+    """Create an internal, account-owned appointment request before clinical registration.
+
+    This operation is intentionally not wired to an HTTP endpoint. A future caller must
+    provide account-scoped IAM authorization before exposing it to a Patient session.
+    """
+    from apps.iam.models import PatientEnrollmentChallenge, PatientEnrollmentPurpose
+    from apps.iam.services import (
+        PatientEnrollmentError,
+        require_verified_patient_enrollment,
+    )
+
+    actor_user = getattr(request, "user", None)
+    if not actor_user or not getattr(actor_user, "is_authenticated", False):
+        raise NextCareApiError(
+            code="AUTHENTICATION_REQUIRED",
+            message="Authentication is required.",
+            status_code=401,
+        )
+    if any(key in validated_data for key in ("patient_id", "portal_user", "portal_user_id", "hospital_id")):
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="Pre-registration booking does not accept patient, account, or hospital ownership fields.",
+            status_code=400,
+        )
+
+    def _verified_challenge(user: User):
+        try:
+            challenge = require_verified_patient_enrollment(user)
+        except PatientEnrollmentError as exc:
+            raise NextCareApiError(
+                code="PATIENT_ENROLLMENT_REQUIRED",
+                message="Active verified patient enrollment is required.",
+                status_code=403,
+            ) from exc
+        normalized_phone = "".join(character for character in str(user.phone or "") if character.isdigit())
+        if (
+            not challenge.hospital_id
+            or not normalized_phone
+            or challenge.enrollment_identifier != normalized_phone
+            or str(user.username) != challenge.enrollment_identifier
+        ):
+            raise NextCareApiError(
+                code="PATIENT_ENROLLMENT_REQUIRED",
+                message="Patient enrollment identity or hospital scope is not eligible for booking.",
+                status_code=403,
+            )
+        return challenge
+
+    initial_challenge = _verified_challenge(actor_user)
+    if Patient.objects.filter(portal_user_id=actor_user.id).exists():
+        raise NextCareApiError(
+            code="CLINICAL_BOOKING_REQUIRED",
+            message="Linked patients must use the existing clinical appointment workflow.",
+            status_code=403,
+        )
+
+    idempotency_key = validate_idempotency_key(raw_idempotency_key)
+    booking_data = {
+        "doctor_id": str(validated_data["doctor_id"]),
+        "department_id": str(validated_data["department_id"]),
+        "start_at": validated_data["start_at"].isoformat(),
+        "end_at": validated_data["end_at"].isoformat() if validated_data.get("end_at") else None,
+        "visit_type": validated_data.get("visit_type", VisitType.NEW),
+        "booking_source": BookingSource.PORTAL,
+        "remarks": (validated_data.get("remarks") or "").strip(),
+        "service_code": (validated_data.get("service_code") or "").strip(),
+        "hospital_id": str(initial_challenge.hospital_id),
+    }
+    request_sha256 = compute_request_sha256(booking_data)
+    lease = acquire_idempotency_lease(
+        scope=f"FR-APT:preregistration:{actor_user.id}",
+        actor_user=actor_user,
+        idempotency_key=idempotency_key,
+        request_sha256=request_sha256,
+    )
+    if lease.outcome == "replay":
+        return AppointmentMutationResult(status_code=200, payload=lease.cached_body or {})
+
+    now = timezone.now()
+
+    def _attempt_request() -> dict[str, Any]:
+        with transaction.atomic():
+            locked_user = User.objects.select_for_update().filter(id=actor_user.id).first()
+            if locked_user is None:
+                raise NextCareApiError(
+                    code="PATIENT_ENROLLMENT_REQUIRED",
+                    message="Active verified patient enrollment is required.",
+                    status_code=403,
+                )
+            challenge = _verified_challenge(locked_user)
+            locked_challenge = (
+                PatientEnrollmentChallenge.objects.select_for_update()
+                .filter(
+                    id=challenge.id,
+                    enrolled_user=locked_user,
+                    purpose=PatientEnrollmentPurpose.ACCOUNT_ENROLLMENT,
+                    delivery_status="submitted",
+                    verified_at__isnull=False,
+                    invalidated_at__isnull=True,
+                    revoked_at__isnull=True,
+                    hospital_id=initial_challenge.hospital_id,
+                )
+                .first()
+            )
+            if locked_challenge is None:
+                raise NextCareApiError(
+                    code="PATIENT_ENROLLMENT_REQUIRED",
+                    message="Active verified patient enrollment is required.",
+                    status_code=403,
+                )
+            if Patient.objects.filter(portal_user_id=locked_user.id).exists():
+                raise NextCareApiError(
+                    code="CLINICAL_BOOKING_REQUIRED",
+                    message="Linked patients must use the existing clinical appointment workflow.",
+                    status_code=403,
+                )
+
+            doctor = (
+                DoctorProfile.objects.select_for_update(of=("self",))
+                .select_related("user", "department", "default_service")
+                .filter(id=validated_data["doctor_id"])
+                .first()
+            )
+            if doctor is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND",
+                    message="Doctor profile was not found.",
+                    status_code=404,
+                )
+            shared = _validate_appointment_booking_resources(
+                doctor_id=doctor.id,
+                department_id=validated_data["department_id"],
+                start_at=validated_data["start_at"],
+                end_at=validated_data.get("end_at"),
+                service_code=booking_data["service_code"],
+                booking_source=BookingSource.PORTAL,
+            )
+            if shared["department"].hospital_id != locked_challenge.hospital_id:
+                raise NextCareApiError(
+                    code="HOSPITAL_SCOPE_DENIED",
+                    message="Appointment resources are outside the enrolled hospital scope.",
+                    status_code=403,
+                )
+            if Appointment.objects.filter(
+                portal_user=locked_user,
+                doctor=doctor,
+                status__in=(*ACTIVE_APPOINTMENT_STATUSES, AppointmentStatus.REQUESTED),
+                start_at__lt=shared["end_at"],
+                end_at__gt=shared["start_at"],
+            ).exists():
+                raise NextCareApiError(
+                    code="APPOINTMENT_DUPLICATE_REQUEST",
+                    message="This account already has an active or pending request for the selected slot.",
+                    status_code=409,
+                )
+
+            persisted_data = {
+                **validated_data,
+                "booking_source": BookingSource.PORTAL,
+                "visit_type": validated_data.get("visit_type", VisitType.NEW),
+                "remarks": booking_data["remarks"],
+            }
+            detail = _persist_appointment_booking(
+                request,
+                actor_user=locked_user,
+                actor_role_code="R-14",
+                patient=None,
+                portal_user=locked_user,
+                doctor=doctor,
+                validated_data=persisted_data,
+                shared=shared,
+                status=AppointmentStatus.REQUESTED,
+                audit_action="appointment.requested",
+                notification_template_code=None,
+                occurred_at=now,
+            )
+            complete_idempotency_lease(
+                lease_id=lease.lease_id,
+                lease_token=lease.lease_token,
+                response_status=201,
+                response_body=detail,
+            )
+            return detail
+
+    try:
+        detail = _run_with_pg_retry(_attempt_request)
+    except Exception as exc:
+        err_code = getattr(exc, "code", None) or exc.__class__.__name__
+        release_failed_idempotency_lease(
+            lease_id=lease.lease_id,
+            lease_token=lease.lease_token,
+            error_code=str(err_code),
+        )
+        raise
+    return AppointmentMutationResult(status_code=201, payload=detail)
+
+
 def reschedule_appointment(
     request,
     appointment_id_raw: str,
@@ -1119,6 +1524,7 @@ def reschedule_appointment(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
 
@@ -1348,6 +1754,7 @@ def cancel_appointment(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
 
@@ -1655,6 +2062,7 @@ def create_doctor_profile(
                     message="Department was not found or is inactive.",
                     status_code=404,
                 )
+            _enforce_reception_hospital_scope(request, hospital_id=dept.hospital_id)
             if not dept.is_clinical:
                 raise NextCareApiError(
                     code="VALIDATION_ERROR",
@@ -1784,6 +2192,10 @@ def update_doctor_profile(
                 status_code=404,
             )
 
+        _enforce_reception_hospital_scope(
+            request, hospital_id=profile.department.hospital_id
+        )
+
         before_snapshot = {
             "registration_number": profile.registration_number,
             "department_id": str(profile.department_id),
@@ -1826,6 +2238,7 @@ def update_doctor_profile(
                     message="Department was not found or is inactive.",
                     status_code=404,
                 )
+            _enforce_reception_hospital_scope(request, hospital_id=dept.hospital_id)
             if not dept.is_clinical:
                 raise NextCareApiError(
                     code="VALIDATION_ERROR",
@@ -1944,6 +2357,9 @@ def list_doctor_schedules(request, doctor_id_raw: str):
     _enforce_r03_department_scope(
         request, target_department_id=doctor.department_id, resource_type="DoctorSchedule"
     )
+    _enforce_reception_hospital_scope(
+        request, hospital_id=doctor.department.hospital_id
+    )
     qs = DoctorSchedule.objects.filter(doctor=doctor).order_by("weekday", "start_time")
     active_only = parse_bool_param(request, "active_only")
     if active_only is not None:
@@ -2004,6 +2420,9 @@ def create_doctor_schedule(
                     message="Doctor profile was not found.",
                     status_code=404,
                 )
+            _enforce_reception_hospital_scope(
+                request, hospital_id=doctor.department.hospital_id
+            )
             _assert_no_overlapping_doctor_schedule(
                 doctor=doctor,
                 weekday=validated_data["weekday"],
@@ -2104,6 +2523,9 @@ def update_doctor_schedule(
                 message="Doctor schedule was not found.",
                 status_code=404,
             )
+        _enforce_reception_hospital_scope(
+            request, hospital_id=sched.department.hospital_id
+        )
 
         before_snapshot = {
             "weekday": sched.weekday,
@@ -2193,6 +2615,7 @@ def approve_appointment(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
     remarks_in = (validated_data.get("remarks") or "").strip()
@@ -2374,6 +2797,7 @@ def reject_appointment(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
 
@@ -2499,6 +2923,7 @@ def mark_no_show_appointment(
 
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
     reason_clean = (validated_data.get("reason") or "").strip()
@@ -2609,6 +3034,7 @@ def queue_appointment_reminder(
 ) -> AppointmentMutationResult:
     idempotency_key = validate_idempotency_key(raw_idempotency_key)
     appt_uuid = _parse_uuid_or_404(appointment_id_raw, "Appointment")
+    get_appointment_detail_or_404(request, appointment_id_raw)
     actor_user = request.user
     role_code, _ = _caller_role_and_dept(request)
 

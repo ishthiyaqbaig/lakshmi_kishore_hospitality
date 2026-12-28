@@ -148,6 +148,17 @@ class GovSchemeRuleUpsertSerializer(serializers.Serializer):
         return attrs
 
 
+class GovBeneficiaryReviewSerializer(serializers.Serializer):
+    verification_status = serializers.ChoiceField(
+        choices=(
+            (GovBeneficiaryVerificationStatus.DOCUMENTED_UNVERIFIED, "Documented (Unverified)"),
+            (GovBeneficiaryVerificationStatus.MANUAL_CARD_SIGHTED, "Manual Card Sighted"),
+            (GovBeneficiaryVerificationStatus.REJECTED, "Rejected"),
+        )
+    )
+    review_notes = serializers.CharField(min_length=3, max_length=2000)
+
+
 class GovTreatmentPackageSerializer(serializers.ModelSerializer):
     scheme_code = serializers.CharField(source="scheme_info.scheme_code", read_only=True)
     linked_service_code = serializers.SerializerMethodField()
@@ -269,6 +280,10 @@ class GovBeneficiaryCreateSerializer(serializers.Serializer):
     def validate(self, attrs):
         if attrs["valid_to"] < attrs["valid_from"]:
             raise serializers.ValidationError({"valid_to": "valid_to must be on or after valid_from."})
+        if attrs["verification_status"] != GovBeneficiaryVerificationStatus.DOCUMENTED_UNVERIFIED:
+            raise serializers.ValidationError(
+                {"verification_status": "Create the beneficiary as unverified; use the reviewer action to record a local review."}
+            )
         if not attrs["beneficiary_scheme_id"].strip():
             raise serializers.ValidationError(
                 {"beneficiary_scheme_id": "beneficiary_scheme_id must be non-blank."}
@@ -279,6 +294,7 @@ class GovBeneficiaryCreateSerializer(serializers.Serializer):
 class GovSchemeAuthSerializer(serializers.ModelSerializer):
     patient_uhid = serializers.CharField(source="patient.uhid", read_only=True)
     scheme_code = serializers.CharField(source="scheme_info.scheme_code", read_only=True)
+    decision_origin = serializers.SerializerMethodField()
 
     class Meta:
         model = GovSchemeAuthorization
@@ -304,11 +320,15 @@ class GovSchemeAuthSerializer(serializers.ModelSerializer):
             "decided_at",
             "decided_by",
             "decision_notes",
+            "decision_origin",
             "version",
             "created_at",
             "updated_at",
         ]
         read_only_fields = fields
+
+    def get_decision_origin(self, obj: GovSchemeAuthorization) -> str:
+        return "local_hospital_review_only"
 
 
 class GovSchemeAuthCreateSerializer(serializers.Serializer):
@@ -397,6 +417,8 @@ class GovClaimStatusEventSerializer(serializers.ModelSerializer):
 
 
 class GovSchemeSettlementSerializer(serializers.ModelSerializer):
+    settlement_origin = serializers.SerializerMethodField()
+
     class Meta:
         model = GovSchemeSettlement
         fields = [
@@ -413,11 +435,15 @@ class GovSchemeSettlementSerializer(serializers.ModelSerializer):
             "treasury_payment_reference",
             "settlement_date",
             "finance_posting_status",
+            "settlement_origin",
             "outbox_event_id",
             "notes",
             "created_at",
         ]
         read_only_fields = fields
+
+    def get_settlement_origin(self, obj: GovSchemeSettlement) -> str:
+        return "recorded_settlement_advice_only"
 
 
 class GovPatientContributionTraceSerializer(serializers.ModelSerializer):
@@ -445,6 +471,8 @@ class GovSchemeClaimSerializer(serializers.ModelSerializer):
     history_events = GovClaimStatusEventSerializer(many=True, read_only=True)
     contribution_traces = GovPatientContributionTraceSerializer(many=True, read_only=True)
     settlement = serializers.SerializerMethodField()
+    submission_origin = serializers.SerializerMethodField()
+    review_origin = serializers.SerializerMethodField()
 
     class Meta:
         model = GovSchemeClaim
@@ -481,6 +509,8 @@ class GovSchemeClaimSerializer(serializers.ModelSerializer):
             "history_events",
             "contribution_traces",
             "settlement",
+            "submission_origin",
+            "review_origin",
             "created_at",
             "updated_at",
         ]
@@ -493,6 +523,12 @@ class GovSchemeClaimSerializer(serializers.ModelSerializer):
         except GovSchemeSettlement.DoesNotExist:
             return None
         return GovSchemeSettlementSerializer(settlement).data if settlement else None
+
+    def get_submission_origin(self, obj: GovSchemeClaim) -> str:
+        return "local_hospital_record_only"
+
+    def get_review_origin(self, obj: GovSchemeClaim) -> str:
+        return "local_hospital_review_only"
 
 
 class GovSchemeClaimCreateSerializer(serializers.Serializer):

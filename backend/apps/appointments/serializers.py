@@ -282,7 +282,8 @@ class AppointmentReminderRequestSerializer(serializers.Serializer):
 
 class AppointmentDetailSerializer(serializers.ModelSerializer):
     patient_id = serializers.UUIDField(read_only=True)
-    uhid = serializers.CharField(source="patient.uhid", read_only=True)
+    uhid = serializers.SerializerMethodField()
+    portal_user_id = serializers.UUIDField(read_only=True)
     patient_name = serializers.SerializerMethodField()
     doctor_id = serializers.UUIDField(read_only=True)
     doctor_name = serializers.CharField(source="doctor.display_name", read_only=True)
@@ -303,6 +304,7 @@ class AppointmentDetailSerializer(serializers.ModelSerializer):
             "id",
             "appointment_number",
             "patient_id",
+            "portal_user_id",
             "uhid",
             "patient_name",
             "doctor_id",
@@ -336,8 +338,11 @@ class AppointmentDetailSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
-    def get_patient_name(self, obj: Appointment) -> str:
-        return obj.patient.full_name
+    def get_patient_name(self, obj: Appointment) -> str | None:
+        return obj.patient.full_name if obj.patient_id else None
+
+    def get_uhid(self, obj: Appointment) -> str | None:
+        return obj.patient.uhid if obj.patient_id else None
 
     def get_service_name(self, obj: Appointment) -> str | None:
         return obj.service.name if obj.service_id else None

@@ -530,3 +530,79 @@ def test_attendance_respects_hr_leave_and_reports_approved_records():
         "/api/v1/attendance/overview/"
     )
     assert invalid_workspace.status_code == 403
+
+
+@pytest.mark.django_db
+def test_attendance_hospital_scope_filters_lists_reports_and_object_actions():
+    ctx = _create_att_context()
+    hr_client = _login_client("att.hr.test", "hrms")
+    foreign_hospital = HospitalProfile.objects.create(
+        hospital_code="OTHER-ATT-TEST",
+        hospital_name="Other Test Hospital",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+    )
+    foreign_department = Department.objects.create(
+        hospital=foreign_hospital,
+        code="OTHER-ATT-DEPT",
+        name="Other Department",
+        is_clinical=False,
+    )
+    foreign_designation = Designation.objects.create(
+        code="OTHER-ATT-ROLE",
+        name="Other Role",
+        department=foreign_department,
+        category=DesignationCategory.ADMINISTRATIVE,
+    )
+    foreign_employee = Employee.objects.create(
+        employee_code="EMP-OTHER-ATT-001",
+        first_name="Other",
+        last_name="Hospital",
+        phone="9876500011",
+        department=foreign_department,
+        designation=foreign_designation,
+        employment_type=EmploymentType.objects.get(code="FT-ATT"),
+        joining_date=date(2026, 1, 1),
+    )
+    record_date = date(2026, 12, 20)
+    local_record = AttendanceRecord.objects.create(
+        employee=ctx["emp"], department=ctx["dept_opd"], attendance_date=record_date
+    )
+    foreign_record = AttendanceRecord.objects.create(
+        employee=foreign_employee,
+        department=foreign_department,
+        attendance_date=record_date,
+    )
+
+    list_response = hr_client.get(
+        f"/api/v1/attendance/records/?date_from={record_date}&date_to={record_date}"
+    )
+    assert list_response.status_code == 200, list_response.content
+    listed_ids = {row["id"] for row in list_response.json()["data"]}
+    assert str(local_record.id) in listed_ids
+    assert str(foreign_record.id) not in listed_ids
+
+    create_foreign_attendance = hr_client.post(
+        "/api/v1/attendance/records/",
+        {
+            "employee": str(foreign_employee.id),
+            "attendance_date": "2026-12-21",
+            "status": AttendanceStatus.PRESENT,
+        },
+        format="json",
+    )
+    assert create_foreign_attendance.status_code == 404
+
+    report_response = hr_client.get(
+        f"/api/v1/attendance/reports/monthly/?date_from={record_date}&date_to={record_date}"
+    )
+    assert report_response.status_code == 200, report_response.content
+    report_rows = report_response.json()["data"]["rows"]
+    assert {row["employee_code"] for row in report_rows} == {ctx["emp"].employee_code}
+
+    correction_response = hr_client.post(
+        f"/api/v1/attendance/records/{foreign_record.id}/request-correction/",
+        {"requested_status": AttendanceStatus.ABSENT, "reason": "Scope regression"},
+        format="json",
+    )
+    assert correction_response.status_code == 404

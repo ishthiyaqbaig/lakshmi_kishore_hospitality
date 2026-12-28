@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import (
@@ -115,6 +116,22 @@ class SpecializationCreateSerializer(serializers.Serializer):
         return cleaned
 
 
+class SpecializationPatchSerializer(serializers.Serializer):
+    PATCH_ALLOW_LIST = {"name", "is_active"}
+    name = serializers.CharField(max_length=120, required=False)
+    is_active = serializers.BooleanField(required=False)
+
+    def validate(self, attrs):
+        _reject_unexpected_keys(attrs, initial_data=self.initial_data, allow_list=self.PATCH_ALLOW_LIST)
+        if not attrs:
+            raise serializers.ValidationError("At least one permitted specialization field is required.")
+        if "name" in attrs:
+            attrs["name"] = attrs["name"].strip()
+            if not attrs["name"]:
+                raise serializers.ValidationError({"name": "name must be non-empty."})
+        return attrs
+
+
 class DepartmentSerializer(serializers.ModelSerializer):
     specializations = serializers.SerializerMethodField()
 
@@ -204,6 +221,8 @@ class ServiceCatalogSerializer(serializers.ModelSerializer):
     department_name = serializers.CharField(
         source="department.name", allow_null=True, default=None, read_only=True
     )
+    department_ids = serializers.SerializerMethodField()
+    department_names = serializers.SerializerMethodField()
 
     class Meta:
         model = ServiceCatalog
@@ -214,9 +233,19 @@ class ServiceCatalogSerializer(serializers.ModelSerializer):
             "service_category",
             "department_id",
             "department_name",
+            "department_ids",
+            "department_names",
             "tax_code",
             "is_active",
         ]
+
+    @extend_schema_field(serializers.ListField(child=serializers.UUIDField()))
+    def get_department_ids(self, obj):
+        return [str(item.id) for item in obj.departments.all()]
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_department_names(self, obj):
+        return [item.name for item in obj.departments.all()]
 
 
 class ServiceCatalogCreateSerializer(serializers.Serializer):
@@ -224,6 +253,7 @@ class ServiceCatalogCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=200)
     service_category = serializers.CharField(max_length=40)
     department_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    department_ids = serializers.ListField(child=serializers.UUIDField(), required=False, default=list)
     tax_code = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     is_active = serializers.BooleanField(required=False, default=True)
 
@@ -251,6 +281,7 @@ class ServiceCatalogPatchSerializer(serializers.Serializer):
         "name",
         "service_category",
         "department_id",
+        "department_ids",
         "tax_code",
         "is_active",
     }
@@ -258,6 +289,7 @@ class ServiceCatalogPatchSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=200, required=False)
     service_category = serializers.CharField(max_length=40, required=False)
     department_id = serializers.UUIDField(required=False, allow_null=True)
+    department_ids = serializers.ListField(child=serializers.UUIDField(), required=False)
     tax_code = serializers.CharField(max_length=40, required=False, allow_blank=True)
     is_active = serializers.BooleanField(required=False)
 
@@ -344,6 +376,25 @@ class TariffPatchSerializer(serializers.Serializer):
             initial_data=getattr(self, "initial_data", None),
             allow_list=self.PATCH_ALLOW_LIST,
         )
+
+
+class TariffRevisionCreateSerializer(serializers.Serializer):
+    """Schedule a replacement rate without rewriting the rate used by past charges."""
+
+    unit_price = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.00")
+    )
+    effective_from = serializers.DateTimeField()
+    effective_to = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    is_active = serializers.BooleanField(required=False, default=True)
+
+    def validate(self, attrs):
+        effective_to = attrs.get("effective_to")
+        if effective_to is not None and effective_to <= attrs["effective_from"]:
+            raise serializers.ValidationError(
+                {"effective_to": "effective_to must be later than effective_from."}
+            )
+        return attrs
 
 
 class DocumentNumberSequenceSerializer(serializers.ModelSerializer):

@@ -26,6 +26,7 @@ from .serializers import (
     OtRescheduleSerializer,
     OtRoomCreateSerializer,
     OtRoomSerializer,
+    OtRoomStatusHistorySerializer,
     OtRoomUpdateSerializer,
     OtSafetyChecklistSerializer,
     OtSafetyChecklistUpdateSerializer,
@@ -33,6 +34,7 @@ from .serializers import (
     OtSterileBatchVerifySerializer,
     OtSurgeryCreateSerializer,
     OtSurgeryDetailSerializer,
+    OtSurgeryReassignSerializer,
     OtSurgerySerializer,
 )
 from .services import (
@@ -44,10 +46,14 @@ from .services import (
     create_ot_room,
     discharge_from_recovery,
     get_authorized_ot_surgery,
+    get_ot_room,
+    get_ot_utilization_report,
+    list_ot_room_status_history_queryset,
     list_ot_rooms_queryset,
     list_ot_surgeries_queryset,
     mark_ot_room_cleaned,
     post_ot_charge,
+    reassign_surgery,
     record_anaesthesia,
     record_postop_recovery,
     record_preop_assessment,
@@ -115,23 +121,56 @@ class OtRoomCollectionView(APIView):
 
 
 class OtRoomDetailView(APIView):
-    """Update OT room metadata or operational status."""
+    """Retrieve or update OT room metadata or operational status."""
 
     permission_classes = [OtPortalPermission]
-    permission_map = {"PATCH": [("FR-OT", "room", PermissionAction.CONFIGURE)]}
-    allowed_workspaces_map = {"PATCH": ("operation-theatre", "administration")}
-    allowed_role_codes_map = {"PATCH": ("R-01", "R-04")}
+    permission_map = {
+        "GET": [("FR-OT", "room", PermissionAction.VIEW)],
+        "PATCH": [("FR-OT", "room", PermissionAction.CONFIGURE)],
+    }
+    allowed_workspaces_map = {
+        "GET": OT_READ_WORKSPACES,
+        "PATCH": ("operation-theatre", "administration"),
+    }
+    allowed_role_codes_map = {
+        "GET": ("R-01", "R-02", "R-03", "R-04", "R-10", "R-15"),
+        "PATCH": ("R-01", "R-04"),
+    }
+
+    @extend_schema(
+        summary="Get Operating Theatre room detail",
+        responses={200: OtRoomSerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Operation Theatre"],
+    )
+    def get(self, request, room_id):
+        return api_success(get_ot_room(request, str(room_id)), request=request)
 
     @extend_schema(
         summary="Update OT room configuration or status",
+        parameters=[
+            OpenApiParameter(
+                name="Idempotency-Key",
+                location=OpenApiParameter.HEADER,
+                required=False,
+                type=str,
+            )
+        ],
         request=OtRoomUpdateSerializer,
-        responses={200: OtRoomSerializer, 400: dict, 401: dict, 403: dict, 404: dict},
+        responses={200: OtRoomSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict},
         tags=["Operation Theatre"],
     )
     def patch(self, request, room_id):
         ser = OtRoomUpdateSerializer(data=request.data or {})
         ser.is_valid(raise_exception=True)
-        return api_success(update_ot_room(request, str(room_id), ser.validated_data), request=request)
+        return api_success(
+            update_ot_room(
+                request,
+                str(room_id),
+                ser.validated_data,
+                raw_idempotency_key=request.headers.get("Idempotency-Key"),
+            ),
+            request=request,
+        )
 
 
 class OtRoomMarkCleanedView(APIView):
@@ -144,12 +183,78 @@ class OtRoomMarkCleanedView(APIView):
 
     @extend_schema(
         summary="Mark OT room cleaned and available (R-01 / R-04)",
+        parameters=[
+            OpenApiParameter(
+                name="Idempotency-Key",
+                location=OpenApiParameter.HEADER,
+                required=False,
+                type=str,
+            )
+        ],
         request=None,
         responses={200: OtRoomSerializer, 401: dict, 403: dict, 404: dict, 409: dict},
         tags=["Operation Theatre"],
     )
     def post(self, request, room_id):
-        return api_success(mark_ot_room_cleaned(request, str(room_id)), request=request)
+        return api_success(
+            mark_ot_room_cleaned(
+                request,
+                str(room_id),
+                raw_idempotency_key=request.headers.get("Idempotency-Key"),
+            ),
+            request=request,
+        )
+
+
+class OtRoomHistoryView(APIView):
+    """List immutable persisted operational status history for an OT room."""
+
+    permission_classes = [OtPortalPermission]
+    permission_map = {"GET": [("FR-OT", "room", PermissionAction.VIEW)]}
+    allowed_workspaces_map = {"GET": OT_READ_WORKSPACES}
+    allowed_role_codes_map = {"GET": ("R-01", "R-02", "R-03", "R-04", "R-10", "R-15")}
+
+    @extend_schema(
+        summary="List OT room status transition history",
+        parameters=[
+            OpenApiParameter(name="date_from", required=False, type=str),
+            OpenApiParameter(name="date_to", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+            OpenApiParameter(name="page", required=False, type=int),
+            OpenApiParameter(name="page_size", required=False, type=int),
+        ],
+        responses={200: OtRoomStatusHistorySerializer(many=True), 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Operation Theatre"],
+    )
+    def get(self, request, room_id):
+        qs = list_ot_room_status_history_queryset(request, room_id_raw=str(room_id))
+        return paginate_queryset(qs, request, OtRoomStatusHistorySerializer)
+
+
+class OtRoomHistoryCollectionView(APIView):
+    """List immutable OT room status transition history across authorized rooms."""
+
+    permission_classes = [OtPortalPermission]
+    permission_map = {"GET": [("FR-OT", "room", PermissionAction.VIEW)]}
+    allowed_workspaces_map = {"GET": OT_READ_WORKSPACES}
+    allowed_role_codes_map = {"GET": ("R-01", "R-02", "R-03", "R-04", "R-10", "R-15")}
+
+    @extend_schema(
+        summary="List OT room status transition history collection",
+        parameters=[
+            OpenApiParameter(name="ot_room_id", required=False, type=str),
+            OpenApiParameter(name="date_from", required=False, type=str),
+            OpenApiParameter(name="date_to", required=False, type=str),
+            OpenApiParameter(name="status", required=False, type=str),
+            OpenApiParameter(name="page", required=False, type=int),
+            OpenApiParameter(name="page_size", required=False, type=int),
+        ],
+        responses={200: OtRoomStatusHistorySerializer(many=True), 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Operation Theatre"],
+    )
+    def get(self, request):
+        qs = list_ot_room_status_history_queryset(request)
+        return paginate_queryset(qs, request, OtRoomStatusHistorySerializer)
 
 
 class OtAvailabilityView(APIView):
@@ -773,3 +878,60 @@ class OtSurgeryRescheduleView(APIView):
             raw_idempotency_key=request.headers.get("Idempotency-Key"),
         )
         return api_success(data, request=request, status=status_code)
+
+
+class OtSurgeryReassignView(APIView):
+    """Reassign primary surgeon, anaesthetist, or OT team members with conflict validation."""
+
+    permission_classes = [OtPortalPermission]
+    permission_map = {"POST": [("FR-OT", "surgery", PermissionAction.UPDATE)]}
+    allowed_workspaces_map = {"POST": ("operation-theatre", "doctor", "administration")}
+    allowed_role_codes_map = {"POST": ("R-01", "R-03")}
+
+    @extend_schema(
+        summary="Reassign OT surgical team (primary surgeon, anaesthetist, team members)",
+        parameters=[
+            OpenApiParameter(
+                name="Idempotency-Key",
+                location=OpenApiParameter.HEADER,
+                required=True,
+                type=str,
+            )
+        ],
+        request=OtSurgeryReassignSerializer,
+        responses={200: OtSurgeryDetailSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Operation Theatre"],
+    )
+    def post(self, request, surgery_id):
+        ser = OtSurgeryReassignSerializer(data=request.data or {})
+        ser.is_valid(raise_exception=True)
+        status_code, data = reassign_surgery(
+            request,
+            str(surgery_id),
+            ser.validated_data,
+            raw_idempotency_key=request.headers.get("Idempotency-Key"),
+        )
+        return api_success(data, request=request, status=status_code)
+
+
+class OtUtilizationReportView(APIView):
+    """Aggregate persisted OT room and surgery utilization metrics."""
+
+    permission_classes = [OtPortalPermission]
+    permission_map = {"GET": [("FR-OT", "surgery", PermissionAction.VIEW)]}
+    allowed_workspaces_map = {"GET": OT_READ_WORKSPACES}
+    allowed_role_codes_map = {"GET": ("R-01", "R-02", "R-03", "R-04", "R-15")}
+
+    @extend_schema(
+        summary="Get Operation Theatre utilization report by room and date range",
+        parameters=[
+            OpenApiParameter(name="date_from", required=False, type=str),
+            OpenApiParameter(name="date_to", required=False, type=str),
+            OpenApiParameter(name="ot_room_id", required=False, type=str),
+            OpenApiParameter(name="department_id", required=False, type=str),
+        ],
+        responses={200: dict, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Operation Theatre"],
+    )
+    def get(self, request):
+        return api_success(get_ot_utilization_report(request), request=request)

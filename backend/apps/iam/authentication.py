@@ -1,11 +1,13 @@
 import hashlib
+from datetime import timedelta
 
+from django.conf import settings
 from django.utils import timezone
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import AuthenticationFailed
 
-from .models import AccountState, UserSession
+from .models import AccountState, IdentityType, UserSession
 
 
 class NextCareSessionScheme(OpenApiAuthenticationExtension):
@@ -53,6 +55,17 @@ class NextCareSessionAuthentication(SessionAuthentication):
             or user_session.revoked_at is not None
             or user_session.expires_at <= now
         ):
+            raise AuthenticationFailed("Session has expired or been revoked.")
+
+        idle_seconds = (
+            getattr(settings, "NEXTCARE_PATIENT_SESSION_IDLE_SECONDS", 1800)
+            if user.identity_type == IdentityType.PATIENT
+            else getattr(settings, "NEXTCARE_STAFF_SESSION_IDLE_SECONDS", 900)
+        )
+        if user_session.last_seen_at + timedelta(seconds=idle_seconds) <= now:
+            user_session.revoked_at = now
+            user_session.revoked_reason = "inactivity_timeout"
+            user_session.save(update_fields=["revoked_at", "revoked_reason"])
             raise AuthenticationFailed("Session has expired or been revoked.")
 
         user_session.last_seen_at = now

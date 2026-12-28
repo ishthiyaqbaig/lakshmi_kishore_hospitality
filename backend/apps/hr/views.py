@@ -7,13 +7,14 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.views import APIView
 
-from apps.administration.models import Department
+from apps.administration.models import Department, HospitalProfile
 from apps.audit.models import AuditOutcome
+from apps.billing.access import hospital_id_for_grant
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.queries import paginate_queryset, parse_bool_param
 from apps.common.responses import api_success
-from apps.iam.models import PermissionAction
+from apps.iam.models import PermissionAction, RolePermission, ScopeType
 from apps.iam.permissions import PortalPermission
 from apps.iam.services import has_scoped_permission
 
@@ -83,8 +84,76 @@ from .services import (
 HR_WORKSPACES = ("hrms", "administration")
 
 
-def _get_or_404(model_or_qs, pk, *, resource_name: str):
+HR_SCOPE_RELATIONS = {
+    "Department": "hospital",
+    "Employee": "department",
+    "Designation": "department",
+    "RecruitmentRecord": "department",
+    "OnboardingRecord": "employee__department",
+    "EmployeeDocument": "employee__department",
+    "EmployeeEmergencyContact": "employee__department",
+    "EmployeeLeaveRecord": "employee__department",
+    "EmployeeLifecycleEvent": "employee__department",
+    "EmployeePerformanceReview": "employee__department",
+    "EmployeeQualification": "employee__department",
+    "EmployeeTrainingRecord": "employee__department",
+    "ProfessionalCredential": "employee__department",
+}
+
+
+def _scope_queryset(request, queryset):
+    grant = getattr(request, "active_grant", None)
+    if grant is None:
+        raise PermissionDenied("An active hospital-scoped grant is required.")
+    department = getattr(getattr(grant, "user_role", None), "department", None)
+    if department is not None:
+        hospital_id, department_id = department.hospital_id, department.id
+    else:
+        try:
+            hospital_id = hospital_id_for_grant(grant)
+        except Exception as exc:
+            raise PermissionDenied("The active hospital scope could not be resolved.") from exc
+        department_id = None
+    if not HospitalProfile.objects.filter(id=hospital_id, is_active=True).exists():
+        raise PermissionDenied("The active grant does not resolve to an active hospital.")
+    view = (getattr(request, "parser_context", None) or {}).get("view")
+    permission_specs = getattr(view, "permission_map", {}).get(request.method, [])
+    hospital_scoped = any(
+        RolePermission.objects.filter(
+            role_id=grant.user_role.role_id,
+            permission__module_code=module,
+            permission__resource_code=resource,
+            permission__action=action,
+            scope_type=ScopeType.HOSPITAL,
+        ).exists()
+        for module, resource, action in permission_specs
+    )
+    relation = HR_SCOPE_RELATIONS.get(queryset.model.__name__)
+    if relation is None:
+        return queryset
+    filters = {"hospital_id": hospital_id} if relation == "hospital" else {f"{relation}__hospital_id": hospital_id}
+    if department_id is not None and not hospital_scoped:
+        filters["id" if relation == "hospital" else f"{relation}__id" if "__" in relation else f"{relation}_id"] = department_id
+    scoped = queryset.filter(**filters)
+    if hospital_scoped and queryset.model.__name__ == "Designation":
+        scoped = queryset.filter(Q(department__isnull=True) | Q(department__hospital_id=hospital_id))
+    return scoped
+
+
+def _assert_scoped_reference(request, instance, *, resource_name: str):
+    if instance is None:
+        return
+    if not _scope_queryset(request, instance.__class__.objects.filter(id=instance.id)).exists():
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message=f"{resource_name} was not found.",
+            status_code=404,
+        )
+
+
+def _get_or_404(request, model_or_qs, pk, *, resource_name: str):
     qs = model_or_qs if hasattr(model_or_qs, "filter") else model_or_qs.objects
+    qs = _scope_queryset(request, qs)
     instance = qs.filter(id=pk).first()
     if instance is None:
         raise NextCareApiError(
@@ -123,32 +192,33 @@ class HrOverviewView(APIView):
         responses={200: OpenApiTypes.OBJECT},
     )
     def get(self, request):
-        total_employees = Employee.objects.count()
-        active_employees = Employee.objects.filter(
+        employees = _scope_queryset(request, Employee.objects.all())
+        total_employees = employees.count()
+        active_employees = employees.filter(
             is_active=True,
             employment_status__in=[EmploymentStatus.ACTIVE, EmploymentStatus.PROBATION],
         ).count()
-        on_probation = Employee.objects.filter(
+        on_probation = employees.filter(
             employment_status=EmploymentStatus.PROBATION, is_active=True
         ).count()
-        on_leave = Employee.objects.filter(
+        on_leave = employees.filter(
             employment_status=EmploymentStatus.ON_LEAVE, is_active=True
         ).count()
-        expiring_credentials_count = get_expiring_credentials_queryset(
-            within_days=30, include_expired=True
+        expiring_credentials_count = _scope_queryset(
+            request, get_expiring_credentials_queryset(within_days=30, include_expired=True)
         ).count()
-        pending_onboarding = OnboardingRecord.objects.filter(
+        pending_onboarding = _scope_queryset(request, OnboardingRecord.objects.filter(
             status__in=[OnboardingStatus.PENDING, OnboardingStatus.IN_PROGRESS]
-        ).count()
-        open_recruitments = RecruitmentRecord.objects.exclude(
+        )).count()
+        open_recruitments = _scope_queryset(request, RecruitmentRecord.objects.exclude(
             status__in=[
                 RecruitmentStatus.HIRED,
                 RecruitmentStatus.REJECTED,
                 RecruitmentStatus.WITHDRAWN,
             ]
-        ).count()
+        )).count()
         by_department = list(
-            Employee.objects.filter(is_active=True)
+            employees.filter(is_active=True)
             .values("department__code", "department__name")
             .annotate(count=Count("id"))
             .order_by("department__name")
@@ -187,7 +257,7 @@ class DesignationListCreateView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="List designations", responses=DesignationSerializer(many=True))
     def get(self, request):
-        qs = Designation.objects.select_related("department").all()
+        qs = _scope_queryset(request, Designation.objects.select_related("department").all())
         active_only = parse_bool_param(request, "is_active")
         if active_only is not None:
             qs = qs.filter(is_active=active_only)
@@ -207,6 +277,9 @@ class DesignationListCreateView(APIView):
     def post(self, request):
         serializer = DesignationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("department"), resource_name="Department"
+        )
         desig = create_designation(request=request, validated_data=serializer.validated_data)
         return api_success(
             DesignationSerializer(desig).data,
@@ -227,7 +300,7 @@ class DesignationDetailPatchView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="Get designation", responses=DesignationSerializer)
     def get(self, request, pk):
-        desig = _get_or_404(Designation, pk, resource_name="Designation")
+        desig = _get_or_404(request, Designation, pk, resource_name="Designation")
         return api_success(DesignationSerializer(desig).data, request=request)
 
     @extend_schema(
@@ -237,9 +310,12 @@ class DesignationDetailPatchView(APIView):
         responses=DesignationSerializer,
     )
     def patch(self, request, pk):
-        desig = _get_or_404(Designation, pk, resource_name="Designation")
+        desig = _get_or_404(request, Designation, pk, resource_name="Designation")
         serializer = DesignationSerializer(desig, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("department"), resource_name="Department"
+        )
         updated = update_designation(
             request=request, designation=desig, validated_data=serializer.validated_data
         )
@@ -310,6 +386,7 @@ class EmployeeListCreateView(APIView):
         qs = Employee.objects.select_related(
             "department", "designation", "employment_type", "user"
         ).all()
+        qs = _scope_queryset(request, qs)
         q = (request.query_params.get("q") or "").strip()
         if q:
             qs = qs.filter(
@@ -342,6 +419,12 @@ class EmployeeListCreateView(APIView):
     def post(self, request):
         serializer = EmployeeCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("department"), resource_name="Department"
+        )
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("designation"), resource_name="Designation"
+        )
         emp = register_employee(request=request, validated_data=serializer.validated_data)
         return api_success(
             EmployeeDetailSerializer(
@@ -364,7 +447,7 @@ class EmployeeDetailPatchView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="Get employee profile", responses=EmployeeDetailSerializer)
     def get(self, request, pk):
-        emp = _get_or_404(
+        emp = _get_or_404(request,
             Employee.objects.select_related(
                 "department",
                 "designation",
@@ -389,9 +472,15 @@ class EmployeeDetailPatchView(APIView):
         responses=EmployeeDetailSerializer,
     )
     def patch(self, request, pk):
-        emp = _get_or_404(Employee, pk, resource_name="Employee")
+        emp = _get_or_404(request, Employee, pk, resource_name="Employee")
         serializer = EmployeePatchSerializer(emp, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("department"), resource_name="Department"
+        )
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("designation"), resource_name="Designation"
+        )
         updated = update_employee(
             request=request, employee=emp, validated_data=serializer.validated_data
         )
@@ -419,10 +508,11 @@ class EmployeeLifecycleListCreateView(APIView):
         responses=EmployeeLifecycleEventSerializer(many=True),
     )
     def get(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = EmployeeLifecycleEvent.objects.select_related(
             "from_department", "to_department", "from_designation", "to_designation"
         ).filter(employee=emp)
+        qs = _scope_queryset(request, qs)
         return paginate_queryset(
             qs, request=request, serializer_class=EmployeeLifecycleEventSerializer
         )
@@ -434,17 +524,17 @@ class EmployeeLifecycleListCreateView(APIView):
         responses=EmployeeDetailSerializer,
     )
     def post(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         serializer = EmployeeLifecycleTransitionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         to_dept = (
-            _get_or_404(Department, data["to_department"], resource_name="Department")
+            _get_or_404(request, Department, data["to_department"], resource_name="Department")
             if data.get("to_department")
             else None
         )
         to_desig = (
-            _get_or_404(Designation, data["to_designation"], resource_name="Designation")
+            _get_or_404(request, Designation, data["to_designation"], resource_name="Designation")
             if data.get("to_designation")
             else None
         )
@@ -483,8 +573,9 @@ class EmployeeDocumentListUploadView(APIView):
         responses=EmployeeDocumentSerializer(many=True),
     )
     def get(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = EmployeeDocument.objects.filter(employee=emp)
+        qs = _scope_queryset(request, qs)
         if not _can_view_confidential(request):
             qs = qs.filter(is_confidential=False)
         return paginate_queryset(
@@ -498,12 +589,12 @@ class EmployeeDocumentListUploadView(APIView):
         responses=EmployeeDocumentSerializer,
     )
     def post(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         serializer = EmployeeDocumentUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         replaces_doc = (
-            _get_or_404(
+            _get_or_404(request,
                 EmployeeDocument, data["replaces_document"], resource_name="EmployeeDocument"
             )
             if data.get("replaces_document")
@@ -541,7 +632,7 @@ class EmployeeDocumentDownloadView(APIView):
         responses={200: OpenApiTypes.BINARY},
     )
     def get(self, request, document_id):
-        doc = _get_or_404(EmployeeDocument, document_id, resource_name="EmployeeDocument")
+        doc = _get_or_404(request, EmployeeDocument, document_id, resource_name="EmployeeDocument")
         if doc.is_confidential and not _can_view_confidential(request):
             record_audit_event(
                 request=request,
@@ -586,8 +677,9 @@ class EmployeeQualificationListCreateView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="List employee qualifications", responses=EmployeeQualificationSerializer(many=True))
     def get(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = EmployeeQualification.objects.filter(employee=emp)
+        qs = _scope_queryset(request, qs)
         return paginate_queryset(
             qs, request=request, serializer_class=EmployeeQualificationSerializer
         )
@@ -599,7 +691,7 @@ class EmployeeQualificationListCreateView(APIView):
         responses=EmployeeQualificationSerializer,
     )
     def post(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         serializer = EmployeeQualificationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         qual = create_qualification(
@@ -624,10 +716,11 @@ class EmployeeCredentialListCreateView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="List employee professional credentials", responses=ProfessionalCredentialSerializer(many=True))
     def get(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = ProfessionalCredential.objects.select_related(
             "employee", "employee__department"
         ).filter(employee=emp)
+        qs = _scope_queryset(request, qs)
         return paginate_queryset(
             qs, request=request, serializer_class=ProfessionalCredentialSerializer
         )
@@ -639,7 +732,7 @@ class EmployeeCredentialListCreateView(APIView):
         responses=ProfessionalCredentialSerializer,
     )
     def post(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         serializer = ProfessionalCredentialSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         cred = create_credential(
@@ -668,7 +761,7 @@ class CredentialVerifyView(APIView):
         responses=ProfessionalCredentialSerializer,
     )
     def post(self, request, credential_id):
-        cred = _get_or_404(
+        cred = _get_or_404(request,
             ProfessionalCredential, credential_id, resource_name="ProfessionalCredential"
         )
         serializer = VerifyCredentialSerializer(data=request.data)
@@ -732,6 +825,7 @@ class RecruitmentListCreateView(APIView):
         qs = RecruitmentRecord.objects.select_related(
             "department", "designation", "employment_type"
         ).all()
+        qs = _scope_queryset(request, qs)
         rec_status = request.query_params.get("status")
         if rec_status:
             qs = qs.filter(status=rec_status)
@@ -755,6 +849,12 @@ class RecruitmentListCreateView(APIView):
     def post(self, request):
         serializer = RecruitmentRecordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("department"), resource_name="Department"
+        )
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("designation"), resource_name="Designation"
+        )
         rec = create_recruitment_record(
             request=request, validated_data=serializer.validated_data
         )
@@ -777,7 +877,7 @@ class RecruitmentDetailPatchView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="Get recruitment record", responses=RecruitmentRecordSerializer)
     def get(self, request, pk):
-        rec = _get_or_404(RecruitmentRecord, pk, resource_name="RecruitmentRecord")
+        rec = _get_or_404(request, RecruitmentRecord, pk, resource_name="RecruitmentRecord")
         return api_success(RecruitmentRecordSerializer(rec).data, request=request)
 
     @extend_schema(
@@ -787,9 +887,15 @@ class RecruitmentDetailPatchView(APIView):
         responses=RecruitmentRecordSerializer,
     )
     def patch(self, request, pk):
-        rec = _get_or_404(RecruitmentRecord, pk, resource_name="RecruitmentRecord")
+        rec = _get_or_404(request, RecruitmentRecord, pk, resource_name="RecruitmentRecord")
         serializer = RecruitmentRecordSerializer(rec, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("department"), resource_name="Department"
+        )
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("designation"), resource_name="Designation"
+        )
         updated = update_recruitment_record(
             request=request, record=rec, validated_data=serializer.validated_data
         )
@@ -812,7 +918,7 @@ class RecruitmentHireView(APIView):
         responses=OnboardingRecordSerializer,
     )
     def post(self, request, pk):
-        rec = _get_or_404(RecruitmentRecord, pk, resource_name="RecruitmentRecord")
+        rec = _get_or_404(request, RecruitmentRecord, pk, resource_name="RecruitmentRecord")
         serializer = HireCandidateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -844,6 +950,7 @@ class OnboardingListView(APIView):
         qs = OnboardingRecord.objects.select_related(
             "employee", "employee__department"
         ).all()
+        qs = _scope_queryset(request, qs)
         ob_status = request.query_params.get("status")
         if ob_status:
             qs = qs.filter(status=ob_status)
@@ -864,7 +971,7 @@ class OnboardingDetailPatchView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="Get onboarding record", responses=OnboardingRecordSerializer)
     def get(self, request, pk):
-        ob = _get_or_404(OnboardingRecord, pk, resource_name="OnboardingRecord")
+        ob = _get_or_404(request, OnboardingRecord, pk, resource_name="OnboardingRecord")
         return api_success(OnboardingRecordSerializer(ob).data, request=request)
 
     @extend_schema(
@@ -874,7 +981,7 @@ class OnboardingDetailPatchView(APIView):
         responses=OnboardingRecordSerializer,
     )
     def patch(self, request, pk):
-        ob = _get_or_404(OnboardingRecord, pk, resource_name="OnboardingRecord")
+        ob = _get_or_404(request, OnboardingRecord, pk, resource_name="OnboardingRecord")
         serializer = OnboardingRecordSerializer(ob, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         updated = update_onboarding_record(
@@ -895,8 +1002,9 @@ class EmployeeLeaveRecordListCreateView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="List employee leave records", responses=EmployeeLeaveRecordSerializer(many=True))
     def get(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = EmployeeLeaveRecord.objects.filter(employee=emp)
+        qs = _scope_queryset(request, qs)
         return paginate_queryset(
             qs, request=request, serializer_class=EmployeeLeaveRecordSerializer
         )
@@ -908,7 +1016,7 @@ class EmployeeLeaveRecordListCreateView(APIView):
         responses=EmployeeLeaveRecordSerializer,
     )
     def post(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         serializer = EmployeeLeaveRecordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         leave = create_leave_record(
@@ -937,7 +1045,7 @@ class EmployeeLeaveRecordPatchView(APIView):
         responses=EmployeeLeaveRecordSerializer,
     )
     def patch(self, request, pk):
-        leave = _get_or_404(EmployeeLeaveRecord, pk, resource_name="EmployeeLeaveRecord")
+        leave = _get_or_404(request, EmployeeLeaveRecord, pk, resource_name="EmployeeLeaveRecord")
         serializer = EmployeeLeaveRecordSerializer(leave, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         updated = update_leave_record(
@@ -958,8 +1066,9 @@ class EmployeeTrainingListCreateView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="List employee training records", responses=EmployeeTrainingRecordSerializer(many=True))
     def get(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = EmployeeTrainingRecord.objects.filter(employee=emp)
+        qs = _scope_queryset(request, qs)
         return paginate_queryset(
             qs, request=request, serializer_class=EmployeeTrainingRecordSerializer
         )
@@ -971,7 +1080,7 @@ class EmployeeTrainingListCreateView(APIView):
         responses=EmployeeTrainingRecordSerializer,
     )
     def post(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         serializer = EmployeeTrainingRecordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         training = create_training_record(
@@ -996,10 +1105,11 @@ class EmployeePerformanceListCreateView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="List employee performance reviews", responses=EmployeePerformanceReviewSerializer(many=True))
     def get(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = EmployeePerformanceReview.objects.select_related("reviewer_employee").filter(
             employee=emp
         )
+        qs = _scope_queryset(request, qs)
         return paginate_queryset(
             qs, request=request, serializer_class=EmployeePerformanceReviewSerializer
         )
@@ -1011,7 +1121,7 @@ class EmployeePerformanceListCreateView(APIView):
         responses=EmployeePerformanceReviewSerializer,
     )
     def post(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         serializer = EmployeePerformanceReviewSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         review = create_performance_review(
@@ -1036,8 +1146,9 @@ class EmployeeEmergencyContactListCreateView(APIView):
 
     @extend_schema(tags=["FR-HR"], summary="List employee emergency contacts", responses=EmployeeEmergencyContactSerializer(many=True))
     def get(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = EmployeeEmergencyContact.objects.filter(employee=emp)
+        qs = _scope_queryset(request, qs)
         return paginate_queryset(
             qs, request=request, serializer_class=EmployeeEmergencyContactSerializer
         )
@@ -1049,7 +1160,7 @@ class EmployeeEmergencyContactListCreateView(APIView):
         responses=EmployeeEmergencyContactSerializer,
     )
     def post(self, request, employee_id):
-        emp = _get_or_404(Employee, employee_id, resource_name="Employee")
+        emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         serializer = EmployeeEmergencyContactSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         contact = create_emergency_contact(

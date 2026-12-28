@@ -501,6 +501,25 @@ def list_admissions(
     return qs.order_by("-admitted_at", "-created_at")
 
 
+def list_admission_recommendations(request, *, status_filter: str | None = None):
+    """Return the department-scoped IPD inbox using the canonical OPD records."""
+    ctx = resolve_ipd_actor_context(
+        request,
+        required_permissions=[("FR-IPD", "admission", PermissionAction.VIEW)],
+        audit_resource_type="OpdAdmissionRecommendation",
+    )
+    qs = OpdAdmissionRecommendation.objects.select_related(
+        "patient", "recommended_by_doctor", "recommended_department"
+    ).filter(patient__hospital_id=ctx.hospital.id)
+    if status_filter:
+        qs = qs.filter(status=status_filter)
+    else:
+        qs = qs.filter(status=AdmissionRecommendationStatus.RECOMMENDED)
+    if not ctx.is_hospital_scoped and ctx.department_id is not None:
+        qs = qs.filter(recommended_department_id=ctx.department_id)
+    return qs.order_by("-created_at")
+
+
 def get_authorized_admission(
     request,
     admission_id_raw: str,

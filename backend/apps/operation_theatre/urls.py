@@ -11,6 +11,8 @@ from .views import (
     OtRecoveryView,
     OtRoomCollectionView,
     OtRoomDetailView,
+    OtRoomHistoryCollectionView,
+    OtRoomHistoryView,
     OtRoomMarkCleanedView,
     OtSafetyChecklistView,
     OtSterileBatchVerifyView,
@@ -18,16 +20,21 @@ from .views import (
     OtSurgeryCollectionView,
     OtSurgeryCompleteView,
     OtSurgeryDetailView,
+    OtSurgeryReassignView,
     OtSurgeryRescheduleView,
     OtSurgeryStartView,
     OtSurgeryVerifyConsentView,
+    OtUtilizationReportView,
 )
 
 urlpatterns = [
     path("rooms/", OtRoomCollectionView.as_view(), name="ot-room-collection"),
     path("rooms/<uuid:room_id>/", OtRoomDetailView.as_view(), name="ot-room-detail"),
+    path("rooms/<uuid:room_id>/history/", OtRoomHistoryView.as_view(), name="ot-room-history"),
     path("rooms/<uuid:room_id>/mark-cleaned/", OtRoomMarkCleanedView.as_view(), name="ot-room-cleaned"),
+    path("room-history/", OtRoomHistoryCollectionView.as_view(), name="ot-room-history-collection"),
     path("availability/", OtAvailabilityView.as_view(), name="ot-availability"),
+    path("utilization/", OtUtilizationReportView.as_view(), name="ot-utilization"),
     path("surgeries/", OtSurgeryCollectionView.as_view(), name="ot-surgery-collection"),
     path("surgeries/<uuid:surgery_id>/", OtSurgeryDetailView.as_view(), name="ot-surgery-detail"),
     path(
@@ -64,4 +71,5 @@ urlpatterns = [
     ),
     path("surgeries/<uuid:surgery_id>/cancel/", OtSurgeryCancelView.as_view(), name="ot-surgery-cancel"),
     path("surgeries/<uuid:surgery_id>/reschedule/", OtSurgeryRescheduleView.as_view(), name="ot-surgery-reschedule"),
+    path("surgeries/<uuid:surgery_id>/reassign/", OtSurgeryReassignView.as_view(), name="ot-surgery-reassign"),
 ]

@@ -8,16 +8,17 @@ from django.utils.dateparse import parse_date
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.views import APIView
 
-from apps.administration.models import Department
+from apps.administration.models import Department, HospitalProfile
+from apps.billing.access import hospital_id_for_grant
 from apps.common.exceptions import NextCareApiError
 from apps.common.queries import paginate_queryset, parse_bool_param
 from apps.common.responses import api_success
 from apps.hr.models import Employee, EmployeeLeaveRecord, LeaveRecordStatus
-from apps.iam.models import PermissionAction
+from apps.iam.models import PermissionAction, RolePermission, ScopeType
 from apps.iam.permissions import PortalPermission
 
 from .models import (
@@ -63,7 +64,7 @@ ATT_WORKSPACES = ("hrms",)
 
 
 class AttendancePortalView(APIView):
-    """FR-ATT access follows the seeded hospital-wide HR Manager permission only."""
+    """FR-ATT access follows the active grant's hospital or department scope."""
 
     permission_classes = [PortalPermission]
     allowed_workspaces = ATT_WORKSPACES
@@ -74,8 +75,64 @@ class AttendancePortalView(APIView):
         return request.query_params.get("department_id") or None
 
 
-def _get_or_404(model_or_qs, pk, *, resource_name: str):
+ATT_SCOPE_RELATIONS = {
+    "Department": "hospital",
+    "Employee": "department",
+    "EmployeeLeaveRecord": "employee__department",
+    "ShiftDefinition": "department",
+    "ShiftAssignment": "department",
+    "AttendanceRecord": "department",
+    "AttendanceCorrection": "attendance_record__department",
+}
+
+
+def _permission_is_hospital_scoped(request, grant):
+    view = (getattr(request, "parser_context", None) or {}).get("view")
+    permission_specs = getattr(view, "permission_map", {}).get(request.method, [])
+    return any(
+        RolePermission.objects.filter(
+            role_id=grant.user_role.role_id,
+            permission__module_code=module,
+            permission__resource_code=resource,
+            permission__action=action,
+            scope_type=ScopeType.HOSPITAL,
+        ).exists()
+        for module, resource, action in permission_specs
+    )
+
+
+def _scope_queryset(request, queryset):
+    grant = getattr(request, "active_grant", None)
+    if grant is None:
+        raise PermissionDenied("An active hospital-scoped grant is required.")
+    department = getattr(getattr(grant, "user_role", None), "department", None)
+    if department is not None:
+        hospital_id, department_id = department.hospital_id, department.id
+    else:
+        try:
+            hospital_id = hospital_id_for_grant(grant)
+        except Exception as exc:
+            raise PermissionDenied("The active hospital scope could not be resolved.") from exc
+        department_id = None
+    if not HospitalProfile.objects.filter(id=hospital_id, is_active=True).exists():
+        raise PermissionDenied("The active grant does not resolve to an active hospital.")
+    hospital_scoped = _permission_is_hospital_scoped(request, grant)
+    relation = ATT_SCOPE_RELATIONS.get(queryset.model.__name__)
+    if relation is None:
+        return queryset
+    filters = {"hospital_id": hospital_id} if relation == "hospital" else {f"{relation}__hospital_id": hospital_id}
+    if department_id is not None and not hospital_scoped:
+        filters["id" if relation == "hospital" else f"{relation}__id" if "__" in relation else f"{relation}_id"] = department_id
+    scoped = queryset.filter(**filters)
+    if hospital_scoped and queryset.model.__name__ == "ShiftDefinition":
+        # Null-department shifts are the explicitly shared, hospital-wide catalog.
+        scoped = queryset.filter(Q(department__isnull=True) | Q(department__hospital_id=hospital_id))
+    return scoped
+
+
+def _get_or_404(request, model_or_qs, pk, *, resource_name: str):
     qs = model_or_qs if hasattr(model_or_qs, "filter") else model_or_qs.objects
+    qs = _scope_queryset(request, qs)
     instance = qs.filter(id=pk).first()
     if instance is None:
         raise NextCareApiError(
@@ -84,6 +141,18 @@ def _get_or_404(model_or_qs, pk, *, resource_name: str):
             status_code=404,
         )
     return instance
+
+
+def _assert_scoped_reference(request, instance, *, resource_name: str):
+    if instance is None:
+        return
+    qs = _scope_queryset(request, instance.__class__.objects.filter(id=instance.id))
+    if not qs.exists():
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message=f"{resource_name} was not found.",
+            status_code=404,
+        )
 
 
 class AttendanceOverviewView(AttendancePortalView):
@@ -100,7 +169,9 @@ class AttendanceOverviewView(AttendancePortalView):
     )
     def get(self, request):
         today = timezone.now().astimezone(IST_ZONE).date()
-        today_qs = AttendanceRecord.objects.filter(attendance_date=today)
+        today_qs = _scope_queryset(
+            request, AttendanceRecord.objects.filter(attendance_date=today)
+        )
         return api_success(
             {
                 "date": today.isoformat(),
@@ -108,18 +179,18 @@ class AttendanceOverviewView(AttendancePortalView):
                     status__in=[AttendanceStatus.PRESENT, AttendanceStatus.ON_DUTY]
                 ).count(),
                 "late_today": today_qs.filter(status=AttendanceStatus.LATE).count(),
-                "on_leave_today": EmployeeLeaveRecord.objects.filter(
+                "on_leave_today": _scope_queryset(request, EmployeeLeaveRecord.objects.filter(
                     status=LeaveRecordStatus.APPROVED,
                     start_date__lte=today,
                     end_date__gte=today,
-                ).values("employee_id").distinct().count(),
-                "active_shift_definitions": ShiftDefinition.objects.filter(is_active=True).count(),
-                "active_shift_assignments": ShiftAssignment.objects.filter(
+                )).values("employee_id").distinct().count(),
+                "active_shift_definitions": _scope_queryset(request, ShiftDefinition.objects.filter(is_active=True)).count(),
+                "active_shift_assignments": _scope_queryset(request, ShiftAssignment.objects.filter(
                     status=ShiftAssignmentStatus.ACTIVE, is_active=True
-                ).count(),
-                "pending_corrections": AttendanceCorrection.objects.filter(
+                )).count(),
+                "pending_corrections": _scope_queryset(request, AttendanceCorrection.objects.filter(
                     status=CorrectionStatus.PENDING
-                ).count(),
+                )).count(),
                 "geofence": get_geofence_config(),
             },
             request=request,
@@ -142,7 +213,7 @@ class ShiftDefinitionListCreateView(AttendancePortalView):
         responses=ShiftDefinitionSerializer(many=True),
     )
     def get(self, request):
-        qs = ShiftDefinition.objects.select_related("department").all()
+        qs = _scope_queryset(request, ShiftDefinition.objects.select_related("department").all())
         active_only = parse_bool_param(request, "is_active")
         if active_only is not None:
             qs = qs.filter(is_active=active_only)
@@ -157,6 +228,9 @@ class ShiftDefinitionListCreateView(AttendancePortalView):
     def post(self, request):
         serializer = ShiftDefinitionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("department"), resource_name="Department"
+        )
         shift = create_shift_definition(request=request, validated_data=serializer.validated_data)
         return api_success(
             ShiftDefinitionSerializer(shift).data,
@@ -177,7 +251,7 @@ class ShiftDefinitionDetailPatchView(AttendancePortalView):
 
     @extend_schema(tags=["FR-ATT"], summary="Get shift definition", responses=ShiftDefinitionSerializer)
     def get(self, request, pk):
-        shift = _get_or_404(ShiftDefinition, pk, resource_name="ShiftDefinition")
+        shift = _get_or_404(request, ShiftDefinition, pk, resource_name="ShiftDefinition")
         return api_success(ShiftDefinitionSerializer(shift).data, request=request)
 
     @extend_schema(
@@ -187,9 +261,13 @@ class ShiftDefinitionDetailPatchView(AttendancePortalView):
         responses=ShiftDefinitionSerializer,
     )
     def patch(self, request, pk):
-        shift = _get_or_404(ShiftDefinition, pk, resource_name="ShiftDefinition")
+        shift = _get_or_404(request, ShiftDefinition, pk, resource_name="ShiftDefinition")
         serializer = ShiftDefinitionSerializer(shift, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        if "department" in serializer.validated_data:
+            _assert_scoped_reference(
+                request, serializer.validated_data["department"], resource_name="Department"
+            )
         updated = update_shift_definition(
             request=request, shift=shift, validated_data=serializer.validated_data
         )
@@ -218,7 +296,7 @@ class ShiftAssignmentListCreateView(AttendancePortalView):
         responses=ShiftAssignmentSerializer(many=True),
     )
     def get(self, request):
-        qs = ShiftAssignment.objects.select_related("employee", "shift", "department").all()
+        qs = _scope_queryset(request, ShiftAssignment.objects.select_related("employee", "shift", "department").all())
         emp_id = request.query_params.get("employee_id")
         if emp_id:
             qs = qs.filter(employee_id=emp_id)
@@ -248,10 +326,10 @@ class ShiftAssignmentListCreateView(AttendancePortalView):
         serializer = ShiftAssignmentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        emp = _get_or_404(Employee, data["employee"], resource_name="Employee")
-        shift = _get_or_404(ShiftDefinition, data["shift"], resource_name="ShiftDefinition")
+        emp = _get_or_404(request, Employee, data["employee"], resource_name="Employee")
+        shift = _get_or_404(request, ShiftDefinition, data["shift"], resource_name="ShiftDefinition")
         dept = (
-            _get_or_404(Department, data["department"], resource_name="Department")
+            _get_or_404(request, Department, data["department"], resource_name="Department")
             if data.get("department")
             else emp.department
         )
@@ -289,7 +367,7 @@ class ShiftAssignmentCancelView(AttendancePortalView):
         responses=ShiftAssignmentSerializer,
     )
     def post(self, request, pk):
-        assignment = _get_or_404(ShiftAssignment, pk, resource_name="ShiftAssignment")
+        assignment = _get_or_404(request, ShiftAssignment, pk, resource_name="ShiftAssignment")
         cancelled = cancel_shift_assignment(request=request, assignment=assignment)
         return api_success(ShiftAssignmentSerializer(cancelled).data, request=request)
 
@@ -360,6 +438,7 @@ class AttendanceRecordListCreateView(AttendancePortalView):
         qs = AttendanceRecord.objects.select_related(
             "employee", "department", "shift_assignment", "shift_assignment__shift"
         ).all()
+        qs = _scope_queryset(request, qs)
         q = (request.query_params.get("q") or "").strip()
         if q:
             qs = qs.filter(
@@ -402,9 +481,21 @@ class AttendanceRecordListCreateView(AttendancePortalView):
         serializer = AttendanceRecordCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
+        _assert_scoped_reference(request, data["employee"], resource_name="Employee")
         if data.get("department"):
-            data["department"] = _get_or_404(
+            data["department"] = _get_or_404(request,
                 Department, data["department"], resource_name="Department"
+            )
+        else:
+            data["department"] = _get_or_404(
+                request,
+                Department,
+                data["employee"].department_id,
+                resource_name="Department",
+            )
+        if data.get("shift_assignment"):
+            _assert_scoped_reference(
+                request, data["shift_assignment"], resource_name="ShiftAssignment"
             )
         rec = record_attendance(request=request, validated_data=data)
         return api_success(
@@ -433,7 +524,7 @@ class AttendanceCheckInView(AttendancePortalView):
         serializer = CheckInSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        emp = _get_or_404(Employee, data["employee"], resource_name="Employee")
+        emp = _get_or_404(request, Employee, data["employee"], resource_name="Employee")
         rec = check_in_employee(
             request=request,
             employee=emp,
@@ -465,7 +556,7 @@ class AttendanceCheckOutView(AttendancePortalView):
         responses=AttendanceRecordSerializer,
     )
     def post(self, request, pk):
-        rec = _get_or_404(AttendanceRecord, pk, resource_name="AttendanceRecord")
+        rec = _get_or_404(request, AttendanceRecord, pk, resource_name="AttendanceRecord")
         updated = check_out_employee(request=request, record=rec)
         return api_success(AttendanceRecordSerializer(updated).data, request=request)
 
@@ -488,6 +579,7 @@ class AttendanceCorrectionListCreateView(AttendancePortalView):
         qs = AttendanceCorrection.objects.select_related(
             "attendance_record", "attendance_record__employee"
         ).all()
+        qs = _scope_queryset(request, qs)
         corr_status = request.query_params.get("status")
         if corr_status:
             qs = qs.filter(status=corr_status)
@@ -512,7 +604,7 @@ class AttendanceRecordCorrectionRequestView(AttendancePortalView):
         responses=AttendanceCorrectionSerializer,
     )
     def post(self, request, pk):
-        rec = _get_or_404(AttendanceRecord, pk, resource_name="AttendanceRecord")
+        rec = _get_or_404(request, AttendanceRecord, pk, resource_name="AttendanceRecord")
         serializer = AttendanceCorrectionCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -547,7 +639,7 @@ class AttendanceCorrectionReviewView(AttendancePortalView):
         responses=AttendanceCorrectionSerializer,
     )
     def post(self, request, pk):
-        corr = _get_or_404(AttendanceCorrection, pk, resource_name="AttendanceCorrection")
+        corr = _get_or_404(request, AttendanceCorrection, pk, resource_name="AttendanceCorrection")
         serializer = AttendanceCorrectionReviewSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         updated = review_attendance_correction(
@@ -634,12 +726,41 @@ class MonthlyAttendanceReportView(AttendancePortalView):
         if request.query_params.get("format") not in (None, "", "json", "csv"):
             raise ValidationError({"format": "Format must be json or csv."})
 
+        grant = request.active_grant
+        grant_department = getattr(grant.user_role, "department", None)
+        hospital_scoped = _permission_is_hospital_scoped(request, grant)
+        hospital_id = (
+            grant_department.hospital_id
+            if grant_department is not None
+            else hospital_id_for_grant(grant)
+        )
+        requested_department_id = request.query_params.get("department_id")
+        if grant_department is not None and not hospital_scoped:
+            department_id = str(grant_department.id)
+            if requested_department_id and requested_department_id != department_id:
+                _get_or_404(
+                    request, Department, requested_department_id, resource_name="Department"
+                )
+        elif requested_department_id:
+            department_id = str(
+                _get_or_404(
+                    request, Department, requested_department_id, resource_name="Department"
+                ).id
+            )
+        else:
+            department_id = None
+        employee_id = request.query_params.get("employee_id")
+        if employee_id:
+            employee_id = str(
+                _get_or_404(request, Employee, employee_id, resource_name="Employee").id
+            )
         report = build_monthly_attendance_report(
             start_date=start_d,
             end_date=end_d,
-            department_id=request.query_params.get("department_id"),
-            employee_id=request.query_params.get("employee_id"),
+            department_id=department_id,
+            employee_id=employee_id,
             status=status_filter,
+            hospital_id=hospital_id,
         )
         rows = report["rows"]
 

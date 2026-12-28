@@ -2,18 +2,27 @@ from django.urls import path
 
 from .views import (
     MaternityBloodIssueView,
+    MaternityBloodRequestCollectionView,
     MaternityBloodRequestView,
     MaternityChargeView,
+    MaternityDashboardView,
     MaternityDischargeView,
     MaternityEpisodeCollectionView,
     MaternityEpisodeDetailView,
     MaternityEpisodeNewbornCollectionView,
     MaternityLabourDeliveryView,
+    MaternityNewbornCollectionView,
     MaternityNewbornDetailView,
     MaternityPostnatalCheckView,
+    MaternityPostnatalCollectionView,
 )
 
 urlpatterns = [
+    path(
+        "dashboard/",
+        MaternityDashboardView.as_view(),
+        name="maternity-dashboard",
+    ),
     path(
         "episodes/",
         MaternityEpisodeCollectionView.as_view(),
@@ -35,9 +44,24 @@ urlpatterns = [
         name="maternity-episode-newborns",
     ),
     path(
+        "newborns/",
+        MaternityNewbornCollectionView.as_view(),
+        name="maternity-newborn-collection",
+    ),
+    path(
         "newborns/<uuid:newborn_id>/",
         MaternityNewbornDetailView.as_view(),
         name="maternity-newborn-detail",
+    ),
+    path(
+        "postnatal-checks/",
+        MaternityPostnatalCollectionView.as_view(),
+        name="maternity-postnatal-collection",
+    ),
+    path(
+        "blood-requests/",
+        MaternityBloodRequestCollectionView.as_view(),
+        name="maternity-blood-request-collection",
     ),
     path(
         "episodes/<uuid:episode_id>/postnatal-checks/",

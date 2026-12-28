@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from datetime import time as dt_time
 from decimal import Decimal
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -56,6 +57,7 @@ from apps.billing.models import (
     InvoiceStatus,
     InvoiceType,
 )
+from apps.common.exceptions import NextCareApiError
 from apps.emergency.models import EmergencyVisit, ErTriageCategory, ErVisitStatus
 from apps.iam.constants import V4_PORTALS
 from apps.iam.models import (
@@ -164,6 +166,7 @@ from .serializers import (
     ReportExportRecordSerializer,
     ReportingPayloadSerializer,
 )
+from .services import resolve_hospital_for_grant
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
 PASSWORD = "synthetic-dev-password-only"
@@ -1855,3 +1858,37 @@ def test_stock_report_reconciles_posted_grn_without_pharmacy():
         == Decimal("12.00")
     )
     assert stock["dispensed_prescriptions_count"] is None
+
+
+@pytest.mark.django_db
+@override_settings(NEXTCARE_HOSPITAL_CODE="NO-MATCHING-HOSPITAL")
+def test_rpt_hospital_resolution_fails_closed_when_unscoped_grant_is_ambiguous():
+    first = HospitalProfile.objects.create(
+        hospital_code="RPT-SCOPE-1",
+        hospital_name="First Scope Hospital",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+    )
+    second = HospitalProfile.objects.create(
+        hospital_code="RPT-SCOPE-2",
+        hospital_name="Second Scope Hospital",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+    )
+    grant = SimpleNamespace(user_role=SimpleNamespace(department=None))
+
+    with pytest.raises(NextCareApiError) as error:
+        resolve_hospital_for_grant(grant)
+    assert error.value.code == "HOSPITAL_SCOPE_UNRESOLVED"
+    assert error.value.status_code == 403
+
+    department = Department.objects.create(
+        hospital=second,
+        code="RPT-SCOPE-DEPT",
+        name="Second Hospital Department",
+        is_clinical=False,
+        allows_appointments=False,
+    )
+    grant.user_role.department = department
+    assert resolve_hospital_for_grant(grant).id == second.id
+    assert resolve_hospital_for_grant(grant).id != first.id

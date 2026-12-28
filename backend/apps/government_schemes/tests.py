@@ -4,6 +4,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -12,10 +13,16 @@ from django.db import IntegrityError, connections, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.administration.models import DocumentNumberSequence, ServiceCatalog
+from apps.administration.models import (
+    Department,
+    DocumentNumberSequence,
+    HospitalProfile,
+    ServiceCatalog,
+)
 from apps.appointments.tests import _attach_session, seed_appointment_fixtures
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.billing.models import Invoice, InvoiceStatus, InvoiceType
+from apps.common.exceptions import NextCareApiError
 from apps.emr.models import ClinicalNote, NoteStatus, NoteType
 from apps.finance.models import (
     AccountType,
@@ -108,6 +115,7 @@ from .serializers import (
     GovTreatmentPackageSerializer,
     GovTreatmentPackageUpsertSerializer,
 )
+from .services import resolve_hospital
 
 PASSWORD = "synthetic-dev-password-only"
 
@@ -211,7 +219,8 @@ def _setup_gov_env():
 
     p1 = fx["patient_1"]
     p1.portal_user = fx["pat_user"]
-    p1.save(update_fields=["portal_user"])
+    p1.identity_status = IdentityStatus.VERIFIED
+    p1.save(update_fields=["portal_user", "identity_status"])
 
     r01, _ = Role.objects.get_or_create(
         code="R-01",
@@ -594,21 +603,21 @@ def test_gov_models_non_deletable_constraints_and_serializers():
             checked_by=env["gov_user"],
         )
 
-    with pytest.raises(IntegrityError), transaction.atomic():
-        GovSchemeAuthorization.objects.create(
-            authorization_number="GOVAUTH-BAD-REF",
-            hospital=env["hospital"],
-            patient=env["patient_1"],
-            scheme_info=scheme_info,
-            beneficiary=ben,
-            requested_amount=Decimal("1000.00"),
-            approved_amount=Decimal("900.00"),
-            clinical_justification="Missing govt ref",
-            status=GovAuthStatus.APPROVED,
-            govt_auth_reference="",
-            created_by=env["gov_user"],
-            updated_by=env["gov_user"],
-        )
+    local_auth = GovSchemeAuthorization.objects.create(
+        authorization_number="GOVAUTH-LOCAL-DECISION",
+        hospital=env["hospital"],
+        patient=env["patient_1"],
+        scheme_info=scheme_info,
+        beneficiary=ben,
+        requested_amount=Decimal("1000.00"),
+        approved_amount=Decimal("900.00"),
+        clinical_justification="Local hospital review without a portal reference",
+        status=GovAuthStatus.APPROVED,
+        govt_auth_reference="",
+        created_by=env["gov_user"],
+        updated_by=env["gov_user"],
+    )
+    assert local_auth.govt_auth_reference == ""
 
     with pytest.raises(IntegrityError), transaction.atomic():
         GovSchemeClaim.objects.create(
@@ -698,9 +707,9 @@ def test_gov_scheme_reuse_package_limits_beneficiary_verification_and_ipd_sync()
         "household_head_name": "Kiran Rao",
         "valid_from": (date.today() - timedelta(days=5)).isoformat(),
         "valid_to": (date.today() + timedelta(days=180)).isoformat(),
-        "verification_status": "manual_card_sighted",
+        "verification_status": "documented_unverified",
         "is_eligibility_verified": True,
-        "remarks": "Ration card sighted",
+        "remarks": "Ration card documented for local review",
     }
     ben_res = env["rec_client"].post(
         "/api/v1/government-schemes/beneficiaries/",
@@ -712,7 +721,23 @@ def test_gov_scheme_reuse_package_limits_beneficiary_verification_and_ipd_sync()
     ben_data = _data(ben_res)
     ben_id = ben_data["id"]
     assert ben_data["is_eligibility_verified"] is False
-    assert ben_data["verification_status"] == GovBeneficiaryVerificationStatus.MANUAL_CARD_SIGHTED
+    assert ben_data["verification_status"] == GovBeneficiaryVerificationStatus.DOCUMENTED_UNVERIFIED
+
+    unauthorized_status = env["rec_client"].post(
+        "/api/v1/government-schemes/beneficiaries/",
+        {**ben_payload, "verification_status": "manual_card_sighted"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"gov-ben-bypass-{uuid.uuid4()}",
+    )
+    assert unauthorized_status.status_code == 400, _err_ctx(unauthorized_status)
+    reviewed = env["gov_client"].post(
+        f"/api/v1/government-schemes/beneficiaries/{ben_id}/review/",
+        {"verification_status": "manual_card_sighted", "review_notes": "Physical card sighted by reviewer."},
+        format="json",
+    )
+    assert reviewed.status_code == 200, _err_ctx(reviewed)
+    assert _data(reviewed)["verification_status"] == GovBeneficiaryVerificationStatus.MANUAL_CARD_SIGHTED
+    assert _data(reviewed)["is_eligibility_verified"] is False
 
     # Replay & payload mismatch check
     ben_rep = env["rec_client"].post(
@@ -788,11 +813,12 @@ def test_gov_scheme_reuse_package_limits_beneficiary_verification_and_ipd_sync()
     )
     assert dec_res.status_code == 200, _err_ctx(dec_res)
     assert _data(dec_res)["approved_amount"] == "4000.00"
+    assert _data(dec_res)["decision_origin"] == "local_hospital_review_only"
 
     adm.refresh_from_db()
     assert adm.insurance_payer_category == "GOVT_SCHEME"
-    assert adm.insurance_preauth_reference == "AAR-TRUST-8891"
-    assert adm.insurance_preauth_status == InsurancePreauthStatus.APPROVED
+    assert adm.insurance_preauth_reference == _data(au_res)["authorization_number"]
+    assert adm.insurance_preauth_status == InsurancePreauthStatus.PENDING
     assert IntegrationOutbox.objects.filter(event_type="gov.authorization.decided.v1").exists()
 
     # FR-RUR concession review still fails closed 424 FR_GOV_SERVICE_UNAVAILABLE
@@ -838,7 +864,7 @@ def test_gov_scheme_reuse_package_limits_beneficiary_verification_and_ipd_sync()
         env["gov_client"]
         .post(
             f"/api/v1/government-schemes/authorizations/{au2}/decide/",
-            {"decision": "approved", "approved_amount": "4000.00", "govt_auth_reference": "AAR-2"},
+            {"decision": "approved", "approved_amount": "4000.00"},
             format="json",
         )
         .status_code
@@ -868,12 +894,18 @@ def test_gov_scheme_reuse_package_limits_beneficiary_verification_and_ipd_sync()
                 "beneficiary_scheme_id": "WAP-REJ-01",
                 "valid_from": (date.today() - timedelta(days=5)).isoformat(),
                 "valid_to": (date.today() + timedelta(days=30)).isoformat(),
-                "verification_status": "rejected",
             },
             format="json",
             HTTP_IDEMPOTENCY_KEY=f"gov-ben-rej-{uuid.uuid4()}",
         )
     )["id"]
+    reject_ben = env["gov_client"].post(
+        f"/api/v1/government-schemes/beneficiaries/{rej_ben_id}/review/",
+        {"verification_status": "rejected", "review_notes": "Evidence did not meet the documented criteria."},
+        format="json",
+    )
+    assert reject_ben.status_code == 200, _err_ctx(reject_ben)
+    assert _data(reject_ben)["is_eligibility_verified"] is False
     rej_au = env["rec_client"].post(
         "/api/v1/government-schemes/authorizations/",
         {
@@ -994,10 +1026,12 @@ def test_gov_claim_lifecycle_documents_contribution_settlement_reconcile_and_uti
 
     sub_ok = env["bil_client"].post(
         f"/api/v1/government-schemes/claims/{claim_id}/submit/",
-        {"portal_claim_reference": "TMS-2026-4455", "notes": "Submitted locally"},
+        {"notes": "Submitted to local hospital review only"},
         format="json",
     )
     assert sub_ok.status_code == 200, _err_ctx(sub_ok)
+    assert _data(sub_ok)["submission_origin"] == "local_hospital_record_only"
+    assert _data(sub_ok)["portal_claim_reference"] == ""
 
     # Reject -> Resubmit -> Approve
     assert (
@@ -1029,6 +1063,7 @@ def test_gov_claim_lifecycle_documents_contribution_settlement_reconcile_and_uti
         format="json",
     )
     assert app_res.status_code == 200, _err_ctx(app_res)
+    assert _data(app_res)["review_origin"] == "local_hospital_review_only"
 
     # Patient contribution through FR-PAY
     contrib_res = env["bil_client"].post(
@@ -1100,6 +1135,19 @@ def test_gov_claim_lifecycle_documents_contribution_settlement_reconcile_and_uti
     assert len(rows) == 1
     assert rows[0]["scheme_code"] == "AB-PMJAY"
     assert str(rows[0]["total_settled_amount"]) == "4300.00"
+    assert rows[0]["claim_status_counts"][GovClaimStatus.SETTLED] == 1
+    assert rows[0]["total_patient_contribution_assessed"] == "500.00"
+    assert rows[0]["total_patient_contribution_collected"] == "500.00"
+    assert rows[0]["settlement_amount_semantics"] == "recorded_settlement_advice_not_bank_receipt"
+    filtered_util = env["fin_client"].get(
+        f"/api/v1/government-schemes/utilization/?scheme_info_id={scheme_info_id}&created_from={date.today().isoformat()}&created_to={date.today().isoformat()}"
+    )
+    assert filtered_util.status_code == 200, _err_ctx(filtered_util)
+    assert len(_data(filtered_util)) == 1
+    invalid_util = env["fin_client"].get(
+        "/api/v1/government-schemes/utilization/?created_from=not-a-date"
+    )
+    assert invalid_util.status_code == 400, _err_ctx(invalid_util)
 
 
 @pytest.mark.django_db
@@ -1818,3 +1866,37 @@ def test_gov_settlement_finance_mapping_missing_config_and_replay_are_safe():
     assert JournalEntry.objects.filter(
         hospital=env["hospital"], source_system="FR-GOV", source_reference=str(settlement.id)
     ).count() == 1
+
+
+@pytest.mark.django_db
+def test_gov_hospital_resolution_fails_closed_for_ambiguous_unscoped_grant():
+    first = HospitalProfile.objects.create(
+        hospital_code="GOV-SCOPE-1",
+        hospital_name="First Scope Hospital",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+    )
+    second = HospitalProfile.objects.create(
+        hospital_code="GOV-SCOPE-2",
+        hospital_name="Second Scope Hospital",
+        currency_code="INR",
+        timezone_name="Asia/Kolkata",
+    )
+
+    request = SimpleNamespace(active_grant=None)
+    with pytest.raises(NextCareApiError) as error:
+        resolve_hospital(request)
+    assert error.value.code == "HOSPITAL_SCOPE_UNRESOLVED"
+    assert error.value.status_code == 409
+
+    department = Department.objects.create(
+        hospital=second,
+        code="GOV-SCOPE-DEPT",
+        name="Second Hospital Department",
+        is_clinical=False,
+    )
+    request.active_grant = SimpleNamespace(
+        user_role=SimpleNamespace(department=department)
+    )
+    assert resolve_hospital(request).id == second.id
+    assert resolve_hospital(request).id != first.id

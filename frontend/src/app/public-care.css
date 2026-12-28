@@ -1,7 +1,3 @@
-html {
-  margin: 0 !important;
-}
-
 .preferences,
 .care-nav,
 .doctor-row {
@@ -31,29 +27,9 @@ html {
   border-radius: 14px;
   padding: 1.5rem;
 }
-
 .doctor-row {
   justify-content: space-between;
   margin-block: 1rem;
-}
-
-.public-care > .care-actions {
-  width: 100vw !important;
-  max-width: none !important;
-  margin-left: calc(50% - 50vw);
-  margin-right: calc(50% - 50vw);
-  border-radius: 0;
-}
-
-.public-care > .care-actions button {
-  min-height: 120px;
-  padding: 21px 17px;
-}
-
-@media (max-width: 900px) {
-  .public-care > .care-actions {
-    width: 100%;
-  }
 }
 .service-grid {
   display: grid;
@@ -338,43 +314,52 @@ html[data-theme="dark"] .system .hub p {
 }
 
 .public-care > .hospital-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  overflow: hidden;
+  overflow-y: hidden;
+  white-space: nowrap;
   padding: 9px max(24px, 5vw);
   background: var(--navy);
   color: #fff;
   font-size: 12px;
-  overflow: hidden;
+  margin-top: 0;
 }
-
-.hospital-strip__scroller {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
+.public-care { margin: 0; padding: 0; }
+html.dark { margin-top: 0; }
+.public-care > main { width: 100%; }
+.public-care > main > .hero,
+.public-care > main > .section { max-width: none; }
+.public-care > main > .hero,
+.public-care > main > .section { padding-left: 32px; padding-right: 32px; }
+.public-care > main > .care-actions { max-width: none; margin-left: 0; margin-right: 0; border-radius: 0; }
+.contact-hours {
+  display: grid;
+  gap: 5px;
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
-
-.hospital-strip__track {
-  display: inline-flex;
-  min-width: 100%;
-  justify-content: space-around;
-  gap: 48px;
-  animation: hospital-strip-scroll 24s linear infinite;
+.contact-hours strong { color: var(--navy); font-size: 14px; }
+.public-care > .hospital-strip > .hospital-strip__track {
+  display: flex;
+  width: max-content;
+  align-items: center;
+  gap: clamp(28px, 4vw, 72px);
+  animation: hospital-strip-marquee 32s linear infinite;
+  will-change: transform;
 }
-
-.hospital-strip__track > span {
-  flex: 0 0 auto;
-}
-
-@keyframes hospital-strip-scroll {
+.public-care > .hospital-strip > .hospital-strip__track > .hospital-strip__set { display: flex; flex: 0 0 auto; align-items: center; gap: clamp(28px, 4vw, 72px); scroll-snap-align: start; }
+.public-care > .hospital-strip span { flex: 0 0 auto; }
+.public-care > .hospital-strip:hover .hospital-strip__track,
+.public-care > .hospital-strip:focus-within .hospital-strip__track { animation-play-state: paused; }
+@keyframes hospital-strip-marquee {
   from { transform: translateX(0); }
   to { transform: translateX(-25%); }
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .hospital-strip__track { animation: none; }
+  .public-care > .hospital-strip > .hospital-strip__track { animation: none; }
 }
 
 .public-care > header {
@@ -413,21 +398,6 @@ html[data-theme="dark"] .system .hub p {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-}
-
-.contact-phone strong,
-.contact-hours > strong,
-.contact-hours b {
-  color: var(--navy);
-}
-
-.contact-hours {
-  color: var(--muted);
-  line-height: 1.55;
-}
-
-.contact-hours p {
-  margin: 10px 0 0;
 }
 
 @media (max-width: 900px) {

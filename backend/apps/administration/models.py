@@ -83,6 +83,7 @@ class ServiceCatalog(DecoupledAuditableModel):
         blank=True,
         related_name="services",
     )
+    departments = models.ManyToManyField(Department, blank=True, related_name="catalog_services")
     tax_code = models.CharField(max_length=40, blank=True, default="")
 
     class Meta:

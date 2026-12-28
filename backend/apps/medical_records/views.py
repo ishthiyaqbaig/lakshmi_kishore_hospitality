@@ -64,6 +64,7 @@ from .services import (
     list_retention_policies,
     manage_record_retention,
     release_mrd_request,
+    resolve_mrd_record_department,
     run_record_completeness_check,
     submit_mrd_request,
     upload_scanned_document_fail_closed,
@@ -151,6 +152,9 @@ class MrdRecordDetailView(APIView):
         responses={200: MedicalRecordDetailSerializer, 401: dict, 403: dict, 404: dict},
         tags=["Medical Records"],
     )
+    def get_permission_department_id(self, request):
+        return resolve_mrd_record_department(request, self.kwargs["record_id"])
+
     def get(self, request, record_id: str):
         detail = get_medical_record_detail(request, record_id)
         return api_success(MedicalRecordDetailSerializer(detail).data, request=request)
