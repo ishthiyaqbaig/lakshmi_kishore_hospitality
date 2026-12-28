@@ -1,5 +1,6 @@
 export interface AssetDashboardSummary {
   total_assets: number;
+  available_assets?: number;
   operational_assets: number;
   under_maintenance_assets: number;
   quarantined_assets: number;
@@ -42,6 +43,51 @@ export interface HospitalAsset {
   responsible_employee_name: string;
   operational_status: string;
   condition: string;
+  latest_calibration_date?: string | null;
+  next_calibration_due_date?: string | null;
+  calibration_status?: string;
+  is_clinically_available?: boolean;
+}
+
+export interface AssetStatusHistoryEntry {
+  id: string;
+  asset: string;
+  previous_status: string;
+  new_status: string;
+  previous_condition: string;
+  new_condition: string;
+  changed_by_id: string | null;
+  reason: string;
+  created_at: string;
+}
+
+export interface AssetAllocationRecord {
+  id: string;
+  asset: string;
+  asset_code: string;
+  department: string;
+  department_name: string;
+  location_label: string;
+  responsible_employee: string | null;
+  allocation_date: string;
+  is_current: boolean;
+  remarks: string;
+  created_at: string;
+}
+
+export interface AssetDetailResponse extends HospitalAsset {
+  depreciation_preview: {
+    method: string;
+    annual_depreciation: string;
+    monthly_depreciation: string;
+    net_book_value: string;
+  };
+  status_history: AssetStatusHistoryEntry[];
+  allocations: AssetAllocationRecord[];
+  transfers: AssetTransfer[];
+  work_orders: MaintenanceWorkOrder[];
+  breakdowns: BreakdownRecord[];
+  calibrations: CalibrationRecord[];
 }
 
 export interface AssetTransfer {
@@ -50,11 +96,20 @@ export interface AssetTransfer {
   asset: string;
   asset_code: string;
   asset_name: string;
+  source_department?: string | null;
   source_department_name: string;
+  destination_department?: string;
   destination_department_name: string;
   destination_location: string;
   reason: string;
   status: string;
+}
+
+export interface AstDepartmentOption {
+  id: string;
+  code?: string;
+  name: string;
+  is_active?: boolean;
 }
 
 export interface MaintenancePlan {
@@ -80,7 +135,13 @@ export interface MaintenanceWorkOrder {
   description: string;
   status: string;
   planned_date: string | null;
+  work_performed?: string;
+  spare_parts_summary?: string;
+  labor_cost?: string;
+  parts_cost?: string;
+  service_cost?: string;
   total_cost: string;
+  closure_remarks?: string;
 }
 
 export interface BreakdownRecord {
@@ -89,9 +150,13 @@ export interface BreakdownRecord {
   asset: string;
   asset_code: string;
   asset_name: string;
+  location_label?: string;
   problem_description: string;
   severity: string;
   status: string;
+  resolution_summary?: string;
+  resolved_at?: string | null;
+  created_at?: string;
 }
 
 export interface CalibrationRecord {
@@ -105,6 +170,8 @@ export interface CalibrationRecord {
   due_date: string;
   provider_name: string;
   result: string;
+  calibration_status?: string;
+  is_overdue?: boolean;
 }
 
 export interface WarrantyAmcContract {
@@ -125,12 +192,18 @@ export interface AssetVerification {
   id: string;
   verification_code: string;
   audit_period: string;
+  department?: string | null;
   verification_date: string;
+  notes?: string;
   results: Array<{
     id: string;
+    verification?: string;
+    asset?: string | null;
     asset_code: string;
     outcome: string;
     observed_location: string;
+    observed_condition?: string;
+    remarks?: string;
   }>;
 }
 
@@ -145,4 +218,5 @@ export interface AssetDisposalRecord {
   book_value_at_disposal: string;
   status: string;
   finance_posting_reference: string;
+  remarks?: string;
 }

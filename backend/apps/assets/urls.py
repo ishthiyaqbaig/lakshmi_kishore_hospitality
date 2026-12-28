@@ -6,6 +6,7 @@ from .views import (
     AssetDetailView,
     AssetDisposalApproveView,
     AssetDisposalListCreateView,
+    AssetDisposalRejectView,
     AssetListCreateView,
     AssetOverviewView,
     AssetRegisterCsvExportView,
@@ -18,6 +19,7 @@ from .views import (
     CalibrationListCreateView,
     GenerateDuePreventiveWorkOrdersView,
     MaintenancePlanListCreateView,
+    WarrantyAmcContractDetailView,
     WarrantyAmcContractListCreateView,
     WorkOrderCloseView,
     WorkOrderListCreateView,
@@ -56,6 +58,11 @@ urlpatterns = [
     ),
     path("calibrations/", CalibrationListCreateView.as_view(), name="ast-calibrations"),
     path("contracts/", WarrantyAmcContractListCreateView.as_view(), name="ast-contracts"),
+    path(
+        "contracts/<uuid:contract_id>/",
+        WarrantyAmcContractDetailView.as_view(),
+        name="ast-contract-detail",
+    ),
     path("verifications/", AssetVerificationListCreateView.as_view(), name="ast-verifications"),
     path(
         "verification-results/",
@@ -67,5 +74,10 @@ urlpatterns = [
         "disposals/<uuid:disposal_id>/approve/",
         AssetDisposalApproveView.as_view(),
         name="ast-disposal-approve",
+    ),
+    path(
+        "disposals/<uuid:disposal_id>/reject/",
+        AssetDisposalRejectView.as_view(),
+        name="ast-disposal-reject",
     ),
 ]
