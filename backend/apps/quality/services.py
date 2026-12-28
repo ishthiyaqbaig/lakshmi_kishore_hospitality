@@ -10,9 +10,8 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from django.db import IntegrityError, connection, transaction
-from django.db import models
-from django.db.models import Avg, Count, Q, F, Case, When, Value
+from django.db import IntegrityError, connection, models, transaction
+from django.db.models import Avg, Case, Count, F, Q, Value, When
 from django.db.models.functions import TruncDay
 from django.utils import timezone
 from redis.exceptions import RedisError
@@ -655,15 +654,6 @@ def _resolve_clinical_context_links(
         dept = dept or mrd_rec.department
 
     return {
-        "priority_attention": {
-            "critical_unresolved_incidents": inc_qs.filter(severity=QualitySeverity.CRITICAL_SENTINEL).exclude(status=IncidentStatus.CLOSED).count(),
-            "overdue_capa": capa_qs.filter(status__in=[CapaStatus.OPEN, CapaStatus.IN_PROGRESS], due_date__lt=today_ist).count(),
-            "awaiting_capa_verification": capa_qs.filter(status=CapaStatus.IMPLEMENTED).count(),
-            "unresolved_grievances": grv_qs.exclude(status=GrievanceStatus.CLOSED).count(),
-            "infection_reports_requiring_review": inf_qs.exclude(status=InfectionControlStatus.CLOSED).count(),
-        },
-        "recent_activity": list(QualityStatusHistory.objects.filter(hospital=actor.hospital).order_by("-occurred_at", "-id").values("id", "entity_type", "entity_id", "action_code", "to_status", "occurred_at")[:25]),
-        "quality_measurements": {"status": "unavailable", "measurements": []},
         "department": dept,
         "patient": patient,
         "encounter": encounter,

@@ -40,6 +40,7 @@ from .models import (
     DoctorSchedule,
     VisitType,
 )
+from .serializers import AppointmentDetailSerializer
 
 
 def require_clinical_patient_for_appointment(appointment: Appointment) -> Patient:
@@ -54,8 +55,6 @@ def require_clinical_patient_for_appointment(appointment: Appointment) -> Patien
     if patient.hospital_id != appointment.department.hospital_id:
         raise NextCareApiError(code="PATIENT_HOSPITAL_MISMATCH", message="Patient is outside the appointment hospital scope.", status_code=403)
     return patient
-from .serializers import AppointmentDetailSerializer
-
 IST_ZONE = ZoneInfo("Asia/Kolkata")
 TRANSIENT_PG_SQLSTATES = frozenset({"40001", "40P01"})
 CONSULTATION_SERVICE_CATEGORY = "CONSULTATION"

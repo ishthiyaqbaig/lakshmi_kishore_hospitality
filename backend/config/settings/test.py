@@ -1,8 +1,7 @@
 import os
+from urllib.parse import urlparse
 
 from .base import *  # noqa: F403
-import os
-from urllib.parse import urlparse
 
 if os.environ.get("NEXTCARE_TEST_MODE") != "isolated":
     raise RuntimeError("Test settings require NEXTCARE_TEST_MODE=isolated")

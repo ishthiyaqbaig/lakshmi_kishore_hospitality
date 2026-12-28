@@ -6,11 +6,11 @@ import uuid
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
-from django.db import IntegrityError, connection, models, transaction
+from django.db import connection, models, transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
-from apps.administration.models import Department, HospitalProfile
+from apps.administration.models import HospitalProfile
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.iam.models import AccountState, IdentityType, User
@@ -45,9 +45,14 @@ from .models import (
     FinanceExpenseEvidence,
     FinanceExpenseEvidencePolicy,
     FinanceExpenseSettlementMethod,
+    FinanceFinancialAdjustment,
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
+    FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
+    FinancePettyCashMovement,
+    FinancePettyCashMovementStatus,
+    FinancePettyCashMovementType,
     FinancePettyCashReconciliation,
     FinancePettyCashReconciliationStatus,
     FinancePettyCashTransaction,
@@ -1022,9 +1027,7 @@ def post_petty_cash_movement(*, movement, actor, request):
     if movement.movement_type == FinancePettyCashMovementType.OPENING and account.account_type not in {"equity", "liability"}:
         raise ValidationError({"counterpart_account_id": "Opening balance requires an explicit equity or liability account."})
     debit_id, credit_id = fund_account.id, account.id
-    if movement.movement_type in {FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT}:
-        debit_id, credit_id = account.id, fund_account.id
-    elif movement.movement_type in {FinancePettyCashMovementType.VARIANCE, FinancePettyCashMovementType.COUNT} and not movement.variance_is_excess:
+    if movement.movement_type in {FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT} or movement.movement_type in {FinancePettyCashMovementType.VARIANCE, FinancePettyCashMovementType.COUNT} and not movement.variance_is_excess:
         debit_id, credit_id = account.id, fund_account.id
     preparer = User.objects.get(id=movement.created_by_id)
     finance_approver = User.objects.get(id=movement.finance_approved_by_id)

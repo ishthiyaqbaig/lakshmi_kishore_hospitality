@@ -1,7 +1,6 @@
 from decimal import Decimal
 from uuid import uuid4
 
-from django.conf import settings
 from django.db import models
 
 from apps.administration.models import Department, HospitalProfile
@@ -1612,7 +1611,7 @@ class FinancePettyCashMovement(DecoupledAuditableModel):
     physical_cash = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
     variance_is_excess = models.BooleanField(null=True, blank=True)
     counterpart_account = models.ForeignKey(FinanceAccount, null=True, blank=True, on_delete=models.PROTECT, related_name="petty_cash_movements")
-    custodian_assignment = models.ForeignKey(FinancePettyCashCustodianAssignment, null=True, blank=True, on_delete=models.PROTECT, related_name="movements")
+    custodian_assignment = models.ForeignKey("FinancePettyCashCustodianAssignment", null=True, blank=True, on_delete=models.PROTECT, related_name="movements")
     description = models.CharField(max_length=500)
     source_reference = models.CharField(max_length=160, blank=True, default="")
     status = models.CharField(max_length=20, choices=FinancePettyCashMovementStatus.choices, default=FinancePettyCashMovementStatus.DRAFT)

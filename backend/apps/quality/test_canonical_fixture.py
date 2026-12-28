@@ -13,21 +13,21 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from .models import (
+    CapaActionType,
+    CapaStatus,
     GrievanceStatus,
     IncidentDomain,
     IncidentStatus,
     InfectionControlRecord,
     InfectionControlStatus,
     InfectionType,
-    CapaActionType,
-    CapaStatus,
+    QualityCapaAction,
     QualityCategoryConfig,
     QualityDomainType,
     QualityGrievance,
     QualityIncident,
-    QualityCapaAction,
-    QualityStatusHistory,
     QualitySeverity,
+    QualityStatusHistory,
 )
 from .tests import _setup_qlt_env
 

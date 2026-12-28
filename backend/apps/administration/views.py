@@ -55,7 +55,6 @@ from .services import (
     create_document_sequence,
     create_service,
     create_specialization,
-    update_specialization,
     create_tariff,
     create_tariff_revision,
     resolve_active_tariff,
@@ -63,6 +62,7 @@ from .services import (
     update_document_sequence,
     update_hospital_profile,
     update_service,
+    update_specialization,
     update_tariff,
 )
 
