@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { apiRequest } from "@/lib/api/client";
 import { FinanceDraftVoucherWorkflow } from "./FinanceDraftVoucherWorkflow";
+import { SpecializedVoucherSubmit } from "./FinanceControlsWorkspace";
 
 type PaymentDraft = {
   id: string;
@@ -24,9 +25,8 @@ type PaymentDraft = {
   narration: string;
   cost_centre_id: string | null;
   workflow_voucher_id?: string | null;
-  workflow_status?: string | null;
   status: "draft";
-  workflow_status?: string;
+  workflow_status?: string | null;
   workflow_journal_id: string | null;
   audit_history?: Array<{
     id: string;
@@ -520,12 +520,12 @@ export function FinancePaymentVoucherDraftWorkspace({
                   <dd>{selected.narration || "—"}</dd>
                 </div>
               </dl>
-              <FinanceDraftVoucherWorkflow
+              {!selected.workflow_voucher_id && selected.workflow_journal_id && <FinanceDraftVoucherWorkflow
                 voucherType="payment"
                 voucherId={selected.id}
                 workflowStatus={workflowStatus(selected)}
                 workflowJournalId={selected.workflow_journal_id ?? null}
-                canSubmit={canSubmit}
+                canSubmit={false}
                 canApprove={canApprove}
                 canReject={canReject}
                 canPost={canPost}
@@ -533,8 +533,8 @@ export function FinancePaymentVoucherDraftWorkspace({
                   await load();
                   await openDetails(selected.id);
                 }}
-              />
-              {canEdit && workflowStatus(selected) === "draft" && (
+              />}
+              {canEdit && !selected.workflow_voucher_id && workflowStatus(selected) === "draft" && (
                 <Button type="button" onClick={() => setEditing(true)}>
                   Edit draft
                 </Button>
@@ -546,6 +546,7 @@ export function FinancePaymentVoucherDraftWorkspace({
                 </p>
               ) : (
                 selected.status === "draft" &&
+                !selected.workflow_journal_id &&
                 canSubmit && (
                   <SpecializedVoucherSubmit
                     kind="payment"
@@ -553,7 +554,10 @@ export function FinancePaymentVoucherDraftWorkspace({
                     allowed={(resource, action) =>
                       resource === "voucher" && action === "submit" && canSubmit
                     }
-                    onSubmitted={() => openDetails(selected.id)}
+                    onSubmitted={async () => {
+                      await load();
+                      await openDetails(selected.id);
+                    }}
                   />
                 )
               )}

@@ -9,39 +9,12 @@ type Fund = {
   code: string;
   name: string;
   is_active: boolean;
-  ledger_account: string | null;
-  ledger_account_code: string | null;
-  cost_centre: string | null;
-  cost_centre_code: string | null;
-};
-type Custodian = {
-  id: string;
-  custodian: string;
-  custodian_username: string;
-  custodian_name: string;
-  created_at: string;
-  is_active: boolean;
-  revoked_at: string | null;
-  revocation_reason: string;
-};
-type Account = {
-  id: string;
-  code: string;
-  name: string;
-  account_type: string;
-  is_active: boolean;
-  is_postable: boolean;
-};
-type CostCentre = {
-  id: string;
-  code: string;
-  name: string;
   cash_account: string | null;
   cash_account_code: string | null;
   cost_centre: string | null;
   cost_centre_code: string | null;
-  is_active: boolean;
 };
+type PettyCashFund = Fund;
 type Account = {
   id: string;
   code: string;
@@ -93,8 +66,10 @@ function rows<T>(data: T[] | Page<T>) {
 export function FinancePettyCashFundWorkspace({
   canView,
   canConfigure,
-  canViewCustodian,
-  canConfigureCustodian,
+  canViewCustodians = false,
+  canAssignCustodians = false,
+  canViewCustodian = canViewCustodians,
+  canConfigureCustodian = canAssignCustodians,
   canViewTransactions = false,
   canCreateTransactions = false,
   canSubmitTransactions = false,
@@ -108,8 +83,11 @@ export function FinancePettyCashFundWorkspace({
 }: {
   canView: boolean;
   canConfigure: boolean;
-  canViewCustodian: boolean;
-  canConfigureCustodian: boolean;
+  canViewCustodian?: boolean;
+  canConfigureCustodian?: boolean;
+  canViewCustodians?: boolean;
+  canAssignCustodians?: boolean;
+  canRevokeCustodians?: boolean;
   canViewTransactions?: boolean;
   canCreateTransactions?: boolean;
   canSubmitTransactions?: boolean;
@@ -466,9 +444,6 @@ export function FinancePettyCashFundWorkspace({
     }
   }
 
-  const postableAssets = accounts.filter(
-    (row) => row.is_active && row.is_postable && row.account_type === "asset",
-  );
   return (
     <div className="space-y-4">
       <Card className="space-y-2">
@@ -671,44 +646,6 @@ export function FinancePettyCashFundWorkspace({
                     )}
                   </div>
                 )}
-                {(custodians[fund.id] ?? []).map((assignment) => (
-                  <div
-                    key={assignment.id}
-                    className="flex flex-wrap items-center gap-2 pl-3"
-                  >
-                    <span>
-                      {assignment.custodian_name} (
-                      {assignment.custodian_username}) ·{" "}
-                      {assignment.is_active
-                        ? "Active"
-                        : `Revoked ${assignment.revoked_at ?? ""}`}{" "}
-                      {assignment.revocation_reason}
-                    </span>
-                    {assignment.is_active && canRevokeCustodians && (
-                      <>
-                        <input
-                          aria-label={`Revocation reason for ${assignment.custodian_username}`}
-                          required
-                          value={revokeReasons[assignment.id] ?? ""}
-                          onChange={(e) =>
-                            setRevokeReasons((old) => ({
-                              ...old,
-                              [assignment.id]: e.target.value,
-                            }))
-                          }
-                          placeholder="Revocation reason"
-                          className="rounded border p-2"
-                        />
-                        <Button
-                          type="button"
-                          onClick={() => void revokeCustodian(fund, assignment)}
-                        >
-                          Revoke
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                ))}
               </div>
             ))
           )}
@@ -1085,7 +1022,7 @@ export function FinancePettyCashFundWorkspace({
           {canConfigureCustodian && (
             <form className="flex flex-wrap gap-2" onSubmit={assignCustodian}>
               <label className="text-sm">
-                Active staff user ID
+                Custodian user ID
                 <input
                   required
                   value={custodianId}

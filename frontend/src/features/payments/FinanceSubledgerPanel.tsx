@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { apiRequest } from "@/lib/api/client";
+import { FinancePayableSupport } from "./FinancePayableSupport";
 
 type Row = {
   id: string;
@@ -10,6 +11,8 @@ type Row = {
   invoice_number: string;
   invoice_date: string;
   due_date: string;
+  planned_payment_date?: string | null;
+  source_reference?: string;
   description: string;
   amount: string;
   paid_amount: string;
@@ -24,6 +27,9 @@ type Party = {
   name: string;
 };
 type Props = {
+  support?: {documents:boolean; upload:boolean; plans:boolean; edit:boolean};
+  canViewInvoices?: boolean;
+  canViewParties?: boolean;
   side: "ar" | "ap";
   canCreate: boolean;
   canCreateParty?: boolean;
@@ -55,6 +61,9 @@ type ProcurementHandoff = {
 };
 
 export function FinanceSubledgerPanel({
+  support,
+  canViewInvoices = true,
+  canViewParties = true,
   side,
   canCreate,
   canCreateParty = canCreate,
@@ -68,6 +77,8 @@ export function FinanceSubledgerPanel({
   canReverseAllocation = canApprove,
 }: Props) {
   const [rows, setRows] = useState<Row[]>([]);
+  const [supportId,setSupportId] = useState("");
+  const selectedInvoice = rows.find(row => row.id === supportId);
   const [procurementHandoffs, setProcurementHandoffs] = useState<
     ProcurementHandoff[]
   >([]);
@@ -81,6 +92,7 @@ export function FinanceSubledgerPanel({
   const [reports, setReports] = useState<{
     total_outstanding: string;
     rows: Array<{
+      invoice_id: string;
       invoice_number: string;
       party: string;
       outstanding: string;
@@ -127,17 +139,14 @@ export function FinanceSubledgerPanel({
   const [debtorCode, setDebtorCode] = useState("");
   const [debtorName, setDebtorName] = useState("");
   const invoicePath = side === "ar" ? "ar/invoices" : "ap/invoices";
-  const amountMinor = invoiceLines.reduce((sum, line) => {
-    const quantity = Number(line.quantity);
-    const unitPrice = Number(line.unit_price);
-    return (
-      sum +
-      (quantity > 0 && unitPrice > 0
-        ? Math.round(quantity * unitPrice * 100)
-        : 0)
-    );
-  }, 0);
-  const invoiceAmount = (amountMinor / 100).toFixed(2);
+  function scaled(value: string, places: number) {
+    const [whole, fraction = ""] = value.split(".");
+    if (!/^\d*\.?\d*$/.test(value) || fraction.length > places || whole.length > 18) return 0n;
+    return BigInt(whole + fraction.padEnd(places, "0"));
+  }
+  const amountMinor = invoiceLines.reduce((sum, line) =>
+    sum + (scaled(line.quantity, 3) * scaled(line.unit_price, 2) + 500n) / 1000n, 0n);
+  const invoiceAmount = String(amountMinor / 100n) + "." + String(amountMinor % 100n).padStart(2, "0");
 
   const refresh = useCallback(
     async (page = 1) => {
@@ -150,16 +159,18 @@ export function FinanceSubledgerPanel({
         if (invoiceTo) invoiceParams.set("to_date", invoiceTo);
         const [invoiceResult, partyResult, reportResult, handoffResult] =
           await Promise.all([
-            apiRequest<Row[]>(
+            canViewInvoices ? apiRequest<Row[]>(
               `/finance/subledger/${invoicePath}/?${invoiceParams}`,
-            ),
-            apiRequest<Party[]>(
+            ) : Promise.resolve({ data: [] as Row[], meta: { pagination: { page: 1, total_pages: 1 } } }),
+            canViewParties ? apiRequest<Party[]>(
               `/finance/subledger/${side === "ar" ? "ar/accounts" : "ap/suppliers"}/`,
-            ),
-            apiRequest<typeof reports>(
-              `/finance/subledger/reports/?side=${side === "ar" ? "receivable" : "payable"}`,
-            ),
-            side === "ap"
+            ) : Promise.resolve({ data: [] as Party[] }),
+            canReport
+              ? apiRequest<NonNullable<typeof reports>["rows"]>(
+                  `/finance/subledger/reports/?side=${side === "ar" ? "receivable" : "payable"}`,
+                )
+              : Promise.resolve(null),
+            side === "ap" && canViewInvoices && canCreate
               ? apiRequest<ProcurementHandoff[]>(
                   "/finance/subledger/ap/procurement-handoffs/",
                 )
@@ -171,13 +182,20 @@ export function FinanceSubledgerPanel({
           Number(invoiceResult.meta.pagination?.total_pages ?? 1),
         );
         setParties(partyResult.data);
-        setReports(reportResult.data);
+        const summary = (reportResult?.meta as { summary?: { total_outstanding?: string } } | undefined)?.summary;
+        setReports(reportResult && Array.isArray(reportResult.data) ? {
+          rows: reportResult.data,
+          total_outstanding: summary?.total_outstanding ?? "unavailable",
+        } : null);
         setProcurementHandoffs(handoffResult.data);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not load subledger.");
       }
     },
     [
+      canViewInvoices,
+      canViewParties,
+      canCreate,
       canReport,
       invoiceFrom,
       invoicePath,
@@ -275,12 +293,13 @@ export function FinanceSubledgerPanel({
       } else if (reportMode === "reconciliation") {
         path = `/finance/subledger/${side}/reconciliation/?${params}`;
       } else if (reportMode === "statement") {
-        params.delete("page");
+        if (reportDate) params.set("to_date", reportDate);
         path = `/finance/subledger/${side}/statements/${partyId}/?${params}`;
       }
       const result = await apiRequest<unknown>(path);
       const payload = result.data;
-      const statementMeta = (result.meta as Record<string, unknown>).statement;
+      const meta = result.meta as Record<string, unknown>;
+      const statementMeta = meta.statement ?? meta.summary;
       setReportObject(
         statementMeta && typeof statementMeta === "object"
           ? (statementMeta as Record<string, unknown>)
@@ -329,6 +348,17 @@ export function FinanceSubledgerPanel({
           labelled manual_demo; receipt and payment allocations require an
           existing posted Finance voucher.
         </p>
+        {side === "ar" && canCreate && canViewInvoices && (
+          <form className="space-y-2 rounded border p-3" onSubmit={(event) => {
+            event.preventDefault();
+            void mutate("ar/import-billing", {billing_id: new FormData(event.currentTarget).get("billing_id")});
+          }}>
+            <h3 className="font-medium">Import a Billing invoice</h3>
+            <p className="text-sm">Requires an approved debtor, amount and due date. The draft still requires review and posting.</p>
+            <label>Billing invoice UUID <input className="rounded border p-2" name="billing_id" required /></label>
+            <Button disabled={busy} type="submit">Import AR draft</Button>
+          </form>
+        )}
         {side === "ap" && canCreate && procurementHandoffs.length > 0 && (
           <div className="space-y-2 rounded border p-3">
             <h3 className="font-medium">Verified Procurement handoffs</h3>
@@ -375,7 +405,7 @@ export function FinanceSubledgerPanel({
             {success}
           </p>
         )}
-        {canCreate && (
+        {canCreate && canViewParties && (
           <form
             className="grid gap-2 md:grid-cols-4"
             onSubmit={(e) => {
@@ -389,6 +419,10 @@ export function FinanceSubledgerPanel({
                 description,
                 lines: invoiceLines,
                 source_system: "manual_demo",
+                ...(side === "ap" ? {
+                  planned_payment_date: new FormData(e.currentTarget).get("planned_payment_date") || null,
+                  source_reference: new FormData(e.currentTarget).get("source_reference") || "",
+                } : {}),
               });
             }}
           >
@@ -408,6 +442,14 @@ export function FinanceSubledgerPanel({
                 </option>
               ))}
             </select>
+            {side === "ap" && <>
+              <label>Evidence reference
+                <input className="block rounded border p-2" name="source_reference" maxLength={160} />
+              </label>
+              <label>Planned payment date
+                <input className="block rounded border p-2" type="date" name="planned_payment_date" min={date} />
+              </label>
+            </>}
             <input
               aria-label="Invoice number"
               className="rounded border border-line bg-canvas p-2"
@@ -698,9 +740,9 @@ export function FinanceSubledgerPanel({
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id} className="border-t border-line">
-                  <td>{r.invoice_number}</td>
+                  <td>{r.invoice_number}{r.source_reference && <small className="block">Ref {r.source_reference}</small>}</td>
                   <td>{r.party}</td>
-                  <td>{r.due_date}</td>
+                  <td>{r.due_date}{r.planned_payment_date && <small className="block">Planned {r.planned_payment_date}</small>}</td>
                   <td>{r.amount}</td>
                   <td>{r.paid_amount}</td>
                   <td>{r.outstanding}</td>
@@ -725,9 +767,13 @@ export function FinanceSubledgerPanel({
                     >
                       Details / history
                     </Button>
-                    {(canApprove || canPost || canCancel || canSubmit) && (
+                    {side==="ap" && support && (support.documents || support.plans) &&
+                      <Button variant="secondary" onClick={()=>setSupportId(r.id===supportId?"":r.id)}>
+                        {supportId===r.id?"Close plan":"Payment plan / evidence"}
+                      </Button>}
+                    {(canApprove || canReject || canPost || canCancel || canSubmit) && (
                       <div className="flex gap-1">
-                        {side === "ar" && r.status === "draft" && (
+                        {side === "ar" && canApprove && r.status === "draft" && (
                           <Button
                             disabled={busy}
                             onClick={() => {
@@ -783,10 +829,10 @@ export function FinanceSubledgerPanel({
                             </Button>
                           )}
                         {side === "ap" &&
-                          canApprove &&
+                          (canApprove || canReject) &&
                           r.status === "submitted" && (
                             <>
-                              <Button
+                              {canApprove && <Button
                                 disabled={busy}
                                 onClick={() => {
                                   const reason =
@@ -799,7 +845,7 @@ export function FinanceSubledgerPanel({
                                 }}
                               >
                                 Approve
-                              </Button>
+                              </Button>}
                               {canReject && (
                                 <Button
                                   variant="secondary"
@@ -909,6 +955,9 @@ export function FinanceSubledgerPanel({
           </Button>
         </div>
       </Card>
+      {side==="ap" && support && selectedInvoice &&
+        <FinancePayableSupport key={selectedInvoice.id} {...support} invoice={selectedInvoice}
+          refresh={()=>refresh(invoicePage)} />}
       {canAllocate && (
         <Card className="space-y-3">
           <h3 className="font-semibold">
@@ -932,7 +981,7 @@ export function FinanceSubledgerPanel({
               {rows
                 .filter(
                   (r) =>
-                    ["posted", "partial"].includes(r.status) &&
+                    ["posted", "partial", "overdue"].includes(r.status) &&
                     Number(r.outstanding) > 0,
                 )
                 .map((r) => (
@@ -952,7 +1001,7 @@ export function FinanceSubledgerPanel({
               onChange={(e) => setAllocationAmount(e.target.value)}
             />
             <Button
-              disabled={busy || !voucherId || !invoiceId}
+              disabled={busy || !voucherId || !invoiceId || !(Number(allocationAmount) > 0)}
               onClick={() => {
                 if (
                   !window.confirm(
@@ -966,7 +1015,14 @@ export function FinanceSubledgerPanel({
                   amount: allocationAmount,
                   idempotency_key: allocationKey,
                 }).then((saved) => {
-                  if (saved) setAllocationKey(crypto.randomUUID());
+                  if (saved) {
+                    setAllocationKey(crypto.randomUUID());
+                    setInvoiceId("");
+                    setVoucherId("");
+                    setAllocationAmount("");
+                    setReportRows([]);
+                    setReportObject(null);
+                  }
                 });
               }}
             >
@@ -995,7 +1051,7 @@ export function FinanceSubledgerPanel({
           </h3>
           <ul className="mt-2 space-y-1 text-sm">
             {reports.rows.map((r) => (
-              <li key={r.invoice_number}>
+              <li key={r.invoice_id}>
                 {r.party} · {r.invoice_number} · {r.outstanding} ·{" "}
                 {r.age_bucket}
               </li>
@@ -1011,7 +1067,11 @@ export function FinanceSubledgerPanel({
               aria-label="Finance report"
               className="rounded border border-line bg-canvas p-2"
               value={reportMode}
-              onChange={(event) => setReportMode(event.target.value)}
+              onChange={(event) => {
+                setReportRows([]);
+                setReportObject(null);
+                setReportMode(event.target.value);
+              }}
             >
               <option value="ageing">Ageing</option>
               <option value="party-outstanding">Party-wise outstanding</option>
@@ -1106,9 +1166,16 @@ export function FinanceSubledgerPanel({
                       <span className="font-medium">
                         {key.replaceAll("_", " ")}:{" "}
                       </span>
-                      {String(value ?? "—")}
+                      {typeof value === "object" && value !== null ? JSON.stringify(value) : String(value ?? "—")}
                     </div>
                   ))}
+                  {reportMode === "unallocated" && canAllocate && Boolean(row.voucher_id) &&
+                    <Button variant="secondary" onClick={() => {
+                      setVoucherId(String(row.voucher_id));
+                      setAllocationAmount("");
+                      setAllocationKey(crypto.randomUUID());
+                      document.querySelector<HTMLInputElement>('[aria-label="Posted voucher ID"]')?.focus();
+                    }}>Use voucher</Button>}
                   {reportMode === "allocation-history" &&
                     canReverseAllocation &&
                     !row.reversed_at && (
@@ -1126,7 +1193,7 @@ export function FinanceSubledgerPanel({
                             void mutate("allocations/reverse", {
                               allocation_id: row.id,
                               reason: reason.trim(),
-                            });
+                            }).then(saved => { if (saved) void loadAdvancedReport(reportPage); });
                         }}
                       >
                         Reverse allocation

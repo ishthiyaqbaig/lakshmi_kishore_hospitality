@@ -1253,6 +1253,34 @@ def test_fiscal_year_rejects_overlap_and_closes_only_after_periods(ledger):
         )
 
 
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_close_and_fiscal_year_replay(ledger):
+    from .services import close_financial_period
+
+    args = dict(hospital_id=ledger.hospital.id, request=None)
+    year = create_fiscal_year(**args, actor=ledger.actor, data={
+        "name": "Synthetic close", "starts_on": ledger.period.starts_on, "ends_on": ledger.period.ends_on,
+    })
+    ledger.period.fiscal_year = year
+    ledger.period.save(update_fields=["fiscal_year"])
+    barrier = Barrier(2)
+
+    def close(actor):
+        try:
+            barrier.wait(timeout=10)
+            return close_financial_period(**args, actor=actor, period_id=ledger.period.pk).closed_at
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, replay = pool.map(close, [ledger.actor, ledger.reviewer])
+    assert first and replay == first
+    for actor in [ledger.actor, ledger.reviewer]:
+        assert close_fiscal_year(**args, actor=actor, fiscal_year_id=year.pk).status == "closed"
+    for resource, action in [(ledger.period, "period"), (year, "fiscal_year")]:
+        assert AuditEvent.objects.filter(resource_id=resource.pk, action=f"finance.{action}.closed").count() == 1
+
+
 @pytest.mark.django_db
 def test_general_ledger_opening_running_and_trial_balance_reconcile(
     ledger, monkeypatch
@@ -1331,6 +1359,12 @@ def test_general_ledger_opening_running_and_trial_balance_reconcile(
     tb_data = tb_response.data["data"]
     assert tb_data["is_balanced"] is True
     assert tb_data["total_debit"] == tb_data["total_credit"] == "8.00"
+    filtered = TrialBalanceView.as_view()(APIRequestFactory().get(
+        "/api/v1/finance/trial-balance/", {"from": "2026-04-02", "to": "2026-04-02"}
+    )).data["data"]
+    cash = next(row for row in filtered["accounts"] if row["account_id"] == ledger.cash.id)
+    assert (cash["opening_debit"], cash["credit"], cash["debit_balance"]) == ("10.00", "2.00", "8.00")
+    assert filtered["is_balanced"]
 
 
 @pytest.mark.django_db
@@ -1677,6 +1711,8 @@ def test_finance_dashboard_and_statements_are_derived_from_posted_lines(
         )
     )
     assert balance.data["data"]["assets"] == "60.00"
+    assert balance.data["data"]["cumulative_net_result"] == profit.data["data"]["net_result"]
+    assert balance.data["data"]["ledger_difference"] == "0.00"
     assert balance.data["data"]["opening_balances_complete"] is False
 
     bank_account = FinanceBankAccount.objects.create(
@@ -1695,6 +1731,12 @@ def test_finance_dashboard_and_statements_are_derived_from_posted_lines(
         APIRequestFactory().get("/api/v1/finance/reports/cash-flow/")
     )
     assert cash_flow.data["data"]["net_movement"] == "60.00"
+    assert cash_flow.data["data"]["closing_posted_net"] == "60.00"
+    after = CashFlowMovementView.as_view()(
+        APIRequestFactory().get("/api/v1/finance/reports/cash-flow/", {"from": "2026-05-01"})
+    ).data["data"]
+    assert after["prior_posted_net"] == after["closing_posted_net"] == "60.00"
+    assert after["ledger_difference"] == after["net_movement"] == "0.00"
     assert cash_flow.data["data"]["accounts"][0]["bank_account_ids"] == [
         str(bank_account.id)
     ]
@@ -4636,6 +4678,9 @@ def test_petty_cash_account_cost_centre_and_custodian_lifecycle_is_scoped(ledger
     )
     assert assigned.status_code == 201
     assignment_id = assigned.data["data"]["id"]
+    assert FinancePettyCashCustodianAssignment.objects.filter(
+        pk=assignment_id, hospital=ledger.hospital
+    ).exists()
     assert assigned.data["data"]["custodian_username"] == ledger.actor.username
 
     duplicate_assignment = client.post(
@@ -4659,6 +4704,14 @@ def test_petty_cash_account_cost_centre_and_custodian_lifecycle_is_scoped(ledger
     history = client.get(f"/api/v1/finance/petty-cash-funds/{fund_id}/custodians/")
     assert history.status_code == 200
     assert len(history.data["data"]) == 1
+    other = HospitalProfile.objects.create(hospital_code="PC-X", hospital_name="Other")
+    with pytest.raises(DatabaseError, match="must match fund hospital"), transaction.atomic():
+        FinancePettyCashCustodianAssignment.objects.create(
+            fund_id=fund_id, hospital=other, custodian=ledger.actor,
+            assigned_by_id=ledger.reviewer.id,
+        )
+
+
 @pytest.mark.django_db
 def test_expense_evidence_upload_is_quarantined_append_only_and_permissioned(ledger):
     expense = FinanceExpenseDraft.objects.create(
@@ -4956,6 +5009,53 @@ def _expense_workflow_evidence(
         return evidence
 
 
+@transaction.atomic
+def _synthetic_expense_authority(**scope):
+    from .models import (
+        FinanceAuthorityApplication,
+        FinanceExpenseAuthorityRequest,
+        FinanceExpenseAuthorityReview,
+    )
+
+    maker, reviewer, releaser = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    now = timezone.now()
+    request = FinanceExpenseAuthorityRequest.objects.create(
+        **scope, action="nominate", requested_by_id=maker, reviewed_by_id=reviewer,
+        status="approved", reviewed_at=now, created_by_id=maker,
+    )
+    FinanceExpenseAuthorityReview.objects.create(
+        request=request, reviewer_id=reviewer, reviewed_at=now, decision="approved",
+    )
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT set_config('nextcare.finance.expense_authority_request', %s, true)",
+                       [str(request.pk)])
+    authority = FinanceExpenseApprovalAuthority.objects.create(**scope, created_by_id=releaser)
+    FinanceAuthorityApplication.objects.create(
+        request=request, authority=authority, created_by_id=releaser, approval_reference="SYNTHETIC",
+        effective_from=now - timedelta(minutes=1), effective_until=now + timedelta(days=1),
+    )
+    return authority
+
+
+@pytest.mark.django_db
+def test_authority_direct_insert_delete_and_release_rewrite_are_blocked(ledger):
+    from .models import FinanceAuthorityApplication
+
+    scope = dict(hospital=ledger.hospital, approver=ledger.reviewer, stage="finance",
+                 maximum_amount=Decimal("12.00"))
+    with pytest.raises(DatabaseError, match="reviewed nomination"), transaction.atomic():
+        FinanceExpenseApprovalAuthority.objects.create(**scope)
+    authority = _synthetic_expense_authority(**scope)
+    records = FinanceAuthorityApplication.objects.filter(authority=authority)
+    with pytest.raises(DatabaseError, match="release history"), transaction.atomic():
+        records.update(effective_until=None)
+    with pytest.raises(DatabaseError, match="release history"), transaction.atomic():
+        records.delete()
+    with pytest.raises(DatabaseError, match="release history"), transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("DELETE FROM fin_expense_approval_authorities WHERE id=%s", [authority.pk])
+    assert records.count() == 1
+
+
 def _expense_workflow_authorities(
     case,
     *,
@@ -4967,7 +5067,7 @@ def _expense_workflow_authorities(
     authorities = []
     if department_approver is not None:
         authorities.append(
-            FinanceExpenseApprovalAuthority.objects.create(
+            _synthetic_expense_authority(
                 hospital=case.expense.hospital,
                 approver=department_approver,
                 stage=FinanceExpenseApprovalStage.DEPARTMENT,
@@ -4977,7 +5077,7 @@ def _expense_workflow_authorities(
         )
     if finance_approver is not None:
         authorities.append(
-            FinanceExpenseApprovalAuthority.objects.create(
+            _synthetic_expense_authority(
                 hospital=case.expense.hospital,
                 approver=finance_approver,
                 stage=FinanceExpenseApprovalStage.FINANCE,
@@ -5337,6 +5437,81 @@ def test_expense_submission_rejects_amount_above_authority_limit(ledger, tmp_pat
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("permission", [("expense_approval", "submit"), ("expense_evidence_exception", "approve")])
+def test_expense_exception_requires_both_permissions(ledger, permission):
+    case = _expense_workflow_case(ledger)
+    client = _expense_workflow_client(ledger, ledger.actor, permission)
+    result = client.post(
+        f"/api/v1/finance/expenses/{case.expense.pk}/submit-with-evidence-exception/",
+        {"reason": "Test"}, format="json",
+    )
+    assert result.status_code == 403
+    assert not case.expense.approval_attempts.exists()
+
+
+@pytest.mark.django_db
+def test_expense_settlement_preserves_department_replay_and_reversal(ledger, tmp_path):
+    from .serializers import FinanceExpenseDraftSerializer, JournalEntryCreateSerializer
+
+    case = _expense_workflow_case(ledger)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    account = FinanceAccount.objects.create(
+        hospital=ledger.hospital, code="SYN-SETTLE", account_type="expense", name="Supplies"
+    )
+    client = _expense_workflow_client(ledger, ledger.actor, ("expense_approval", "submit"))
+    url = f"/api/v1/finance/expenses/{case.expense.pk}/payment/"
+    payload = {"debit_account_id": str(account.pk), "credit_account_id": str(ledger.cash.pk)}
+    assert client.post(url, payload, format="json").status_code == 400
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    for stage in ("department", "finance"):
+        assert _decide_workflow_expense_api(ledger, case, user=ledger.reviewer, stage=stage).status_code == 200
+    for _ in range(2):
+        response = client.post(url, payload, format="json")
+        assert response.status_code == 200, response.data
+    changed = {**payload, "credit_account_id": str(uuid.uuid4())}
+    assert client.post(url, changed, format="json").status_code == 400
+    entry = JournalEntry.objects.get(hospital=ledger.hospital, source_system="FR-FIN-EXPENSE")
+    assert entry.lines.get(account=account).cost_centre_id == case.cost_centre.pk
+
+    def settlement():
+        return FinanceExpenseDraftSerializer(case.expense).data["payment_status"]
+
+    path = "/api/v1/finance/reports/expense-reconciliation/"
+    assert client.get(path).status_code == 403
+    viewer = _finance_dashboard_api_client(
+        user=ledger.actor, hospital=ledger.hospital,
+        extra_permissions=[("expense_approval", "view"), ("expense_draft", "view"), ("journal_entry", "view")],
+    )
+    assert viewer.get(path).data["data"][0]["status"] == "Awaiting posting"
+    assert settlement() == "approval_pending"
+    approve_journal_entry(hospital_id=ledger.hospital.pk, entry_id=entry.pk, actor=ledger.reviewer, request=None)
+    assert settlement() == "posting_pending"
+    post_journal_entry(hospital_id=ledger.hospital.pk, entry_id=entry.pk, actor=ledger.actor, request=None)
+    assert settlement() == "paid"
+    assert viewer.get(path).data["data"][0]["status"] == "Matched"
+    assert client.post(url, payload, format="json").status_code == 400
+    reversal = reverse_journal_entry(
+        hospital_id=ledger.hospital.pk, entry_id=entry.pk, actor=ledger.actor, request=None,
+        period_id=ledger.period.pk, reversal_date=entry.entry_date, reason="Synthetic correction",
+    )
+    assert settlement() == "paid"
+    _approve_and_post_entry(ledger, reversal)
+    assert settlement() == "reversed"
+    assert viewer.get(path).data["data"][0]["reason"] == "Journal reversed"
+    assert not FinanceExpensePayout.objects.filter(hospital=ledger.hospital).exists()
+    form = JournalEntryCreateSerializer(data={"source_system": "FR-FIN-EXPENSE"})
+    assert not form.is_valid() and "source_system" in form.errors
+    from .serializers import JournalEntryUpdateSerializer
+
+    update = JournalEntryUpdateSerializer(data={"source_system": "FR-FIN-EXPENSE"})
+    assert not update.is_valid() and "source_system" in update.errors
+
+
+@pytest.mark.django_db
 def test_expense_approval_routes_department_then_finance_without_posting(ledger, tmp_path):
     case = _expense_workflow_case(ledger)
     _expense_workflow_policy(case)
@@ -5447,7 +5622,140 @@ def test_concurrent_expense_department_approval_allows_only_one_decision(
 
 
 @pytest.mark.django_db
-def test_expense_decision_requires_assigned_authority_and_current_limit(ledger, tmp_path):
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_authority_review_is_independent_and_inactive(ledger, action):
+    maker = _expense_workflow_client(
+        ledger, ledger.actor, ("expense_approval_authority", "configure"),
+        ("expense_approval_authority", "view"), ("expense_authority_review", action),
+    )
+    nominee = _expense_workflow_client(ledger, ledger.reviewer, ("expense_authority_review", action))
+    reviewer = User.objects.create_user(
+        "independent-review", "StrongPass789!", identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE, is_active=True,
+    )
+    checker = _expense_workflow_client(ledger, reviewer, ("expense_authority_review", action))
+    base = "/api/v1/finance/expense-authority-requests/"
+    created = maker.post("/api/v1/finance/expense-approval-authorities/", {
+        "stage": "department", "department_id": str(ledger.department.pk),
+        "approver_id": str(ledger.reviewer.pk), "maximum_amount": "120.00",
+    }, format="json")
+    assert created.status_code == 201, created.data
+    url = f"{base}{created.data['data']['id']}/{action}/"
+    body = {"reason": "Synthetic review"}
+    for denied in (maker, nominee):
+        assert denied.post(url, body, format="json").status_code == 403
+    if action == "reject":
+        assert checker.post(url, {}, format="json").status_code == 400
+    result = checker.post(url, body, format="json")
+    assert result.status_code == 200, result.data
+    assert result.data["data"]["applied"] is False
+    assert checker.post(url, body, format="json").status_code == 400
+    status = "approved" if action == "approve" else "rejected"
+    assert maker.get(base).data["data"][0]["status"] == status
+    assert AuditEvent.objects.filter(action=f"finance.expense_authority.{status}").exists()
+    assert not FinanceExpenseApprovalAuthority.objects.filter(hospital=ledger.hospital).exists()
+    if action == "approve":
+        release = _expense_workflow_client(ledger, reviewer, ("expense_authority", "release"))
+
+        def apply_approved(key):
+            path = f"{base}{key}/apply/"
+            assert release.post(path, {}, format="json").status_code == 400
+            now = timezone.now()
+            config = {str(key): {"hospital": str(ledger.hospital.pk), "reference": "SYNTHETIC",
+                                 "from": now - timedelta(hours=1), "until": now + timedelta(days=1)}}
+            for invalid in ({"reference": " "}, {"until": "invalid"}, {"from": "2026-12-01"},
+                            {"until": now.isoformat()}, {"from": now + timedelta(days=1)}):
+                with override_settings(FINANCE_AUTHORITY_RELEASES={str(key): {**config[str(key)], **invalid}}):
+                    assert release.post(path, {}, format="json").status_code == 400
+            config[str(key)]["from"] = config[str(key)]["from"].isoformat()
+            with override_settings(FINANCE_AUTHORITY_RELEASES=config):
+                response = release.post(path, {}, format="json")
+                assert response.status_code == 200, response.data
+                assert release.post(path, {}, format="json").status_code == 400
+
+        apply_approved(created.data["data"]["id"])
+        authority = FinanceExpenseApprovalAuthority.objects.get(hospital=ledger.hospital)
+        assert authority.is_active
+        from .services import effective_authorities
+
+        assert effective_authorities().filter(pk=authority.pk).exists()
+        with patch("apps.finance.services.timezone.now", return_value=timezone.now()+timedelta(days=2)):
+            assert not effective_authorities().filter(pk=authority.pk).exists()
+        revoke = maker.patch(f"/api/v1/finance/expense-approval-authorities/{authority.pk}/",
+                             {"is_active": False}, format="json")
+        assert revoke.status_code == 201
+        key = revoke.data["data"]["id"]
+        assert checker.post(f"{base}{key}/approve/", body, format="json").status_code == 200
+        apply_approved(key)
+        authority.refresh_from_db()
+        assert not authority.is_active
+
+
+@pytest.mark.django_db
+def test_period_reopen_requires_second_actor_and_current_closure(ledger):
+    maker = _expense_workflow_client(ledger, ledger.actor, ("period", "configure"),
+                                    ("period_close", "approve"), ("period_reopen", "approve"))
+    reviewer = _expense_workflow_client(ledger, ledger.reviewer, ("period_reopen", "approve"),
+                                       ("period", "view"), ("period_reopen", "reject"))
+    base = f"/api/v1/finance/periods/{ledger.period.pk}/"
+    queue = "/api/v1/finance/reopen-requests/"
+    body = {"reason": "Synthetic correction"}
+    for action in ("reject", "approve"):
+        assert maker.post(base+"close/", {}, format="json").status_code == 200
+        created = maker.post(base+"reopen/", body, format="json")
+        assert created.status_code == 201, created.data
+        assert maker.post(base+"reopen/", body, format="json").status_code == 400
+        ledger.period.refresh_from_db()
+        assert ledger.period.status == "closed"
+        url = queue + created.data["data"]["id"] + "/"
+        assert maker.post(url+"approve/", body, format="json").status_code == 403
+        assert reviewer.post(url+action+"/", {}, format="json").status_code == 400
+        result = reviewer.post(url+action+"/", body, format="json")
+        assert result.status_code == 200, result.data
+        assert reviewer.post(url+action+"/", body, format="json").status_code == 400
+    ledger.period.refresh_from_db()
+    assert ledger.period.status == "open"
+    assert len(reviewer.get(queue).data["data"]) == 2
+    assert AuditEvent.objects.filter(action="finance.period.reopened", resource_id=ledger.period.pk).count() == 1
+    assert maker.post(base+"close/", {}, format="json").status_code == 200
+    pending = maker.post(base+"reopen/", body, format="json").data["data"]["id"]
+    args = dict(hospital_id=ledger.hospital.id, actor=ledger.actor, request=None)
+    year = create_fiscal_year(**args, data={"name": "Legacy coverage",
+        "starts_on": ledger.period.starts_on, "ends_on": ledger.period.ends_on})
+    close_fiscal_year(**args, fiscal_year_id=year.id)
+    assert reviewer.post(queue+pending+"/approve/", body, format="json").status_code == 400
+    ledger.period.refresh_from_db()
+    assert ledger.period.status == "closed"
+    assert reviewer.get(queue).data["data"][0]["decision"] == "pending"
+
+
+@pytest.mark.django_db
+def test_policy_proposals_are_scoped_versioned_and_never_activate_tax(ledger):
+    path = "/api/v1/finance/policy-proposals/"
+    reader = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
+    owner = _expense_workflow_client(ledger, ledger.reviewer, ("finance_policy", "configure"),
+                                    ("finance_policy", "view"))
+    proposal = {"kind": "tax", "name": "Synthetic proposal", "owner_reference": "TEST",
+                "effective_from": "2026-01-01", "terms": dict.fromkeys(
+                    ["category", "jurisdiction", "basis", "calculation_reference"], "test-only")}
+    assert reader.post(path, proposal, format="json").status_code == 403
+    for invalid in ({"terms": {}}, {"is_active": True}, {"effective_until": "2025-01-01"}):
+        assert owner.post(path, {**proposal, **invalid}, format="json").status_code == 400
+    for version in [1, 2]:
+        result = owner.post(path, proposal, format="json")
+        assert result.status_code == 201, result.data
+        assert result.data["data"]["version"] == version
+        assert result.data["data"]["is_active"] is False
+    other = HospitalProfile.objects.create(hospital_code="POL-X", hospital_name="Other")
+    foreign = _finance_dashboard_api_client(user=ledger.actor, hospital=other,
+                                           extra_permissions=[("finance_policy", "view")])
+    assert foreign.get(path).data["data"] == []
+    assert len(owner.get(path).data["data"]) == 2
+    assert reader.get("/api/v1/finance/reports/tax/").data["data"]["tax_total"] is None
+
+
+@pytest.mark.django_db
+def test_expense_decision_requires_assigned_authority_and_protects_current_limit(ledger, tmp_path):
     case = _expense_workflow_case(ledger)
     _expense_workflow_policy(case)
     _expense_workflow_evidence(case, tmp_path, scan_clean=True)
@@ -5468,18 +5776,29 @@ def test_expense_decision_requires_assigned_authority_and_current_limit(ledger, 
         ledger, case, user=unauthorized_user, stage="department"
     )
     assert unauthorized.status_code == 400
-    authorities[0].maximum_amount = Decimal("100.00")
-    authorities[0].save(update_fields=["maximum_amount", "updated_at"])
-
+    _expense_workflow_authorities(
+        case, department_approver=unauthorized_user, finance_approver=None,
+        department_limit=Decimal("100.00"),
+    )
     over_limit = _decide_workflow_expense_api(
-        ledger, case, user=ledger.reviewer, stage="department"
+        ledger, case, user=unauthorized_user, stage="department"
     )
     assert over_limit.status_code == 400
+    authorities[0].maximum_amount = Decimal("100.00")
+    with pytest.raises(DatabaseError, match="approved authority request"), transaction.atomic():
+        authorities[0].save(update_fields=["maximum_amount", "updated_at"])
+
+    authority = FinanceExpenseApprovalAuthority.objects.get(id=authorities[0].id)
+    assert authority.maximum_amount == Decimal("1000.00")
     case.expense.refresh_from_db()
     assert case.expense.status == "submitted"
     assert not FinanceExpenseApprovalDecision.objects.filter(
         attempt__expense=case.expense
     ).exists()
+    approved = _decide_workflow_expense_api(
+        ledger, case, user=ledger.reviewer, stage="department"
+    )
+    assert approved.status_code == 200
 
 
 @pytest.mark.django_db
@@ -5570,10 +5889,15 @@ def test_rejected_expense_can_be_edited_and_resubmitted_with_history_preserved(
     )
     first_decision = FinanceExpenseApprovalDecision.objects.get(attempt=first_attempt)
 
+    denied = _expense_workflow_client(
+        ledger, ledger.actor, ("journal_entry", PermissionAction.VIEW)
+    ).get(f"/api/v1/finance/expenses/{case.expense.id}/")
+    assert denied.status_code == 403
+
     editor = _expense_workflow_client(
         ledger,
         ledger.actor,
-        ("journal_entry", PermissionAction.UPDATE),
+        ("expense_draft", PermissionAction.UPDATE),
         ("expense_category", PermissionAction.VIEW),
     )
     edited = editor.patch(
@@ -5599,7 +5923,7 @@ def test_rejected_expense_can_be_edited_and_resubmitted_with_history_preserved(
     assert first_decision.decided_by_id == ledger.reviewer.id
     assert FinanceExpenseApprovalDecision.objects.filter(attempt=first_attempt).count() == 1
     history = _expense_workflow_client(
-        ledger, ledger.actor, ("journal_entry", PermissionAction.VIEW)
+        ledger, ledger.actor, ("expense_draft", PermissionAction.VIEW)
     ).get(f"/api/v1/finance/expenses/{case.expense.id}/")
     assert history.status_code == 200
     assert [row["attempt_number"] for row in history.data["data"]["approval_attempts"]] == [1, 2]
@@ -5781,6 +6105,7 @@ def finance_api_client(ledger):
         ("voucher", "create"),
         ("voucher", "submit"),
         ("voucher_approval", "approve"),
+        ("voucher_approval", "reject"),
         ("voucher_post", "approve"),
         ("report", "view"),
         ("debtor_account", "view"),
@@ -6105,10 +6430,47 @@ def test_finance_dashboard_reports_posted_ar_ap_outstanding_after_active_allocat
         format="json",
     )
     assert receipt_response.status_code == 201
+    exceptions = "/api/v1/finance/reports/reconciliation-exceptions/"
+    reader = _finance_dashboard_api_client(user=ledger.reviewer, hospital=ledger.hospital)
+    assert reader.get(exceptions).status_code == 403
+    for resource in ("ar_invoice", "ap_invoice"):
+        limited = _finance_dashboard_api_client(
+            user=ledger.reviewer, hospital=ledger.hospital, extra_permissions=[(resource, "view")]
+        )
+        assert limited.get(exceptions).status_code == 403
+    report = finance_api_client.get(exceptions)
+    assert report.status_code == 200, report.data
+    flagged = {item["name"]: item for item in report.data["data"]}
+    assert "DASH-AR-DRAFT" not in flagged
+    assert "unposted journal" in flagged["DASH-AR-UNPOSTED"]["reason"]
+    assert flagged["DASH-AR-UNPOSTED"]["journal"] is None
     receipt_id = receipt_response.data["data"]["id"]
     assert finance_api_client.post(
         f"/api/v1/finance/vouchers/{receipt_id}/submit/", {}, format="json"
     ).status_code == 200
+    for action in ("approve", "reject"):
+        unauthorized = _expense_workflow_client(ledger, ledger.reviewer, ("voucher", action))
+        assert unauthorized.post(
+            f"/api/v1/finance/vouchers/{receipt_id}/{action}/",
+            {"reason": "Denied review"}, format="json",
+        ).status_code == 403
+    rejected = finance_api_client.post(
+        "/api/v1/finance/vouchers/",
+        {"voucher_number": "REJECT-ONLY", "voucher_type": "receipt",
+         "voucher_date": "2026-04-03", "period_id": str(ledger.period.id),
+         "counterparty": "Synthetic debtor", "payment_mode": "bank transfer",
+         "purpose": "Rejected review", "amount": "40.00",
+         "debit_account_id": str(ledger.cash.id), "credit_account_id": str(ar_control.id)},
+        format="json",
+    )
+    assert rejected.status_code == 201
+    review_path = f"/api/v1/finance/vouchers/{rejected.data['data']['id']}/"
+    assert finance_api_client.post(review_path + "submit/", {}, format="json").status_code == 200
+    decision = finance_approver_client.post(
+        review_path + "reject/", {"reason": "Needs correction"}, format="json",
+    )
+    assert decision.status_code == 200
+    assert decision.data["data"]["status"] == "rejected"
     assert finance_approver_client.post(
         f"/api/v1/finance/vouchers/{receipt_id}/approve/", {}, format="json"
     ).status_code == 200
@@ -6277,6 +6639,15 @@ def test_finance_reports_use_posted_lines_and_validate_date_filters(
     assert balance_sheet.status_code == 200
     assert balance_sheet.json()["data"]["assets"] == "125.00"
     assert balance_sheet.json()["data"]["complete"] is False
+    prior = finance_api_client.get("/api/v1/finance/reports/balance-sheet/?as_of_date=2026-03-31")
+    assert prior.json()["data"]["assets"] == "0.00"
+    assert finance_api_client.get(
+        "/api/v1/finance/reports/balance-sheet/?as_of_date=invalid"
+    ).status_code == 400
+    flow = finance_api_client.get("/api/v1/finance/reports/cash-flow/").json()["data"]
+    assert flow["classifications_complete"] is False
+    assert flow["unclassified_net_movement"] == flow["net_movement"]
+    assert flow["unreconciled_amount"] is None
 
     invalid = finance_api_client.get(
         "/api/v1/finance/reports/profit-loss/?from=2026-05-01&to=2026-04-01"
@@ -6284,8 +6655,39 @@ def test_finance_reports_use_posted_lines_and_validate_date_filters(
     assert invalid.status_code == 400
 
 
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_journal_post_has_one_audit_effect(ledger):
+    args = dict(hospital_id=ledger.hospital.id, request=None)
+    entry = create_journal_entry(**args, actor=ledger.actor, data={
+        "period_id": ledger.period.id, "entry_number": "CONCURRENT-POST",
+        "entry_date": ledger.period.starts_on, "description": "Concurrent journal",
+        "lines": [{"account_id": ledger.cash.id, "debit": "10.00"},
+                  {"account_id": ledger.revenue.id, "credit": "10.00"}],
+    })
+    submit_journal_entry(**args, entry_id=entry.pk, actor=ledger.actor)
+    approve_journal_entry(**args, entry_id=entry.pk, actor=ledger.reviewer)
+    barrier = Barrier(2)
+
+    def post(_):
+        try:
+            actor = User.objects.get(pk=ledger.actor.pk)
+            barrier.wait(timeout=10)
+            return post_journal_entry(**args, entry_id=entry.pk, actor=actor).status
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(post, range(2))) == ["posted", "posted"]
+    assert JournalLine.objects.filter(entry=entry).count() == 2
+    assert AuditEvent.objects.filter(
+        action="finance.journal_entry.posted", resource_id=entry.pk
+    ).count() == 1
+
+
 @pytest.mark.django_db
 def test_posted_journal_reversal_is_linked_balanced_and_single_use(ledger):
+    centre = FinanceCostCentre.objects.create(
+        hospital=ledger.hospital, department=ledger.department, code="REV", name="Reversal fixture")
     original = create_journal_entry(
         hospital_id=ledger.hospital.id,
         actor=ledger.actor,
@@ -6297,7 +6699,8 @@ def test_posted_journal_reversal_is_linked_balanced_and_single_use(ledger):
             "description": "Synthetic reversal test",
             "lines": [
                 {"account_id": ledger.cash.id, "debit": "75.00", "credit": "0.00"},
-                {"account_id": ledger.revenue.id, "debit": "0.00", "credit": "75.00"},
+                {"account_id": ledger.revenue.id, "debit": "0.00", "credit": "75.00",
+                 "cost_centre_id": centre.pk},
             ],
         },
     )
@@ -6317,6 +6720,11 @@ def test_posted_journal_reversal_is_linked_balanced_and_single_use(ledger):
     assert reversal.status == JournalEntryStatus.POSTED
     assert reversal.reversal_of_id == original.id
     assert reversal.reversal_reason == "Synthetic correction"
+    assert reversal.lines.get(account=ledger.revenue).cost_centre_id == centre.pk
+    from django.db import DatabaseError, transaction
+
+    with pytest.raises(DatabaseError, match="historical journal activity"), transaction.atomic():
+        FinanceCostCentre.objects.filter(pk=centre.pk).update(department=None)
     assert list(
         reversal.lines.order_by("account__code").values_list("debit", "credit")
     ) == [(Decimal("0.00"), Decimal("75.00")), (Decimal("75.00"), Decimal("0.00"))]
@@ -6512,6 +6920,12 @@ def test_voucher_journal_reversal_requires_audited_reversal_of_every_allocation_
     assert posted_reversal.status == JournalEntryStatus.DRAFT
     posted_reversal = _approve_and_post_entry(ledger, posted_reversal)
     assert posted_reversal.status == JournalEntryStatus.POSTED
+    report = _finance_dashboard_api_client(
+        user=ledger.reviewer, hospital=ledger.hospital,
+        extra_permissions=[("voucher", "view"), ("journal_entry", "view")],
+    ).get("/api/v1/finance/reports/voucher-reconciliation/")
+    assert report.status_code == 200
+    assert "Journal reversed" in report.data["data"][0]["reason"]
     with pytest.raises(ValidationError, match="already exists"):
         reverse_journal_entry(
             hospital_id=ledger.hospital.id,
@@ -6568,6 +6982,20 @@ def test_receipt_payment_and_contra_voucher_foundation_posts_single_journal(ledg
         ).count()
         == 1
     )
+    url = "/api/v1/finance/reports/voucher-reconciliation/"
+    grants = [("voucher", "view"), ("journal_entry", "view")]
+    def report(hospital, permissions):
+        return _finance_dashboard_api_client(
+            user=ledger.actor, hospital=hospital, extra_permissions=permissions,
+        ).get(url)
+
+    assert report(ledger.hospital, grants[:1]).status_code == 403
+    assert report(ledger.hospital, grants[1:]).status_code == 403
+    other = HospitalProfile.objects.create(hospital_code="V-OTHER", hospital_name="Other")
+    assert report(other, grants).data["data"] == []
+    matched = report(ledger.hospital, grants).data["data"]
+    assert len(matched) == 1 and matched[0]["status"] == "Matched"
+    assert matched[0]["journal"] == str(posted.journal_entry_id)
     posted.purpose = "attempted mutation of posted synthetic voucher"
     with pytest.raises(PermissionError, match="immutable"):
         posted.save()
@@ -6778,6 +7206,152 @@ def test_customer_statement_includes_opening_and_closing_balances(ledger):
     assert response.data["data"] == []
     assert response.data["meta"]["statement"]["opening_balance"] == "210.00"
     assert response.data["meta"]["statement"]["closing_balance"] == "210.00"
+
+
+@pytest.mark.django_db
+def test_procurement_handoff_scope_amount_replay_and_schedule(ledger, finance_api_client, finance_approver_client):
+    from apps.procurement.models import (
+        AccountsPayableHandoff,
+        ApHandoffStatus,
+        PurchaseOrder,
+        SupplierInvoice,
+        SupplierInvoiceMatchStatus,
+    )
+
+    hospital = ledger.hospital
+    other = HospitalProfile.objects.create(hospital_code="PRO-AP-OTHER", hospital_name="Other")
+    supplier = Supplier.objects.create(hospital=hospital, supplier_code="PRO-AP", name="Synthetic")
+    order = PurchaseOrder.objects.create(supplier=supplier, created_by=ledger.actor)
+    invoice = SupplierInvoice.objects.create(
+        hospital=other, supplier=supplier, purchase_order=order, invoice_number="SYN-PRO-AP",
+        invoice_date=date(2026, 5, 1), submitted_amount=Decimal("75.00"),
+        match_status=SupplierInvoiceMatchStatus.EXACT_MATCH, recorded_by=ledger.actor,
+    )
+    handoff = AccountsPayableHandoff.objects.create(
+        hospital=hospital, handoff_number="PRO-AP", supplier_invoice=invoice,
+        supplier=supplier, purchase_order=order, gross_invoice_amount=Decimal("75.00"),
+        return_credit_amount=Decimal("5.00"), net_payable_amount=Decimal("75.00"),
+        status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION, initiated_by=ledger.actor,
+    )
+    base = "/api/v1/finance/subledger/ap/"
+
+    def attempt():
+        return finance_api_client.post(
+            base + "import-procurement/",
+            {"handoff_id": str(handoff.pk), "due_date": "2026-05-31"}, format="json",
+        )
+
+    assert finance_api_client.get(base + "procurement-handoffs/").data["data"] == []
+    assert attempt().status_code == 404
+    SupplierInvoice.objects.filter(pk=invoice.pk).update(hospital=hospital)
+    assert attempt().status_code == 400
+    assert not PayableInvoice.objects.filter(source_reference=str(handoff.pk)).exists()
+    AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(net_payable_amount=Decimal("70.00"))
+    assert attempt().status_code == 201
+    payable = PayableInvoice.objects.get(hospital=hospital, source_reference=str(handoff.pk))
+    assert payable.amount == Decimal("70.00") and payable.journal_entry_id is None
+    planner = _finance_dashboard_api_client(
+        user=ledger.reviewer, hospital=hospital,
+        extra_permissions=[("ap_invoice", "view"), ("ap_payment_plan", "update")],
+    )
+    assert planner.post(
+        f"/api/v1/finance/payables/{payable.pk}/plans/",
+        {"version": 0, "planned_date": "2026-05-15", "reason": "Synthetic schedule"},
+        format="json",
+    ).status_code == 201
+    assert attempt().status_code == 201
+    assert PayableInvoice.objects.filter(source_reference=str(handoff.pk)).count() == 1
+    assert payable.payment_plans.get().planned_date == date(2026, 5, 15)
+    from apps.administration.models import SystemConfiguration
+
+    liability = FinanceAccount.objects.create(hospital=hospital, code="TEST-PRO", name="AP", account_type="liability")
+    FinancePostingMapping.objects.create(hospital=hospital, source_system="FR-FIN", component="ap_invoice",
+                                        debit_account=ledger.cash, credit_account=liability)
+    payload = {"invoice_id": str(payable.pk)}
+    assert finance_api_client.post(base+"submit/",payload,format="json").status_code == 200
+    assert finance_approver_client.post(base+"approve/",{**payload,"reason":"Synthetic"},format="json").status_code == 200
+
+    def post():
+        return finance_approver_client.post(base+"post/",payload,format="json")
+
+    AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(net_payable_amount=Decimal("69.00"))
+    assert post().status_code == 400
+    AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(net_payable_amount=Decimal("70.00"))
+    cfg = SystemConfiguration.objects.create(config_key="procurement.approved_finance_contract",
+        config_value={"contract_approved":"false"},effective_from=timezone.now())
+    assert post().status_code == 424
+    assert not JournalEntry.objects.filter(source_reference=str(payable.pk)).exists()
+    cfg.config_value = {"contract_approved":True}
+    cfg.save()
+    assert post().status_code == 200
+    handoff.refresh_from_db()
+    invoice.refresh_from_db()
+    assert handoff.status == invoice.ap_handoff_status == ApHandoffStatus.POSTED
+    post()
+    assert JournalEntry.objects.filter(source_reference=str(payable.pk)).count() == 1
+    AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(hospital=other, status=ApHandoffStatus.POSTED)
+    assert attempt().status_code == 404
+
+
+@pytest.mark.django_db
+def test_unscoped_procurement_ap_handoff_is_not_visible_or_importable(
+    ledger, finance_api_client
+):
+    from apps.procurement.contracts import get_ap_pending_handoffs_contract
+    from apps.procurement.models import (
+        AccountsPayableHandoff,
+        ApHandoffStatus,
+        PurchaseOrder,
+        SupplierInvoice,
+        SupplierInvoiceMatchStatus,
+    )
+
+    supplier = Supplier.objects.create(
+        supplier_code="FIN-UNSCOPED-SUPPLIER",
+        name="Unscoped synthetic supplier",
+    )
+    order = PurchaseOrder.objects.create(supplier=supplier, created_by=ledger.actor)
+    invoice = SupplierInvoice.objects.create(
+        supplier=supplier,
+        purchase_order=order,
+        invoice_number="UNSCOPED-AP-1",
+        invoice_date=date(2026, 5, 1),
+        submitted_amount=Decimal("75.00"),
+        match_status=SupplierInvoiceMatchStatus.EXACT_MATCH,
+        recorded_by=ledger.actor,
+    )
+    handoff = AccountsPayableHandoff.objects.create(
+        handoff_number="UNSCOPED-AP-1",
+        hospital=None,
+        supplier_invoice=invoice,
+        supplier=supplier,
+        purchase_order=order,
+        gross_invoice_amount=Decimal("75.00"),
+        net_payable_amount=Decimal("75.00"),
+        status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION,
+        initiated_by=ledger.actor,
+    )
+
+    visible = finance_api_client.get(
+        "/api/v1/finance/subledger/ap/procurement-handoffs/"
+    )
+    assert visible.status_code == 200
+    assert visible.data["data"] == []
+    assert get_ap_pending_handoffs_contract(
+        hospital_id=ledger.hospital.id
+    )["pending_count"] == 0
+
+    imported = finance_api_client.post(
+        "/api/v1/finance/subledger/ap/import-procurement/",
+        {"handoff_id": str(handoff.id), "due_date": "2026-05-31"},
+        format="json",
+    )
+    assert imported.status_code == 404
+    assert not PayableInvoice.objects.filter(
+        hospital_id=ledger.hospital.id,
+        source_system="FR-PRO",
+        source_reference=str(handoff.id),
+    ).exists()
 
 
 @pytest.mark.django_db
@@ -7250,6 +7824,11 @@ def test_ap_posting_and_payment_allocation_preserve_accounting_and_balances(
     )
     voucher = _approve_and_post_voucher(ledger, voucher)
     journal_count = JournalEntry.objects.filter(hospital=ledger.hospital).count()
+    lookup = "/api/v1/finance/vouchers/?journal_entry_id="
+    result = finance_api_client.get(lookup + str(voucher.journal_entry_id))
+    assert [str(item["id"]) for item in result.data["data"]] == [str(voucher.id)]
+    assert finance_api_client.get(lookup + str(uuid.uuid4())).data["data"] == []
+    assert finance_api_client.get(lookup + "bad-id").status_code == 400
     allocation = finance_api_client.post(
         "/api/v1/finance/subledger/ap/allocate/",
         {
@@ -7592,6 +8171,230 @@ def test_concurrent_allocations_cannot_overdraw_posted_receipt(
     assert outstanding_total == Decimal("100.00")
 
 
+@pytest.mark.django_db
+def test_ap_payment_plan_reference_and_line_rounding(ledger, finance_api_client):
+    supplier = Supplier.objects.create(hospital=ledger.hospital, supplier_code="PLAN", name="Plan fixture")
+    endpoint = "/api/v1/finance/subledger/ap/invoices/"
+    data = dict(party_id=str(supplier.id), invoice_number="PLAN-01", invoice_date="2026-12-01",
+                due_date="2026-12-31", description="Rounding", amount="0.02",
+                source_reference="DOC-1", planned_payment_date="2026-11-01",
+                lines=[dict(description="Test", quantity="0.500", unit_price="0.01")] * 2)
+    assert finance_api_client.post(endpoint, data, format="json").status_code == 400
+    data["planned_payment_date"] = "2026-12-18"
+    assert finance_api_client.post(endpoint, {**data, "amount": "0.01"}, format="json").status_code == 400
+    result = finance_api_client.post(endpoint, data, format="json")
+    assert result.status_code == 201, result.data
+    invoice = PayableInvoice.objects.get(pk=result.data["data"]["id"])
+    assert invoice.planned_payment_date == date(2026, 12, 18)
+    assert invoice.source_reference == "DOC-1" and invoice.journal_entry_id is None
+    assert sum(line.line_total for line in invoice.lines.all()) == invoice.amount
+    assert finance_api_client.post(endpoint, data, format="json").status_code == 400
+    assert PayableInvoice.objects.filter(supplier=supplier).count() == 1
+
+
+@pytest.mark.django_db
+def test_bank_explicit_formats_and_ambiguous_replay(ledger):
+    bank = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital, finance_account=ledger.cash, code="FMT", name="Formats",
+        statement_debit_journal_side="debit")
+
+    def send(fmt, sep="semicolon", raw=b"01/12/2026;X;Example;20;0"):
+        return import_bank_statement(
+            hospital_id=ledger.hospital.pk, actor=ledger.actor, request=None, bank_account_id=bank.pk,
+            column_mapping={"date_format": fmt, "delimiter": sep},
+            upload=SimpleUploadedFile("format.csv", b"date;reference;description;debit;credit\n"+raw),
+        )
+
+    for fmt in ("iso", "guess"):
+        with pytest.raises(ValidationError):
+            send(fmt)
+    with pytest.raises(ValidationError):
+        send("dmy", raw=b"01/12/2026;X;Example\x00;20;0")
+    with pytest.raises(ValidationError):
+        send("dmy", sep="tab")
+    batch, created = send("dmy")
+    assert created and batch.lines.get().transaction_date == date(2026, 12, 1)
+    assert not send("dmy")[1]
+    with pytest.raises(ValidationError, match="different columns"):
+        send("mdy")
+
+
+@pytest.mark.django_db
+def test_bank_custom_columns_replay_and_correction(ledger):
+    bank = FinanceBankAccount.objects.create(
+        hospital=ledger.hospital, finance_account=ledger.cash, code="MAP", name="Mapped",
+        statement_debit_journal_side="debit")
+    raw = b"Booked,ID,Memo,DR,CR\n2026-12-01,R1,Example,20,0\n"
+    mapping = dict(date="Booked", reference="ID", description="Memo", debit="DR", credit="CR")
+    args = dict(hospital_id=ledger.hospital.id, actor=ledger.actor, request=None)
+
+    def send(**columns):
+        return import_bank_statement(**args, bank_account_id=bank.pk, column_mapping=columns,
+                                     upload=SimpleUploadedFile("example.csv", raw))
+
+    with pytest.raises(ValidationError):
+        send(**{**mapping, "credit": "DR"})
+    batch, created = send(**mapping)
+    assert created and batch.column_mapping["description"] == "memo"
+    assert not send(**mapping)[1]
+    with pytest.raises(ValidationError):
+        send(**{**mapping, "credit": "DR", "debit": "CR"})
+    args["statement_line_id"] = batch.lines.get().pk
+    first, second = [_posted_invoice_test_journal(
+        ledger, entry_number=n, amount="20.00").lines.get(account=ledger.cash).pk for n in ("B1", "B2")]
+    match_bank_statement_line(**args, journal_line_id=first)
+    with pytest.raises(ValidationError):
+        match_bank_statement_line(**args, journal_line_id=second, previous_line_id=first)
+    match_bank_statement_line(**args, journal_line_id=second, previous_line_id=first, reason="Wrong reference")
+    assert AuditEvent.objects.filter(resource_id=args["statement_line_id"],
+                                     action="finance.bank_statement.corrected", reason="Wrong reference").exists()
+    with pytest.raises(ValidationError):
+        reconcile_bank_statement_line(**args, expected_line_id=first, reason="Stale")
+    reconcile_bank_statement_line(**args, expected_line_id=second, reason="Checked")
+    with pytest.raises(ValidationError):
+        match_bank_statement_line(**args, journal_line_id=first, previous_line_id=second, reason="Too late")
+
+
+@pytest.mark.django_db
+def test_ledger_export_spans_cursor_batches_and_reconciles_last_page(ledger):
+    import csv
+    from io import StringIO
+
+    entry = create_journal_entry(
+        hospital_id=ledger.hospital.pk, actor=ledger.actor, request=None,
+        data={
+            "entry_number": "SYN-BATCH", "period_id": ledger.period.id,
+            "entry_date": ledger.period.starts_on, "description": "Bulk synthetic entry",
+            "lines": [
+                {"account_id": ledger.cash.pk, "debit": "0.01", "description": f"Line {n}, synthetic"}
+                for n in range(501)
+            ] + [{"account_id": ledger.revenue.pk, "credit": "5.01"}],
+        },
+    )
+    _approve_and_post_entry(ledger, entry)
+    user = _finance_dashboard_api_client(
+        user=ledger.actor, hospital=ledger.hospital, extra_permissions=[("report", "export")]
+    )
+    url = f"/api/v1/finance/ledger/{ledger.cash.pk}/?page_size=10"
+    last = user.get(url + "&page=51").json()["data"]["entries"]
+    assert len(last) == 1
+    exported = user.get(url + "&export=csv")
+    rows = list(csv.DictReader(StringIO(b"".join(exported.streaming_content).decode())))
+    assert len(rows) == len({row["Line ID"] for row in rows}) == 501
+    assert rows[-1]["Line ID"] == last[0]["line_id"]
+    assert rows[-1]["Running balance"] == last[0]["running_balance"] == "5.01"
+    assert {row["Description"] for row in rows} == {f"Line {n}, synthetic" for n in range(501)}
+
+
+@pytest.mark.django_db
+def test_ledger_export_scope_and_complete_filtered_stream(ledger):
+    for name in ("=formula", "SECOND"):
+        _posted_invoice_test_journal(ledger, entry_number=name, amount="10.00")
+    url = f"/api/v1/finance/ledger/{ledger.cash.id}/?export=csv&page_size=1"
+    reader = _finance_dashboard_api_client(user=ledger.reviewer, hospital=ledger.hospital)
+    assert reader.get(url).status_code == 403
+    exporter = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital,
+                                            extra_permissions=[("report", "export")])
+    response = exporter.get(url)
+    assert response.status_code == 200
+    lines = b"".join(response.streaming_content).decode().splitlines()
+    assert len(lines) == 3 and "'=formula" in lines[1] and "20.00" in lines[2]
+    filtered = exporter.get(url + "&journal_reference=SECOND")
+    assert b"".join(filtered.streaming_content).decode().splitlines() == [lines[0], lines[2]]
+
+
+@pytest.mark.django_db
+def test_reconciliation_checks_mapping_and_actual_journal_lines(ledger, finance_api_client):
+    _create_ap_maker_invoice(ledger, "UNMAPPED", status="approved")
+    wrong = _create_ap_maker_invoice(ledger, "WRONG", status="posted")
+    wrong.journal_entry = _posted_invoice_test_journal(ledger, entry_number="UNRELATED", amount="20.00")
+    wrong.save(update_fields=["journal_entry"])
+    response = finance_api_client.get("/api/v1/finance/reports/reconciliation-exceptions/")
+    assert response.status_code == 200
+    reasons = {row["name"]: row["reason"] for row in response.data["data"]}
+    assert "posting mapping" in reasons["UNMAPPED"]
+    assert "totals differ" in reasons["WRONG"] and "source does not identify" in reasons["WRONG"]
+
+
+@pytest.mark.django_db
+def test_ap_rejection_cannot_overwrite_another_decision(ledger):
+    reviewer = _finance_dashboard_api_client(
+        user=ledger.reviewer, hospital=ledger.hospital, extra_permissions=[("ap_invoice", "reject")])
+    endpoint = "/api/v1/finance/subledger/ap/reject/"
+    for state in ("draft", "submitted", "approved", "posted", "paid", "cancelled"):
+        invoice = _create_ap_maker_invoice(ledger, state, status=state)
+        payload = {"invoice_id": str(invoice.pk), "reason": "Check supporting document"}
+        result = reviewer.post(endpoint, payload, format="json")
+        assert result.status_code == (200 if state == "submitted" else 400), result.data
+        assert reviewer.post(endpoint, payload, format="json").status_code == 400
+        invoice.refresh_from_db()
+        assert invoice.status == ("rejected" if state == "submitted" else state)
+
+
+@pytest.mark.django_db
+def test_supplier_evidence_scan_isolation_and_plan_history(ledger, django_capture_on_commit_callbacks):
+    from django.db import DatabaseError, transaction
+
+    from .models import PayableDocument
+    from .payable_support import scan_document
+
+    invoice = _create_ap_maker_invoice(ledger, "SUPPORT")
+    base = f"/api/v1/finance/payables/{invoice.pk}/"
+    permissions = [("ap_invoice","view"),("ap_document","create"),("ap_document","view"),
+                   ("ap_payment_plan","view"),("ap_payment_plan","update")]
+    def client(hospital, grants):
+        return _finance_dashboard_api_client(user=ledger.actor, hospital=hospital, extra_permissions=grants)
+
+    owner = client(ledger.hospital, permissions)
+    reader = client(ledger.hospital, permissions[:1])
+    foreign = client(HospitalProfile.objects.create(hospital_code="OTHER-DOC",hospital_name="Other"),permissions)
+    for path in ("documents/","plans/"):
+        assert reader.get(base+path).status_code == 403
+        assert foreign.get(base+path).status_code == 404
+    def upload(content):
+        return owner.post(base+"documents/",{"file": SimpleUploadedFile("invoice.pdf",content,"application/pdf")},
+                          format="multipart")
+
+    assert upload(b"bad signature").status_code == 400
+    with django_capture_on_commit_callbacks() as callbacks:
+        result = upload(b"%PDF-test")
+    assert result.status_code == 201 and len(callbacks) == 1
+    doc_id = result.data["data"]["id"]
+    assert upload(b"%PDF-test").data["data"]["replayed"]
+    download = base+f"documents/{doc_id}/download/"
+    assert owner.get(download).status_code == 404
+    with override_settings(FINANCE_ATTACHMENT_SCANNER=""):
+        assert scan_document(doc_id) == "scanner_unconfigured"
+    with pytest.raises(DatabaseError),transaction.atomic():
+        PayableDocument.objects.filter(pk=doc_id).update(status="safe",scanned_at=timezone.now())
+    with override_settings(FINANCE_ATTACHMENT_SCANNER="apps.finance.tests.clean_finance_attachment_scanner"):
+        assert scan_document(doc_id) == "safe"
+        assert scan_document(doc_id) == "not_pending"
+    assert foreign.get(download).status_code == 404
+    assert reader.get(download).status_code == 403
+    assert b"".join(owner.get(download).streaming_content) == b"%PDF-test"
+    infected = upload(b"%PDF-other").data["data"]["id"]
+    with override_settings(FINANCE_ATTACHMENT_SCANNER="apps.finance.tests.infected_finance_attachment_scanner"):
+        assert scan_document(infected) == "rejected"
+    assert owner.get(base+f"documents/{infected}/download/").status_code == 404
+    with pytest.raises(DatabaseError),transaction.atomic():
+        PayableDocument.objects.filter(pk=doc_id).delete()
+    path = base+"plans/"
+    data = {"planned_date":"2026-11-10","version":0,"reason":"Synthetic scheduling"}
+    assert owner.post(path,{**data,"planned_date":"2026-10-01"},format="json").status_code == 400
+    assert owner.post(path,data,format="json").status_code == 201
+    assert owner.post(path,data,format="json").status_code == 400
+    assert owner.post(path,{**data,"version":1,"planned_date":None},format="json").status_code == 201
+    assert [p["version"] for p in owner.get(path).data["data"]] == [2,1]
+    with pytest.raises(DatabaseError),transaction.atomic():
+        invoice.payment_plans.update(reason="rewrite")
+    invoice.status = "paid"
+    invoice.save()
+    assert owner.post(path,{**data,"version":2},format="json").status_code == 400
+    assert upload(b"%PDF-late").status_code == 400
+    assert invoice.journal_entry_id is None
+
+
 def _create_ap_maker_invoice(ledger, number, status=SubledgerStatus.DRAFT):
     supplier = Supplier.objects.create(
         hospital=ledger.hospital,
@@ -7829,6 +8632,16 @@ def test_allocation_idempotency_key_reuse_with_different_payload_is_rejected(
     )
     assert allocations.count() == 1
     assert allocations.get().amount == Decimal("40.00")
+    url = "/api/v1/finance/subledger/ar/allocate/"
+    for invalid in ["NaN", "0.001", "-1", "invalid", "Infinity", None]:
+        assert finance_api_client.post(url, {**payload, "amount": invalid}, format="json").status_code == 400
+    rest = {**payload, "amount": "60.00", "idempotency_key": str(uuid.uuid4())}
+    settled = finance_api_client.post(url, rest, format="json")
+    assert settled.status_code == 201
+    replay = finance_api_client.post(url, rest, format="json")
+    assert replay.status_code == 200 and replay.data["data"]["replayed"]
+    assert replay.data["data"]["id"] == settled.data["data"]["id"]
+    assert allocations.count() == 2
 
 
 @pytest.mark.django_db
@@ -8069,6 +8882,23 @@ def test_demo_seed_allocation_is_audited_idempotent_and_balance_bounded(ledger):
         )
 
 
+def test_adjustment_omitted_line_sides_are_decimal_zero():
+    from .serializers import FinanceFinancialAdjustmentInputSerializer
+
+    data = {
+        "original_journal_id": uuid.uuid4(), "entry_number": "TEST-CORRECTION",
+        "period_id": uuid.uuid4(), "entry_date": "2026-12-15", "reason": "Test",
+        "lines": [{"account_id": uuid.uuid4(), "debit": "2.31"},
+                  {"account_id": uuid.uuid4(), "credit": "2.31"}],
+    }
+    form = FinanceFinancialAdjustmentInputSerializer(data=data)
+    assert form.is_valid(), form.errors
+    assert form.validated_data["lines"][0]["credit"] == Decimal("0.00")
+    data["lines"][1]["credit"] = "2.30"
+    invalid = FinanceFinancialAdjustmentInputSerializer(data=data)
+    assert not invalid.is_valid() and "lines" in invalid.errors
+
+
 @pytest.mark.django_db
 def test_financial_adjustment_uses_independent_approver_and_poster(ledger):
     original = _posted_invoice_test_journal(
@@ -8142,6 +8972,7 @@ def test_petty_cash_issue_requires_department_finance_and_separate_poster(ledger
     )
     assignment = FinancePettyCashCustodianAssignment.objects.create(
         hospital=ledger.hospital, fund=fund, custodian=ledger.actor,
+        assigned_by_id=ledger.reviewer.id,
         created_by_id=ledger.reviewer.id, updated_by_id=ledger.reviewer.id,
     )
     finance_approver = User.objects.create_user(
@@ -8213,3 +9044,27 @@ def test_specialized_receipt_links_to_controlled_voucher_without_posting(ledger)
     assert receipt.workflow_voucher_id == workflow.id
     assert workflow.status == "draft"
     assert workflow.journal_entry_id is None
+
+    from .services import submit_finance_draft_voucher
+
+    with pytest.raises(ValidationError, match="controlled voucher"):
+        submit_finance_draft_voucher(
+            hospital_id=ledger.hospital.pk, voucher_type="receipt", voucher_id=receipt.pk,
+            actor=ledger.actor, request=None, debit_account_id=ledger.cash.pk,
+            credit_account_id=ledger.revenue.pk,
+        )
+    client = _finance_dashboard_api_client(
+        user=ledger.actor, hospital=ledger.hospital, extra_permissions=[("voucher", "submit")]
+    )
+    for _ in range(2):
+        response = client.post(
+            f"/api/v1/finance/receipt-vouchers/{receipt.pk}/submit/",
+            {"period_id": str(ledger.period.pk), "debit_account_id": str(ledger.cash.pk),
+             "credit_account_id": str(ledger.revenue.pk)}, format="json",
+        )
+        assert response.status_code == 200, response.content
+        assert response.json()["data"]["status"] == "submitted"
+        assert str(response.json()["data"]["id"]) == str(workflow.pk)
+    workflow.refresh_from_db()
+    assert workflow.journal_entry_id is None
+    assert FinanceVoucher.objects.filter(hospital=ledger.hospital).count() == 1

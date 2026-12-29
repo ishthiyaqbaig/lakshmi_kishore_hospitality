@@ -1,5 +1,6 @@
 from django.urls import path
 
+from . import corrections, governance, payable_support, payouts, reviews, tax_register
 from .views import (
     BalanceSheetView,
     CashFlowMovementView,
@@ -8,6 +9,9 @@ from .views import (
     FinanceAccountListCreateView,
     FinanceAdjustmentListCreateView,
     FinanceAuditHistoryView,
+    FinanceAuthorityHistoryView,
+    FinanceAuthorityRejectView,
+    FinanceAuthorityReviewView,
     FinanceBankAccountDetailView,
     FinanceBankAccountListCreateView,
     FinanceBankStatementImportListCreateView,
@@ -95,9 +99,31 @@ from .views import (
 )
 
 urlpatterns = [
+    path("payables/<uuid:pk>/plans/", payable_support.PaymentPlanView.as_view()),
+    path("payables/<uuid:pk>/documents/", payable_support.DocumentsView.as_view()),
+    path("payables/<uuid:pk>/documents/<uuid:document_id>/download/", payable_support.DownloadView.as_view()),
+    path("payables/<uuid:pk>/documents/<uuid:document_id>/rescan/", payable_support.RescanView.as_view()),
+    path("policy-proposals/", reviews.PolicyView.as_view()),
+    path("policy-proposals/<uuid:pk>/decisions/", governance.PolicyDecision.as_view()),
+    path("reports/tax/", reviews.TaxReadiness.as_view()),
+    path("tax-register/", tax_register.TaxRegister.as_view()),
+    path("reports/expense-reconciliation/", reviews.ExpenseReconciliation.as_view()),
+    path("reports/voucher-reconciliation/", reviews.VoucherReconciliation.as_view()),
+    path("reports/reconciliation-exceptions/", reviews.ReconciliationExceptions.as_view()),
+    path("expense-authority-requests/<uuid:pk>/apply/", reviews.ApplyAuthority.as_view()),
+    path("reopen-requests/", reviews.ReopenHistory.as_view()),
+    path("year-reviews/", corrections.CorrectionQueue.as_view()),
+    path("bank-corrections/", corrections.BankCorrectionQueue.as_view()),
+    path("expense-settlements/", payouts.ExpenseSettlementEvidence.as_view()),
+    path("reports/account-reconciliation/", corrections.AccountReconciliation.as_view()),
+    path("reopen-requests/<uuid:pk>/approve/", reviews.ReopenReview.as_view()),
+    path("reopen-requests/<uuid:pk>/reject/", reviews.ReopenReject.as_view()),
     path("expense-evidence-policies/", FinanceExpenseEvidencePolicyListCreateView.as_view(), name="fin-expense-evidence-policies"),
     path("expense-evidence-policies/<uuid:policy_id>/", FinanceExpenseEvidencePolicyDetailView.as_view(), name="fin-expense-evidence-policy-detail"),
     path("expense-approval-authorities/", FinanceExpenseApprovalAuthorityListCreateView.as_view(), name="fin-expense-approval-authorities"),
+    path("expense-authority-requests/", FinanceAuthorityHistoryView.as_view()),
+    path("expense-authority-requests/<uuid:request_id>/approve/", FinanceAuthorityReviewView.as_view()),
+    path("expense-authority-requests/<uuid:request_id>/reject/", FinanceAuthorityRejectView.as_view()),
     path("expense-approval-authorities/<uuid:authority_id>/", FinanceExpenseApprovalAuthorityDetailView.as_view(), name="fin-expense-approval-authority-detail"),
     path("expense-approvals/", FinanceExpenseApprovalQueueView.as_view(), name="fin-expense-approval-queue"),
     path("expenses/<uuid:expense_id>/submit/", FinanceExpenseSubmitView.as_view(), name="fin-expense-submit"),

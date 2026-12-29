@@ -39,7 +39,7 @@ def get_ap_pending_handoffs_contract(*, hospital_id: uuid.UUID | None = None) ->
         "supplier", "purchase_order", "supplier_invoice"
     ).filter(status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION)
     if hospital_id is not None:
-        qs = qs.filter(Q(hospital_id=hospital_id) | Q(hospital__isnull=True))
+        qs = qs.filter(hospital_id=hospital_id)
 
     rows = []
     for item in qs.order_by("created_at", "id"):
@@ -76,19 +76,19 @@ def acknowledge_ap_posting_contract(
 ) -> dict[str, Any]:
     """INT-04C/FIN callback: fail closed unless FR-FIN or approved finance contract exists."""
     now = timezone.now()
-    cfg = (
+    configs = list(
         SystemConfiguration.objects.filter(
             config_key="procurement.approved_finance_contract",
             is_active=True,
             effective_from__lte=now,
         )
         .filter(Q(effective_to__isnull=True) | Q(effective_to__gt=now))
-        .first()
+        [:2]
     )
     if (
-        cfg is None
-        or not isinstance(cfg.config_value, dict)
-        or not cfg.config_value.get("contract_approved")
+        len(configs) != 1
+        or not isinstance(configs[0].config_value, dict)
+        or configs[0].config_value.get("contract_approved") is not True
     ):
         raise NextCareApiError(
             code="PROCUREMENT_FINANCE_CONTRACT_UNAVAILABLE",
