@@ -6,6 +6,20 @@ from .attachment_services import scan_journal_attachment
 from .services import consume_settlement_outbox
 
 
+@shared_task(ignore_result=True)
+def scan_finance_expense_evidence_task(evidence_id):
+    from .attachment_services import scan_expense_evidence
+
+    return scan_expense_evidence(evidence_id=evidence_id)
+
+
+@shared_task(ignore_result=True)
+def scan_payable_document_task(document_id):
+    from .payable_support import scan_document
+
+    return scan_document(document_id)
+
+
 @shared_task(
     name="apps.finance.tasks.consume_pending_settlement_outbox", ignore_result=True
 )

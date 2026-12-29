@@ -1,8 +1,7 @@
 import os
+from urllib.parse import urlparse
 
 from .base import *  # noqa: F403
-import os
-from urllib.parse import urlparse
 
 if os.environ.get("NEXTCARE_TEST_MODE") != "isolated":
     raise RuntimeError("Test settings require NEXTCARE_TEST_MODE=isolated")
@@ -14,7 +13,21 @@ if parsed.hostname in {"ep-aged-glitter-bimsnodm-pooler.c-5.ap-southeast-1.aws.n
     raise RuntimeError("TEST_DATABASE_URL must target the dedicated postgres-test service")
 if parsed.hostname != "postgres-test" or (parsed.path or "").lstrip("/") != "nextcare_test":
     raise RuntimeError("TEST_DATABASE_URL target is not the approved isolated test database")
-DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": "nextcare_test", "USER": "nextcare_test_runner", "PASSWORD": parsed.password or "", "HOST": "postgres-test", "PORT": parsed.port or "5432", "TEST": {"NAME": "nextcare_test_run"}}}
+test_db_hostaddr = os.environ.get("NEXTCARE_TEST_DB_HOSTADDR", "").strip()
+if test_db_hostaddr and test_db_hostaddr not in {"127.0.0.1", "::1"}:
+    raise RuntimeError("NEXTCARE_TEST_DB_HOSTADDR may only select an explicit loopback address")
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "nextcare_test",
+        "USER": "nextcare_test_runner",
+        "PASSWORD": parsed.password or "",
+        "HOST": "postgres-test",
+        "PORT": parsed.port or "5432",
+        "TEST": {"NAME": "nextcare_test_run"},
+        "OPTIONS": {"hostaddr": test_db_hostaddr} if test_db_hostaddr else {},
+    }
+}
 
 DEBUG = False
 PASSWORD_HASHERS = [

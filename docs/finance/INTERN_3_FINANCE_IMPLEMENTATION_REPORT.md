@@ -1,0 +1,127 @@
+# Intern 3 Finance implementation report
+
+**Date:** 2026-12-29\
+**Branch:** `feature/finance-hrms-integration`\
+
+
+## Follow-up changes
+
+- FIN-002/007/008/023 now have isolated ledger, balance, concurrent posting and audit evidence.
+- FIN-003/004/005/021 have isolated AR/AP, Procurement and replay checks. Billing and Payments contracts remain outstanding.
+- FIN-009/010/011/013/019 now expose separate voucher, movement and adjustment queues in FinanceAccountingWorkspace. Reviewers enter actual rejection reasons. A submitted voucher remains separate from posting. Petty cash locks the movement and period without locking the nullable counterpart join. Migration 0027 corrects state after 0022 and the parallel 0020.
+- FIN-012 POST expense-approval-authorities/ submits a nomination. PATCH expense-approval-authorities/{id}/ submits one limit, revocation or reactivation request. Both return 201 pending and replace direct edits. GET expense-authority-requests/ lists hospital history. POST expense-authority-requests/{id}/approve/ or reject/ records a separate immutable decision and audit in one transaction. Paths are under /api/v1/finance/. The requester and nominee cannot review. Approval alone leaves authority unchanged. The release operation below is separate.
+- FIN-006/014/015/016/024 have isolated report, bank replay, attribution and closed-period checks. Concurrent period close remains open.
+- FIN-017 now respects as_of_date and rejects invalid or conflicting cutoffs. FIN-018 returns unclassified net movement, incomplete classification and an unknown reconciliation amount. No cash-flow assignment was inferred.
+- FIN-020 now supports governed calculation and a read-only register after calculation. Statutory output and FIN-022 approval remain blocked. See the dependency register.
+
+## Files in this follow-up
+
+Backend under backend/apps/finance — views.py, urls.py, serializers.py, services.py, tests.py, migrations/0027_restore_custodian_hospital_state.py.
+Frontend under frontend/src/features/payments — FinanceAccountingWorkspace.tsx, FinanceControlsWorkspace.tsx, FinanceAccountingWorkspace.test.tsx.
+Documentation under docs/finance — the five INTERN_3_FINANCE files ending IMPLEMENTATION_AUDIT, IMPLEMENTATION_REPORT, TEST_REPORT, POLICY_DEPENDENCIES and INVENTORY_HANDOFF (.md).
+
+The previous model fix is retained. No unrelated source edits, staging or Git history operations. No shared database operations.
+
+## Latest isolated implementation and verification
+
+Ledger and trial reports include opening and period balances, with source links where present. Displayed ledger exports cover the selected page. The new streamed export covers all matching lines. Voucher printing uses text content for posted linked records. Expenses routes to drafts. Finance avoids requesting Payments data without the relevant permission.
+
+Under /api/v1/finance/ the new endpoints are
+
+- GET and POST policy-proposals/ store hospital-specific inactive versions with an owner reference. GET reports/tax/ remains the compatibility response with unavailable totals. Authorized register users load tax-register/ instead. An inactive proposal cannot authorize posting.
+- POST periods/{id}/reopen/ returns 201 for a pending request. GET reopen-requests/ lists reviews. POST reopen-requests/{id}/approve/ or reject/ checks independent authority and the original closure. Clients must wait for a successful approval before treating a period as open.
+- POST expense-authority-requests/{id}/apply/ requires a reviewed request, a separate release permission, matching hospital, documented authorization and effective dates. Only synthetic tests supplied a release.
+- GET reports/reconciliation-exceptions/ checks report, AR and AP read permissions individually. It lists selected invoice exceptions and does not retry accounting events.
+
+Backend changes in backend/apps/finance include models.py, reviews.py, serializers.py, services.py, views.py, urls.py, tests.py, migrations/0028_controlled_reviews.py and migrations/0029_review_permissions.py. FinanceReopenRequest, FinanceAuthorityApplication and FinancePolicyProposal persist review state, applied authority evidence and proposals. Catalog additions are period_reopen approve/reject, expense_authority release and finance_policy view/configure. No production grants.
+
+Frontend changes in frontend/src/features/payments include FinanceReviewWorkspace.tsx, FinanceAccountingWorkspace.tsx, FinanceControlsWorkspace.tsx, FinanceWorkspace.tsx, FinanceAccountingWorkspace.test.tsx and FinanceWorkspace.test.tsx.
+
+Operational acceptance is pending. The implementation audit details each requirement. The detailed matrix tracks remaining engineering and acceptance.
+
+## Subsequent isolated workflow work
+
+- FIN-002/007. GET /api/v1/finance/ledger/{account_id}/?export=csv requires both report view and export, streams the full ordered filter result, escapes formula-like text and records an export request. Drill-through opens the selected account. Period opening and running balances stay in the report scope.
+- FIN-003–005. The client consumes paginated ageing arrays and meta.summary. Invoice total calculation uses integer scaling and per-line rounding. AP draft creation accepts a document reference and optional planned payment date. A plan does not execute a payment. Only submitted invoices can be rejected. Payment and receipt actions now use the API permission names. Full allocation retries return the original record. Overdue invoices remain selectable.
+- FIN-006/008/015. Journal input accepts cost centre IDs per line. Reversals preserve original attribution. Historical journal departments cannot be silently reassigned. Department selection requires an explicit reference.
+- FIN-014. Multipart column_date, column_reference, column_description, column_debit and column_credit override default headers. Reimporting identical bytes with conflicting mapping fails. Correcting an unsettled match requires previous_line_id, a different eligible journal line and reason. The UI passes expected_line_id on reconciliation. Prior clients omitting that optional field lack the stale-selection check.
+- FIN-016–018. Stale report responses are ignored when switching statements. Balance sheet uses a cutoff. Reports remain provisional.
+- FIN-021/024. Checks now compare posted line totals, invoice source identity, reversals and mapping availability. Reopening checks overlapping fiscal years even for legacy unlinked periods.
+
+Additional files touched in this iteration are backend/apps/finance/{models,serializers,services,views,reviews,tests}.py, migrations/0030_payment_plan_bank_columns.py and migrations/0031_preserve_journal_department.py under that app, backend/finance_chrome_smoke.py, frontend/e2e/finance-isolated.mjs and frontend/src/features/payments/{FinanceAccountingWorkspace,FinanceAccountingWorkspace.test,FinanceSubledgerPanel,FinanceSubledgerPanel.test,FinanceReviewWorkspace}.tsx. No role bindings were added to the application.
+
+Remaining technical work includes operational scanner verification and external Procurement schedule testing, broader bank formats, large-volume browser coverage, statutory calculation and drill-down, classified cash flows, delegation and escalation execution, and cross-source resolution and retry controls. See the implementation audit for the per-item breakdown.
+
+The ledger detail control loads the existing journal detail endpoint only with journal_entry/view. A separate voucher/view request to vouchers/?journal_entry_id={id} is scoped to the hospital and posted journal. The client checks the voucher identity against the line source reference. The final two-role Chrome test covered both the permitted and restricted views.
+
+## Supplier evidence, controlled vouchers and reconciliation
+
+- FIN-004/005 uses hospital-scoped payables/{invoice_id}/documents/ and plans/ under /api/v1/finance/. The initial schedule is retained. Revisions require the current version and a reason. An empty date clears a plan. Scheduling does not issue a payment. Uploads are limited to drafts and remain unavailable until a scanner returns clean. Journal and expense scan dispatch now reference defined tasks.
+- FIN-009/010/011 uses one submission form with an explicit open period. Previously the journal form called the same URL without a period and the other form could leave the controlled record in draft. Submission now links and submits atomically, preserving the preparer, enforcing separation and preventing parallel journal workflows. Existing linked drafts can be submitted in Voucher Approvals. The contra path agrees with the existing draft transfer service. No account codes were introduced.
+- FIN-013/019 adds structured adjustment lines and reference choices for authorized users. Omitted journal line sides default to decimal zero. The petty cash form skips blank optional references.
+- FIN-021 adds GET /api/v1/finance/reports/voucher-reconciliation/. It reports discrepancies without changing a ledger. It does not verify external bank or supplier records.
+
+Additional backend files under backend/apps/finance include payable_support.py, tasks.py, attachment_services.py, migrations/0032_payable_support.py, migrations/0033_payable_support_controls.py, models.py, services.py, serializers.py, urls.py, views.py, reviews.py and tests.py. Frontend files under frontend/src/features/payments include FinancePayableSupport.tsx and its test, FinanceAccountingWorkspace.tsx, FinanceSubledgerPanel.tsx, FinanceControlsWorkspace.tsx, FinanceReviewWorkspace.tsx and the receipt, payment and contra draft workspaces. The isolated runner uses backend/finance_chrome_smoke.py and frontend/e2e/finance-isolated.mjs.
+The FR-PRO queue and import now use scoped_ap_handoffs. The handoff, supplier and invoice must belong to the requesting hospital. The supplier, invoice and order links must agree. Gross amount must agree with the submitted invoice, and net must agree with gross less credits for a positive payable. A different hospital's posted handoff no longer returns an acknowledgement-specific error. Unscoped legacy data stays excluded. Existing Procurement records are unchanged. An isolated test imported a scoped handoff, added a schedule, replayed the import and confirmed one AP record, one preserved schedule and no posting on import.
+
+## Expense approval and release verification
+
+FIN-012 now supports correcting rejected expenses and submitting another approval attempt with the prior decision preserved. The Chrome runner starts with one synthetic nomination and a separate synthetic Finance authority. A reviewer approves the nomination and another user applies it during a test-only release window. PostgreSQL migration 0034 requires a reviewed nomination for new authority inserts, requires a linked release before transaction commit and prevents deleting authorities or rewriting release history. It does not retroactively validate existing rows. Existing operator roles and production configuration were unchanged.
+
+The expense payment journal retains the cost centre. Replayed changes to settlement accounts fail. The journal queue reloads on entry so an approver with an older session sees new submissions. Manual create and update requests cannot claim the expense journal source. The settlement view distinguishes journal posting from bank payment. The API retains the existing paid status for compatibility with posted accounting journals and reports reversed after a posted reversal. No external payout was submitted.
+
+The new GET /api/v1/finance/reports/expense-reconciliation/ endpoint compares approvals and posted expense lines. FIN-014 accepts explicit comma, tab or semicolon separators and ISO, DD/MM/YYYY, MM/DD/YYYY or DD-MM-YYYY dates. Duplicate file identity includes a check for conflicting format choices. FIN-016 through FIN-018 compare the cumulative posted result with the balance sheet and verify net movement across configured bank ledgers. No classification, opening amount or equity adjustment is created. FIN-019 audit history provides filtered, paginated access by action and record type.
+
+Changes in this pass are under backend/apps/finance in services.py, views.py, serializers.py, reviews.py, urls.py, tests.py and migrations/0034_expense_authority_release_integrity.py. Other code paths are backend/finance_chrome_smoke.py, frontend/e2e/finance-expense-isolated.mjs, frontend/e2e/finance-isolated.mjs and frontend/src/features/payments/{FinanceAccountingWorkspace,FinanceAccountingWorkspace.test,FinanceExpenseDraftWorkspace,FinanceReviewWorkspace}.tsx. The implementation audit, test report, policy dependencies and this report document the changes.
+
+## FIN-020 and FIN-022 technical follow-up
+
+The Procurement posting flow in backend/apps/finance/services.py and views.py locks the handoff, supplier and invoice again before posting. It checks tenant, amount after credits, exact match, invoice identity, date, active supplier, pending handoff and currency. backend/apps/procurement/contracts.py requires a single current configuration with a literal boolean true. The existing global setting remains global. The callback and journal commit together. Retry returns the posted invoice. No Inventory posting path was added.
+
+### Finance workspace
+
+1. Under Accounting → Finance Policies create a named proposal. Use the same name and kind for a correction. Drafts remain immutable. A proposal's is_active field is always false. The lifecycle field and the append-only decision stream determine whether terms are released.
+2. Use Pending review and release to compare current and proposed versions. Each decision requires a reason. The maker submits or withdraws. A reviewer starts review or rejects. A separate legal signatory is required for tax. The owner approves. A release actor distinct from maker and owner activates during the effective window. The reviewer can release only with a separate appointment. A newer release supersedes the prior active version. End dates are inclusive. Expiry takes effect on reads even before the expiry event is recorded.
+3. Under Tax Reporting select an authorized source and enter its UUID. The browser sends identity only. A storage key of hospital, side and UUID prevents repeated registration. The server resolves the active policy for the invoice date. The original result survives supersession. A later full credit uses that exact snapshot. Missing or ambiguous coverage fails closed. Exceptions record failed calculation attempts, including previously resolved failures. Date filters apply to source dates.
+4. Review source comparison and posted journal gross totals. A gross match alone cannot establish tax coding. Component checks need explicit account and side evidence. A missing journal, reversal, incomplete binding or mismatched source is surfaced separately. External statutory validation remains UNVERIFIED.
+
+### Interfaces
+
+Under /api/v1/finance/ use GET and POST policy-proposals/, POST policy-proposals/{id}/decisions/ with action and reason, POST tax-register/ with source_type and source_id, and GET tax-register/?from=YYYY-MM-DD&to=YYYY-MM-DD. The register returns currency totals, source references, classification, jurisdiction, calculation reference, component amounts, withholding, exceptions and reconciliation. Register view and report view are both required for this hospital-wide report. Calculation also requires register create and view plus invoice view on the side used.
+
+### Changed paths in this follow-up
+
+- backend/apps/finance/ includes models.py, reviews.py, governance.py, tax_engine.py, tax_register.py, urls.py, views.py, services.py, tests.py and test_policy_tax.py.
+- backend/apps/finance/migrations/ includes 0035_policy_and_tax.py, 0036_policy_history.py and 0037_guard_policy_release.py. The database enforces history immutability, workflow insertion guards and unique source identities. The transaction-local insertion markers guard accidental direct writes. Database administrators must still control SQL access.
+- backend/apps/procurement/contracts.py and backend/finance_chrome_smoke.py.
+- frontend/src/features/payments/ includes FinanceReviewWorkspace.tsx, FinanceGovernance.tsx and FinanceGovernance.test.tsx. Browser coverage is in frontend/e2e/finance-policy-isolated.mjs.
+- docs/finance/ includes INTERN_3_FINANCE_SRS_AUDIT.md, INTERN_3_FINANCE_IMPLEMENTATION_AUDIT.md, INTERN_3_FINANCE_IMPLEMENTATION_REPORT.md, INTERN_3_FINANCE_POLICY_DEPENDENCIES.md and INTERN_3_FINANCE_TEST_REPORT.md.
+
+The original checklist and implementation audit retain different historical classifications for FIN-023 and FIN-024. This follow-up updates FIN-020 and FIN-022 only. No production acceptance is inferred from isolated tests.
+
+## Source changes after the 318-case baseline
+
+The current worktree has newer code than the last recorded test run. No tests, builds, lint checks or migrations were executed for this revision. All items below await runtime verification. FIN-022 remains BLOCKED — PENDING FINANCE OWNER APPROVAL.
+
+| Checklist | Changes in this revision | Still required |
+|---|---|---|
+| FIN-001, 008, 023 | Released account-pair checks, reserved source identities, opening replay comparison, reversal balance and line checks | Authorized account codes, source-specific mappings and operator acceptance |
+| FIN-002, 006, 007, 015, 016, 017 | Account Reconciliation displays prior, opening, movement and closing amounts, header differences, trial balance, cumulative income, balance sheet and department exceptions | Opening evidence, attribution policy, actual volume and data verification |
+| FIN-003, 004, 005, 021 | Billing import for fully outstanding final invoices, draft replay checks, supplier scope and scan guards, Procurement discrepancies, settlement replay and Payroll acknowledgement checks | Authoritative Billing bindings, upstream contracts and live scanner |
+| FIN-009, 010, 011 | Released voucher series, reversal status and draft controls, payment allocation checks | Approved sequences, external receipt and transfer reconciliation |
+| FIN-012, 013 | Provider evidence ingestion with existing payout lifecycle and bank linkage, custodian and period rechecks, dated cash counts and issue limits | Verified provider input, custody limits and sign-off. No transfer execution |
+| FIN-014 | Independent correction notes on reconciled lines with immutable statement evidence | Bank formats, authorization for any ledger or match replacement |
+| FIN-018 | Released classifications for configured bank ledger movements, unclassified count and amount | Approved movement bindings and cash scope |
+| FIN-019, 022 | Actor-specific approval limits, mapping and numbering proposals under existing policy lifecycle | Hospital appointments, escalation and delegation decisions |
+| FIN-020 | Allocated partial credits, remaining component bounds and optional credit journal comparison | Approved tax-specific source documents, cumulative withholding semantics and statutory validation |
+| FIN-024 | Coverage and integrity checks, independent fiscal year reopening, existing period reviews stay separate | Approved closure checklist and release authorities |
+
+### Source locations
+
+Backend changes under backend/apps/finance include close_controls.py, corrections.py, policy_bindings.py, source_controls.py, payouts.py, models.py, serializers.py, services.py, views.py, urls.py, reviews.py, governance.py, attachment_services.py, tax_engine.py, tax_register.py and migrations/0038_correction_history.py. backend/config/settings/base.py adds an opt-in local scanner path.
+
+Frontend changes under frontend/src/features/payments include FinanceAccountingWorkspace.tsx, FinanceSubledgerPanel.tsx, FinanceReviewWorkspace.tsx, FinanceControlsWorkspace.tsx and FinanceGovernance.tsx.
+
+Migration 0038 is authored only. It adds correction history and permission definitions without assigning roles, extends proposal kinds and permits multiple credit snapshots per invoice. Once multiple credits exist, reverting to a single-credit constraint would require a separate data review. No rollback has been attempted.
+
+New or extended Finance endpoints under /api/v1/finance/ include subledger/ar/import-billing/, reports/account-reconciliation/, year-reviews/, bank-corrections/, expense-settlements/, policy-proposals/, posting-mappings/ and tax-register/. The bank workflow records reviewed annotations only. Corrections cannot overwrite bank history. The existing journal reversal workflow retains separate approval and posting.
