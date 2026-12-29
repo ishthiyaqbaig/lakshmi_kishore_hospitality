@@ -642,12 +642,14 @@ RESTRICTED_PATIENT_OPERATIONS = frozenset(
     {
         "account_profile.view",
         "enrollment_status.view",
+        "first_visit.verification_status.view",
         "notifications.read",
         "appointment_departments.view",
         "appointment_doctors.view",
         "appointment_availability.view",
         "appointment_request.create",
         "appointment_status.view",
+        "first_visit.account_ownership.confirm",
         "appointment_request.cancel",
         "appointment_reschedule.request",
     }
@@ -758,6 +760,154 @@ def provision_restricted_patient_workspace(*, user: User, hospital, request=None
         reason=f"hospital:{hospital.id}",
     )
     return grant
+
+
+def transition_restricted_patient_grant_for_verified_link(
+    *,
+    user: User,
+    patient,
+    hospital,
+    linking_actor: User,
+    verification_request,
+    policy_version: str,
+    request=None,
+) -> WorkspaceGrant:
+    """Replace restricted pre-registration access after PAT verified linkage.
+
+    PAT must call this from its clinical-link transaction after the approved
+    hospital identity and account-ownership policy succeeds. Grant mutation is
+    performed only through IAM's audited admin grant service. The configured
+    service actor is an IAM administrator; the clinical decision actor is
+    audited by PAT and is not inferred from the service actor.
+    """
+    from apps.patients.models import (
+        FirstVisitVerificationState,
+        IdentityStatus,
+        Patient,
+    )
+
+    if (
+        hospital is None
+        or patient is None
+        or patient.hospital_id != hospital.id
+        or patient.identity_status != IdentityStatus.VERIFIED
+        or patient.merged_into_patient_id is not None
+        or patient.portal_user_id not in {None, user.id}
+        or user.identity_type != IdentityType.PATIENT
+        or not user.is_active
+        or user.account_state != AccountState.ACTIVE
+        or verification_request is None
+        or verification_request.state != FirstVisitVerificationState.VERIFIED
+        or verification_request.portal_user_id != user.id
+        or verification_request.candidate_patient_id != patient.id
+        or verification_request.hospital_id != hospital.id
+        or verification_request.policy_version != policy_version
+        or verification_request.reviewed_by_id is None
+        or verification_request.reviewed_by_id == verification_request.requested_by_id
+        or not linking_actor
+        or not linking_actor.is_authenticated
+        or linking_actor.identity_type != IdentityType.STAFF
+        or not linking_actor.is_active
+        or linking_actor.account_state != AccountState.ACTIVE
+    ):
+        raise PatientEnrollmentError("approved same-hospital Patient linkage context is required")
+
+    actor_name = str(
+        getattr(settings, "NEXTCARE_PATIENT_RESTRICTED_GRANT_ACTOR_USERNAME", "")
+    ).strip()
+    service_actor = (
+        User.objects.filter(
+            username=actor_name,
+            is_active=True,
+            account_state=AccountState.ACTIVE,
+            identity_type=IdentityType.STAFF,
+        ).first()
+        if actor_name
+        else None
+    )
+    if service_actor is None:
+        raise PatientEnrollmentUnavailable("Patient IAM grant transition is not configured")
+    service_actor_role = _assert_iam_admin_actor(service_actor)
+
+    try:
+        require_verified_patient_enrollment(user, hospital=hospital)
+    except PatientEnrollmentError as exc:
+        raise PatientEnrollmentError("verified Patient Portal enrollment is required") from exc
+
+    with transaction.atomic():
+        locked_user = User.objects.select_for_update().filter(id=user.id).first()
+        locked_patient = Patient.objects.select_for_update().filter(id=patient.id).first()
+        if (
+            locked_user is None
+            or locked_patient is None
+            or locked_patient.hospital_id != hospital.id
+            or locked_patient.identity_status != IdentityStatus.VERIFIED
+            or locked_patient.merged_into_patient_id is not None
+            or locked_patient.portal_user_id not in {None, locked_user.id}
+            or locked_user.identity_type != IdentityType.PATIENT
+            or not locked_user.is_active
+            or locked_user.account_state != AccountState.ACTIVE
+            or verification_request.state != FirstVisitVerificationState.VERIFIED
+            or verification_request.portal_user_id != locked_user.id
+            or verification_request.candidate_patient_id != locked_patient.id
+            or verification_request.hospital_id != hospital.id
+            or verification_request.policy_version != policy_version
+        ):
+            raise PatientEnrollmentError("Patient IAM grant transition context changed")
+
+        linked_patient = Patient.objects.filter(portal_user_id=locked_user.id).exclude(id=locked_patient.id).exists()
+        if linked_patient:
+            raise PatientEnrollmentError("Patient account is linked to another clinical record")
+
+        grants = list(
+            active_grants_for_user(locked_user)
+            .select_related(None)
+            .select_for_update(of=("self",))
+            .filter(workspace__slug="patient", hospital_id=hospital.id)
+        )
+        if len(grants) != 1:
+            raise PatientEnrollmentError("exactly one active hospital-scoped Patient grant is required")
+        restricted_grant = grants[0]
+        if (
+            restricted_grant.access_class != "restricted"
+            or not restricted_patient_grant_is_valid(restricted_grant)
+        ):
+            raise PatientEnrollmentError("active restricted Patient grant is required")
+
+        admin_save_workspace_grant(
+            actor_user=service_actor,
+            grant=restricted_grant,
+            change=True,
+            revoke=True,
+            request=request,
+            version_key=f"patient-link-revoke-{patient.id}",
+        )
+        clinical_grant = WorkspaceGrant(
+            user_role=restricted_grant.user_role,
+            workspace=restricted_grant.workspace,
+            valid_from=timezone.now(),
+            approved_by=service_actor,
+            access_class="clinical",
+            hospital=hospital,
+        )
+        admin_save_workspace_grant(
+            actor_user=service_actor,
+            grant=clinical_grant,
+            change=False,
+            request=request,
+            version_key=f"patient-link-clinical-{patient.id}",
+        )
+        _record_audit(
+            request,
+            actor_user=service_actor,
+            actor_role_code=service_actor_role,
+            action="iam.patient_restricted_grant_transitioned_to_clinical",
+            resource_type="WorkspaceGrant",
+            resource_id=clinical_grant.id,
+            outcome=AuditOutcome.SUCCESS,
+            reason=f"hospital:{hospital.id};patient:{patient.id}",
+        )
+        return clinical_grant
 
 
 def create_unlinked_patient_portal_account(*, challenge_id, identifier: str, otp: str, first_name: str, last_name: str = "", password: str, hospital=None, request=None):

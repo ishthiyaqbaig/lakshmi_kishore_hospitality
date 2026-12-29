@@ -25,6 +25,8 @@ class PermissionAction(models.TextChoices):
     SUBMIT = "submit", "Submit"
     APPROVE = "approve", "Approve"
     REJECT = "reject", "Reject"
+    DECIDE = "decide", "Decide"
+    FINALIZE = "finalize", "Finalize"
     RELEASE = "release", "Release"
     DISPENSE = "dispense", "Dispense"
     ADMINISTER = "administer", "Administer"

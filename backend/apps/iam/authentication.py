@@ -50,6 +50,19 @@ def _restricted_patient_request_allowed(method: str, path: str) -> bool:
             except (TypeError, ValueError):
                 return False
             return "/" not in candidate
+    ownership_prefix = "/api/v1/patients/first-visit-verifications/"
+    ownership_suffix = "/confirm-account-ownership/"
+    if (
+        method.upper() == "POST"
+        and path.startswith(ownership_prefix)
+        and path.endswith(ownership_suffix)
+    ):
+        candidate = path[len(ownership_prefix) : -len(ownership_suffix)]
+        try:
+            uuid.UUID(candidate)
+        except (TypeError, ValueError):
+            return False
+        return "/" not in candidate
     return False
 
 

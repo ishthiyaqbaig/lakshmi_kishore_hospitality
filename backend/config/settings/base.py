@@ -1,6 +1,6 @@
 import os
-from urllib.parse import parse_qs, unquote, urlparse
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 REPO_ROOT = BASE_DIR.parent
@@ -231,14 +231,32 @@ NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER = os.environ.get(
 NEXTCARE_PATIENT_RESTRICTED_GRANT_ACTOR_USERNAME = os.environ.get(
     "NEXTCARE_PATIENT_RESTRICTED_GRANT_ACTOR_USERNAME", ""
 ).strip()
-# ENR-07A policy and linkage stay inactive until a hospital-approved adapter,
-# verifier authorization, evidence rules, and IAM grant-transition contract are
-# formally approved. A provider path alone cannot activate identity review.
+# ENR-07A approval and activation are explicit deployment configuration. The
+# built-in adapter implements the approved verifier role/permission boundary;
+# a non-empty policy version must still be supplied by the deployment.
 PATIENT_ENROLLMENT_POLICY_PROVIDER = (
-    os.environ.get("NEXTCARE_PATIENT_ENROLLMENT_POLICY_PROVIDER", "").strip() or None
+    os.environ.get(
+        "NEXTCARE_PATIENT_ENROLLMENT_POLICY_PROVIDER",
+        "apps.patients.enrollment_services.ApprovedHospitalEnrollmentPolicy",
+    ).strip()
+    or None
 )
-PATIENT_ENROLLMENT_POLICY_APPROVED = False
-PATIENT_FINAL_LINKAGE_ENABLED = False
+PATIENT_ENROLLMENT_POLICY_APPROVED = os.environ.get(
+    "NEXTCARE_PATIENT_ENROLLMENT_POLICY_APPROVED", "false"
+).strip().lower() in {"1", "true", "yes", "on"}
+PATIENT_ENROLLMENT_POLICY_VERSION = os.environ.get(
+    "NEXTCARE_PATIENT_ENROLLMENT_POLICY_VERSION", ""
+).strip()
+PATIENT_FINAL_LINKAGE_ENABLED = os.environ.get(
+    "NEXTCARE_PATIENT_FINAL_LINKAGE_ENABLED", "false"
+).strip().lower() in {"1", "true", "yes", "on"}
+PATIENT_FINAL_LINKAGE_IAM_TRANSITION_PROVIDER = (
+    os.environ.get(
+        "NEXTCARE_PATIENT_FINAL_LINKAGE_IAM_TRANSITION_PROVIDER",
+        "apps.patients.enrollment_services.CanonicalIamPatientGrantTransition",
+    ).strip()
+    or None
+)
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "")
 
 CORS_ALLOW_CREDENTIALS = True
