@@ -1114,6 +1114,14 @@ class FinancePostingMappingSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         hospital_id = self.context["hospital_id"]
+        if attrs.get("source_system", "").upper() == "FR-INV":
+            attrs["source_system"] = "FR-INV"
+            if attrs.get("component") not in {"stock_consumed", "stock_disposed"}:
+                raise serializers.ValidationError({"component": "Unknown Inventory financial component."})
+            if attrs.get("is_active", True):
+                raise serializers.ValidationError({
+                    "is_active": "FR-INV activation requires an approved posting contract. Save as inactive."
+                })
         debit = attrs.get(
             "debit_account", getattr(self.instance, "debit_account", None)
         )
@@ -1464,13 +1472,11 @@ class FinanceOpeningBalanceSerializer(serializers.Serializer):
 class FinanceProcurementApImportSerializer(serializers.Serializer):
     handoff_id = serializers.UUIDField()
     due_date = serializers.DateField(required=False)
-    cost_centre_id = serializers.UUIDField(required=False, allow_null=True)
-    debit = serializers.DecimalField(
-        max_digits=18, decimal_places=2, required=False, default="0.00", min_value=0
-    )
-    credit = serializers.DecimalField(
-        max_digits=18, decimal_places=2, required=False, default="0.00", min_value=0
-    )
+
+    def validate(self, attrs):
+        if set(self.initial_data) - {"handoff_id", "due_date"}:
+            raise serializers.ValidationError("Only the handoff and optional due date may be supplied.")
+        return attrs
 
 
 class JournalEntryCreateSerializer(serializers.Serializer):
