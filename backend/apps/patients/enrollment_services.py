@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, transaction
+from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.module_loading import import_string
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -27,6 +28,7 @@ from .models import (
     FirstVisitVerificationState,
     IdentityStatus,
     Patient,
+    PatientIdentityMerge,
     PatientIdentityVerificationRequest,
     PatientIdentityVerificationState,
     PatientPortalEnrollmentRequest,
@@ -58,11 +60,422 @@ class EnrollmentPolicy(Protocol):
 
     def authorize_first_visit_verification_review(self, **context: Any) -> None: ...
 
+    def authorize_first_visit_verification_queue(self, **context: Any) -> None: ...
+
     def validate_first_visit_verification_evidence(self, **context: Any) -> None: ...
 
     def verify_portal_account_ownership(self, **context: Any) -> bool: ...
 
     def validate_first_visit_decision_code(self, **context: Any) -> bool: ...
+
+    def authorize_first_visit_clinical_link(self, **context: Any) -> None: ...
+
+    def validate_first_visit_clinical_link(self, **context: Any) -> None: ...
+
+
+class ApprovedHospitalEnrollmentPolicy:
+    """Approved ENR-07A role, scope, decision, and ownership policy.
+
+    Evidence references remain opaque pointers to the hospital's approved
+    evidence system. This adapter does not define evidence types or store
+    identity-document contents. A non-empty deployment policy version is
+    required before the provider can authorize any operation.
+    """
+
+    APPROVED_DECISIONS = frozenset(
+        {
+            "APPROVED",
+            "REJECTED_IDENTITY_MISMATCH",
+            "REJECTED_ACCOUNT_OWNERSHIP",
+            "DUPLICATE_PATIENT",
+            "CONFLICTING_PATIENT",
+            "GUARDIAN_REVIEW_REQUIRED",
+            "MINOR_REVIEW_REQUIRED",
+            "EVIDENCE_INSUFFICIENT",
+            "POLICY_UNAVAILABLE",
+            "HOSPITAL_SCOPE_MISMATCH",
+        }
+    )
+    REJECTION_DECISIONS = APPROVED_DECISIONS - {"APPROVED"}
+
+    @property
+    def policy_version(self) -> str:
+        return str(getattr(settings, "PATIENT_ENROLLMENT_POLICY_VERSION", "")).strip()
+
+    @staticmethod
+    def _authorize(actor, request, hospital_id, *, resource_code, action):
+        from apps.iam.models import IdentityType
+        from apps.iam.services import active_grants_for_user, has_scoped_permission
+
+        if (
+            not actor
+            or not getattr(actor, "is_authenticated", False)
+            or actor.identity_type != IdentityType.STAFF
+            or not actor.is_active
+        ):
+            raise PermissionDenied("An active authorized hospital verifier is required.")
+        request_grant = getattr(request, "active_grant", None)
+        if request_grant is None:
+            raise PermissionDenied("An active hospital-scoped verifier grant is required.")
+        grant = active_grants_for_user(actor).filter(
+            id=request_grant.id,
+            hospital_id=hospital_id,
+            user_role__role__code="R-01",
+        ).first()
+        if grant is None or not has_scoped_permission(
+            actor,
+            grant,
+            module_code="FR-PAT",
+            resource_code=resource_code,
+            action=action,
+            department_id=None,
+        ):
+            raise PermissionDenied("The explicit hospital-scoped ENR-07A permission is required.")
+        return grant
+
+    def authorize_first_visit_verification_queue(self, *, actor, request, hospital_id, **_):
+        self._authorize(
+            actor,
+            request,
+            hospital_id,
+            resource_code="identity-verification",
+            action="view",
+        )
+
+    def authorize_first_visit_verification_review(
+        self, *, actor, request, request_record, hospital_id, **_
+    ):
+        if actor.id == request_record.requested_by_id:
+            raise PermissionDenied("The requester cannot review their own first-visit request.")
+        if request_record.hospital_id != hospital_id:
+            raise PermissionDenied("Verification request is outside the authorized hospital.")
+        self._authorize(
+            actor,
+            request,
+            hospital_id,
+            resource_code="identity-verification",
+            action="decide",
+        )
+
+    def validate_first_visit_verification_evidence(
+        self, *, references, hospital_id, request_record, **_
+    ):
+        if request_record.hospital_id != hospital_id or not references:
+            raise ValidationError({"evidence_references": "Hospital-scoped evidence references are required."})
+
+    def verify_portal_account_ownership(self, *, request_record, portal_user, **_):
+        return bool(
+            request_record.portal_user_id == portal_user.id
+            and request_record.portal_account_owner_confirmed_at is not None
+        )
+
+    def validate_first_visit_decision_code(self, *, outcome, decision_code, **_):
+        normalized = str(decision_code).strip().upper()
+        if normalized not in self.APPROVED_DECISIONS:
+            return False
+        if outcome == FirstVisitVerificationState.VERIFIED:
+            return normalized == "APPROVED"
+        if outcome == FirstVisitVerificationState.REJECTED:
+            return normalized in self.REJECTION_DECISIONS
+        return False
+
+    def authorize_first_visit_clinical_link(
+        self, *, actor, request, request_record, hospital_id, **_
+    ):
+        if (
+            request_record.hospital_id != hospital_id
+            or request_record.decision_code != "APPROVED"
+            or request_record.reviewed_by_id == request_record.requested_by_id
+        ):
+            raise PermissionDenied("A current approved independent identity decision is required.")
+        self._authorize(
+            actor,
+            request,
+            hospital_id,
+            resource_code="identity-linkage",
+            action="finalize",
+        )
+
+    def validate_first_visit_clinical_link(
+        self,
+        *,
+        request_record,
+        hospital_id,
+        evidence_references,
+        decision_policy_version,
+        **_,
+    ):
+        if (
+            request_record.hospital_id != hospital_id
+            or request_record.decision_code != "APPROVED"
+            or request_record.policy_version != self.policy_version
+            or decision_policy_version != self.policy_version
+            or not evidence_references
+        ):
+            raise EnrollmentConflict("The approved identity decision or evidence is no longer current.")
+
+
+def list_first_visit_verification_queue(*, request, actor, hospital_id: str):
+    """Return only pending requests the configured policy authorizes this actor to review."""
+    policy = _get_policy()
+    _require_methods(
+        policy,
+        "authorize_first_visit_verification_queue",
+        "policy_version",
+    )
+    if not policy.policy_version:
+        raise EnrollmentPolicyUnavailable("An active policy version is required.")
+    policy.authorize_first_visit_verification_queue(
+        actor=actor,
+        request=request,
+        hospital_id=hospital_id,
+        policy_version=policy.policy_version,
+    )
+    records = FirstVisitVerificationRequest.objects.filter(
+        hospital_id=hospital_id,
+        candidate_patient__hospital_id=hospital_id,
+        appointment__department__hospital_id=hospital_id,
+        appointment__portal_user_id=F("portal_user_id"),
+    ).filter(
+        Q(state=FirstVisitVerificationState.REQUESTED)
+        | Q(state=FirstVisitVerificationState.VERIFIED, linked_at__isnull=True)
+    ).select_related("appointment", "candidate_patient", "portal_user").order_by("requested_at")
+    return list(records)
+
+
+def list_my_first_visit_verifications(*, request, actor, hospital_id: str):
+    """Return only the authenticated restricted Patient's own first-visit requests."""
+    from apps.iam.models import IdentityType
+    from apps.iam.services import (
+        active_grants_for_user,
+        restricted_patient_grant_is_valid,
+    )
+
+    grant = getattr(request, "active_grant", None)
+    if (
+        not actor
+        or actor.identity_type != IdentityType.PATIENT
+        or grant is None
+        or grant.hospital_id != hospital_id
+        or not active_grants_for_user(actor).filter(
+            id=grant.id, workspace__slug="patient", hospital_id=hospital_id
+        ).exists()
+        or not restricted_patient_grant_is_valid(grant)
+    ):
+        raise PermissionDenied("An active restricted Patient account is required.")
+    return list(
+        FirstVisitVerificationRequest.objects.filter(
+            portal_user=actor,
+            hospital_id=hospital_id,
+            appointment__department__hospital_id=hospital_id,
+            appointment__portal_user_id=F("portal_user_id"),
+        )
+        .select_related("appointment")
+        .order_by("-requested_at")
+    )
+
+
+def confirm_first_visit_account_ownership(*, request, verification_id, actor, hospital_id):
+    """Record the Patient account owner's authenticated self-confirmation.
+
+    This proves control of the already authenticated R-14 Portal account only;
+    it does not establish clinical identity or approve a Patient linkage.
+    """
+    from apps.iam.models import AccountState, IdentityType
+    from apps.iam.services import (
+        PatientEnrollmentError,
+        active_grants_for_user,
+        require_verified_patient_enrollment,
+        restricted_patient_grant_is_valid,
+    )
+
+    record = None
+    try:
+        if actor.identity_type != IdentityType.PATIENT or not actor.is_active or actor.account_state != AccountState.ACTIVE:
+            raise PermissionDenied("An active Patient Portal account is required.")
+        grant = getattr(request, "active_grant", None)
+        if (
+            grant is None
+            or grant.hospital_id != hospital_id
+            or not active_grants_for_user(actor).filter(
+                id=grant.id, workspace__slug="patient", hospital_id=hospital_id
+            ).exists()
+            or not restricted_patient_grant_is_valid(grant)
+        ):
+            raise PermissionDenied("An active restricted Patient grant is required.")
+        with transaction.atomic():
+            record = (
+                FirstVisitVerificationRequest.objects.select_for_update()
+                .filter(id=verification_id, portal_user=actor, hospital_id=hospital_id)
+                .first()
+            )
+            if record is None:
+                raise PermissionDenied("First-visit request is not available to this account.")
+            if record.state != FirstVisitVerificationState.REQUESTED:
+                raise EnrollmentConflict("Account ownership must be confirmed before verifier review.")
+            try:
+                require_verified_patient_enrollment(actor, hospital=record.hospital)
+            except PatientEnrollmentError as exc:
+                raise EnrollmentConflict("Verified Patient Portal enrollment is required.") from exc
+            if record.portal_account_owner_confirmed_at is None:
+                record.portal_account_owner_confirmed_at = timezone.now()
+                record.save(update_fields=["portal_account_owner_confirmed_at", "updated_at"])
+                record_audit_event(
+                    request=request,
+                    actor_user=actor,
+                    action="patient.first_visit.account_ownership_confirmed",
+                    module_code="FR-PAT",
+                    resource_type="FirstVisitVerificationRequest",
+                    resource_id=record.id,
+                    after_snapshot={
+                        "hospital_id": str(hospital_id),
+                        "appointment_id": str(record.appointment_id),
+                        "account_owner_confirmed": True,
+                        "clinical_identity_verified": False,
+                    },
+                )
+            return record
+    except Exception as exc:
+        _audit_denial(
+            request,
+            actor,
+            action="patient.first_visit.account_ownership_confirmation_denied",
+            patient=record.candidate_patient if record else None,
+            reason=type(exc).__name__,
+        )
+        raise
+
+
+def first_visit_link_eligibility(*, request, actor, record, hospital_id) -> tuple[bool, str]:
+    """Return the server-authorized UI gate; final service still rechecks under locks."""
+    from apps.appointments.models import AppointmentStatus
+    from apps.iam.models import AccountState, IdentityType
+    from apps.iam.services import (
+        PatientEnrollmentError,
+        active_grants_for_user,
+        require_verified_patient_enrollment,
+        restricted_patient_grant_is_valid,
+    )
+
+    if not getattr(settings, "PATIENT_FINAL_LINKAGE_ENABLED", False):
+        return False, "FINAL_LINKAGE_DISABLED"
+    try:
+        policy = _get_policy()
+        transition = _get_patient_grant_transition()
+        _require_methods(
+            policy,
+            "authorize_first_visit_clinical_link",
+            "validate_first_visit_clinical_link",
+            "verify_portal_account_ownership",
+            "policy_version",
+        )
+        if not getattr(transition, "atomic_with_caller", False):
+            return False, "IAM_TRANSITION_UNAVAILABLE"
+        patient = record.candidate_patient
+        appointment = record.appointment
+        portal_user = record.portal_user
+        if (
+            record.state != FirstVisitVerificationState.VERIFIED
+            or record.decision_code != "APPROVED"
+            or record.policy_version != policy.policy_version
+            or record.reviewed_by_id is None
+            or record.reviewed_by_id == record.requested_by_id
+            or record.linked_at is not None
+            or record.hospital_id != hospital_id
+            or patient.hospital_id != hospital_id
+            or patient.identity_status != IdentityStatus.VERIFIED
+            or patient.merged_into_patient_id is not None
+            or patient.portal_user_id is not None
+            or Patient.objects.filter(portal_user_id=portal_user.id).exists()
+            or appointment.portal_user_id != portal_user.id
+            or appointment.patient_id is not None
+            or appointment.status != AppointmentStatus.CONFIRMED
+            or appointment.department.hospital_id != hospital_id
+            or portal_user.identity_type != IdentityType.PATIENT
+            or not portal_user.is_active
+            or portal_user.account_state != AccountState.ACTIVE
+        ):
+            return False, "LINKAGE_PRECONDITIONS_NOT_MET"
+        if PatientIdentityMerge.objects.filter(merge_status="approved").filter(
+            Q(source_patient_id=patient.id) | Q(target_patient_id=patient.id)
+        ).exists():
+            return False, "PATIENT_MERGE_CONFLICT"
+        grant_rows = list(
+            active_grants_for_user(portal_user)
+            .filter(workspace__slug="patient", hospital_id=hospital_id)
+        )
+        if len(grant_rows) != 1 or grant_rows[0].access_class != "restricted" or not restricted_patient_grant_is_valid(grant_rows[0]):
+            return False, "RESTRICTED_GRANT_UNAVAILABLE"
+        try:
+            require_verified_patient_enrollment(portal_user, hospital=appointment.department.hospital)
+        except PatientEnrollmentError:
+            return False, "PATIENT_ENROLLMENT_UNAVAILABLE"
+        policy.authorize_first_visit_clinical_link(
+            actor=actor,
+            request=request,
+            request_record=record,
+            patient=patient,
+            portal_user=portal_user,
+            appointment=appointment,
+            hospital_id=hospital_id,
+            replay=False,
+        )
+        policy.validate_first_visit_clinical_link(
+            actor=actor,
+            request_record=record,
+            patient=patient,
+            portal_user=portal_user,
+            appointment=appointment,
+            hospital_id=hospital_id,
+            evidence_references=record.evidence_references,
+            decision_policy_version=record.policy_version,
+        )
+        if not policy.verify_portal_account_ownership(
+            actor=actor,
+            request_record=record,
+            patient=patient,
+            portal_user=portal_user,
+            references=record.evidence_references,
+            hospital_id=hospital_id,
+        ):
+            return False, "ACCOUNT_OWNERSHIP_NOT_CONFIRMED"
+        return True, ""
+    except (EnrollmentPolicyUnavailable, PermissionDenied):
+        return False, "FINAL_LINK_POLICY_OR_PERMISSION_REQUIRED"
+
+
+class PatientGrantTransition(Protocol):
+    """IAM-owned adapter contract for an in-transaction restricted grant transition.
+
+    Implementations must use IAM's canonical authorization/grant services and
+    the caller's active database transaction. External side effects are not
+    permitted because the PAT linkage transaction must roll back atomically.
+    """
+
+    atomic_with_caller: bool
+
+    def transition_restricted_patient_to_linked_patient(self, **context: Any) -> None: ...
+
+
+class CanonicalIamPatientGrantTransition:
+    """Thin PAT adapter to the IAM-owned audited grant transition service."""
+
+    atomic_with_caller = True
+
+    def transition_restricted_patient_to_linked_patient(self, **context: Any) -> None:
+        from apps.iam.services import (
+            transition_restricted_patient_grant_for_verified_link,
+        )
+
+        transition_restricted_patient_grant_for_verified_link(
+            user=context["user"],
+            patient=context["patient"],
+            hospital=context["hospital"],
+            linking_actor=context["actor"],
+            verification_request=context["verification_request"],
+            policy_version=context["policy_version"],
+            request=context.get("request"),
+        )
 
 
 def _get_policy() -> Any:
@@ -84,9 +497,37 @@ def _get_policy() -> Any:
         ) from exc
 
 
+def _get_patient_grant_transition() -> Any:
+    dotted_path = getattr(settings, "PATIENT_FINAL_LINKAGE_IAM_TRANSITION_PROVIDER", None)
+    if not dotted_path:
+        raise EnrollmentPolicyUnavailable(
+            "The canonical IAM Patient grant-transition contract is not configured."
+        )
+    try:
+        adapter = import_string(dotted_path)
+        adapter = adapter() if isinstance(adapter, type) else adapter
+    except Exception as exc:
+        raise EnrollmentPolicyUnavailable(
+            "The canonical IAM Patient grant-transition adapter could not be loaded."
+        ) from exc
+    if (
+        getattr(adapter, "atomic_with_caller", False) is not True
+        or not callable(getattr(adapter, "transition_restricted_patient_to_linked_patient", None))
+    ):
+        raise EnrollmentPolicyUnavailable(
+            "The IAM grant-transition adapter does not implement the required atomic contract."
+        )
+    return adapter
+
+
 def _require_methods(policy: Any, *method_names: str) -> None:
-    if any(not callable(getattr(policy, method_name, None)) for method_name in method_names):
-        raise EnrollmentPolicyUnavailable("Patient enrollment policy adapter is incomplete.")
+    for method_name in method_names:
+        value = getattr(policy, method_name, None)
+        if method_name == "policy_version":
+            if not isinstance(value, str) or not value.strip():
+                raise EnrollmentPolicyUnavailable("Patient enrollment policy adapter has no active version.")
+        elif not callable(value):
+            raise EnrollmentPolicyUnavailable("Patient enrollment policy adapter is incomplete.")
 
 
 def hash_idempotency_key(key: str) -> str:
@@ -201,7 +642,6 @@ def request_first_visit_verification(
         require_verified_patient_enrollment,
         restricted_patient_grant_is_valid,
     )
-
     key_hash = hash_idempotency_key(idempotency_key)
     request_fingerprint_value = request_fingerprint(
         {
@@ -425,7 +865,8 @@ def review_first_visit_verification(
         }:
             raise ValidationError({"outcome": "Unsupported verification outcome."})
         evidence_references = validate_evidence_reference_shape(evidence_references)
-        if not decision_code.strip() or not policy.policy_version:
+        decision_code = str(decision_code).strip().upper()
+        if not decision_code or not policy.policy_version:
             raise EnrollmentPolicyUnavailable("Decision code and active policy version are required.")
         key_hash = hash_idempotency_key(idempotency_key)
         fingerprint = request_fingerprint(
@@ -493,6 +934,7 @@ def review_first_visit_verification(
                 raise EnrollmentConflict("The hospital-scoped restricted Patient grant is no longer active.")
             policy.authorize_first_visit_verification_review(
                 actor=actor,
+                request=request,
                 request_record=record,
                 patient=candidate_patient,
                 portal_user=portal_user,
@@ -532,7 +974,7 @@ def review_first_visit_verification(
             record.state = outcome
             record.reviewed_by = actor
             record.reviewed_at = timezone.now()
-            record.decision_code = decision_code.strip()
+            record.decision_code = decision_code
             record.evidence_references = evidence_references
             record.policy_version = str(policy.policy_version)
             record.decision_idempotency_key_hash = key_hash
@@ -576,6 +1018,244 @@ def review_first_visit_verification(
             actor,
             action="patient.first_visit_verification.review_denied",
             patient=(candidate_patient if record is not None and "candidate_patient" in locals() else None),
+            reason=type(exc).__name__,
+        )
+        raise
+
+
+def link_verified_first_visit_patient(
+    request,
+    *,
+    verification_id,
+    actor,
+    hospital_id,
+    idempotency_key: str,
+) -> FirstVisitVerificationRequest:
+    """Atomically link an approved pre-registration account to its verified Patient.
+
+    This is an internal service boundary, not an HTTP endpoint. It is inactive
+    unless both the hospital policy and an IAM-owned transactional transition
+    adapter are configured. PAT never changes WorkspaceGrant directly.
+    """
+    from apps.appointments.models import Appointment, AppointmentStatus
+    from apps.iam.models import AccountState, IdentityType, User
+    from apps.iam.services import (
+        PatientEnrollmentError,
+        active_grants_for_user,
+        require_verified_patient_enrollment,
+        restricted_patient_grant_is_valid,
+    )
+
+    record = None
+    patient = None
+    try:
+        if not getattr(settings, "PATIENT_FINAL_LINKAGE_ENABLED", False):
+            raise EnrollmentPolicyUnavailable("Final clinical Patient linkage is disabled by policy.")
+        policy = _get_policy()
+        transition = _get_patient_grant_transition()
+        _require_methods(
+            policy,
+            "authorize_first_visit_clinical_link",
+            "validate_first_visit_clinical_link",
+            "verify_portal_account_ownership",
+            "policy_version",
+        )
+        if not policy.policy_version:
+            raise EnrollmentPolicyUnavailable("An active identity policy version is required.")
+        key_hash = hash_idempotency_key(idempotency_key)
+        fingerprint = request_fingerprint(
+            {"verification_id": str(verification_id), "hospital_id": str(hospital_id)}
+        )
+
+        with transaction.atomic():
+            record = (
+                FirstVisitVerificationRequest.objects.select_for_update()
+                .filter(id=verification_id, hospital_id=hospital_id)
+                .first()
+            )
+            if record is None:
+                raise PermissionDenied("Verification request is not available in this hospital context.")
+            appointment = (
+                Appointment.objects.select_for_update()
+                .select_related("department", "doctor")
+                .filter(id=record.appointment_id)
+                .first()
+            )
+            portal_user = User.objects.select_for_update().filter(id=record.portal_user_id).first()
+            patient = Patient.objects.select_for_update().filter(id=record.candidate_patient_id).first()
+            if appointment is None or portal_user is None or patient is None:
+                raise EnrollmentConflict("First-visit linkage dependencies are unavailable.")
+
+            # Exact replay is allowed only after revalidating current policy and
+            # the recorded actor/key/fingerprint; it never repeats the IAM call.
+            if record.linked_at is not None:
+                if (
+                    record.linked_by_id == actor.id
+                    and record.linkage_idempotency_key_hash == key_hash
+                    and record.linkage_fingerprint == fingerprint
+                    and record.linkage_policy_version == str(policy.policy_version)
+                    and patient.portal_user_id == portal_user.id
+                    and appointment.patient_id == patient.id
+                    and appointment.portal_user_id == portal_user.id
+                ):
+                    policy.authorize_first_visit_clinical_link(
+                        actor=actor, request=request, request_record=record, patient=patient,
+                        portal_user=portal_user, appointment=appointment,
+                        hospital_id=hospital_id, replay=True,
+                    )
+                    policy.validate_first_visit_clinical_link(
+                        actor=actor,
+                        request_record=record,
+                        patient=patient,
+                        portal_user=portal_user,
+                        appointment=appointment,
+                        hospital_id=hospital_id,
+                        evidence_references=record.evidence_references,
+                        decision_policy_version=record.policy_version,
+                    )
+                    if not policy.verify_portal_account_ownership(
+                        actor=actor,
+                        request_record=record,
+                        patient=patient,
+                        portal_user=portal_user,
+                        references=record.evidence_references,
+                        hospital_id=hospital_id,
+                    ):
+                        raise PermissionDenied("Patient Portal account ownership is not established by approved evidence.")
+                    return record
+                raise EnrollmentConflict("Clinical linkage was already completed with different parameters.")
+
+            if record.state != FirstVisitVerificationState.VERIFIED:
+                raise EnrollmentConflict("A current approved identity decision is required before linkage.")
+            if record.policy_version != str(policy.policy_version):
+                raise EnrollmentConflict("The identity decision uses a stale policy version and requires review.")
+            if (
+                record.reviewed_by_id is None
+                or record.reviewed_by_id == record.requested_by_id
+                or appointment.portal_user_id != record.portal_user_id
+                or appointment.patient_id is not None
+                or appointment.status != AppointmentStatus.CONFIRMED
+                or appointment.department.hospital_id != hospital_id
+                or patient.hospital_id != hospital_id
+            ):
+                raise EnrollmentConflict("First-visit identity, account, or appointment scope is no longer eligible.")
+            validate_patient_hospital_scope(patient, hospital_id)
+            if patient.identity_status != IdentityStatus.VERIFIED:
+                raise EnrollmentConflict("The clinical Patient identity is not verified.")
+            unresolved_merge = PatientIdentityMerge.objects.select_for_update().filter(
+                merge_status="approved",
+            ).filter(
+                Q(source_patient_id=patient.id) | Q(target_patient_id=patient.id)
+            ).exists()
+            if unresolved_merge:
+                raise EnrollmentConflict("An unresolved Patient identity merge blocks final linkage.")
+            if patient.portal_user_id is not None or Patient.objects.filter(portal_user_id=portal_user.id).exists():
+                raise EnrollmentConflict("The Patient or Patient Portal account is linked elsewhere.")
+            if (
+                portal_user.identity_type != IdentityType.PATIENT
+                or not portal_user.is_active
+                or portal_user.account_state != AccountState.ACTIVE
+            ):
+                raise EnrollmentConflict("The Patient Portal account is no longer eligible for linkage.")
+            try:
+                require_verified_patient_enrollment(portal_user, hospital=appointment.department.hospital)
+            except PatientEnrollmentError as exc:
+                raise EnrollmentConflict("Verified Patient Portal enrollment is required for linkage.") from exc
+
+            grant_rows = list(
+                active_grants_for_user(portal_user)
+                .select_related(None)
+                .select_for_update(of=("self",))
+                .filter(workspace__slug="patient", hospital_id=hospital_id)
+            )
+            if len(grant_rows) != 1 or grant_rows[0].access_class != "restricted" or not restricted_patient_grant_is_valid(grant_rows[0]):
+                raise EnrollmentConflict("One active hospital-scoped restricted Patient grant is required.")
+
+            policy.authorize_first_visit_clinical_link(
+                actor=actor,
+                request=request,
+                request_record=record,
+                patient=patient,
+                portal_user=portal_user,
+                appointment=appointment,
+                hospital_id=hospital_id,
+                replay=False,
+            )
+            policy.validate_first_visit_clinical_link(
+                actor=actor,
+                request_record=record,
+                patient=patient,
+                portal_user=portal_user,
+                appointment=appointment,
+                hospital_id=hospital_id,
+                evidence_references=record.evidence_references,
+                decision_policy_version=record.policy_version,
+            )
+            if not policy.verify_portal_account_ownership(
+                actor=actor,
+                request_record=record,
+                patient=patient,
+                portal_user=portal_user,
+                references=record.evidence_references,
+                hospital_id=hospital_id,
+            ):
+                raise PermissionDenied("Patient Portal account ownership is not established by approved evidence.")
+
+            # Patient and appointment rows, the IAM adapter and linkage audit
+            # all participate in this transaction. Any adapter error rolls back.
+            # Let the IAM-owned service validate/transition the still-valid
+            # restricted grant first. The surrounding transaction makes the
+            # subsequent PAT/appointment writes atomic with that transition.
+            transition.transition_restricted_patient_to_linked_patient(
+                actor=actor,
+                user=portal_user,
+                patient=patient,
+                hospital=appointment.department.hospital,
+                restricted_grant=grant_rows[0],
+                request=request,
+                verification_request=record,
+                policy_version=str(policy.policy_version),
+            )
+            patient.portal_user = portal_user
+            patient.updated_by_id = actor.id
+            patient.save(update_fields=["portal_user", "updated_by_id"])
+            appointment.patient = patient
+            appointment.save(update_fields=["patient"])
+
+            record.linked_by = actor
+            record.linked_at = timezone.now()
+            record.linkage_policy_version = str(policy.policy_version)
+            record.linkage_idempotency_key_hash = key_hash
+            record.linkage_fingerprint = fingerprint
+            record.save(
+                update_fields=[
+                    "linked_by", "linked_at", "linkage_policy_version",
+                    "linkage_idempotency_key_hash", "linkage_fingerprint", "updated_at",
+                ]
+            )
+            record_audit_event(
+                request=request,
+                actor_user=actor,
+                action="patient.first_visit_clinical_link.completed",
+                module_code="FR-PAT",
+                resource_type="FirstVisitVerificationRequest",
+                resource_id=record.id,
+                patient_id=patient.id,
+                after_snapshot={
+                    "hospital_id": str(hospital_id),
+                    "appointment_id": str(appointment.id),
+                    "portal_user_id": str(portal_user.id),
+                    "policy_version": str(policy.policy_version),
+                    "iam_transition": "completed",
+                },
+            )
+            return record
+    except Exception as exc:
+        _audit_denial(
+            request,
+            actor,
+            action="patient.first_visit_clinical_link.denied",
+            patient=patient,
             reason=type(exc).__name__,
         )
         raise

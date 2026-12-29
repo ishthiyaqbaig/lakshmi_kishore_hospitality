@@ -1,8 +1,12 @@
 from django.urls import path
 
 from .enrollment_views import (
+    ConfirmFirstVisitAccountOwnershipView,
+    FirstVisitClinicalLinkView,
+    FirstVisitVerificationQueueView,
     FirstVisitVerificationReviewView,
     FirstVisitVerificationView,
+    MyFirstVisitVerificationQueueView,
     PatientIdentityVerificationDecisionView,
     PatientIdentityVerificationRequestView,
     PatientPortalEnrollmentRequestView,
@@ -25,6 +29,21 @@ from .views import (
 
 urlpatterns = [
     path(
+        "first-visit-verifications/mine/",
+        MyFirstVisitVerificationQueueView.as_view(),
+        name="patients-first-visit-verification-own-queue",
+    ),
+    path(
+        "first-visit-verifications/<str:verification_id>/confirm-account-ownership/",
+        ConfirmFirstVisitAccountOwnershipView.as_view(),
+        name="patients-first-visit-account-ownership-confirm",
+    ),
+    path(
+        "first-visit-verifications/pending/",
+        FirstVisitVerificationQueueView.as_view(),
+        name="patients-first-visit-verification-pending-queue",
+    ),
+    path(
         "first-visit-appointments/<str:appointment_id>/verification/",
         FirstVisitVerificationView.as_view(),
         name="patients-first-visit-verification",
@@ -33,6 +52,11 @@ urlpatterns = [
         "first-visit-verifications/<str:verification_id>/review/",
         FirstVisitVerificationReviewView.as_view(),
         name="patients-first-visit-verification-review",
+    ),
+    path(
+        "first-visit-verifications/<str:verification_id>/link/",
+        FirstVisitClinicalLinkView.as_view(),
+        name="patients-first-visit-clinical-link",
     ),
     path("", PatientCollectionView.as_view(), name="patients-collection"),
     path(

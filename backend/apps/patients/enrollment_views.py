@@ -14,9 +14,11 @@ from apps.iam.permissions import PortalPermission
 
 from .dependencies import validate_idempotency_key_header
 from .enrollment_serializers import (
+    FirstVisitVerificationQueueItemSerializer,
     FirstVisitVerificationRequestSerializer,
     FirstVisitVerificationReviewSerializer,
     FirstVisitVerificationStatusSerializer,
+    MyFirstVisitVerificationSerializer,
     PatientIdentityVerificationDecisionResponseSerializer,
     PatientIdentityVerificationDecisionSerializer,
     PatientIdentityVerificationRequestSerializer,
@@ -27,8 +29,13 @@ from .enrollment_serializers import (
 from .enrollment_services import (
     EnrollmentConflict,
     EnrollmentPolicyUnavailable,
+    confirm_first_visit_account_ownership,
     decide_identity_verification,
+    first_visit_link_eligibility,
     get_first_visit_verification_status,
+    link_verified_first_visit_patient,
+    list_first_visit_verification_queue,
+    list_my_first_visit_verifications,
     request_first_visit_verification,
     request_identity_verification,
     request_patient_portal_enrollment,
@@ -249,6 +256,7 @@ class FirstVisitVerificationView(_PatientEnrollmentStaffView):
             .first()
         )
 
+
     @extend_schema(
         summary="Get first-visit identity-verification status for a pre-registration appointment",
         responses={200: FirstVisitVerificationStatusSerializer, 401: dict, 403: dict, 404: dict},
@@ -336,17 +344,81 @@ class FirstVisitVerificationView(_PatientEnrollmentStaffView):
         )
 
 
+class FirstVisitVerificationQueueView(_PatientEnrollmentStaffView):
+    """Hospital-scoped pending queue; policy adapter makes the verifier decision."""
+
+    permission_classes = [PatientEnrollmentStaffPermission]
+    permission_map = {"GET": [("FR-PAT", "identity-verification", PermissionAction.VIEW)]}
+    allowed_workspaces = ("administration",)
+    allowed_role_codes = ("R-01",)
+    audit_module_code = "FR-PAT"
+    audit_resource_type = "FirstVisitVerificationRequest"
+
+    @extend_schema(
+        summary="List first-visit verification requests authorized for the active verifier",
+        responses={200: FirstVisitVerificationQueueItemSerializer(many=True), 401: dict, 403: dict, 503: dict},
+        tags=["Patients"],
+    )
+    def get(self, request):
+        hospital_id = _grant_hospital_id(getattr(request, "active_grant", None))
+        if hospital_id is None:
+            return api_error(
+                code="PATIENT_ENROLLMENT_POLICY_UNAVAILABLE",
+                message="An active hospital-scoped verifier grant is required.",
+                status_code=503,
+                request=request,
+                retryable=False,
+            )
+        try:
+            records = list_first_visit_verification_queue(
+                request=request, actor=request.user, hospital_id=hospital_id
+            )
+        except EnrollmentPolicyUnavailable as exc:
+            return self._domain_error(request, exc)
+        payload = []
+        for record in records:
+            item = _first_visit_status_payload(record)
+            item["link_available"], item["link_blocker"] = first_visit_link_eligibility(
+                request=request,
+                actor=request.user,
+                record=record,
+                hospital_id=hospital_id,
+            )
+            item["appointment_number"] = record.appointment.appointment_number
+            item["portal_user_id"] = record.portal_user_id
+            item["evidence_references"] = record.evidence_references
+            payload.append(item)
+            record_audit_event(
+                request=request,
+                actor_user=request.user,
+                action="patient.first_visit_verification.queue_item_viewed",
+                module_code="FR-PAT",
+                resource_type="FirstVisitVerificationRequest",
+                resource_id=record.id,
+                patient_id=record.candidate_patient_id,
+                outcome=AuditOutcome.SUCCESS,
+                after_snapshot={
+                    "hospital_id": str(hospital_id),
+                    "appointment_id": str(record.appointment_id),
+                },
+            )
+        return api_success(
+            FirstVisitVerificationQueueItemSerializer(payload, many=True).data,
+            request=request,
+        )
+
+
 class FirstVisitVerificationReviewView(_PatientEnrollmentStaffView):
     """Separately authorized verifier review; policy adapter owns verifier rules."""
 
-    def get_permission_department_id(self, request):
-        from .models import FirstVisitVerificationRequest
+    permission_map = {"POST": [("FR-PAT", "identity-verification", PermissionAction.DECIDE)]}
+    allowed_workspaces = ("administration",)
+    allowed_role_codes = ("R-01",)
 
-        return (
-            FirstVisitVerificationRequest.objects.filter(id=self.kwargs.get("verification_id"))
-            .values_list("appointment__department_id", flat=True)
-            .first()
-        )
+    def get_permission_department_id(self, request):
+        # The approved ENR-07A permission is hospital scoped, never implicitly
+        # satisfied by a department assignment.
+        return None
 
     @extend_schema(
         summary="Record a separately authorized first-visit identity and account-ownership review",
@@ -396,6 +468,170 @@ class FirstVisitVerificationReviewView(_PatientEnrollmentStaffView):
         )
 
 
+class FirstVisitClinicalLinkView(_PatientEnrollmentStaffView):
+    """Complete the policy-approved final link for a reviewed first visit."""
+
+    permission_map = {
+        "POST": [("FR-PAT", "identity-linkage", PermissionAction.FINALIZE)],
+    }
+    allowed_workspaces = ("administration",)
+    allowed_role_codes = ("R-01",)
+    audit_module_code = "FR-PAT"
+    audit_resource_type = "FirstVisitVerificationRequest"
+
+    def get_permission_department_id(self, request):
+        return None
+
+    @extend_schema(
+        summary="Complete policy-authorized first-visit clinical Patient linkage",
+        parameters=[IDEMPOTENCY_PARAMETER],
+        responses={200: FirstVisitVerificationStatusSerializer, 401: dict, 403: dict, 404: dict, 409: dict, 503: dict},
+        tags=["Patients"],
+    )
+    def post(self, request, verification_id: str):
+        from .models import FirstVisitVerificationRequest
+
+        grant_hospital_id = _grant_hospital_id(getattr(request, "active_grant", None))
+        record = (
+            FirstVisitVerificationRequest.objects.select_related("appointment__department")
+            .filter(id=verification_id)
+            .first()
+        )
+        if (
+            record is None
+            or grant_hospital_id is None
+            or record.hospital_id != grant_hospital_id
+            or record.appointment.department.hospital_id != grant_hospital_id
+        ):
+            return api_error(
+                code="FIRST_VISIT_VERIFICATION_NOT_FOUND",
+                message="First-visit verification request is not available.",
+                status_code=404,
+                request=request,
+                retryable=False,
+            )
+        try:
+            record = link_verified_first_visit_patient(
+                request,
+                verification_id=record.id,
+                actor=request.user,
+                hospital_id=grant_hospital_id,
+                idempotency_key=validate_idempotency_key_header(
+                    request.headers.get("Idempotency-Key")
+                ),
+            )
+        except (EnrollmentConflict, EnrollmentPolicyUnavailable) as exc:
+            return self._domain_error(request, exc)
+        return api_success(
+            FirstVisitVerificationStatusSerializer(_first_visit_status_payload(record)).data,
+            request=request,
+        )
+
+
+class MyFirstVisitVerificationQueueView(APIView):
+    """Restricted Patient view of only their own first-visit verification state."""
+
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("patient",)
+    restricted_patient_operation = "first_visit.verification_status.view"
+    audit_module_code = "FR-PAT"
+    audit_resource_type = "FirstVisitVerificationRequest"
+
+    @extend_schema(
+        summary="List first-visit verification status for the authenticated Patient account",
+        responses={200: MyFirstVisitVerificationSerializer(many=True), 401: dict, 403: dict},
+        tags=["Patients"],
+    )
+    def get(self, request):
+        grant = getattr(request, "active_grant", None)
+        hospital_id = _grant_hospital_id(grant)
+        if hospital_id is None:
+            return api_error(
+                code="FIRST_VISIT_VERIFICATION_NOT_FOUND",
+                message="First-visit verification status is not available.",
+                status_code=404,
+                request=request,
+                retryable=False,
+            )
+        records = list_my_first_visit_verifications(
+            request=request, actor=request.user, hospital_id=hospital_id
+        )
+        payload = [
+            {
+                "id": record.id,
+                "appointment_id": record.appointment_id,
+                "appointment_number": record.appointment.appointment_number,
+                "state": record.state,
+                "account_owner_confirmed": record.portal_account_owner_confirmed_at is not None,
+                "account_owner_confirmed_at": record.portal_account_owner_confirmed_at,
+            }
+            for record in records
+        ]
+        for record in records:
+            record_audit_event(
+                request=request,
+                actor_user=request.user,
+                action="patient.first_visit.account_ownership_status.viewed",
+                module_code="FR-PAT",
+                resource_type="FirstVisitVerificationRequest",
+                resource_id=record.id,
+                outcome=AuditOutcome.ALLOWED,
+                after_snapshot={"hospital_id": str(hospital_id)},
+            )
+        return api_success(MyFirstVisitVerificationSerializer(payload, many=True).data, request=request)
+
+
+class ConfirmFirstVisitAccountOwnershipView(APIView):
+    """R-14 self-confirmation of control over the authenticated Portal account."""
+
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("patient",)
+    restricted_patient_operation = "first_visit.account_ownership.confirm"
+    audit_module_code = "FR-PAT"
+    audit_resource_type = "FirstVisitVerificationRequest"
+
+    @extend_schema(
+        summary="Confirm control of the authenticated Patient Portal account for a first visit",
+        responses={200: MyFirstVisitVerificationSerializer, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Patients"],
+    )
+    def post(self, request, verification_id: str):
+        grant = getattr(request, "active_grant", None)
+        hospital_id = _grant_hospital_id(grant)
+        if hospital_id is None:
+            return api_error(
+                code="FIRST_VISIT_VERIFICATION_NOT_FOUND",
+                message="First-visit verification status is not available.",
+                status_code=404,
+                request=request,
+                retryable=False,
+            )
+        try:
+            record = confirm_first_visit_account_ownership(
+                request=request,
+                verification_id=verification_id,
+                actor=request.user,
+                hospital_id=hospital_id,
+            )
+        except (EnrollmentConflict, EnrollmentPolicyUnavailable) as exc:
+            return api_error(
+                code="FIRST_VISIT_VERIFICATION_CONFLICT",
+                message=str(exc),
+                status_code=409,
+                request=request,
+                retryable=False,
+            )
+        payload = {
+            "id": record.id,
+            "appointment_id": record.appointment_id,
+            "appointment_number": record.appointment.appointment_number,
+            "state": record.state,
+            "account_owner_confirmed": True,
+            "account_owner_confirmed_at": record.portal_account_owner_confirmed_at,
+        }
+        return api_success(MyFirstVisitVerificationSerializer(payload).data, request=request)
+
+
 def _first_visit_status_payload(record):
     patient = record.candidate_patient
     patient_name = " ".join(
@@ -416,6 +652,9 @@ def _first_visit_status_payload(record):
         "reviewed_at": record.reviewed_at,
         "decision_code": record.decision_code,
         "policy_version": record.policy_version,
+        "portal_account_owner_confirmed_at": record.portal_account_owner_confirmed_at,
         "link_available": False,
         "link_blocker": "FINAL_LINK_POLICY_REQUIRED",
+        "linked_by_id": record.linked_by_id,
+        "linked_at": record.linked_at,
     }

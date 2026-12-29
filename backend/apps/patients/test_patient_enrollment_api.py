@@ -11,9 +11,12 @@ from apps.iam.models import IdentityType
 from apps.iam.permissions import PortalPermission
 from apps.patients.enrollment_services import (
     EnrollmentPolicyUnavailable,
+    list_first_visit_verification_queue,
     review_first_visit_verification,
 )
 from apps.patients.enrollment_views import (
+    FirstVisitClinicalLinkView,
+    FirstVisitVerificationQueueView,
     FirstVisitVerificationView,
     PatientEnrollmentStaffPermission,
     PatientIdentityVerificationRequestView,
@@ -57,7 +60,7 @@ class PatientEnrollmentApiBoundaryTests(SimpleTestCase):
             response = PatientIdentityVerificationRequestView.as_view()(
                 request, patient_id=str(patient_id)
             )
-        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.status_code, 503, response.data)
         self.assertEqual(response.data["error"]["code"], "PATIENT_ENROLLMENT_POLICY_UNAVAILABLE")
 
     def test_routes_are_registered_under_the_pat_namespace(self):
@@ -68,6 +71,10 @@ class PatientEnrollmentApiBoundaryTests(SimpleTestCase):
         self.assertEqual(
             resolve("/api/v1/patients/00000000-0000-0000-0000-000000000001/identity-verifications/").url_name,
             "patients-identity-verification-request",
+        )
+        self.assertEqual(
+            resolve("/api/v1/patients/first-visit-verifications/pending/").func.view_class,
+            FirstVisitVerificationQueueView,
         )
         self.assertEqual(
             resolve(
@@ -81,6 +88,26 @@ class PatientEnrollmentApiBoundaryTests(SimpleTestCase):
             ).func.view_class,
             FirstVisitVerificationView,
         )
+        self.assertEqual(
+            resolve(
+                "/api/v1/patients/first-visit-verifications/00000000-0000-0000-0000-000000000001/link/"
+            ).func.view_class,
+            FirstVisitClinicalLinkView,
+        )
+
+    def test_reception_link_policy_blocker_uses_structured_service_unavailable(self):
+        response = FirstVisitClinicalLinkView._domain_error(
+            SimpleNamespace(), EnrollmentPolicyUnavailable("approval required")
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data["error"]["code"], "PATIENT_ENROLLMENT_POLICY_UNAVAILABLE")
+
+    def test_verifier_queue_policy_blocker_uses_structured_service_unavailable(self):
+        response = FirstVisitVerificationQueueView._domain_error(
+            SimpleNamespace(), EnrollmentPolicyUnavailable("approval required")
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data["error"]["code"], "PATIENT_ENROLLMENT_POLICY_UNAVAILABLE")
 
     @override_settings(PATIENT_ENROLLMENT_POLICY_PROVIDER=None)
     def test_first_visit_review_stays_fail_closed_without_approved_policy(self):
@@ -97,4 +124,13 @@ class PatientEnrollmentApiBoundaryTests(SimpleTestCase):
                 decision_code="synthetic-decision",
                 evidence_references=["synthetic-evidence-reference"],
                 idempotency_key="review-test-01",
+            )
+
+    @override_settings(PATIENT_ENROLLMENT_POLICY_PROVIDER=None)
+    def test_verifier_queue_is_unavailable_without_approved_policy(self):
+        with self.assertRaises(EnrollmentPolicyUnavailable):
+            list_first_visit_verification_queue(
+                request=SimpleNamespace(),
+                actor=SimpleNamespace(id=uuid4()),
+                hospital_id=uuid4(),
             )

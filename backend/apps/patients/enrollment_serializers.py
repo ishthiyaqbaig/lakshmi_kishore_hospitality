@@ -96,6 +96,26 @@ class FirstVisitVerificationStatusSerializer(serializers.Serializer):
     reviewed_at = serializers.DateTimeField(allow_null=True)
     decision_code = serializers.CharField()
     policy_version = serializers.CharField()
+    portal_account_owner_confirmed_at = serializers.DateTimeField(allow_null=True)
     link_available = serializers.BooleanField()
     link_blocker = serializers.CharField(allow_blank=True)
+    linked_by_id = serializers.UUIDField(allow_null=True)
+    linked_at = serializers.DateTimeField(allow_null=True)
     created = serializers.BooleanField(required=False)
+
+
+class FirstVisitVerificationQueueItemSerializer(FirstVisitVerificationStatusSerializer):
+    """Minimal identity and provenance needed by a policy-authorized verifier."""
+
+    appointment_number = serializers.CharField()
+    portal_user_id = serializers.UUIDField()
+    evidence_references = serializers.ListField(child=serializers.CharField())
+
+
+class MyFirstVisitVerificationSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    appointment_id = serializers.UUIDField()
+    appointment_number = serializers.CharField()
+    state = serializers.ChoiceField(choices=FirstVisitVerificationState.choices)
+    account_owner_confirmed = serializers.BooleanField()
+    account_owner_confirmed_at = serializers.DateTimeField(allow_null=True)

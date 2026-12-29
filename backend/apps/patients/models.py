@@ -421,6 +421,18 @@ class FirstVisitVerificationRequest(NonDeletableModelMixin):
     decision_code = models.CharField(max_length=64, blank=True, default="")
     evidence_references = models.JSONField(default=list, blank=True)
     policy_version = models.CharField(max_length=80, blank=True, default="")
+    portal_account_owner_confirmed_at = models.DateTimeField(null=True, blank=True)
+    linked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="first_visit_clinical_links_completed",
+    )
+    linked_at = models.DateTimeField(null=True, blank=True)
+    linkage_policy_version = models.CharField(max_length=80, blank=True, default="")
+    linkage_idempotency_key_hash = models.CharField(max_length=64, blank=True, default="")
+    linkage_fingerprint = models.CharField(max_length=64, blank=True, default="")
     requested_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -476,6 +488,26 @@ class FirstVisitVerificationRequest(NonDeletableModelMixin):
                     )
                 ),
                 name="ck_pat_first_visit_review_state",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        linked_by__isnull=True,
+                        linked_at__isnull=True,
+                        linkage_policy_version="",
+                        linkage_idempotency_key_hash="",
+                        linkage_fingerprint="",
+                    )
+                    | Q(
+                        state=FirstVisitVerificationState.VERIFIED,
+                        linked_by__isnull=False,
+                        linked_at__isnull=False,
+                        linkage_policy_version__gt="",
+                        linkage_idempotency_key_hash__gt="",
+                        linkage_fingerprint__gt="",
+                    )
+                ),
+                name="ck_pat_first_visit_link_state",
             ),
         ]
 

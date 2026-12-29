@@ -4,8 +4,11 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Protocol
 
+# pyrefly: ignore[missing-import]
 from django.db import transaction
+# pyrefly: ignore[missing-import]
 from django.db.models import Q
+# pyrefly: ignore[missing-import]
 from django.utils import timezone
 
 from apps.administration.models import HospitalProfile, SystemConfiguration
