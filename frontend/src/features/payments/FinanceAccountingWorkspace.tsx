@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
@@ -26,11 +27,13 @@ import { FinanceReceiptVoucherDraftWorkspace } from "./FinanceReceiptVoucherDraf
 import { FinancePaymentVoucherDraftWorkspace } from "./FinancePaymentVoucherDraftWorkspace";
 import { FinanceContraVoucherDraftWorkspace } from "./FinanceContraVoucherDraftWorkspace";
 import { FinanceAdjustmentWorkspace } from "./FinanceAdjustmentWorkspace";
+import { FinanceControlsWorkspace } from "./FinanceControlsWorkspace";
+import { FinanceReviewWorkspace } from "./FinanceReviewWorkspace";
 import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
 import { FinanceExpenseCategoryWorkspace } from "./FinanceExpenseCategoryWorkspace";
-import { FinanceSubledgerPanel } from "./FinanceSubledgerPanel";
 import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
 import { FinanceOpeningBalanceWorkspace } from "./FinanceOpeningBalanceWorkspace";
+import { FinanceSubledgerPanel } from "./FinanceSubledgerPanel";
 
 type Permission = {
   module_code: string;
@@ -116,7 +119,8 @@ type Journal = {
   created_by_id: string | null;
   submitted_by_id: string | null;
   reversal_of: string | null;
-  lines?: Array<{ id: string; account: string; debit: string; credit: string }>;
+  lines?: Array<{ id: string; account: string; debit: string; credit: string;
+    account_code: string; account_name: string; cost_centre_code: string | null }>;
 };
 type JournalAttachment = {
   id: string;
@@ -130,11 +134,16 @@ type JournalAttachment = {
   created_at: string;
 };
 type LedgerData = {
+  total_debit: string;
+  total_credit: string;
   account: Account;
   opening_balance: string;
   closing_balance: string;
   entries: Array<{
     line_id: string;
+    source_system: string;
+    source_reference: string;
+    reversal_of: string | null;
     entry_id: string;
     entry_number: string;
     entry_date: string;
@@ -144,12 +153,63 @@ type LedgerData = {
     running_balance: string;
   }>;
 };
+function LedgerSource({ line, journalAccess, voucherAccess }: {
+  line: LedgerData["entries"][number]; journalAccess: boolean; voucherAccess: boolean;
+}) {
+  const [detail, setDetail] = useState<Journal | null>(null);
+  const [voucher, setVoucher] = useState<{voucher_number:string; counterparty:string; amount:string} | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const showVoucher = voucherAccess && line.source_system === "FR-FIN-VOUCHER";
+  if (!journalAccess && !showVoucher) return <>{line.entry_number}</>;
+  async function load() {
+    setLoading(true);
+    setError("");
+    try {
+      if (journalAccess) {
+        const result = await apiRequest<Journal>("/finance/journal-entries/" + line.entry_id + "/");
+        if (result.data.status !== "posted") throw Error();
+        setDetail(result.data);
+      }
+      if (showVoucher) {
+        const result = await apiRequest<Array<{id:string; voucher_number:string; counterparty:string; amount:string}>>(
+          "/finance/vouchers/?journal_entry_id=" + line.entry_id);
+        const linked = result.data.find(row => row.id === line.source_reference);
+        if (!linked) throw Error();
+        setVoucher(linked);
+      }
+    } catch {
+      setError("Unable to verify the linked source. Close and reopen to retry.");
+    } finally {
+      setLoading(false);
+    }
+  }
+  return <details onToggle={event => {
+    if (event.currentTarget.open && !loading) void load();
+  }}>
+    <summary className="cursor-pointer underline">{line.entry_number}</summary>
+    {loading ? <p>Loading source…</p> : error ? <p role="alert">{error}</p> : <>
+      {journalAccess && detail && <div className="min-w-64">
+        <p>Journal totals · {detail.total_debit} debit · {detail.total_credit} credit</p>
+        {detail.lines?.map(item => <p key={item.id}>
+          {item.account_code} {item.account_name} {item.cost_centre_code ?? ""} · {item.debit} / {item.credit}
+        </p>)}
+      </div>}
+      {showVoucher && voucher && <p>Voucher {voucher.voucher_number} · {voucher.counterparty} · {voucher.amount}</p>}
+    </>}
+  </details>;
+}
+
 type TrialData = {
   accounts: Array<{
     account_id: string;
     account_code: string;
     account_name: string;
     debit_balance: string;
+    opening_debit: string;
+    opening_credit: string;
+    debit: string;
+    credit: string;
     credit_balance: string;
   }>;
   total_debit: string;
@@ -213,6 +273,13 @@ type DashboardData = {
   recent_transactions: Journal[];
 };
 type StatementData = {
+  cumulative_net_result?: string;
+  prior_posted_net?: string;
+  closing_posted_net?: string;
+  ledger_difference?: string;
+  unclassified_net_movement?: string;
+  classified_movements?: Record<string,string>;
+  unclassified_lines?: number;
   revenue?: string;
   expenses?: string;
   net_result?: string;
@@ -273,6 +340,22 @@ function allowed(
   );
 }
 
+function downloadRows(name: string, rows: object[]) {
+  const fields = Object.keys(rows[0]);
+  const quote = (value: unknown) => {
+    const text = String(value ?? "");
+    const prefix = /^\s*[=+@-]/.test(text) && !/^-?\d+(\.\d+)?$/.test(text) ? "'" : "";
+    return '"' + prefix + text.replaceAll('"', '""') + '"';
+  };
+  const csv = [fields, ...rows.map(row => fields.map(key => Reflect.get(row, key)))]
+    .map(row => row.map(quote).join(",")).join("\r\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\uFEFF", csv], {type:"text/csv;charset=utf-8"}));
+  link.download = name + ".csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 function accountDepth(account: Account, accounts: Account[]) {
   const byId = new Map(accounts.map((row) => [row.id, row]));
   const seen = new Set<string>([account.id]);
@@ -297,8 +380,10 @@ function query(values: Record<string, string>) {
 
 export function FinanceAccountingWorkspace({
   permissions,
+  initialSection = "Journals",
 }: {
   permissions: readonly Permission[];
+  initialSection?: string;
 }) {
   const userId = useContext(AuthContext)?.user?.id ?? null;
   const sections = [
@@ -354,13 +439,12 @@ export function FinanceAccountingWorkspace({
     ],
     [
       "Voucher Approvals",
-      allowed(permissions, "voucher", "view") ||
-        allowed(permissions, "voucher_approval", "approve") ||
-        allowed(permissions, "voucher_approval", "reject") ||
-        allowed(permissions, "voucher_post", "approve"),
+      allowed(permissions, "voucher", "view"),
     ],
+    ["Petty Cash Movements", allowed(permissions, "petty_cash_movement", "view") ||
+      allowed(permissions, "petty_cash_movement", "create")],
     [
-      "Financial Adjustments",
+      "Adjustment Approvals",
       allowed(permissions, "financial_adjustment", "view") ||
         allowed(permissions, "financial_adjustment", "create") ||
         allowed(permissions, "financial_adjustment_approval", "approve") ||
@@ -384,18 +468,33 @@ export function FinanceAccountingWorkspace({
     ],
     [
       "Expense Drafts",
-      allowed(permissions, "journal_entry", "view") ||
-        allowed(permissions, "journal_entry", "create") ||
+      allowed(permissions, "expense_draft", "view") ||
+        allowed(permissions, "expense_draft", "create") ||
         allowed(permissions, "expense_approval", "view") ||
         allowed(permissions, "expense_approval", "submit") ||
         allowed(permissions, "expense_approval", "approve") ||
         allowed(permissions, "expense_approval", "reject"),
     ],
+    ["Expense Authorities", allowed(permissions, "expense_approval_authority", "view")],
+    ["Period Reviews", allowed(permissions, "period", "view")],
+    ["Year Reviews", allowed(permissions, "period", "view")],
+    ["Bank Corrections", allowed(permissions, "bank_statement", "view")],
+    ["Expense Settlements", allowed(permissions,"expense_payout","view") && allowed(permissions,"expense_draft","view")],
+    ["Account Reconciliation", allowed(permissions, "account", "view") && allowed(permissions, "report", "view")],
+    ["Finance Policies", allowed(permissions, "finance_policy", "view")],
+    ["Tax Reporting", allowed(permissions, "report", "view")],
+    ["Expense Reconciliation", allowed(permissions, "report", "view") &&
+      allowed(permissions, "expense_draft", "view") && allowed(permissions, "expense_approval", "view") &&
+      allowed(permissions, "journal_entry", "view")],
+    ["Voucher Reconciliation", allowed(permissions, "report", "view") &&
+      allowed(permissions, "voucher", "view") && allowed(permissions, "journal_entry", "view")],
+    ["Reconciliation Exceptions", allowed(permissions, "report", "view") &&
+      allowed(permissions, "ar_invoice", "view") && allowed(permissions, "ap_invoice", "view")],
     ["Other Finance Workflows", allowed(permissions, "report", "view")],
   ]
     .filter((item) => item[1])
     .map((item) => item[0] as string);
-  const [section, setSection] = useState("Journals");
+  const [section, setSection] = useState(initialSection);
   const activeSection = sections.includes(section)
     ? section
     : (sections[0] ?? "");
@@ -432,6 +531,7 @@ export function FinanceAccountingWorkspace({
     Record<string, string>
   >({});
   const [journals, setJournals] = useState<Journal[]>([]);
+  const journalRequest = useRef(0);
   const [attachmentEntryId, setAttachmentEntryId] = useState("");
   const [journalAttachments, setJournalAttachments] = useState<
     JournalAttachment[]
@@ -444,6 +544,10 @@ export function FinanceAccountingWorkspace({
     to: "",
   });
   const [ledger, setLedger] = useState<LedgerData | null>(null);
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerExport, setLedgerExport] = useState("");
+  const [ledgerPages, setLedgerPages] = useState(1);
+  const canExport = allowed(permissions, "report", "export");
   const [trial, setTrial] = useState<TrialData | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [statement, setStatement] = useState<StatementData | null>(null);
@@ -462,6 +566,9 @@ export function FinanceAccountingWorkspace({
     fiscal_year_id: "",
     period_id: "",
   });
+  const [auditFilter, setAuditFilter] = useState({ action: "", resource_type: "", page: 1 });
+  const [auditPages, setAuditPages] = useState(1);
+  const [auditLoading, setAuditLoading] = useState(false);
   const [auditRows, setAuditRows] = useState<
     Array<{
       id: string;
@@ -469,6 +576,7 @@ export function FinanceAccountingWorkspace({
       actor: string | null;
       action: string;
       resource_type: string;
+      resource_id?: string;
       outcome: string;
       reason: string;
     }>
@@ -488,7 +596,28 @@ export function FinanceAccountingWorkspace({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const controlAllowed = useCallback((resource: string, action: string) => {
+    const prefix = activeSection === "Voucher Approvals" ? "voucher"
+      : activeSection === "Petty Cash Movements" ? "petty_cash_" : "financial_adjustment";
+    return resource.startsWith(prefix) && allowed(permissions, resource, action);
+  }, [activeSection, permissions]);
+
+  async function refreshJournalQueue() {
+    if (!allowed(permissions, "journal_entry", "view")) return;
+    const version = ++journalRequest.current;
+    setJournals([]);
+    setError("");
+    try {
+      const records = await list<Journal>("/finance/journal-entries/" +
+        query({ page_size: "100", ...journalFilter }));
+      if (version === journalRequest.current) setJournals(records);
+    } catch {
+      if (version === journalRequest.current) setError("Could not refresh the journal queue. Retry before reviewing.");
+    }
+  }
+
   const refresh = useCallback(async () => {
+    const version = ++journalRequest.current;
     setError("");
     try {
       const results = await Promise.allSettled([
@@ -523,7 +652,7 @@ export function FinanceAccountingWorkspace({
           : Promise.resolve([] as PostingMapping[]),
       ]);
       const [accountsResult, yearsResult, periodsResult, journalsResult,
-        costCentresResult, bankAccountsResult, statementLinesResult, postingMappingsResult] = results;
+        costCentresResult, bankAccountsResult, statementLinesResult, mappingsResult] = results;
       const a = accountsResult.status === "fulfilled" ? accountsResult.value : [];
       const y = yearsResult.status === "fulfilled" ? yearsResult.value : [];
       const p = periodsResult.status === "fulfilled" ? periodsResult.value : [];
@@ -531,21 +660,22 @@ export function FinanceAccountingWorkspace({
       const c = costCentresResult.status === "fulfilled" ? costCentresResult.value : [];
       const b = bankAccountsResult.status === "fulfilled" ? bankAccountsResult.value : [];
       const sl = statementLinesResult.status === "fulfilled" ? statementLinesResult.value : [];
+      const pm = mappingsResult.status === "fulfilled" ? mappingsResult.value : [];
       setAccounts(a);
       setYears(y);
       setPeriods(p);
-      setJournals(j);
+      if (version === journalRequest.current) setJournals(j);
       setCostCentres(c);
       setBankAccounts(b);
       setBankStatementLines(sl);
-      setPostingMappings(postingMappingsResult.status === "fulfilled" ? postingMappingsResult.value : []);
+      setPostingMappings(pm);
       if (!ledgerAccount && a.length) setLedgerAccount(a[0].id);
       if (!selectedBankAccount && b.length) setSelectedBankAccount(b[0].id);
       if ([accountsResult, yearsResult, periodsResult, journalsResult].some(
         (result) => result.status === "rejected",
       )) {
         setError("Some core finance records could not be loaded. Check this account’s Finance view access and retry.");
-      } else if ([costCentresResult, bankAccountsResult, statementLinesResult, postingMappingsResult].some(
+      } else if ([costCentresResult, bankAccountsResult, statementLinesResult, mappingsResult].some(
         (result) => result.status === "rejected",
       )) {
         setNotice("Core finance records loaded. Some cost centre, bank or posting mapping sections are unavailable for this account.");
@@ -563,7 +693,9 @@ export function FinanceAccountingWorkspace({
 
   useEffect(() => {
     if (!allowed(permissions, "report", "view")) return;
-    const qs = query(statementFilter);
+    let current = true;
+    setStatement(null);
+    const qs = query(activeSection === "Balance Sheet" ? { to: statementFilter.to } : statementFilter);
     if (activeSection === "Dashboard") {
       void apiRequest<DashboardData>(
         "/finance/dashboard/" +
@@ -571,20 +703,12 @@ export function FinanceAccountingWorkspace({
       )
         .then((response) => setDashboard(response.data))
         .catch(() => setError("Finance dashboard could not be loaded."));
-    } else if (activeSection === "Profit and Loss") {
-      void apiRequest<StatementData>("/finance/reports/profit-and-loss/" + qs)
-        .then((response) => setStatement(response.data))
-        .catch(() => setError("Profit and Loss report could not be loaded."));
-    } else if (activeSection === "Balance Sheet") {
-      void apiRequest<StatementData>("/finance/reports/balance-sheet/" + qs)
-        .then((response) => setStatement(response.data))
-        .catch(() => setError("Balance Sheet report could not be loaded."));
-    } else if (activeSection === "Cash Flow") {
-      void apiRequest<StatementData>("/finance/reports/cash-flow/" + qs)
-        .then((response) => setStatement(response.data))
-        .catch(() =>
-          setError("Cash flow movement report could not be loaded."),
-        );
+    } else if (["Profit and Loss", "Balance Sheet", "Cash Flow"].includes(activeSection)) {
+      const endpoint = activeSection === "Profit and Loss" ? "profit-and-loss"
+        : activeSection === "Balance Sheet" ? "balance-sheet" : "cash-flow";
+      void apiRequest<StatementData>("/finance/reports/" + endpoint + "/" + qs)
+        .then((response) => { if (current) setStatement(response.data); })
+        .catch(() => { if (current) setError(activeSection + " report could not be loaded."); });
     } else if (activeSection === "Department Revenue & Expense") {
       setDepartmentReportLoading(true);
       void apiRequest<DepartmentReportData>(
@@ -599,20 +723,26 @@ export function FinanceAccountingWorkspace({
         )
         .finally(() => setDepartmentReportLoading(false));
     } else if (activeSection === "Finance Audit History") {
-      void list<{
-        id: string;
-        event_time: string;
-        actor: string | null;
-        action: string;
-        resource_type: string;
-        outcome: string;
-        reason: string;
-      }>("/finance/audit-history/?page_size=100")
-        .then(setAuditRows)
-        .catch(() => setError("Finance audit history could not be loaded."));
+      setAuditLoading(true);
+      setAuditRows([]);
+      setAuditPages(1);
+      void apiRequest<typeof auditRows | { results: typeof auditRows }>(
+        "/finance/audit-history/" + query({
+          page_size: "50", page: String(auditFilter.page),
+          action: auditFilter.action, resource_type: auditFilter.resource_type,
+        }),
+      ).then(({data, meta}) => {
+        if (!current) return;
+        setAuditRows(Array.isArray(data) ? data : data.results);
+        setAuditPages(Number(meta.pagination?.total_pages ?? 1));
+      }).catch(() => {
+        if (current) setError("Finance audit history could not be loaded.");
+      }).finally(() => { if (current) setAuditLoading(false); });
     }
+    return () => { current = false; };
   }, [
     activeSection,
+    auditFilter,
     dashboardScope,
     departmentReportFilter,
     permissions,
@@ -650,6 +780,7 @@ export function FinanceAccountingWorkspace({
         FormDataEntryValue
       >;
       if (values.parent === "") delete values.parent;
+      if (values.department === "") delete values.department;
       if (path === "/finance/accounts/")
         values.is_postable =
           formData.get("is_postable") === "true" ? "true" : "false";
@@ -799,7 +930,7 @@ export function FinanceAccountingWorkspace({
         method: "POST",
         body: JSON.stringify({ reason }),
       });
-      setNotice("Finance period reopened and recorded in audit history.");
+      setNotice("Reopening requested. The period stays closed until independent approval.");
       await refresh();
     } catch {
       setError(
@@ -964,12 +1095,14 @@ export function FinanceAccountingWorkspace({
           lines: [
             {
               account_id: debitAccount,
+              ...(data.get("debit_centre") ? {cost_centre_id: data.get("debit_centre")} : {}),
               description: "Debit",
               debit: amount,
               credit: "0.00",
             },
             {
               account_id: creditAccount,
+              ...(data.get("credit_centre") ? {cost_centre_id: data.get("credit_centre")} : {}),
               description: "Credit",
               debit: "0.00",
               credit: amount,
@@ -989,24 +1122,21 @@ export function FinanceAccountingWorkspace({
     }
   }
 
-  async function loadLedger(event: FormEvent) {
-    event.preventDefault();
-    if (!ledgerAccount) return;
+  async function loadLedger(event?: FormEvent, page = 1,
+    account = ledgerAccount, from = ledgerFrom, to = ledgerTo, reference = ledgerRef) {
+    event?.preventDefault();
+    if (!account) return;
     setBusy(true);
     setError("");
     try {
-      const result = await apiRequest<LedgerData>(
-        "/finance/ledger/" +
-          ledgerAccount +
-          "/" +
-          query({
-            from: ledgerFrom,
-            to: ledgerTo,
-            journal_reference: ledgerRef,
-            page_size: "100",
-          }),
-      );
+      const path = "/finance/ledger/" + account + "/";
+      const filters = { from, to, journal_reference: reference };
+      const result = await apiRequest<LedgerData>(path +
+        query({ ...filters, page: String(page), page_size: "100" }));
+      setLedgerExport(path + query({ ...filters, export: "csv" }));
       setLedger(result.data);
+      setLedgerPage(page);
+      setLedgerPages(Number(result.meta.pagination?.total_pages ?? 1));
     } catch {
       setError(
         "General Ledger could not be loaded. Check account and date filters.",
@@ -1035,6 +1165,19 @@ export function FinanceAccountingWorkspace({
     }
   }
 
+  function drill(code: string, from: string, to: string) {
+    const account = accounts.find(row => row.code === code);
+    if (!account) return <span>{code}</span>;
+    return <button className="underline" title="View ledger" onClick={()=>{
+      setLedger(null);
+      setLedgerAccount(account.id);
+      setLedgerFrom(from);
+      setLedgerTo(to);
+      setLedgerRef("");
+      setSection("General Ledger");
+      void loadLedger(undefined, 1, account.id, from, to, "");
+    }}>{code}</button>;
+  }
   const openPeriods = periods.filter((period) => period.status === "open");
   const postable = accounts.filter(
     (account) => account.is_active && account.is_postable,
@@ -1096,7 +1239,10 @@ export function FinanceAccountingWorkspace({
             <Button
               key={name}
               variant={activeSection === name ? "default" : "secondary"}
-              onClick={() => setSection(name)}
+              onClick={() => {
+                setSection(name);
+                if (name === "Journals") void refreshJournalQueue();
+              }}
             >
               {name}
             </Button>
@@ -1430,15 +1576,17 @@ export function FinanceAccountingWorkspace({
                   event.preventDefault();
                   const values = new FormData(event.currentTarget);
                   setStatementFilter({
-                    from: String(values.get("from") ?? ""),
+                    from: activeSection === "Balance Sheet" ? statementFilter.from : String(values.get("from") ?? ""),
                     to: String(values.get("to") ?? ""),
                   });
                 }}
               >
-                <label className="text-sm">
+                <label className="text-sm" hidden={activeSection === "Balance Sheet"}>
                   From
                   <input
                     name="from"
+                    defaultValue={statementFilter.from}
+                    disabled={activeSection === "Balance Sheet"}
                     type="date"
                     className="mt-1 w-full rounded border p-2"
                   />
@@ -1447,6 +1595,7 @@ export function FinanceAccountingWorkspace({
                   To / as of
                   <input
                     name="to"
+                    defaultValue={statementFilter.to}
                     type="date"
                     className="mt-1 w-full rounded border p-2"
                   />
@@ -1468,8 +1617,23 @@ export function FinanceAccountingWorkspace({
                       ? `Revenue ${statement.revenue} · Expenses ${statement.expenses} · Net result ${statement.net_result}`
                       : activeSection === "Balance Sheet"
                         ? `Assets ${statement.assets} · Liabilities ${statement.liabilities} · Equity ${statement.equity} · Difference ${statement.difference}`
-                        : `Net movement in configured bank accounts ${statement.net_movement}`}
+                        : `Net movement in configured bank accounts ${statement.net_movement} · Unclassified ${statement.unclassified_net_movement ?? "unknown"}`}
                   </p>
+                  {activeSection === "Balance Sheet" && statement.cumulative_net_result !== undefined && (
+                    <p>Cumulative revenue less expenses through cutoff {statement.cumulative_net_result} · Unexplained ledger difference {statement.ledger_difference}</p>
+                  )}
+                  {activeSection === "Cash Flow" && statement.prior_posted_net !== undefined && (
+                    <p>Prior posted net {statement.prior_posted_net} · Closing posted net {statement.closing_posted_net} · Ledger difference {statement.ledger_difference}</p>
+                  )}
+                  {activeSection === "Cash Flow" && statement.classified_movements && (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {Object.entries(statement.classified_movements).map(([name,amount]) =>
+                        <div className="rounded border p-3 capitalize" key={name}>{name} · {amount}</div>)}
+                      <p>Bank ledger lines awaiting classification · {statement.unclassified_lines}</p>
+                    </div>
+                  )}
+                  {canExport && statement.accounts.length > 0 && <Button onClick={() =>
+                    downloadRows(activeSection + "-provisional", statement.accounts)}>Export displayed accounts</Button>}
                   {statement.accounts.length ? (
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-sm">
@@ -1487,7 +1651,7 @@ export function FinanceAccountingWorkspace({
                         <tbody>
                           {statement.accounts.map((row) => (
                             <tr key={row.code} className="border-t">
-                              <td className="p-2">{row.code}</td>
+                              <td className="p-2">{drill(row.code, activeSection === "Balance Sheet" ? "" : statementFilter.from, statementFilter.to)}</td>
                               <td className="p-2">{row.name}</td>
                               <td className="p-2">{row.type}</td>
                               <td className="p-2">
@@ -1620,6 +1784,8 @@ export function FinanceAccountingWorkspace({
                 revenue {departmentReport.unattributed.revenue}, expenses{" "}
                 {departmentReport.unattributed.expenses}.
               </p>
+              {canExport && departmentReport.departments.length > 0 && <Button onClick={() =>
+                downloadRows("department-activity", departmentReport.departments)}>Export departments</Button>}
               {departmentReport.departments.length ? (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[620px] text-left text-sm">
@@ -1667,7 +1833,19 @@ export function FinanceAccountingWorkspace({
       {activeSection === "Finance Audit History" && !loading && (
         <Card className="overflow-x-auto">
           <h3 className="mb-3 font-semibold">Finance audit history</h3>
-          {auditRows.length ? (
+          <form className="flex flex-wrap items-end gap-3" onSubmit={event => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            setAuditFilter({action: String(data.get("action")).trim(),
+              resource_type: String(data.get("resource_type")).trim(), page: 1});
+          }}>
+            <label>Exact audit action<input name="action" defaultValue={auditFilter.action}
+              className="block rounded border p-2" /></label>
+            <label>Record type<input name="resource_type" defaultValue={auditFilter.resource_type}
+              className="block rounded border p-2" /></label>
+            <Button disabled={auditLoading}>Filter audit history</Button>
+          </form>
+          {auditLoading ? <p role="status">Loading history…</p> : auditRows.length ? (
             <table className="w-full min-w-[760px] text-left text-sm">
               <thead>
                 <tr>
@@ -1693,7 +1871,7 @@ export function FinanceAccountingWorkspace({
                     </td>
                     <td className="p-2">{row.actor ?? "System"}</td>
                     <td className="p-2">{row.action}</td>
-                    <td className="p-2">{row.resource_type}</td>
+                    <td className="p-2">{row.resource_type}<small className="block">{row.resource_id}</small></td>
                     <td className="p-2">{row.outcome}</td>
                     <td className="p-2">{row.reason}</td>
                   </tr>
@@ -1705,6 +1883,13 @@ export function FinanceAccountingWorkspace({
               No Finance audit events are available.
             </p>
           )}
+          {auditPages > 1 && <div className="flex items-center gap-3">
+            <Button disabled={auditLoading || auditFilter.page <= 1}
+              onClick={() => setAuditFilter(f => ({...f, page:f.page - 1}))}>Previous</Button>
+            <span>Page {auditFilter.page} of {auditPages}</span>
+            <Button disabled={auditLoading || auditFilter.page >= auditPages}
+              onClick={() => setAuditFilter(f => ({...f, page:f.page + 1}))}>Next</Button>
+          </div>}
         </Card>
       )}
 
@@ -1744,6 +1929,13 @@ export function FinanceAccountingWorkspace({
                     maxLength={500}
                     className="mt-1 w-full rounded border p-2"
                   />
+                </label>
+                <label className="text-sm">Department ID (optional)
+                  <input className="mt-1 w-full rounded border p-2" name="department"
+                    list="centre-departments" placeholder="Approved hospital department ID" />
+                  <datalist id="centre-departments">
+                    {[...departmentOptions.values()].map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  </datalist>
                 </label>
                 <Button disabled={busy}>Create cost centre</Button>
               </form>
@@ -1804,8 +1996,7 @@ export function FinanceAccountingWorkspace({
               <p className="text-sm text-muted">No cost centres configured.</p>
             )}
             <p className="mt-3 text-xs text-muted">
-              Department tagging and departmental reports remain disabled until
-              attribution rules are approved.
+              Only assign approved departments. A centre with journal activity retains its original department.
             </p>
           </Card>
         </div>
@@ -1980,11 +2171,37 @@ export function FinanceAccountingWorkspace({
                       required
                     />
                   </label>
+                  <label>Statement separator
+                    <select name="delimiter" className="block rounded border p-2">
+                      <option value="comma">Comma</option>
+                      <option value="semicolon">Semicolon</option>
+                      <option value="tab">Tab</option>
+                    </select>
+                  </label>
+                  <label>Statement date format
+                    <select name="date_format" className="block rounded border p-2">
+                      <option value="iso">YYYY-MM-DD</option>
+                      <option value="dmy">DD/MM/YYYY</option>
+                      <option value="mdy">MM/DD/YYYY</option>
+                      <option value="dmy_dash">DD-MM-YYYY</option>
+                    </select>
+                  </label>
+                  <details className="w-full">
+                    <summary>Map custom CSV headers</summary>
+                    <div className="flex flex-wrap gap-2">
+                      {["date", "reference", "description", "debit", "credit"].map(key =>
+                        <label key={key}>{key} column
+                          <input name={"column_" + key} maxLength={160} placeholder={key}
+                            className="block rounded border p-2" />
+                        </label>
+                      )}
+                    </div>
+                  </details>
                   <Button disabled={busy}>Validate and import</Button>
                 </form>
               )}
             <p className="text-xs text-muted">
-              Required headers: date, reference, description, debit, credit.
+              Default headers: date, reference, description, debit, credit.
               Limit: 5 MiB and 5,000 rows. Duplicate rows are detected by
               normalized content. Imported rows are never converted into
               journals automatically.
@@ -2078,6 +2295,25 @@ export function FinanceAccountingWorkspace({
                           <td className="p-2">{line.credit}</td>
                           <td className="p-2">{line.status}</td>
                           <td className="p-2">
+                            {line.status === "matched" && line.matched_journal_line &&
+                              allowed(permissions, "bank_statement", "approve") &&
+                              <form className="flex gap-2 mb-2" onSubmit={event => {
+                                event.preventDefault();
+                                const data = new FormData(event.currentTarget);
+                                void bankLineAction(line.id, "match", {
+                                  previous_line_id: line.matched_journal_line!,
+                                  journal_line_id: String(data.get("replacement")),
+                                  reason: String(data.get("reason")),
+                                });
+                              }}>
+                                <select name="replacement" required aria-label="Replacement journal">
+                                  <option value="">Select replacement</option>
+                                  {candidates.filter(c => c.id !== line.matched_journal_line).map(c =>
+                                    <option key={c.id} value={c.id}>{c.label}</option>)}
+                                </select>
+                                <input required name="reason" maxLength={500} placeholder="Correction reason" />
+                                <Button disabled={busy}>Correct match</Button>
+                              </form>}
                             {line.status === "unmatched" &&
                             allowed(
                               permissions,
@@ -2140,6 +2376,7 @@ export function FinanceAccountingWorkspace({
                                 onSubmit={(event) => {
                                   event.preventDefault();
                                   void bankLineAction(line.id, "reconcile", {
+                                    expected_line_id: line.matched_journal_line ?? "",
                                     reason: bankReconcileReasons[line.id] ?? "",
                                   });
                                 }}
@@ -2179,6 +2416,10 @@ export function FinanceAccountingWorkspace({
         </div>
       )}
 
+      {["Expense Settlements", "Year Reviews", "Bank Corrections", "Account Reconciliation", "Expense Authorities", "Period Reviews", "Finance Policies", "Tax Reporting", "Reconciliation Exceptions", "Voucher Reconciliation", "Expense Reconciliation"].includes(activeSection) && (
+        <FinanceReviewWorkspace key={activeSection} section={activeSection}
+          allowed={(resource, action) => allowed(permissions, resource, action)} />
+      )}
       {activeSection === "Other Finance Workflows" && !loading && (
         <Card className="space-y-3">
           <h3 className="font-semibold">Additional Finance workflows</h3>
@@ -2259,16 +2500,72 @@ export function FinanceAccountingWorkspace({
         </Card>
       )}
 
+      {activeSection === "Accounts Receivable" && !loading && (
+        <FinanceSubledgerPanel
+          side="ar"
+          canViewInvoices={allowed(permissions, "ar_invoice", "view")}
+          canViewParties={allowed(permissions, "debtor_account", "view")}
+          canCreate={allowed(permissions, "ar_invoice", "create")}
+          canCreateParty={allowed(permissions, "debtor_account", "create")}
+          canApprove={allowed(permissions, "ar_invoice", "approve")}
+          canReport={allowed(permissions, "report", "view")}
+          canAllocate={allowed(permissions, "receipt_allocation", "allocate")}
+          canSubmit={allowed(permissions, "ar_invoice", "submit")}
+          canReject={allowed(permissions, "ar_invoice", "reject")}
+          canPost={allowed(permissions, "ar_invoice", "release")}
+          canCancel={allowed(permissions, "ar_invoice", "cancel")}
+          canReverseAllocation={allowed(permissions, "subledger_allocation", "reverse")}
+        />
+      )}
+
+      {activeSection === "Accounts Payable" && !loading && (
+        <FinanceSubledgerPanel
+          side="ap"
+          support={{
+            documents: allowed(permissions, "ap_document", "view"),
+            upload: allowed(permissions, "ap_document", "create"),
+            plans: allowed(permissions, "ap_payment_plan", "view"),
+            edit: allowed(permissions, "ap_payment_plan", "update"),
+          }}
+          canViewInvoices={allowed(permissions, "ap_invoice", "view")}
+          canViewParties={allowed(permissions, "supplier_invoice", "view")}
+          canCreate={allowed(permissions, "ap_invoice", "create")}
+          canCreateParty={allowed(permissions, "supplier_invoice", "create")}
+          canApprove={allowed(permissions, "ap_invoice", "approve")}
+          canReport={allowed(permissions, "report", "view")}
+          canAllocate={allowed(permissions, "payment_allocation", "allocate")}
+          canSubmit={allowed(permissions, "ap_invoice", "submit")}
+          canReject={allowed(permissions, "ap_invoice", "reject")}
+          canPost={allowed(permissions, "ap_invoice", "release")}
+          canCancel={allowed(permissions, "ap_invoice", "cancel")}
+          canReverseAllocation={allowed(permissions, "subledger_allocation", "reverse")}
+        />
+      )}
+
+      {["Voucher Approvals", "Petty Cash Movements", "Adjustment Approvals"].includes(activeSection) && !loading && (
+        <FinanceControlsWorkspace key={activeSection} allowed={controlAllowed}
+          accounts={postable} periods={openPeriods} journals={journals} />
+      )}
       {activeSection === "Financial Adjustments" && !loading && (
         <FinanceAdjustmentWorkspace permissions={permissions} userId={userId} />
       )}
 
+      {["Receipt Vouchers", "Payment Vouchers", "Contra Vouchers"].includes(activeSection) && (
+        <>
+          <datalist id="voucher-periods">
+            {openPeriods.map((period) => <option key={period.id} value={period.id}>{period.name}</option>)}
+          </datalist>
+          <datalist id="voucher-accounts">
+            {postable.map((account) => <option key={account.id} value={account.id}>{account.code} · {account.name}</option>)}
+          </datalist>
+        </>
+      )}
       {activeSection === "Receipt Vouchers" && !loading && (
         <FinanceReceiptVoucherDraftWorkspace
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
-          canSubmit={allowed(permissions, "journal_entry", "submit")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
           canApprove={allowed(permissions, "journal_entry", "approve")}
           canReject={allowed(permissions, "journal_entry", "reject")}
           canPost={allowed(permissions, "journal_entry", "approve")}
@@ -2280,7 +2577,7 @@ export function FinanceAccountingWorkspace({
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
-          canSubmit={allowed(permissions, "journal_entry", "submit")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
           canApprove={allowed(permissions, "journal_entry", "approve")}
           canReject={allowed(permissions, "journal_entry", "reject")}
           canPost={allowed(permissions, "journal_entry", "approve")}
@@ -2293,7 +2590,7 @@ export function FinanceAccountingWorkspace({
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
           canViewBankAccounts={allowed(permissions, "bank_account", "view")}
-          canSubmit={allowed(permissions, "journal_entry", "submit")}
+          canSubmit={allowed(permissions, "voucher", "submit")}
           canApprove={allowed(permissions, "journal_entry", "approve")}
           canReject={allowed(permissions, "journal_entry", "reject")}
           canPost={allowed(permissions, "journal_entry", "approve")}
@@ -2302,6 +2599,7 @@ export function FinanceAccountingWorkspace({
 
       {activeSection === "Expense Drafts" && !loading && (
         <FinanceExpenseDraftWorkspace
+          canViewAccounts={allowed(permissions, "account", "view")}
           canView={allowed(permissions, "expense_draft", "view")}
           canCreate={
             allowed(permissions, "expense_draft", "create") &&
@@ -2492,9 +2790,9 @@ export function FinanceAccountingWorkspace({
                   <input
                     type="checkbox"
                     name="is_active"
-                    defaultChecked={editingPostingMapping?.is_active ?? true}
+                    defaultChecked={editingPostingMapping?.is_active ?? false}
                   />{" "}
-                  Active
+                  Active with a released mapping policy
                 </label>
                 <div className="flex gap-2">
                   <Button disabled={busy}>
@@ -3063,8 +3361,8 @@ export function FinanceAccountingWorkspace({
                             Close period
                           </Button>
                         )}
-                        </div>
-                      )}
+                      </div>
+                    )}
                     {period.status === "closed" &&
                       allowed(permissions, "period", "configure") && (
                         <Button
@@ -3072,7 +3370,7 @@ export function FinanceAccountingWorkspace({
                           variant="secondary"
                           onClick={() => void reopenPeriod(period)}
                         >
-                          Reopen period
+                          Request reopening
                         </Button>
                       )}
                   </div>
@@ -3237,6 +3535,14 @@ export function FinanceAccountingWorkspace({
                       required
                     />
                   </label>
+                  {allowed(permissions, "cost_centre", "view") && ["Debit", "Credit"].map(side =>
+                    <label key={side} className="text-sm">{side} cost centre
+                      <select className="mt-1 w-full rounded border p-2" name={side.toLowerCase()+"_centre"}>
+                        <option value="">Unassigned</option>
+                        {costCentres.filter(c=>c.is_active).map(c=>
+                          <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
+                      </select>
+                    </label>)}
                   <Button disabled={busy}>Save draft</Button>
                 </form>
               ) : (
@@ -3659,7 +3965,17 @@ export function FinanceAccountingWorkspace({
               <p className="mb-3 text-sm">
                 Opening balance: ₹{ledger.opening_balance} · Closing balance: ₹
                 {ledger.closing_balance}
+                {" · "}Debit ₹{ledger.total_debit} · Credit ₹{ledger.total_credit}
               </p>
+              {canExport && ledgerExport && ledger.entries.length > 0 &&
+                <a className="mr-3 underline" href={apiUrl(ledgerExport)} download>Export all matching entries</a>}
+              {canExport && ledger.entries.length > 0 && <Button onClick={() =>
+                downloadRows("ledger-page-"+ledgerPage, ledger.entries)}>Export displayed entries</Button>}
+              {ledgerPages > 1 && <div>
+                <Button disabled={busy || ledgerPage <= 1} onClick={()=>void loadLedger(undefined,ledgerPage-1)}>Previous</Button>
+                {ledgerPage} / {ledgerPages}
+                <Button disabled={busy || ledgerPage >= ledgerPages} onClick={()=>void loadLedger(undefined,ledgerPage+1)}>Next</Button>
+              </div>}
               {ledger.entries.length ? (
                 <table className="w-full min-w-[760px] text-left text-sm">
                   <thead>
@@ -3682,8 +3998,13 @@ export function FinanceAccountingWorkspace({
                     {ledger.entries.map((line) => (
                       <tr key={line.line_id} className="border-t">
                         <td className="p-2">{line.entry_date}</td>
-                        <td className="p-2">{line.entry_number}</td>
-                        <td className="p-2">{line.description}</td>
+                        <td className="p-2"><LedgerSource line={line}
+                          journalAccess={allowed(permissions, "journal_entry", "view")}
+                          voucherAccess={allowed(permissions, "voucher", "view")} /></td>
+                        <td className="p-2">{line.description}
+                          <small className="block">{line.source_system} {line.source_reference}
+                            {line.reversal_of && " · Reversal of " + line.reversal_of}</small>
+                        </td>
                         <td className="p-2">₹{line.debit}</td>
                         <td className="p-2">₹{line.credit}</td>
                         <td className="p-2">₹{line.running_balance}</td>
@@ -3758,6 +4079,8 @@ export function FinanceAccountingWorkspace({
                 Difference ₹{trial.difference}
                 {trial.is_balanced ? " · Balanced" : " · Out of balance"}
               </p>
+              {canExport && trial.accounts.length > 0 && <Button onClick={() =>
+                downloadRows("trial-balance", trial.accounts)}>Export trial balance</Button>}
               {trial.accounts.length ? (
                 <table className="w-full min-w-[620px] text-left text-sm">
                   <thead>
@@ -3765,8 +4088,8 @@ export function FinanceAccountingWorkspace({
                       {[
                         "Code",
                         "Account",
-                        "Debit balance",
-                        "Credit balance",
+                        "Opening debit", "Opening credit", "Period debit", "Period credit",
+                        "Closing debit", "Closing credit",
                       ].map((x) => (
                         <th key={x} className="p-2">
                           {x}
@@ -3777,8 +4100,14 @@ export function FinanceAccountingWorkspace({
                   <tbody>
                     {trial.accounts.map((row) => (
                       <tr key={row.account_id} className="border-t">
-                        <td className="p-2">{row.account_code}</td>
+                        <td className="p-2">{drill(row.account_code,
+                          trialFrom || periods.find(p=>p.id===trialPeriod)?.starts_on || "",
+                          trialTo || periods.find(p=>p.id===trialPeriod)?.ends_on || "")}</td>
                         <td className="p-2">{row.account_name}</td>
+                        <td className="p-2">₹{row.opening_debit}</td>
+                        <td className="p-2">₹{row.opening_credit}</td>
+                        <td className="p-2">₹{row.debit}</td>
+                        <td className="p-2">₹{row.credit}</td>
                         <td className="p-2">₹{row.debit_balance}</td>
                         <td className="p-2">₹{row.credit_balance}</td>
                       </tr>
