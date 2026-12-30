@@ -15,6 +15,10 @@ const fund = {
   cost_centre: null,
   cost_centre_code: null,
   is_active: true,
+  ledger_account: null,
+  ledger_account_code: null,
+  cost_centre: null,
+  cost_centre_code: null,
 };
 
 describe("FinancePettyCashFundWorkspace", () => {
@@ -136,6 +140,65 @@ describe("FinancePettyCashFundWorkspace", () => {
       expect(api.request).toHaveBeenCalledWith(
         "/finance/petty-cash-funds/fund-1/custodians/assignment-1/revoke/",
         expect.objectContaining({
+          body: JSON.stringify({ reason: "Role changed" }),
+        }),
+      ),
+    );
+  });
+
+  it("assigns and revokes a custodian while retaining assignment history", async () => {
+    const assignment = {
+      id: "assignment-1",
+      custodian: "staff-1",
+      custodian_username: "staff.one",
+      custodian_name: "Staff One",
+      is_active: true,
+      revoked_at: null,
+      revocation_reason: "",
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    api.request.mockImplementation((path: string, options?: RequestInit) => {
+      if (path.endsWith("/custodians/") && options?.method === "POST")
+        return Promise.resolve(success(assignment));
+      if (path.endsWith("/revoke/"))
+        return Promise.resolve(
+          success({
+            ...assignment,
+            is_active: false,
+            revoked_at: "2026-01-02T00:00:00Z",
+            revocation_reason: "Role changed",
+          }),
+        );
+      if (path.endsWith("/custodians/"))
+        return Promise.resolve(success([assignment]));
+      return Promise.resolve(success([fund]));
+    });
+    render(
+      <FinancePettyCashFundWorkspace
+        canView
+        canConfigure
+        canViewCustodians
+        canAssignCustodians
+        canRevokeCustodians
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Load custodian history" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Custodian user ID"), {
+      target: { value: "staff-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Assign custodian" }));
+    await screen.findByText(/Staff One/);
+    fireEvent.change(screen.getByLabelText("Revocation reason for staff.one"), {
+      target: { value: "Role changed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() =>
+      expect(api.request).toHaveBeenCalledWith(
+        "/finance/petty-cash-funds/fund-1/custodians/assignment-1/revoke/",
+        expect.objectContaining({
+          method: "POST",
           body: JSON.stringify({ reason: "Role changed" }),
         }),
       ),

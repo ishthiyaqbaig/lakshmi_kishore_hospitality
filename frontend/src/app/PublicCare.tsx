@@ -138,10 +138,26 @@ function Directory({ lang }: { lang: number }) {
   );
 }
 const services = [
-  ["✚", "Outpatient care", "Consultations, clinical records and care plans."],
-  ["◫", "Diagnostics", "Laboratory and radiology linked to the encounter."],
-  ["⌁", "Pharmacy", "Prescriptions and medication support."],
-  ["♡", "Blood bank", "Contact reception for blood bank enquiries."],
+  [
+    "✚",
+    "Obstetrics & Gynecology",
+    "Maternity care, normal and high-risk deliveries, fertility and infertility support, and embryology services.",
+  ],
+  [
+    "⌁",
+    "General & Laparoscopic Surgery",
+    "Gall bladder, hernia, gastrointestinal and abdominal procedures, with minimally invasive surgical care.",
+  ],
+  [
+    "◫",
+    "Gastroenterology & Diagnostics",
+    "GI care, endoscopy and laparoscopy support, laboratory services, and imaging and scan facilities.",
+  ],
+  [
+    "♡",
+    "Other Care",
+    "Pediatrics, emergency care, and general consultations for patients and families.",
+  ],
 ];
 const homepageCopy: Record<string, string[]> = {
   "Appointments & Visits": [
@@ -181,10 +197,10 @@ const homepageCopy: Record<string, string[]> = {
     "24×7 आपातकालीन और रोगी सहायता",
     "چوبیس گھنٹے ہنگامی اور مریضوں کی مدد",
   ],
-  "Lakshmi Kishore Super Speciality Hospital · Proddatur": [
-    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి · ప్రొద్దుటూరు",
-    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल · Proddatur",
-    "لکشمی کشور سپر اسپیشلٹی ہسپتال · Proddatur",
+  "Lakshmi Kishore Super Speciality Hospital · Kurnool": [
+    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి · కర్నూలు",
+    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल · कुरनूल",
+    "لکشمی کشور سپر اسپیشلٹی ہسپتال · کرنول",
   ],
   "Hospital Management": ["ఆసుపత్రి నిర్వహణ", "अस्पताल प्रबंधन", "ہسپتال کا انتظام"],
   Login: ["లాగిన్", "लॉगिन", "لاگ ان"],
@@ -288,15 +304,15 @@ const homepageCopy: Record<string, string[]> = {
     "आपकी ज़रूरत पर आपके साथ।",
     "ضرورت کے وقت آپ کے ساتھ۔",
   ],
-  "Lakshmi Kishore Super Speciality Hospital, Proddatur, Andhra Pradesh.": [
-    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి, ప్రొద్దుటూరు, ఆంధ్రప్రదేశ్.",
-    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल, Proddatur, आंध्र प्रदेश।",
-    "لکشمی کشور سپر اسپیشلٹی ہسپتال، Proddatur، آندھرا پردیش۔",
+  "Lakshmi Kishore Super Speciality Hospital, Kurnool, Andhra Pradesh.": [
+    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి, కర్నూలు, ఆంధ్రప్రదేశ్.",
+    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल, कुरनूल, आंध्र प्रदेश।",
+    "لکشمی کشور سپر اسپیشلٹی ہسپتال، کرنول، آندھرا پردیش۔",
   ],
-  "⌖ Proddatur, Andhra Pradesh": [
-    "⌖ ప్రొద్దుటూరు, ఆంధ్రప్రదేశ్",
-    "⌖ Proddatur, आंध्र प्रदेश",
-    "⌖ Proddatur، آندھرا پردیش",
+  "⌖ Kurnool, Andhra Pradesh": [
+    "⌖ కర్నూలు, ఆంధ్రప్రదేశ్",
+    "⌖ कुरनूल, आंध्र प्रदेश",
+    "⌖ کرنول، آندھرا پردیش",
   ],
   "◷ Hospital desk and authorised portals": [
     "◷ ఆసుపత్రి కౌంటర్ మరియు అధీకృత పోర్టళ్లు",
@@ -409,14 +425,15 @@ export function PublicCare() {
   const [selected, setSelected] = useState(0);
   return (
     <div className="public-care">
-      <div className="hospital-strip" role="region" aria-label="Hospital information" tabIndex={0}>
-        <div className="hospital-strip__track">
-          {Array.from({ length: 4 }, (_, copy) => (
-            <div className="hospital-strip__set" key={copy} aria-hidden={copy > 0}>
-              <span>{t("24×7 Emergency & Patient Support")}</span>
-              <span>{t("Lakshmi Kishore Super Speciality Hospital · Proddatur")}</span>
-            </div>
-          ))}
+      <div className="hospital-strip">
+        <span>{t("24×7 Emergency & Patient Support")}</span>
+        <div className="hospital-strip__scroller" aria-label="Hospital locations">
+          <span className="hospital-strip__track">
+            <span>Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
+            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
+            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
+            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
+          </span>
         </div>
       </div>
       <header>
@@ -482,7 +499,16 @@ export function PublicCare() {
             </div>
           </div>
         </section>
-        <section className="care-actions">
+        <section
+          className="care-actions"
+          style={{
+            width: "100vw",
+            maxWidth: "none",
+            marginLeft: "calc(50% - 50vw)",
+            marginRight: "calc(50% - 50vw)",
+            borderRadius: 0,
+          }}
+        >
           {[
             "Find a doctor",
             "Book an appointment",
@@ -528,11 +554,11 @@ export function PublicCare() {
           </div>
         </section>
         <section id="services" className="section">
-          <span className="eyebrow">{t("CARE SERVICES")}</span>
-          <h2>{t("Services that work together.")}</h2>
+          <span className="eyebrow">{t("KEY SPECIALTIES & SERVICES")}</span>
+          <h2>{t("Key Specialties & Services")}</h2>
           <p className="intro">
             {t(
-              "Choose a service to see how it fits into the hospital experience.",
+              "Explore the hospital specialties and services available to patients and families.",
             )}
           </p>
           <div className="service-layout">
@@ -568,31 +594,21 @@ export function PublicCare() {
             <span className="eyebrow">{t("VISIT & CONTACT")}</span>
             <h2>{t("Here when you need us.")}</h2>
             <p className="lead">
-              {t(
-                "Lakshmi Kishore Super Speciality Hospital, Proddatur, Andhra Pradesh.",
-              )}
-            </p>
-            <p>
-              {t("⌖ Proddatur, Andhra Pradesh")}
+              Lakshmi Kishore Super Speciality Hospital
               <br />
-              {t("◷ Hospital desk and authorised portals")}
+              5-1895, Gitashram Rd, Sri Ram Nagar, Venkateswara Pet,
+              <br />
+              Gandhi Road, Proddatur, Andhra Pradesh 516360
             </p>
+            <p className="contact-phone"><strong>Phone:</strong> +91 90002 49144</p>
           </div>
           <aside>
-            <h3>{t("Access NextCare")}</h3>
-            <p>
-              {t(
-                "Patients and authorised hospital teams use one protected sign-in experience.",
-              )}
-            </p>
-            <button className="primary" onClick={openLogin}>
-              {t("Sign in ")}
-              <i>→</i>
-            </button>
+            <h3>Timings</h3>
             <div className="contact-hours">
-              <strong>{t("Hospital timings")}</strong>
-              <span>{t("Outpatient clinic · Monday–Saturday · 8:00–20:00")}</span>
-              <span>{t("Emergency care · 24 hours · Every day")}</span>
+              <p><b>Mon - Thu</b><br />08:00 AM - 03:00 PM<br />05:00 PM - 10:00 PM</p>
+              <p><b>Fri</b><br />12:00 AM - 10:00 PM</p>
+              <p><b>Sat</b><br />12:00 AM - 08:00 PM</p>
+              <p><b>Sun</b><br />12:00 AM - 07:00 PM</p>
             </div>
           </aside>
         </section>

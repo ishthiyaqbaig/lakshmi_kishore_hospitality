@@ -52,6 +52,13 @@ export async function getNotificationUnreadCountApi(): Promise<
   return apiRequest<NotificationUnreadCountData>("/notifications/unread-count/");
 }
 
+export async function listAlertPopupsApi(): Promise<NotificationItem[]> {
+  const res = await apiRequest<NotificationItem[]>(
+    "/notifications/?unread_only=true&page=1&page_size=5",
+  );
+  return Array.isArray(res.data) ? res.data : [];
+}
+
 export async function markNotificationReadApi(
   notificationId: string,
 ): Promise<ApiSuccessEnvelope<NotificationItem>> {

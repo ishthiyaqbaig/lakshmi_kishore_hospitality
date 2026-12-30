@@ -22,6 +22,7 @@ export interface SidebarProps {
   onSwitchGrant: (grantId: string) => void;
   effectivePermissions?: readonly EffectivePermission[];
   onNavigatePath?: (path: string) => void;
+  activeModuleCode?: string;
   language?: DashboardLanguage;
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
@@ -39,6 +40,7 @@ export function Sidebar({
   onSwitchGrant,
   effectivePermissions = [],
   onNavigatePath,
+  activeModuleCode,
   language,
   collapsed = false,
   onToggleCollapsed,
@@ -47,17 +49,24 @@ export function Sidebar({
   const lang = language ?? ctxLanguage;
   const portalName = getPortalDisplayName(portal.slug, portal.name, lang);
   const activeGrant = grants.find((grant) => grant.grant_id === activeGrantId);
-  const canOpenDoctorTelemedicine =
-    portal.slug === "doctor" &&
-    roleCode === "R-03" &&
-    activeGrant?.workspace_slug === "doctor" &&
-    activeGrant.role_code === "R-03" &&
+  const isTelemedicineWorkspaceRole =
+    (portal.slug === "doctor" &&
+      roleCode === "R-03" &&
+      activeGrant?.workspace_slug === "doctor" &&
+      activeGrant.role_code === "R-03") ||
+    (portal.slug === "reception" &&
+      roleCode === "R-05" &&
+      activeGrant?.workspace_slug === "reception" &&
+      activeGrant.role_code === "R-05");
+  const canOpenTelemedicine =
+    isTelemedicineWorkspaceRole &&
     moduleRouteIsAuthorized(
       "TEL",
       portal.slug,
       grants.map((grant) => grant.workspace_slug),
       effectivePermissions,
     );
+  const isTelemedicineActive = activeModuleCode?.toUpperCase() === "TEL";
 
   return (
     <aside
@@ -100,7 +109,7 @@ export function Sidebar({
 
       {!collapsed && <nav aria-label={`${portalName} navigation`} className="flex md:flex-col gap-1 overflow-x-auto">
         {[...portal.tabs, ...additionalTabs].map((tab) => {
-          const active = tab === activeTab;
+          const active = tab === activeTab && !isTelemedicineActive;
           return (
             <button
               key={tab}
@@ -119,11 +128,15 @@ export function Sidebar({
             </button>
           );
         })}
-        {canOpenDoctorTelemedicine && onNavigatePath && (
+        {canOpenTelemedicine && onNavigatePath && (
           <button
             type="button"
-            onClick={() => onNavigatePath("/portal/doctor/modules/TEL")}
-            className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap text-ink hover:bg-canvas"
+            aria-current={isTelemedicineActive ? "page" : undefined}
+            onClick={() => onNavigatePath(`/portal/${portal.slug}/modules/TEL`)}
+            style={isTelemedicineActive ? { backgroundColor: portal.accent } : undefined}
+            className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-colors ${
+              isTelemedicineActive ? "text-white" : "text-ink hover:bg-canvas"
+            }`}
           >
             <Video className="h-4 w-4" aria-hidden="true" />
             Telemedicine

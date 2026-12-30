@@ -226,7 +226,7 @@ export function FinanceExpenseDraftWorkspace({
     search: "",
     from: "",
     to: "",
-    status: "draft",
+    status: "",
     page: "1",
   });
   const [page, setPage] = useState<ExpensePage>({
@@ -694,7 +694,7 @@ export function FinanceExpenseDraftWorkspace({
       search: searchInput,
       from: fromInput,
       to: toInput,
-      status: "draft",
+      status: filters.status,
       page: "1",
     });
   }
@@ -972,7 +972,28 @@ export function FinanceExpenseDraftWorkspace({
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
-            <Button type="submit">Filter expense drafts</Button>
+            <label className="text-sm">
+              Status
+              <select
+                value={filters.status}
+                onChange={(event) =>
+                  setFilters((current) => ({
+                    ...current,
+                    status: event.target.value,
+                    page: "1",
+                  }))
+                }
+                className="mt-1 w-full rounded border p-2"
+              >
+                <option value="">All statuses</option>
+                <option value="draft">Draft</option>
+                <option value="submitted">Submitted</option>
+                <option value="department_approved">Department approved</option>
+                <option value="approved">Finance approved</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            </label>
+            <Button type="submit">Filter expenses</Button>
           </form>
         </Card>
       )}
@@ -1032,7 +1053,7 @@ export function FinanceExpenseDraftWorkspace({
 
       {canView && (
         <Card className="space-y-3">
-          <h3 className="font-semibold">Expense draft list</h3>
+          <h3 className="font-semibold">Expense register</h3>
           {loading ? (
             <p role="status" className="text-sm text-muted">
               Loading expense draftsâ€¦

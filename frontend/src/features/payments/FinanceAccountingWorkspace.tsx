@@ -28,6 +28,7 @@ import { FinanceContraVoucherDraftWorkspace } from "./FinanceContraVoucherDraftW
 import { FinanceAdjustmentWorkspace } from "./FinanceAdjustmentWorkspace";
 import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
 import { FinanceExpenseCategoryWorkspace } from "./FinanceExpenseCategoryWorkspace";
+import { FinanceSubledgerPanel } from "./FinanceSubledgerPanel";
 import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
 import { FinanceOpeningBalanceWorkspace } from "./FinanceOpeningBalanceWorkspace";
 
@@ -316,7 +317,16 @@ export function FinanceAccountingWorkspace({
     [
       "Petty Cash Funds",
       allowed(permissions, "petty_cash_fund", "view") ||
-        allowed(permissions, "petty_cash_fund", "configure"),
+        allowed(permissions, "petty_cash_fund", "configure") ||
+        allowed(permissions, "petty_cash_custodian", "view") ||
+        allowed(permissions, "petty_cash_custodian", "create") ||
+        allowed(permissions, "petty_cash_custodian", "update") ||
+        allowed(permissions, "petty_cash_movement", "view") ||
+        allowed(permissions, "petty_cash_movement", "create") ||
+        allowed(permissions, "petty_cash_department_approval", "approve") ||
+        allowed(permissions, "petty_cash_finance_approval", "approve") ||
+        allowed(permissions, "petty_cash_finance_approval", "reject") ||
+        allowed(permissions, "petty_cash_post", "approve"),
     ],
     ["Department Revenue & Expense", allowed(permissions, "report", "view")],
     ["Bank & Reconciliation", allowed(permissions, "bank_account", "view")],
@@ -332,6 +342,31 @@ export function FinanceAccountingWorkspace({
         allowed(permissions, "journal_entry", "create"),
     ],
     ["Finance Audit History", allowed(permissions, "report", "view")],
+    [
+      "Accounts Receivable",
+      allowed(permissions, "ar_invoice", "view") ||
+        allowed(permissions, "debtor_account", "view"),
+    ],
+    [
+      "Accounts Payable",
+      allowed(permissions, "ap_invoice", "view") ||
+        allowed(permissions, "supplier_invoice", "view"),
+    ],
+    [
+      "Voucher Approvals",
+      allowed(permissions, "voucher", "view") ||
+        allowed(permissions, "voucher_approval", "approve") ||
+        allowed(permissions, "voucher_approval", "reject") ||
+        allowed(permissions, "voucher_post", "approve"),
+    ],
+    [
+      "Financial Adjustments",
+      allowed(permissions, "financial_adjustment", "view") ||
+        allowed(permissions, "financial_adjustment", "create") ||
+        allowed(permissions, "financial_adjustment_approval", "approve") ||
+        allowed(permissions, "financial_adjustment_approval", "reject") ||
+        allowed(permissions, "financial_adjustment_post", "approve"),
+    ],
     [
       "Receipt Vouchers",
       allowed(permissions, "journal_entry", "view") ||
@@ -456,7 +491,7 @@ export function FinanceAccountingWorkspace({
   const refresh = useCallback(async () => {
     setError("");
     try {
-      const [a, y, p, j, c, b, sl, pm] = await Promise.all([
+      const results = await Promise.allSettled([
         allowed(permissions, "account", "view")
           ? list<Account>("/finance/accounts/?page_size=100")
           : Promise.resolve([] as Account[]),
@@ -487,6 +522,15 @@ export function FinanceAccountingWorkspace({
           ? list<PostingMapping>("/finance/posting-mappings/")
           : Promise.resolve([] as PostingMapping[]),
       ]);
+      const [accountsResult, yearsResult, periodsResult, journalsResult,
+        costCentresResult, bankAccountsResult, statementLinesResult, postingMappingsResult] = results;
+      const a = accountsResult.status === "fulfilled" ? accountsResult.value : [];
+      const y = yearsResult.status === "fulfilled" ? yearsResult.value : [];
+      const p = periodsResult.status === "fulfilled" ? periodsResult.value : [];
+      const j = journalsResult.status === "fulfilled" ? journalsResult.value : [];
+      const c = costCentresResult.status === "fulfilled" ? costCentresResult.value : [];
+      const b = bankAccountsResult.status === "fulfilled" ? bankAccountsResult.value : [];
+      const sl = statementLinesResult.status === "fulfilled" ? statementLinesResult.value : [];
       setAccounts(a);
       setYears(y);
       setPeriods(p);
@@ -494,9 +538,18 @@ export function FinanceAccountingWorkspace({
       setCostCentres(c);
       setBankAccounts(b);
       setBankStatementLines(sl);
-      setPostingMappings(pm);
+      setPostingMappings(postingMappingsResult.status === "fulfilled" ? postingMappingsResult.value : []);
       if (!ledgerAccount && a.length) setLedgerAccount(a[0].id);
       if (!selectedBankAccount && b.length) setSelectedBankAccount(b[0].id);
+      if ([accountsResult, yearsResult, periodsResult, journalsResult].some(
+        (result) => result.status === "rejected",
+      )) {
+        setError("Some core finance records could not be loaded. Check this account’s Finance view access and retry.");
+      } else if ([costCentresResult, bankAccountsResult, statementLinesResult, postingMappingsResult].some(
+        (result) => result.status === "rejected",
+      )) {
+        setNotice("Core finance records loaded. Some cost centre, bank or posting mapping sections are unavailable for this account.");
+      }
     } catch {
       setError("Finance records could not be loaded. Check access and retry.");
     } finally {
@@ -2249,9 +2302,15 @@ export function FinanceAccountingWorkspace({
 
       {activeSection === "Expense Drafts" && !loading && (
         <FinanceExpenseDraftWorkspace
-          canView={allowed(permissions, "journal_entry", "view")}
-          canCreate={allowed(permissions, "journal_entry", "create")}
-          canEdit={allowed(permissions, "journal_entry", "update")}
+          canView={allowed(permissions, "expense_draft", "view")}
+          canCreate={
+            allowed(permissions, "expense_draft", "create") &&
+            allowed(permissions, "expense_category", "view")
+          }
+          canEdit={
+            allowed(permissions, "expense_draft", "update") &&
+            allowed(permissions, "expense_category", "view")
+          }
           canViewCategories={allowed(permissions, "expense_category", "view")}
           canViewEvidence={allowed(permissions, "expense_evidence", "view")}
           canUploadEvidence={allowed(permissions, "expense_evidence", "create")}
@@ -2941,7 +3000,7 @@ export function FinanceAccountingWorkspace({
                     {year.status}
                   </span>
                   {year.status === "open" &&
-                    allowed(permissions, "period", "configure") && (
+                    allowed(permissions, "period_close", "approve") && (
                       <Button
                         disabled={busy}
                         variant="secondary"
@@ -2973,9 +3032,9 @@ export function FinanceAccountingWorkspace({
                         "Legacy unlinked"}{" "}
                       · {period.status}
                     </span>
-                    {period.status === "open" &&
-                      allowed(permissions, "period", "configure") && (
-                        <div className="flex gap-2">
+                    {period.status === "open" && (
+                      <div className="flex gap-2">
+                        {allowed(permissions, "period", "configure") && (
                           <Button
                             disabled={busy}
                             variant="secondary"
@@ -2989,6 +3048,8 @@ export function FinanceAccountingWorkspace({
                               ? "Cancel edit"
                               : "Edit period"}
                           </Button>
+                        )}
+                        {allowed(permissions, "period_close", "approve") && (
                           <Button
                             disabled={busy}
                             variant="secondary"
@@ -3001,6 +3062,7 @@ export function FinanceAccountingWorkspace({
                           >
                             Close period
                           </Button>
+                        )}
                         </div>
                       )}
                     {period.status === "closed" &&

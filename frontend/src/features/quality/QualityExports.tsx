@@ -1,0 +1,7 @@
+import { useState } from "react";
+import { apiUrl } from "@/lib/api/client";
+export function QualityExports({resource,query}:{resource:string;query:string}) {
+ const [error,setError]=useState("");const [busy,setBusy]=useState(false);
+ async function download(type:string,print=false){setBusy(true);setError("");try{const params=new URLSearchParams(query);params.delete("page");params.delete("page_size");params.set("file_type",type);const response=await fetch(apiUrl(`/quality/reports/${resource}/export/?${params}`),{credentials:"include",headers:{Accept:"application/json"}});if(!response.ok){let message="Export was rejected.";try{message=(await response.json()).error?.message??message;}catch{}throw new Error(message);}const url=URL.createObjectURL(await response.blob());const link=document.createElement("a");link.href=url;link.download=`quality-${resource.replaceAll("/","-")}.${type}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);if(print)setError("Open the downloaded PDF and use its Print control.");}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ return <div className="space-y-2"><div className="flex flex-wrap gap-3"><button className="underline" disabled={busy} onClick={()=>void download("pdf")}>Export PDF</button><button className="underline" disabled={busy} onClick={()=>void download("xlsx")}>Export Excel</button><button className="underline" disabled={busy} onClick={()=>void download("pdf",true)}>Print-friendly report</button></div>{error&&<p role="status">{error}</p>}</div>;
+}

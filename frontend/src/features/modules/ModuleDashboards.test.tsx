@@ -27,6 +27,7 @@ vi.mock("@/features/telemedicine/TelemedicineWorkspace", () => ({
 const emergency = findPortalBySlug("emergency")!;
 const emergencyModule = MODULE_BY_CODE.get("ER")!;
 const doctor = findPortalBySlug("doctor")!;
+const reception = findPortalBySlug("reception")!;
 const telemedicineModule = MODULE_BY_CODE.get("TEL")!;
 const medicalRecordsPortal = findPortalBySlug("medical-records")!;
 const medicalRecordsModule = MODULE_BY_CODE.get("MRD")!;
@@ -273,6 +274,62 @@ describe("module dashboard access", () => {
       "data-permission-count",
       "2",
     );
+  });
+
+  it("renders the canonical TEL workspace on the authorized Reception TEL route", () => {
+    render(
+      <ModuleDashboard
+        module={telemedicineModule}
+        portal={reception}
+        roleCode="R-05"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[
+          { module_code: "FR-TEL", resource_code: "booking", action: "view", scope_type: "hospital" },
+          { module_code: "FR-TEL", resource_code: "booking", action: "create", scope_type: "hospital" },
+        ]}
+        onNavigatePath={() => {}}
+      />,
+    );
+
+    expect(screen.getByTestId("doctor-telemedicine-workspace")).toHaveTextContent("R-05");
+  });
+
+  it("keeps Reception TEL restricted when FR-TEL view permission or R-05 role is absent", () => {
+    const { rerender } = render(
+      <ModuleDashboard
+        module={telemedicineModule}
+        portal={reception}
+        roleCode="R-05"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[]}
+        onNavigatePath={() => {}}
+      />,
+    );
+
+    expect(screen.queryByTestId("doctor-telemedicine-workspace")).not.toBeInTheDocument();
+    expect(screen.getByText("Module access restricted")).toBeInTheDocument();
+
+    rerender(
+      <ModuleDashboard
+        module={telemedicineModule}
+        portal={reception}
+        roleCode="R-04"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[
+          { module_code: "FR-TEL", resource_code: "booking", action: "view", scope_type: "hospital" },
+        ]}
+        onNavigatePath={() => {}}
+      />,
+    );
+
+    expect(screen.queryByTestId("doctor-telemedicine-workspace")).not.toBeInTheDocument();
+    expect(screen.getByText("Reception Telemedicine access is restricted.")).toBeInTheDocument();
   });
 
   it("requires both backend decision permissions before showing MRD review actions", async () => {
@@ -861,5 +918,29 @@ describe("module dashboard access", () => {
     expect(
       screen.getByRole("button", { name: /open workspace/i }),
     ).toBeEnabled();
+  });
+
+  it("renders RUR assisted telemedicine panel when FR-RUR telemedicine_assist permission exists", async () => {
+    vi.spyOn(apiClient, "apiRequestLive").mockResolvedValue({
+      data: [],
+      meta: { request_id: null, timestamp: "2026-12-29T00:00:00Z", pagination: null },
+      links: null,
+    } as never);
+    render(
+      <ModuleDashboard
+        module={MODULE_BY_CODE.get("RUR")!}
+        portal={reception}
+        roleCode="R-05"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[
+          { module_code: "FR-RUR", resource_code: "camp", action: "view", scope_type: "hospital" },
+          { module_code: "FR-RUR", resource_code: "telemedicine_assist", action: "create", scope_type: "department" },
+        ]}
+        onNavigatePath={() => {}}
+      />,
+    );
+    expect(await screen.findByText("Assisted Telemedicine Intake & Dispatch (RUR to TEL)")).toBeInTheDocument();
   });
 });

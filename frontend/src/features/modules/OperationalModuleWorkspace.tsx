@@ -727,7 +727,7 @@ export function OperationalModuleWorkspace({
       </div>
       <nav className="flex flex-wrap gap-2" aria-label={`${moduleCode} live resources`}>
         {visibleResources.map((resource) => (
-          <button key={resource.title} type="button" className={`rounded-full border px-3 py-1.5 text-sm ${activeResource?.title === resource.title ? "border-teal bg-teal text-white" : "border-line text-ink"}`} onClick={() => { setActiveTitle(resource.title); setFilter(""); setQueryReady(false); setResourcePage(1); }}>
+          <button key={resource.title} type="button" className={`rounded-full border px-3 py-1.5 text-sm ${activeResource?.title === resource.title ? "border-primary bg-primary text-primary-foreground" : "border-line text-ink"}`} onClick={() => { setActiveTitle(resource.title); setFilter(""); setQueryReady(false); setResourcePage(1); }}>
             {resource.title}
           </button>
         ))}
@@ -799,7 +799,7 @@ export function OperationalModuleWorkspace({
           </div>
           {createError[createConfig.endpoint] ? <p role="alert" className="text-sm text-red-700">{createError[createConfig.endpoint]}</p> : null}
           {createSuccess[createConfig.endpoint] ? <p role="status" className="text-sm text-emerald-700">{createSuccess[createConfig.endpoint]}</p> : null}
-          <button className="rounded-lg bg-teal px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" type="submit" disabled={creating}>{creating ? "Saving…" : "Submit to live API"}</button>
+          <button className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-60" type="submit" disabled={creating}>{creating ? "Saving…" : "Submit to live API"}</button>
         </form>
       ) : createConfig ? (
         <p key={createConfig.endpoint} className="rounded-lg border border-line p-3 text-sm text-muted">{createConfig.title} requires the backend “{action}” permission for {createConfig.permissionResource}; no action is available for this account.</p>

@@ -375,6 +375,10 @@ export function DoctorWorkspace({
   }, [loadWorklist]);
 
   useEffect(() => {
+    setListMode(defaultMode);
+  }, [defaultMode]);
+
+  useEffect(() => {
     if (consultationId) setSelectedId(consultationId);
   }, [consultationId]);
 
