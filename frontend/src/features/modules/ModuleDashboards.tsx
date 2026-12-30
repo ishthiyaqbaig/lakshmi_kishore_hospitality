@@ -463,7 +463,16 @@ export function ModuleDashboard({
       );
       break;
     case "INV":
-      content = <InventoryWorkspace activeTab="Overview" permissions={effectivePermissions} />;
+      content = <InventoryWorkspace
+        activeTab={searchParams.get("inventory_view") ? "Stock" : "Overview"}
+        section={searchParams.get("inventory_view")}
+        permissions={effectivePermissions}
+        onNavigateSection={section => {
+          const params = new URLSearchParams();
+          if (section !== "Overview") params.set("inventory_view", section);
+          onNavigatePath(`/portal/${portal.slug}/modules/INV${params.size ? `?${params}` : ""}`);
+        }}
+      />;
       break;
     case "ER":
     case "IPD":

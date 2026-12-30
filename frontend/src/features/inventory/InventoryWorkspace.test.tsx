@@ -88,7 +88,7 @@ describe("InventoryWorkspace", () => {
       return response([]);
     });
 
-    render(<InventoryWorkspace activeTab="Stock" />);
+    render(<InventoryWorkspace activeTab="Stock" section="Stock Requests" />);
     fireEvent.change(screen.getByLabelText("Choose inventory action"), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText("Store code"), { target: { value: "MAIN" } });
     fireEvent.change(screen.getByLabelText("Store name"), { target: { value: "Main Store" } });

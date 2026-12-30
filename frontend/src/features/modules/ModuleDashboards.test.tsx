@@ -558,7 +558,7 @@ describe("module dashboard access", () => {
 
   it("issues stock against a requisition only with both stock and approval grants", async () => {
     const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path === "/inventory/requests/?page_size=50" ? [{ id: "request-uuid", request_number: "INV-001", status: "submitted", store_id: "store-uuid", inventory_item_id: "item-uuid", requested_quantity: "2.500" }]
+      data: path.startsWith("/inventory/requests/?page_size=50") ? [{ id: "request-uuid", request_number: "INV-001", status: "submitted", store_id: "store-uuid", inventory_item_id: "item-uuid", requested_quantity: "2.500" }]
         : path === "/inventory/stores/?page_size=100" ? [{ id: "store-uuid", store_code: "STORE-1", name: "Main Store" }]
           : path === "/inventory/items/?page_size=100" ? [{ id: "item-uuid", item_code: "ITEM-1", name: "Demo item" }]
             : { id: "movement-uuid" },

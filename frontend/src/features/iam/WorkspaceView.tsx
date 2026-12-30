@@ -455,7 +455,7 @@ export function WorkspaceView({
               onNavigateSection={section => {
                 const params = new URLSearchParams();
                 params.set("tab", section === "Overview" ? "Overview" : "Stock");
-                if (section !== "Overview") params.set("inventory_view", section);
+                if (section !== "Overview" && section !== "Stock register") params.set("inventory_view", section);
                 navigate(`/portal/supply-chain?${params}`);
               }} />
       ) : safeActiveTab === "Overview" ? (
