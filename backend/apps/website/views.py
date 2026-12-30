@@ -67,6 +67,11 @@ class BasePublicWebsiteView(APIView):
     authentication_classes = []
     permission_classes = [AllowAny]
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "no-store"
+        return response
+
 
 class PublicWebsiteOverviewView(BasePublicWebsiteView):
     """Public landing overview combining approved FR-ADM hospital contact and published CMS data."""
@@ -366,6 +371,11 @@ class AdminWebsitePagePublishView(APIView):
     def post(self, request, page_id: str):
         ser = WebsitePublishActionSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
+        extra = {"unpublish": "cancel", "archive": "reverse"}.get(ser.validated_data["action"])
+        if extra:
+            from apps.iam.permissions import check_portal_permission
+            check_portal_permission(request, required_permissions=[("FR-WEB", "publication", extra)],
+                allowed_workspaces=WEBSITE_CMS_WORKSPACES, audit_module_code="FR-WEB")
         page, _ = publish_website_page(request, page_id, ser.validated_data["action"])
         return api_success(WebsitePageSerializer(page).data, request=request)
 
@@ -474,6 +484,11 @@ class AdminWebsiteServicePublishView(APIView):
     def post(self, request, highlight_id: str):
         ser = WebsitePublishActionSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
+        extra = {"unpublish": "cancel", "archive": "reverse"}.get(ser.validated_data["action"])
+        if extra:
+            from apps.iam.permissions import check_portal_permission
+            check_portal_permission(request, required_permissions=[("FR-WEB", "publication", extra)],
+                allowed_workspaces=WEBSITE_CMS_WORKSPACES, audit_module_code="FR-WEB")
         hl, _ = publish_website_service(
             request, highlight_id, ser.validated_data["action"]
         )

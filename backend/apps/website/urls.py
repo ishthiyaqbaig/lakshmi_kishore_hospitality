@@ -1,4 +1,4 @@
-from .presentation_views import (PresentationCollection, PresentationTransition, PresentationHistory, PresentationTargets, MediaCollection, MediaPublication, PublicMedia, MediaPreview)
+from .presentation_views import (PresentationCollection, PresentationTransition, PresentationHistory, PresentationTargets, MediaCollection, MediaPublication, PublicMedia, MediaPreview, WebsiteAuditHistory, PresentationPreview, DocumentCollection, DocumentPublication, PublicDocuments, DocumentPreview)
 from django.urls import path
 
 from .views import (
@@ -24,6 +24,13 @@ from .views import (
 )
 
 urlpatterns = [
+    path("admin/documents/", DocumentCollection.as_view()),
+    path("admin/documents/<uuid:document_id>/publish/", DocumentPublication.as_view()),
+    path("admin/documents/<uuid:document_id>/preview/", DocumentPreview.as_view()),
+    path("public/documents/", PublicDocuments.as_view()),
+    path("public/documents/<uuid:document_id>/", PublicDocuments.as_view()),
+    path("admin/audit/", WebsiteAuditHistory.as_view()),
+    path("admin/presentations/<uuid:row_id>/preview/", PresentationPreview.as_view()),
     path("admin/presentations/", PresentationCollection.as_view()),
     path("admin/presentations/targets/", PresentationTargets.as_view()),
     path("admin/presentations/<uuid:row_id>/transition/", PresentationTransition.as_view()),

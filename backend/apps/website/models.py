@@ -120,6 +120,8 @@ class WebsitePage(NonDeletableWebsiteModel):
     display_order = models.PositiveSmallIntegerField(default=10)
     version = models.PositiveIntegerField(default=1)
     draft_changes = models.JSONField(default=dict, blank=True)
+    hero_image = models.ForeignKey("WebsitePublicMedia", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="+")
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -207,6 +209,8 @@ class WebsiteServiceHighlight(NonDeletableWebsiteModel):
     )
     version = models.PositiveIntegerField(default=1)
     draft_changes = models.JSONField(default=dict, blank=True)
+    image = models.ForeignKey("WebsitePublicMedia", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="+")
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -528,3 +532,13 @@ class WebsitePublicMedia(NonDeletableWebsiteModel):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     class Meta:
         db_table = "website_public_media"
+
+
+class WebsitePublicDocument(NonDeletableWebsiteModel):
+    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT, related_name="website_public_documents")
+    label = models.CharField(max_length=160)
+    pdf = models.BinaryField()
+    published = models.BooleanField(default=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    class Meta:
+        db_table = "website_public_documents"

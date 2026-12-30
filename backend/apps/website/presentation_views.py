@@ -1,4 +1,5 @@
 from django.http import HttpResponse
+from django.db import transaction
 from rest_framework import serializers
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
@@ -56,12 +57,16 @@ class PresentationTransition(APIView):
         data = Input(data=request.data)
         data.is_valid(raise_exception=True)
         v = data.validated_data
+        extra = {"unpublish": "cancel", "archive": "reverse", "restore": "reverse"}.get(v["action"])
+        if extra:
+            check_portal_permission(request, required_permissions=[("FR-WEB", "publication", extra)],
+                allowed_workspaces=("administration",), audit_module_code="FR-WEB")
         return api_success(describe(transition(request, row_id, v["action"], v.get("version"))), request=request)
 
 
 class PresentationHistory(APIView):
     permission_classes = [WebsitePortalPermission]
-    permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)]}
+    permission_map = {"GET": [("FR-WEB", "history", PermissionAction.VIEW)]}
 
     def get(self, request, row_id):
         hospital = active_hospital_for_grant(request.active_grant)
@@ -88,7 +93,7 @@ class PresentationTargets(APIView):
 class MediaCollection(APIView):
     permission_classes = [WebsitePortalPermission]
     permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)],
-                      "POST": [("FR-WEB", "settings", PermissionAction.CONFIGURE)]}
+                      "POST": [("FR-WEB", "media", PermissionAction.CONFIGURE)]}
 
     def get(self, request):
         hospital = active_hospital_for_grant(request.active_grant)
@@ -107,7 +112,7 @@ class MediaCollection(APIView):
 
 class MediaPublication(APIView):
     permission_classes = [WebsitePortalPermission]
-    permission_map = {"POST": [("FR-WEB", "page", PermissionAction.APPROVE)]}
+    permission_map = {"POST": [("FR-WEB", "media", PermissionAction.CONFIGURE), ("FR-WEB", "page", PermissionAction.APPROVE)]}
     allowed_role_codes = ("R-01", "R-02")
 
     def post(self, request, media_id):
@@ -123,7 +128,9 @@ class MediaPublication(APIView):
                 raise serializers.ValidationError("Image not found.")
             if not data.validated_data["published"]:
                 referenced = WebsitePresentation.objects.filter(hospital=hospital, published__isnull=False, archived=False)
-                if any(str(r.id) in (str(v) for v in row.published.values()) for row in referenced):
+                from .models import WebsitePage, WebsiteServiceHighlight
+                in_use = WebsitePage.objects.filter(hospital=hospital, hero_image=r, status="published").exists() or WebsiteServiceHighlight.objects.filter(hospital=hospital, image=r, status="published").exists()
+                if in_use or any(str(r.id) in (str(v) for v in row.published.values()) for row in referenced):
                     raise serializers.ValidationError("Image is used by published content. Remove the reference first.")
             r.published = data.validated_data["published"]
             r.save(update_fields=["published", "updated_at"])
@@ -151,7 +158,7 @@ class PublicMedia(APIView):
 
 class MediaPreview(APIView):
     permission_classes = [WebsitePortalPermission]
-    permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)]}
+    permission_map = {"GET": [("FR-WEB", "preview", PermissionAction.VIEW)]}
 
     def get(self, request, media_id):
         from django.http import Http404
@@ -160,6 +167,124 @@ class MediaPreview(APIView):
         if not row:
             raise Http404
         response = HttpResponse(bytes(row.png), content_type="image/png")
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
+class WebsiteAuditHistory(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "audit", PermissionAction.VIEW)]}
+
+    def get(self, request):
+        from apps.audit.models import AuditEvent
+        hospital = active_hospital_for_grant(request.active_grant)
+        events = AuditEvent.objects.filter(hospital_id=hospital.id, module_code="FR-WEB").order_by("-event_time")[:100]
+        return api_success([{"id": str(e.id), "action": e.action, "resource_type": e.resource_type,
+            "resource_id": str(e.resource_id or ""), "created_at": e.event_time} for e in events], request=request)
+
+
+class PresentationPreview(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "preview", PermissionAction.VIEW)]}
+
+    def get(self, request, row_id):
+        hospital = active_hospital_for_grant(request.active_grant)
+        row = WebsitePresentation.objects.filter(id=row_id, hospital=hospital).first()
+        if not row:
+            raise serializers.ValidationError("Presentation not found.")
+        return api_success(describe(row), request=request)
+
+
+class DocumentCollection(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)],
+                      "POST": [("FR-WEB", "media", PermissionAction.CONFIGURE)]}
+
+    def get(self, request):
+        from .models import WebsitePublicDocument
+        hospital = active_hospital_for_grant(request.active_grant)
+        rows = WebsitePublicDocument.objects.filter(hospital=hospital).defer("pdf").order_by("-created_at")
+        return api_success([{"id": str(r.id), "label": r.label, "published": r.published} for r in rows], request=request)
+
+    @transaction.atomic
+    def post(self, request):
+        from .models import WebsitePublicDocument
+        from .public_documents import clean_public_pdf
+        class Input(serializers.Serializer):
+            label = serializers.CharField(max_length=160)
+            file = serializers.FileField()
+        data = Input(data=request.data)
+        data.is_valid(raise_exception=True)
+        hospital = active_hospital_for_grant(request.active_grant)
+        pdf = clean_public_pdf(data.validated_data["file"])
+        row = WebsitePublicDocument.objects.create(hospital=hospital, label=data.validated_data["label"],
+            pdf=pdf, created_by=request.user)
+        record_audit_event(request=request, actor_user=request.user, actor_role_code=_role_code_for_request(request),
+            action="web.document.created", module_code="FR-WEB", resource_type="WebsitePublicDocument",
+            resource_id=row.id, after_snapshot={"published": False})
+        return api_success({"id": str(row.id), "label": row.label, "published": False}, request=request, status=201)
+
+
+class DocumentPublication(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"POST": [("FR-WEB", "media", PermissionAction.CONFIGURE), ("FR-WEB", "page", PermissionAction.APPROVE)]}
+    allowed_role_codes = ("R-01", "R-02")
+
+    def post(self, request, document_id):
+        from django.db import transaction
+        from .models import WebsitePublicDocument
+        class Input(serializers.Serializer):
+            published = serializers.BooleanField()
+        data = Input(data=request.data)
+        data.is_valid(raise_exception=True)
+        hospital = active_hospital_for_grant(request.active_grant)
+        with transaction.atomic():
+            row = WebsitePublicDocument.objects.select_for_update().filter(id=document_id, hospital=hospital).first()
+            if not row:
+                raise serializers.ValidationError("Document not found.")
+            row.published = data.validated_data["published"]
+            row.save(update_fields=["published", "updated_at"])
+            record_audit_event(request=request, actor_user=request.user, actor_role_code=_role_code_for_request(request),
+                action="web.document.publication", module_code="FR-WEB", resource_type="WebsitePublicDocument",
+                resource_id=row.id, after_snapshot={"published": row.published})
+        return api_success({"id": str(row.id), "published": row.published}, request=request)
+
+
+class PublicDocuments(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, document_id=None):
+        from .models import WebsitePublicDocument
+        from django.http import Http404
+        hospital = resolve_hospital(required_status=404)
+        rows = WebsitePublicDocument.objects.filter(hospital=hospital, published=True)
+        if document_id is None:
+            return api_success([{"id": str(r.id), "label": r.label} for r in rows.defer("pdf").order_by("label")], request=request)
+        row = rows.filter(id=document_id).first()
+        if not row:
+            raise Http404
+        response = HttpResponse(bytes(row.pdf), content_type="application/pdf")
+        response["Content-Disposition"] = 'attachment; filename="hospital-information.pdf"'
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class DocumentPreview(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "preview", PermissionAction.VIEW)]}
+
+    def get(self, request, document_id):
+        from .models import WebsitePublicDocument
+        from django.http import Http404
+        hospital = active_hospital_for_grant(request.active_grant)
+        row = WebsitePublicDocument.objects.filter(id=document_id, hospital=hospital).first()
+        if not row:
+            raise Http404
+        response = HttpResponse(bytes(row.pdf), content_type="application/pdf")
+        response["Content-Disposition"] = 'attachment; filename="hospital-information.pdf"'
         response["X-Content-Type-Options"] = "nosniff"
         response["Cache-Control"] = "private, no-store"
         return response

@@ -1,5 +1,5 @@
 """Validated public presentation, separate from operational master records."""
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
@@ -13,7 +13,7 @@ from apps.appointments.models import DoctorProfile
 from apps.audit.models import AuditOutcome
 from apps.common.audit import record_audit_event
 from apps.iam.models import AccountState
-from .models import WebsitePresentation, WebsitePresentationRevision, WebsitePublicMedia
+from .models import EnquiryType, WebsitePresentation, WebsitePresentationRevision, WebsitePublicMedia
 from .services import _role_code_for_request, resolve_hospital
 
 SECTIONS = ("hero", "departments", "doctors", "services", "about", "statistics", "announcements", "contact")
@@ -24,12 +24,16 @@ def safe_link(value):
         return value
     if any(ord(c) < 32 for c in value) or "\\" in value:
         raise serializers.ValidationError("Invalid link.")
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+        hostname = parsed.hostname
+    except ValueError as exc:
+        raise serializers.ValidationError("Invalid link.") from exc
     if value.startswith("#") and len(value) > 1:
         return value
     if value.startswith("/public/") and not value.startswith("//") and not parsed.netloc and ".." not in parsed.path.split("/"):
         return value
-    if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
+    if parsed.scheme == "https" and hostname and not parsed.username and not parsed.password:
         return value
     raise serializers.ValidationError("Use an HTTPS URL, a /public/ path or a page anchor.")
 
@@ -89,6 +93,10 @@ class Site(LocalizedPresentation):
     section_order = serializers.ListField(child=serializers.ChoiceField(choices=SECTIONS), max_length=len(SECTIONS), required=False)
     visible_sections = serializers.ListField(child=serializers.ChoiceField(choices=SECTIONS), max_length=len(SECTIONS), required=False)
     statistics = Statistic(many=True, required=False)
+    enquiry_categories = serializers.ListField(child=serializers.ChoiceField(choices=EnquiryType.choices), required=False)
+    appointment_instructions = serializers.CharField(max_length=2000, required=False, allow_blank=True)
+    appointment_department_ids = serializers.ListField(child=serializers.UUIDField(), required=False, max_length=100)
+    enquiry_department_ids = serializers.ListField(child=serializers.UUIDField(), required=False, max_length=100)
 
 
 class DepartmentPresentation(LocalizedPresentation):
@@ -157,6 +165,15 @@ def validate_content(hospital, kind, key, content, publishing=False):
     schema.is_valid(raise_exception=True)
     # Convert DRF UUID and datetime values to JSON-safe strings.
     clean = json.loads(json.dumps(schema.data))
+    for department_id in clean.get("enquiry_department_ids", []) + clean.get("appointment_department_ids", []):
+        if not Department.objects.filter(id=department_id, hospital=hospital, is_active=True).exists():
+            raise serializers.ValidationError({"enquiry_department_ids": "Select active departments in this hospital."})
+    if kind == "doctor" and publishing and clean.get("visible", True):
+        doctor = DoctorProfile.objects.get(id=key)
+        department = WebsitePresentation.objects.filter(hospital=hospital, kind="department",
+            key=str(doctor.department_id), archived=False).first()
+        if not department or not (department.published or {}).get("visible", False):
+            raise serializers.ValidationError("Publish the doctor's department first.")
     for field in ("logo_id", "banner_id", "image_id"):
         if clean.get(field) and not WebsitePublicMedia.objects.filter(id=clean[field], hospital=hospital, published=True).exists():
             raise serializers.ValidationError({field: "Select a published image in this hospital."})
@@ -166,6 +183,23 @@ def validate_content(hospital, kind, key, content, publishing=False):
     for field in ("section_order", "visible_sections"):
         if len(set(clean.get(field, []))) != len(clean.get(field, [])):
             raise serializers.ValidationError({field: "Duplicate sections are not allowed."})
+    if kind == "site" and publishing:
+        from .models import WebsitePage
+        for field in ("navigation", "footer_links", "social_links"):
+            labels = [link["label"].casefold() for link in clean.get(field, [])]
+            if len(labels) != len(set(labels)):
+                raise serializers.ValidationError({field: "Duplicate labels are not allowed."})
+        for link in clean.get("navigation", []) + clean.get("footer_links", []) + ([clean["cta"]] if clean.get("cta") else []):
+            href = link["href"]
+            if href.startswith("/public/"):
+                url = urlsplit(href)
+                params = parse_qs(url.query)
+                if url.path != "/public/" or len(params) != 1 or not set(params) <= {"page", "directory"}:
+                    raise serializers.ValidationError("Use a published page or supported directory link.")
+                if "page" in params and not WebsitePage.objects.filter(hospital=hospital, slug=params["page"][0], status="published").exists():
+                    raise serializers.ValidationError("Navigation pages must be published.")
+                if "directory" in params and params["directory"][0] not in ("departments", "doctors", "services", "documents"):
+                    raise serializers.ValidationError("Unknown directory.")
     return clean
 
 
@@ -241,7 +275,10 @@ def public_presentations(hospital):
     from django.utils.dateparse import parse_datetime
     now = timezone.now()
     result = {"site": None, "departments": [], "doctors": [], "announcements": []}
-    for row in WebsitePresentation.objects.filter(hospital=hospital, published__isnull=False, archived=False):
+    rows = list(WebsitePresentation.objects.filter(hospital=hospital, published__isnull=False, archived=False))
+    visible_departments = {row.key for row in rows if row.kind == "department"
+        and (row.published or {}).get("visible", True) and master_exists(hospital, "department", row.key)}
+    for row in rows:
         if not master_exists(hospital, row.kind, row.key):
             continue
         data = dict(row.published)
@@ -257,6 +294,17 @@ def public_presentations(hospital):
                 exists = WebsitePublicMedia.objects.filter(id=media_id, hospital=hospital, published=True).exists()
                 data[key.replace("_id", "_url")] = f"/api/v1/website/public/media/{media_id}/" if exists else ""
         if row.kind == "site":
+            from .models import WebsitePage
+            published_slugs = set(WebsitePage.objects.filter(hospital=hospital, status="published").values_list("slug", flat=True))
+            def available_link(link):
+                href = link.get("href", "")
+                query = parse_qs(urlsplit(href).query) if href.startswith("/public/") else {}
+                return "page" not in query or query["page"][0] in published_slugs
+            for field in ("navigation", "footer_links", "social_links"):
+                if field in data:
+                    data[field] = [link for link in data[field] if available_link(link)]
+            if data.get("cta") and not available_link(data["cta"]):
+                data.pop("cta")
             result["site"] = data
         else:
             data["id"] = row.key if row.kind in ("department", "doctor") else str(row.id)
@@ -265,6 +313,8 @@ def public_presentations(hospital):
                 data.update(name=dept.name, code=dept.code, allows_appointments=dept.allows_appointments)
             if row.kind == "doctor":
                 doctor = DoctorProfile.objects.select_related("department", "specialization").get(id=row.key)
+                if str(doctor.department_id) not in visible_departments:
+                    continue
                 data.update(department_id=str(doctor.department_id), department_name=doctor.department.name,
                     specialization_name=doctor.specialization.name if doctor.specialization_id else None,
                     booking_enabled=bool(data.get("booking_enabled") and doctor.is_available_for_booking

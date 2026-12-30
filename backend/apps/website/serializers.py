@@ -86,11 +86,18 @@ class PublicWebsitePageSummarySerializer(serializers.ModelSerializer):
 
 
 class PublicWebsitePageSerializer(serializers.ModelSerializer):
+    hero_image_url = serializers.SerializerMethodField()
+
+    def get_hero_image_url(self, obj):
+        if obj.hero_image_id and obj.hero_image.published and obj.hero_image.hospital_id == obj.hospital_id:
+            return f"/api/v1/website/public/media/{obj.hero_image_id}/"
+        return None
     class Meta:
         model = WebsitePage
         fields = [
             "id",
             "slug",
+            "hero_image_url",
             "page_type",
             "title_en",
             "title_te",
@@ -113,6 +120,12 @@ class PublicWebsitePageSerializer(serializers.ModelSerializer):
 
 
 class PublicServiceHighlightSerializer(serializers.ModelSerializer):
+    image_url = serializers.SerializerMethodField()
+
+    def get_image_url(self, obj):
+        if obj.image_id and obj.image.published and obj.image.hospital_id == obj.hospital_id:
+            return f"/api/v1/website/public/media/{obj.image_id}/"
+        return None
     department_code = serializers.CharField(
         source="department.code", read_only=True, allow_null=True
     )
@@ -131,6 +144,7 @@ class PublicServiceHighlightSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "slug",
+            "image_url",
             "title_en",
             "title_te",
             "description_en",
@@ -153,7 +167,6 @@ class PublicDoctorScheduleSerializer(serializers.ModelSerializer):
     class Meta:
         model = DoctorSchedule
         fields = [
-            "id",
             "weekday",
             "start_time",
             "end_time",
@@ -193,6 +206,11 @@ class PublicDoctorSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(PublicDoctorScheduleSerializer(many=True))
     def get_schedules(self, obj: DoctorProfile):
+        from .models import WebsitePresentation
+        row = WebsitePresentation.objects.filter(hospital=obj.department.hospital, kind="doctor",
+            key=str(obj.id), archived=False).first()
+        if not row or not (row.published or {}).get("show_schedule"):
+            return []
         active_scheds = [s for s in obj.schedules.all() if s.is_active]
         return PublicDoctorScheduleSerializer(active_scheds, many=True).data
 
@@ -348,6 +366,7 @@ class AdminDraftRepresentation:
 
 
 class WebsitePageSerializer(AdminDraftRepresentation, serializers.ModelSerializer):
+    hero_image_id = serializers.UUIDField(read_only=True, allow_null=True)
     published_by_username = serializers.CharField(
         source="published_by.username", read_only=True, allow_null=True
     )
@@ -358,6 +377,7 @@ class WebsitePageSerializer(AdminDraftRepresentation, serializers.ModelSerialize
             "id",
             "hospital",
             "slug",
+            "hero_image_id",
             "page_type",
             "title_en",
             "title_te",
@@ -398,6 +418,7 @@ def validate_plain_sections(sections):
 
 
 class WebsitePageCreateSerializer(serializers.Serializer):
+    hero_image_id = serializers.UUIDField(required=False, allow_null=True)
     def validate_slug(self, value):
         if value.lower() in {"login", "admin", "public", "portal", "api", "staff-login"}:
             raise serializers.ValidationError("This slug is reserved.")
@@ -430,6 +451,7 @@ class WebsitePageCreateSerializer(serializers.Serializer):
 
 
 class WebsitePageUpdateSerializer(serializers.Serializer):
+    hero_image_id = serializers.UUIDField(required=False, allow_null=True)
     def validate_body_sections(self, value):
         return validate_plain_sections(value)
 
@@ -458,6 +480,7 @@ class WebsitePublishActionSerializer(serializers.Serializer):
 
 
 class WebsiteServiceHighlightSerializer(AdminDraftRepresentation, serializers.ModelSerializer):
+    image_id = serializers.UUIDField(read_only=True, allow_null=True)
     department_code = serializers.CharField(
         source="department.code", read_only=True, allow_null=True
     )
@@ -474,6 +497,7 @@ class WebsiteServiceHighlightSerializer(AdminDraftRepresentation, serializers.Mo
             "id",
             "hospital",
             "slug",
+            "image_id",
             "service",
             "service_code",
             "department",
@@ -499,6 +523,7 @@ class WebsiteServiceHighlightSerializer(AdminDraftRepresentation, serializers.Mo
 
 
 class WebsiteServiceHighlightCreateSerializer(serializers.Serializer):
+    image_id = serializers.UUIDField(required=False, allow_null=True)
     slug = serializers.SlugField(max_length=80)
     service_id = serializers.UUIDField(required=False, allow_null=True)
     department_id = serializers.UUIDField(required=False, allow_null=True)
@@ -517,6 +542,7 @@ class WebsiteServiceHighlightCreateSerializer(serializers.Serializer):
 
 
 class WebsiteServiceHighlightUpdateSerializer(serializers.Serializer):
+    image_id = serializers.UUIDField(required=False, allow_null=True)
     service_id = serializers.UUIDField(required=False, allow_null=True)
     department_id = serializers.UUIDField(required=False, allow_null=True)
     title_en = serializers.CharField(max_length=180, trim_whitespace=True, required=False)

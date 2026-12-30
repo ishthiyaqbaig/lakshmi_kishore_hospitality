@@ -102,6 +102,12 @@ def _emit_web_outbox(
     return outbox
 
 
+def hospital_services(hospital):
+    return ServiceCatalog.objects.filter(is_active=True).filter(
+        Q(department__hospital=hospital) | Q(departments__hospital=hospital)
+    ).distinct()
+
+
 def get_public_overview() -> dict[str, Any]:
     hospital = resolve_hospital(required_status=404)
     settings_obj = WebsiteSettings.objects.filter(
@@ -122,7 +128,7 @@ def get_public_overview() -> dict[str, Any]:
             is_featured=True,
         )
         .filter(Q(department__isnull=True) | Q(department__is_active=True))
-        .filter(Q(service__isnull=True) | Q(service__is_active=True))
+        .filter(Q(service__isnull=True) | Q(service_id__in=hospital_services(hospital).values("id")))
         .order_by("display_order", "slug")[:12]
     )
     from .presentation import public_presentations
@@ -188,7 +194,7 @@ def list_public_services(*, department_code: str | None = None, featured_only: b
         WebsiteServiceHighlight.objects.select_related("department", "service")
         .filter(hospital=hospital, status=WebsiteContentStatus.PUBLISHED)
         .filter(Q(department__isnull=True) | Q(department__is_active=True))
-        .filter(Q(service__isnull=True) | Q(service__is_active=True))
+        .filter(Q(service__isnull=True) | Q(service_id__in=hospital_services(hospital).values("id")))
     )
     if featured_only:
         qs = qs.filter(is_featured=True)
@@ -273,11 +279,24 @@ def get_public_doctor_availability(request, doctor_id_raw: str) -> dict[str, Any
             status_code=409,
         )
 
+    site = public_presentations(hospital).get("site") or {}
+    allowed = site.get("appointment_department_ids")
+    if allowed is not None and str(doctor.department_id) not in allowed:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Public booking is unavailable.", status_code=404)
+
     qp = {"doctor_id": str(doctor.id), "date": (request.query_params.get("date") or "").strip()}
     if request.query_params.get("department_id"):
         qp["department_id"] = request.query_params.get("department_id", "").strip()
     proxy = SimpleNamespace(user=getattr(request, "user", None), active_grant=None, query_params=qp)
-    return get_doctor_availability(proxy)
+    from django.utils.dateparse import parse_date
+    from apps.appointments.services import _assert_department_open_for_date
+    result = get_doctor_availability(proxy)
+    requested_date = parse_date(result["date_ist"])
+    _assert_department_open_for_date(department=doctor.department, ist_date=requested_date)
+    now = timezone.now()
+    from datetime import datetime
+    result["slots"] = [slot for slot in result["slots"] if datetime.fromisoformat(slot["start_at"]) > now]
+    return result
 
 
 def _check_public_intake_idempotency(
@@ -311,6 +330,14 @@ def submit_public_enquiry(request, data: dict[str, Any]) -> tuple[PublicEnquiry,
             status_code=424,
         )
 
+    from .presentation import public_presentations
+    site = public_presentations(hospital)["site"] or {}
+    categories = site.get("enquiry_categories")
+    if categories is not None and data["enquiry_type"] not in categories:
+        raise NextCareApiError(code="ENQUIRY_CATEGORY_DISABLED", message="Enquiry category is unavailable.", status_code=400)
+    allowed_departments = site.get("enquiry_department_ids")
+    if data.get("department_id") and allowed_departments is not None and str(data["department_id"]) not in allowed_departments:
+        raise NextCareApiError(code="ENQUIRY_ROUTE_UNAVAILABLE", message="Enquiry department is unavailable.", status_code=400)
     dept = None
     if data.get("department_id"):
         dept = Department.objects.filter(
@@ -453,10 +480,15 @@ def submit_public_appointment_request(
             status_code=409,
         )
 
+    from apps.appointments.services import _assert_department_open_for_date
+    _assert_department_open_for_date(department=dept, ist_date=data["preferred_date"])
     from .models import WebsitePresentation
     from .presentation import public_presentations
     approved = public_presentations(hospital)
     if not any(d["id"] == str(dept.id) and d["allows_appointments"] for d in approved["departments"]):
+        raise NextCareApiError(code="DEPARTMENT_NOT_BOOKABLE", message="Public booking is unavailable.", status_code=409)
+    allowed_departments = (approved.get("site") or {}).get("appointment_department_ids")
+    if allowed_departments is not None and str(dept.id) not in allowed_departments:
         raise NextCareApiError(code="DEPARTMENT_NOT_BOOKABLE", message="Public booking is unavailable.", status_code=409)
     if data.get("doctor_id") and not any(d["id"] == str(data["doctor_id"]) and d.get("booking_enabled")
         and d["department_id"] == str(dept.id) for d in approved["doctors"]):
@@ -606,9 +638,18 @@ def list_admin_pages(request, *, status_filter: str | None = None):
     return qs.order_by("display_order", "slug")
 
 
+def validate_public_image(hospital, image_id):
+    if image_id is None:
+        return
+    from .models import WebsitePublicMedia
+    if not WebsitePublicMedia.objects.filter(id=image_id, hospital=hospital, published=True).exists():
+        raise NextCareApiError(code="INVALID_PUBLIC_MEDIA", message="Select a published image in this hospital.", status_code=400)
+
+
 def create_website_page(request, data: dict[str, Any]) -> tuple[WebsitePage, bool]:
     hospital = resolve_hospital(request)
     slug = data["slug"].strip().lower()
+    validate_public_image(hospital, data.get("hero_image_id"))
 
     def _work() -> tuple[int, dict[str, Any]]:
         if WebsitePage.objects.filter(hospital=hospital, slug=slug).exists():
@@ -622,6 +663,7 @@ def create_website_page(request, data: dict[str, Any]) -> tuple[WebsitePage, boo
             slug=slug,
             page_type=data["page_type"],
             title_en=data["title_en"],
+            hero_image_id=data.get("hero_image_id"),
             title_te=data.get("title_te", ""),
             summary_en=data.get("summary_en", ""),
             summary_te=data.get("summary_te", ""),
@@ -686,7 +728,10 @@ def update_website_page(request, page_id_raw: str, data: dict[str, Any]) -> Webs
                 status_code=409,
             )
         before = {"title_en": page.title_en, "version": page.version}
+        if "hero_image_id" in data:
+            validate_public_image(hospital, data["hero_image_id"])
         editable_fields = (
+            "hero_image_id",
             "page_type",
             "title_en",
             "title_te",
@@ -705,6 +750,8 @@ def update_website_page(request, page_id_raw: str, data: dict[str, Any]) -> Webs
             "display_order",
         )
         changes = {field: data[field] for field in editable_fields if field in data}
+        if changes.get("hero_image_id"):
+            changes["hero_image_id"] = str(changes["hero_image_id"])
         if page.status == WebsiteContentStatus.PUBLISHED:
             page.draft_changes = {**page.draft_changes, **changes}
         else:
@@ -750,6 +797,7 @@ def publish_website_page(
             for field, value in page.draft_changes.items():
                 setattr(page, field, value)
             page.draft_changes = {}
+            validate_public_image(hospital, page.hero_image_id)
             if not page.title_en.strip():
                 raise NextCareApiError(
                     code="INVALID_PUBLICATION_CONTENT",
@@ -833,6 +881,7 @@ def create_website_service(
 ) -> tuple[WebsiteServiceHighlight, bool]:
     hospital = resolve_hospital(request)
     slug = data["slug"].strip().lower()
+    validate_public_image(hospital, data.get("image_id"))
 
     def _work() -> tuple[int, dict[str, Any]]:
         if WebsiteServiceHighlight.objects.filter(hospital=hospital, slug=slug).exists():
@@ -852,9 +901,7 @@ def create_website_service(
                 )
         svc = None
         if data.get("service_id"):
-            svc = ServiceCatalog.objects.filter(
-                id=data["service_id"], is_active=True
-            ).first()
+            svc = hospital_services(hospital).filter(id=data["service_id"]).first()
             if svc is None:
                 raise NextCareApiError(
                     code="RESOURCE_NOT_FOUND", message="ServiceCatalog item was not found.", status_code=404
@@ -862,6 +909,7 @@ def create_website_service(
         highlight = WebsiteServiceHighlight.objects.create(
             hospital=hospital,
             service=svc,
+            image_id=data.get("image_id"),
             department=dept,
             slug=slug,
             title_en=data["title_en"],
@@ -919,6 +967,9 @@ def update_website_service(
             raise NextCareApiError(
                 code="RESOURCE_NOT_FOUND", message="Website service was not found.", status_code=404
             )
+        if "image_id" in data:
+            validate_public_image(hospital, data["image_id"])
+            hl.image_id = data["image_id"]
         if "department_id" in data:
             dept_id = data["department_id"]
             if dept_id is None:
@@ -937,7 +988,7 @@ def update_website_service(
             if svc_id is None:
                 hl.service = None
             else:
-                svc = ServiceCatalog.objects.filter(id=svc_id, is_active=True).first()
+                svc = hospital_services(hospital).filter(id=svc_id).first()
                 if svc is None:
                     raise NextCareApiError(
                         code="RESOURCE_NOT_FOUND", message="ServiceCatalog item was not found.", status_code=404
@@ -958,7 +1009,7 @@ def update_website_service(
         if hl.status == WebsiteContentStatus.PUBLISHED:
             changes = {
                 ("department_id" if key == "department_id" else "service_id" if key == "service_id" else key):
-                (str(value) if key in ("department_id", "service_id") and value is not None else value)
+                (str(value) if key in ("department_id", "service_id", "image_id") and value is not None else value)
                 for key, value in data.items()
             }
             hl.refresh_from_db()
@@ -1007,6 +1058,7 @@ def publish_website_service(
             for field, value in hl.draft_changes.items():
                 setattr(hl, field, value)
             hl.draft_changes = {}
+            validate_public_image(hospital, hl.image_id)
             # Staged master links must be checked against the same hospital.
             if hl.department_id and not Department.objects.filter(
                 id=hl.department_id, hospital=hospital, is_active=True
@@ -1014,7 +1066,7 @@ def publish_website_service(
                 raise NextCareApiError(
                     code="INACTIVE_MASTER_LINK", message="Department is no longer active.", status_code=409
                 )
-            if hl.service_id and not ServiceCatalog.objects.filter(id=hl.service_id, is_active=True).exists():
+            if hl.service_id and not hospital_services(hospital).filter(id=hl.service_id).exists():
                 raise NextCareApiError(
                     code="INACTIVE_MASTER_LINK", message="Service is no longer active.", status_code=409
                 )
