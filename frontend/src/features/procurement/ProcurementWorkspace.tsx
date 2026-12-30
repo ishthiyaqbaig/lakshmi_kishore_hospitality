@@ -1,4 +1,6 @@
 import "../inventory/inventoryDashboard.css";
+import "./suppliersWorkspace.css";
+import { SuppliersWorkspace } from "./SuppliersWorkspace";
 import { useCallback, useEffect, useState } from "react";
 
 import { Card } from "@/components/ui/card";
@@ -94,8 +96,8 @@ function formatCellValue(val: unknown) {
   return String(val);
 }
 
-export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab: string; language?: PreferredLanguage }) {
-  const [tab, setTab] = useState<string>(activeTab || "Overview");
+export function ProcurementWorkspace({ activeTab, language = "en", permissions = [], onNavigateTab }: { activeTab: string; language?: PreferredLanguage; permissions?: readonly { module_code: string; resource_code: string; action: string }[]; onNavigateTab?: (tab: string) => void }) {
+  const [tab, setTab] = useState<string>(TABS.some(t => t === activeTab) ? activeTab : "Requisitions");
   const [rows, setRows] = useState<ResourceRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -114,10 +116,11 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
   const [receipts, setReceipts] = useState<GoodsReceipt[]>([]);
   const isTe = language === "te";
 
-  useEffect(() => { setTab(activeTab || "Overview"); }, [activeTab]);
+  useEffect(() => { setTab(TABS.some(t => t === activeTab) ? activeTab : "Requisitions"); }, [activeTab]);
 
   const refresh = useCallback(async () => {
-    if (tab === "Overview" || tab === "Reports") {
+    if (tab === "Suppliers") { setLoading(false); return; }
+      if (tab === "Overview" || tab === "Reports") {
       setLoading(true); setError("");
       try {
         const [summary, rec] = await Promise.all([
@@ -151,6 +154,7 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
   useEffect(() => { void refresh(); setNotice(""); setComparison(null); setTargetId(""); setReason(""); setForm({}); }, [tab, refresh]);
 
   useEffect(() => {
+    if (tab === "Suppliers") return;
     let live = true;
     void Promise.all([
       apiRequest<{ id: string; name?: string; code?: string }[] | { data: { id: string; name?: string; code?: string }[] }>("/admin/departments/?page_size=100").catch(() => ({ data: [] })),
@@ -234,7 +238,7 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
   };
 
   const navBar = (
-    <nav aria-label="Procurement sections" className="flex flex-wrap gap-2">
+    <nav aria-label="Procurement sections" className="inv-navigation flex flex-wrap gap-2">
       {TABS.map((item) => {
         const active = tab === item;
         return (
@@ -242,7 +246,7 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
             key={item}
             type="button"
             aria-current={active ? "page" : undefined}
-            onClick={() => setTab(item)}
+            onClick={() => { setTab(item); onNavigateTab?.(item); }}
             className={`rounded-lg border px-4 py-2 text-sm font-medium focus-visible:ring-2 ${active ? "bg-teal-700 text-white" : "bg-background text-foreground hover:bg-accent"}`}
           >
             {item}
@@ -251,6 +255,8 @@ export function ProcurementWorkspace({ activeTab, language = "en" }: { activeTab
       })}
     </nav>
   );
+
+  if (tab === "Suppliers") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<SuppliersWorkspace permissions={permissions} /></section>;
 
   if (tab === "Overview" || tab === "Reports") {
     const summaryEntries = Object.entries(reportData?.summary || {});
