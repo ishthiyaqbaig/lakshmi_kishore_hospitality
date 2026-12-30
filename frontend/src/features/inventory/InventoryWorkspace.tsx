@@ -1,4 +1,5 @@
 import "./inventoryDashboard.css";
+import { TransfersReturnsWorkspace } from "./TransfersReturnsWorkspace";
 import { Boxes, CircleAlert, Clock3, Filter, RotateCcw, RefreshCw, Wallet, PackageOpen, ClipboardList, Plus } from "lucide-react";
 import { useInventoryOverviewText } from "./inventoryOverviewText";
 import { DashboardMetric } from "@/components/shared/DashboardMetric";
@@ -141,6 +142,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
   useEffect(() => {
     const controller = new AbortController();
     setError("");
+    if (tab === "Transfers & Returns") { setLoading(false); return () => controller.abort(); }
     setLoading(true);
     const run = async () => {
       try {
@@ -254,7 +256,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
   ];
 
   return (
-    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : tab === "Stock Requests" || tab === "Stock register" ? "inv-request-screen" : ""}`} aria-label="Inventory management">
+    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : tab === "Stock Requests" || tab === "Stock register" || tab === "Transfers & Returns" ? "inv-request-screen" : ""}`} aria-label="Inventory management">
       <nav aria-label="Inventory sections" className="inv-navigation flex flex-wrap gap-2">
         {NAV_TABS.map((item) => {
           const active = tab === item;
@@ -527,6 +529,8 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
 
       {activeTab === "Purchase orders" ? (
         <PurchaseOrdersPanel />
+      ) : tab === "Transfers & Returns" ? (
+        <TransfersReturnsWorkspace permissions={permissions} />
       ) : tab !== "Overview" && (
         <div className={tab === "Stock Requests" || tab === "Stock register" ? "inv-requests" : "grid gap-5 xl:grid-cols-[1.45fr_1fr]"}>
           {tab === "Stock register" && <header className="inv-overview-header">
