@@ -844,3 +844,6 @@ NEXTCARE_DOCUMENT_FONTS = {
 }
 
 FR_SYS_BACKUP_PURGE_ENABLED = os.environ.get("NEXTCARE_FR_SYS_BACKUP_PURGE_ENABLED", "").lower() == "true"
+
+# Public website intake requests per source per security rate window.
+NEXTCARE_WEB_INTAKE_LIMIT = int(os.environ.get("NEXTCARE_WEB_INTAKE_LIMIT", "30"))

@@ -1,0 +1,165 @@
+from django.http import HttpResponse
+from rest_framework import serializers
+from rest_framework.permissions import AllowAny
+from rest_framework.views import APIView
+
+from apps.administration.models import Department
+from apps.administration.services import active_hospital_for_grant
+from apps.appointments.models import DoctorProfile
+from apps.audit.models import AuditOutcome
+from apps.common.audit import record_audit_event
+from apps.common.responses import api_success
+from apps.iam.models import AccountState, PermissionAction
+from apps.iam.permissions import check_portal_permission
+from .models import WebsitePresentation, WebsitePublicMedia
+from .permissions import WebsitePortalPermission
+from .presentation import create_media, describe, save_draft, transition
+from .services import _role_code_for_request, resolve_hospital
+
+
+class PresentationCollection(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)],
+                      "POST": [("FR-WEB", "settings", PermissionAction.CONFIGURE)]}
+
+    def get(self, request):
+        hospital = active_hospital_for_grant(request.active_grant)
+        rows = WebsitePresentation.objects.filter(hospital=hospital).order_by("kind", "key")
+        return api_success([describe(row) for row in rows], request=request)
+
+    def post(self, request):
+        class Input(serializers.Serializer):
+            kind = serializers.ChoiceField(choices=WebsitePresentation.Kind.choices)
+            key = serializers.CharField(max_length=80)
+            content = serializers.DictField()
+        data = Input(data=request.data)
+        data.is_valid(raise_exception=True)
+        v = data.validated_data
+        hospital = active_hospital_for_grant(request.active_grant)
+        exists = WebsitePresentation.objects.filter(hospital=hospital, kind=v["kind"], key=v["key"]).exists()
+        if v["kind"] != "site":
+            check_portal_permission(request, required_permissions=[("FR-WEB", "page",
+                PermissionAction.UPDATE if exists else PermissionAction.CREATE)],
+                allowed_workspaces=("administration",), audit_module_code="FR-WEB")
+        return api_success(describe(save_draft(request, v["kind"], v["key"], v["content"])), request=request)
+
+
+class PresentationTransition(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"POST": [("FR-WEB", "page", PermissionAction.APPROVE)]}
+    allowed_role_codes = ("R-01", "R-02")
+
+    def post(self, request, row_id):
+        class Input(serializers.Serializer):
+            action = serializers.ChoiceField(choices=("publish", "unpublish", "archive", "restore"))
+            version = serializers.IntegerField(min_value=1, required=False)
+        data = Input(data=request.data)
+        data.is_valid(raise_exception=True)
+        v = data.validated_data
+        return api_success(describe(transition(request, row_id, v["action"], v.get("version"))), request=request)
+
+
+class PresentationHistory(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)]}
+
+    def get(self, request, row_id):
+        hospital = active_hospital_for_grant(request.active_grant)
+        rows = WebsitePresentation.objects.filter(id=row_id, hospital=hospital).first()
+        if not rows:
+            raise serializers.ValidationError("Presentation not found.")
+        return api_success([{"version": r.version, "content": r.content, "created_at": r.created_at}
+                            for r in rows.revisions.order_by("-version")], request=request)
+
+
+class PresentationTargets(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)]}
+
+    def get(self, request):
+        hospital = active_hospital_for_grant(request.active_grant)
+        departments = Department.objects.filter(hospital=hospital, is_active=True).order_by("name")
+        doctors = DoctorProfile.objects.filter(department__hospital=hospital, department__is_active=True,
+            user__is_active=True, user__account_state=AccountState.ACTIVE).select_related("user", "department")
+        return api_success({"departments": [{"id": str(d.id), "name": d.name} for d in departments],
+            "doctors": [{"id": str(d.id), "name": d.display_name, "department": d.department.name} for d in doctors]}, request=request)
+
+
+class MediaCollection(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)],
+                      "POST": [("FR-WEB", "settings", PermissionAction.CONFIGURE)]}
+
+    def get(self, request):
+        hospital = active_hospital_for_grant(request.active_grant)
+        rows = WebsitePublicMedia.objects.filter(hospital=hospital).defer("png").order_by("-created_at")
+        return api_success([{"id": str(r.id), "label": r.label, "published": r.published} for r in rows], request=request)
+
+    def post(self, request):
+        class Input(serializers.Serializer):
+            label = serializers.CharField(max_length=160)
+            file = serializers.FileField()
+        data = Input(data=request.data)
+        data.is_valid(raise_exception=True)
+        r = create_media(request, data.validated_data["file"], data.validated_data["label"])
+        return api_success({"id": str(r.id), "label": r.label, "published": False}, request=request, status=201)
+
+
+class MediaPublication(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"POST": [("FR-WEB", "page", PermissionAction.APPROVE)]}
+    allowed_role_codes = ("R-01", "R-02")
+
+    def post(self, request, media_id):
+        from django.db import transaction
+        class Input(serializers.Serializer):
+            published = serializers.BooleanField()
+        data = Input(data=request.data)
+        data.is_valid(raise_exception=True)
+        hospital = active_hospital_for_grant(request.active_grant)
+        with transaction.atomic():
+            r = WebsitePublicMedia.objects.select_for_update().filter(id=media_id, hospital=hospital).first()
+            if not r:
+                raise serializers.ValidationError("Image not found.")
+            if not data.validated_data["published"]:
+                referenced = WebsitePresentation.objects.filter(hospital=hospital, published__isnull=False, archived=False)
+                if any(str(r.id) in (str(v) for v in row.published.values()) for row in referenced):
+                    raise serializers.ValidationError("Image is used by published content. Remove the reference first.")
+            r.published = data.validated_data["published"]
+            r.save(update_fields=["published", "updated_at"])
+            record_audit_event(request=request, actor_user=request.user, actor_role_code=_role_code_for_request(request),
+                action="web.media.publication", module_code="FR-WEB", resource_type="WebsitePublicMedia",
+                resource_id=r.id, outcome=AuditOutcome.SUCCESS, after_snapshot={"published": r.published})
+        return api_success({"id": str(r.id), "published": r.published}, request=request)
+
+
+class PublicMedia(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, media_id):
+        from django.http import Http404
+        hospital = resolve_hospital(required_status=404)
+        row = WebsitePublicMedia.objects.filter(id=media_id, hospital=hospital, published=True).first()
+        if not row:
+            raise Http404
+        response = HttpResponse(bytes(row.png), content_type="image/png")
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class MediaPreview(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "settings", PermissionAction.VIEW)]}
+
+    def get(self, request, media_id):
+        from django.http import Http404
+        hospital = active_hospital_for_grant(request.active_grant)
+        row = WebsitePublicMedia.objects.filter(id=media_id, hospital=hospital).first()
+        if not row:
+            raise Http404
+        response = HttpResponse(bytes(row.png), content_type="image/png")
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "private, no-store"
+        return response

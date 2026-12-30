@@ -178,7 +178,18 @@ class PublicWebsiteDoctorAvailabilityView(BasePublicWebsiteView):
         return api_success(payload, request=request)
 
 
-class PublicWebsiteEnquiryCreateView(BasePublicWebsiteView):
+class PublicIntakeView(BasePublicWebsiteView):
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        from django.conf import settings
+        from apps.iam.security_controls import source_allowed
+        from rest_framework.exceptions import Throttled
+        if not source_allowed(request, self.intake_scope, getattr(settings, "NEXTCARE_WEB_INTAKE_LIMIT", 30)):
+            raise Throttled(detail="Too many requests. Please try again later.")
+
+
+class PublicWebsiteEnquiryCreateView(PublicIntakeView):
+    intake_scope = "web-enquiry"
     """Submit a public website enquiry/contact request (supports Idempotency-Key)."""
 
     @extend_schema(
@@ -213,7 +224,8 @@ class PublicWebsiteEnquiryCreateView(BasePublicWebsiteView):
         )
 
 
-class PublicWebsiteAppointmentRequestCreateView(BasePublicWebsiteView):
+class PublicWebsiteAppointmentRequestCreateView(PublicIntakeView):
+    intake_scope = "web-appointment"
     """Submit an unauthenticated callback/appointment request awaiting Reception confirmation."""
 
     @extend_schema(
@@ -496,6 +508,11 @@ class AdminWebsiteSettingsView(APIView):
     def patch(self, request):
         ser = WebsiteSettingsUpdateSerializer(data=request.data, partial=True)
         ser.is_valid(raise_exception=True)
+        if "status" in ser.validated_data:
+            from apps.iam.permissions import check_portal_permission
+            check_portal_permission(request, required_permissions=[("FR-WEB", "page", PermissionAction.APPROVE)],
+                allowed_workspaces=WEBSITE_CMS_WORKSPACES, allowed_role_codes=("R-01", "R-02"),
+                audit_module_code="FR-WEB")
         settings_obj = update_website_settings(request, ser.validated_data)
         return api_success(WebsiteSettingsSerializer(settings_obj).data, request=request)
 

@@ -163,7 +163,13 @@ class PublicDoctorScheduleSerializer(serializers.ModelSerializer):
 
 
 class PublicDoctorSerializer(serializers.ModelSerializer):
-    display_name = serializers.CharField(read_only=True)
+    display_name = serializers.SerializerMethodField()
+
+    def get_display_name(self, obj):
+        from .models import WebsitePresentation
+        row = WebsitePresentation.objects.filter(hospital=obj.department.hospital, kind="doctor",
+            key=str(obj.id), archived=False).first()
+        return (row.published or {}).get("display_name", "") if row else ""
     department_id = serializers.UUIDField(source="department.id", read_only=True)
     department_code = serializers.CharField(source="department.code", read_only=True)
     department_name = serializers.CharField(source="department.name", read_only=True)
@@ -177,13 +183,11 @@ class PublicDoctorSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "display_name",
-            "registration_number",
             "department_id",
             "department_code",
             "department_name",
             "specialization_name",
             "consultation_duration_minutes",
-            "consultation_room_label",
             "schedules",
         ]
 
@@ -201,6 +205,7 @@ class PublicDepartmentSummarySerializer(serializers.Serializer):
 
 
 class PublicOverviewSerializer(serializers.Serializer):
+    presentation = serializers.DictField()
     hospital = PublicHospitalContactSerializer()
     settings = PublicWebsiteSettingsSerializer(allow_null=True)
     navigation_pages = PublicWebsitePageSummarySerializer(many=True)
@@ -328,7 +333,21 @@ class PublicAppointmentRequestReceiptSerializer(serializers.ModelSerializer):
         return obj.doctor.display_name if obj.doctor_id else None
 
 
-class WebsitePageSerializer(serializers.ModelSerializer):
+class AdminDraftRepresentation:
+    """Show pending edits to authorized editors only."""
+
+    def to_representation(self, instance):
+        result = super().to_representation(instance)
+        changes = instance.draft_changes
+        for key, value in changes.items():
+            output_key = {"department_id": "department", "service_id": "service"}.get(key, key)
+            if output_key in result:
+                result[output_key] = value
+        result["has_draft_changes"] = bool(changes)
+        return result
+
+
+class WebsitePageSerializer(AdminDraftRepresentation, serializers.ModelSerializer):
     published_by_username = serializers.CharField(
         source="published_by.username", read_only=True, allow_null=True
     )
@@ -368,7 +387,25 @@ class WebsitePageSerializer(serializers.ModelSerializer):
         ]
 
 
+def validate_plain_sections(sections):
+    for section in sections:
+        if set(section) - {"heading", "body"}:
+            raise serializers.ValidationError("Sections support heading and body only.")
+        for value in section.values():
+            if not isinstance(value, str) or len(value) > 12000 or "<" in value or ">" in value:
+                raise serializers.ValidationError("Sections must contain plain text.")
+    return sections
+
+
 class WebsitePageCreateSerializer(serializers.Serializer):
+    def validate_slug(self, value):
+        if value.lower() in {"login", "admin", "public", "portal", "api", "staff-login"}:
+            raise serializers.ValidationError("This slug is reserved.")
+        return value.lower()
+
+    def validate_body_sections(self, value):
+        return validate_plain_sections(value)
+
     slug = serializers.SlugField(max_length=80)
     page_type = serializers.ChoiceField(
         choices=WebsitePageType.choices, default=WebsitePageType.CUSTOM
@@ -393,6 +430,9 @@ class WebsitePageCreateSerializer(serializers.Serializer):
 
 
 class WebsitePageUpdateSerializer(serializers.Serializer):
+    def validate_body_sections(self, value):
+        return validate_plain_sections(value)
+
     page_type = serializers.ChoiceField(choices=WebsitePageType.choices, required=False)
     title_en = serializers.CharField(max_length=200, trim_whitespace=True, required=False)
     title_te = serializers.CharField(max_length=200, required=False, allow_blank=True)
@@ -417,7 +457,7 @@ class WebsitePublishActionSerializer(serializers.Serializer):
     )
 
 
-class WebsiteServiceHighlightSerializer(serializers.ModelSerializer):
+class WebsiteServiceHighlightSerializer(AdminDraftRepresentation, serializers.ModelSerializer):
     department_code = serializers.CharField(
         source="department.code", read_only=True, allow_null=True
     )
@@ -489,7 +529,7 @@ class WebsiteServiceHighlightUpdateSerializer(serializers.Serializer):
     display_order = serializers.IntegerField(min_value=0, max_value=999, required=False)
 
 
-class WebsiteSettingsSerializer(serializers.ModelSerializer):
+class WebsiteSettingsSerializer(AdminDraftRepresentation, serializers.ModelSerializer):
     hospital_contact = serializers.SerializerMethodField()
 
     class Meta:
@@ -540,6 +580,12 @@ class WebsiteSettingsSerializer(serializers.ModelSerializer):
 
 
 class WebsiteSettingsUpdateSerializer(serializers.Serializer):
+    def validate_directions_url(self, value):
+        from .presentation import safe_link
+        if value and not value.startswith("https://"):
+            raise serializers.ValidationError("Use an HTTPS map link.")
+        return safe_link(value)
+
     hero_primary_cta_label_en = serializers.CharField(max_length=80, required=False)
     hero_primary_cta_label_te = serializers.CharField(max_length=80, required=False, allow_blank=True)
     hero_secondary_cta_label_en = serializers.CharField(max_length=80, required=False)

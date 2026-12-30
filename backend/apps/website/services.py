@@ -60,20 +60,14 @@ def parse_uuid_or_404(raw_id: Any, label: str = "Resource") -> uuid.UUID:
 
 
 def resolve_hospital(request=None, *, required_status: int = 409) -> HospitalProfile:
-    grant = getattr(request, "active_grant", None) if request is not None else None
-    dept = getattr(getattr(grant, "user_role", None), "department", None)
-    if dept is not None and dept.hospital_id is not None and dept.hospital.is_active:
-        return dept.hospital
-    hospital = (
-        HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
-    )
-    if hospital is None:
-        raise NextCareApiError(
-            code="HOSPITAL_NOT_CONFIGURED",
-            message="No active HospitalProfile is configured.",
-            status_code=required_status,
-        )
-    return hospital
+    from apps.administration.services import active_hospital_for_grant
+    if request is not None:
+        return active_hospital_for_grant(getattr(request, "active_grant", None))
+    hospitals = list(HospitalProfile.objects.filter(is_active=True).order_by("created_at")[:2])
+    if len(hospitals) != 1:
+        raise NextCareApiError(code="HOSPITAL_NOT_CONFIGURED",
+            message="A single public hospital must be configured.", status_code=required_status)
+    return hospitals[0]
 
 
 def _role_code_for_request(request) -> str:
@@ -131,24 +125,11 @@ def get_public_overview() -> dict[str, Any]:
         .filter(Q(service__isnull=True) | Q(service__is_active=True))
         .order_by("display_order", "slug")[:12]
     )
-    clinical_depts = list(
-        Department.objects.filter(
-            hospital=hospital,
-            is_active=True,
-            is_clinical=True,
-        )
-        .order_by("name")
-        .values("id", "code", "name", "allows_appointments")
-    )
-    available_doctors_count = DoctorProfile.objects.filter(
-        is_available_for_booking=True,
-        user__is_active=True,
-        user__account_state=AccountState.ACTIVE,
-        department__hospital=hospital,
-        department__is_active=True,
-        department__is_clinical=True,
-        department__allows_appointments=True,
-    ).count()
+    from .presentation import public_presentations
+    presentation = public_presentations(hospital)
+    clinical_depts = [{"id": d["id"], "code": d["code"], "name": d["name"],
+        "allows_appointments": d["allows_appointments"]} for d in presentation["departments"]]
+    available_doctors_count = sum(1 for d in presentation["doctors"] if d.get("booking_enabled"))
     return {
         "hospital": {
             "hospital_code": hospital.hospital_code,
@@ -165,6 +146,7 @@ def get_public_overview() -> dict[str, Any]:
             "timezone_name": hospital.timezone_name,
         },
         "settings": settings_obj,
+        "presentation": presentation,
         "navigation_pages": nav_pages,
         "featured_services": featured_services,
         "clinical_departments": clinical_depts,
@@ -232,6 +214,10 @@ def list_public_doctors_queryset(
             department__allows_appointments=True,
         )
     )
+    from .presentation import public_presentations
+    approved = public_presentations(hospital)["doctors"]
+    visible_ids = [d["id"] for d in approved if d.get("booking_enabled")]
+    qs = qs.filter(id__in=visible_ids)
     if department_id:
         dept_uuid = parse_uuid_or_404(department_id, "Department")
         qs = qs.filter(department_id=dept_uuid)
@@ -253,6 +239,10 @@ def list_public_doctors_queryset(
 def get_public_doctor_availability(request, doctor_id_raw: str) -> dict[str, Any]:
     hospital = resolve_hospital(required_status=404)
     doc_uuid = parse_uuid_or_404(doctor_id_raw, "Doctor")
+    from .presentation import public_presentations
+    public_doctors = public_presentations(hospital)["doctors"]
+    if not any(d["id"] == str(doc_uuid) and d.get("booking_enabled") for d in public_doctors):
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Public booking is unavailable.", status_code=404)
     doctor = (
         DoctorProfile.objects.select_related("user", "department")
         .filter(
@@ -313,8 +303,8 @@ def _check_public_intake_idempotency(
 
 def submit_public_enquiry(request, data: dict[str, Any]) -> tuple[PublicEnquiry, bool]:
     hospital = resolve_hospital(required_status=404)
-    settings_obj = WebsiteSettings.objects.filter(hospital=hospital).first()
-    if settings_obj is not None and not settings_obj.public_enquiries_enabled:
+    settings_obj = WebsiteSettings.objects.filter(hospital=hospital, status=WebsiteContentStatus.PUBLISHED).first()
+    if settings_obj is None or not settings_obj.public_enquiries_enabled:
         raise NextCareApiError(
             code="PUBLIC_ENQUIRY_DISABLED",
             message="Public website enquiries are currently disabled by hospital policy.",
@@ -438,10 +428,10 @@ def submit_public_appointment_request(
     request, data: dict[str, Any]
 ) -> tuple[PublicAppointmentRequest, bool]:
     hospital = resolve_hospital(required_status=404)
-    settings_obj = WebsiteSettings.objects.filter(hospital=hospital).first()
+    settings_obj = WebsiteSettings.objects.filter(hospital=hospital, status=WebsiteContentStatus.PUBLISHED).first()
     if (
-        settings_obj is not None
-        and not settings_obj.public_appointment_requests_enabled
+        settings_obj is None
+        or not settings_obj.public_appointment_requests_enabled
     ):
         raise NextCareApiError(
             code="PUBLIC_APPOINTMENT_REQUEST_DISABLED",
@@ -463,6 +453,14 @@ def submit_public_appointment_request(
             status_code=409,
         )
 
+    from .models import WebsitePresentation
+    from .presentation import public_presentations
+    approved = public_presentations(hospital)
+    if not any(d["id"] == str(dept.id) and d["allows_appointments"] for d in approved["departments"]):
+        raise NextCareApiError(code="DEPARTMENT_NOT_BOOKABLE", message="Public booking is unavailable.", status_code=409)
+    if data.get("doctor_id") and not any(d["id"] == str(data["doctor_id"]) and d.get("booking_enabled")
+        and d["department_id"] == str(dept.id) for d in approved["doctors"]):
+        raise NextCareApiError(code="DOCTOR_NOT_BOOKABLE", message="Public booking is unavailable.", status_code=409)
     doctor = None
     if data.get("doctor_id"):
         doctor = (
@@ -688,7 +686,7 @@ def update_website_page(request, page_id_raw: str, data: dict[str, Any]) -> Webs
                 status_code=409,
             )
         before = {"title_en": page.title_en, "version": page.version}
-        for field in (
+        editable_fields = (
             "page_type",
             "title_en",
             "title_te",
@@ -705,9 +703,13 @@ def update_website_page(request, page_id_raw: str, data: dict[str, Any]) -> Webs
             "meta_description",
             "show_in_nav",
             "display_order",
-        ):
-            if field in data:
-                setattr(page, field, data[field])
+        )
+        changes = {field: data[field] for field in editable_fields if field in data}
+        if page.status == WebsiteContentStatus.PUBLISHED:
+            page.draft_changes = {**page.draft_changes, **changes}
+        else:
+            for field, value in changes.items():
+                setattr(page, field, value)
         page.version += 1
         page.updated_by = request.user
         page.save()
@@ -745,6 +747,9 @@ def publish_website_page(
             .get()
         )
         if action == "publish":
+            for field, value in page.draft_changes.items():
+                setattr(page, field, value)
+            page.draft_changes = {}
             if not page.title_en.strip():
                 raise NextCareApiError(
                     code="INVALID_PUBLICATION_CONTENT",
@@ -755,6 +760,9 @@ def publish_website_page(
             page.published_at = now
             page.published_by = request.user
         elif action == "unpublish":
+            for field, value in page.draft_changes.items():
+                setattr(page, field, value)
+            page.draft_changes = {}
             page.status = WebsiteContentStatus.DRAFT
             page.published_at = None
             page.published_by = None
@@ -947,6 +955,14 @@ def update_website_service(
         ):
             if field in data:
                 setattr(hl, field, data[field])
+        if hl.status == WebsiteContentStatus.PUBLISHED:
+            changes = {
+                ("department_id" if key == "department_id" else "service_id" if key == "service_id" else key):
+                (str(value) if key in ("department_id", "service_id") and value is not None else value)
+                for key, value in data.items()
+            }
+            hl.refresh_from_db()
+            hl.draft_changes = {**hl.draft_changes, **changes}
         hl.version += 1
         hl.updated_by = request.user
         hl.save()
@@ -988,6 +1004,20 @@ def publish_website_service(
             .get()
         )
         if action == "publish":
+            for field, value in hl.draft_changes.items():
+                setattr(hl, field, value)
+            hl.draft_changes = {}
+            # Staged master links must be checked against the same hospital.
+            if hl.department_id and not Department.objects.filter(
+                id=hl.department_id, hospital=hospital, is_active=True
+            ).exists():
+                raise NextCareApiError(
+                    code="INACTIVE_MASTER_LINK", message="Department is no longer active.", status_code=409
+                )
+            if hl.service_id and not ServiceCatalog.objects.filter(id=hl.service_id, is_active=True).exists():
+                raise NextCareApiError(
+                    code="INACTIVE_MASTER_LINK", message="Service is no longer active.", status_code=409
+                )
             if (hl.department and not hl.department.is_active) or (
                 hl.service and not hl.service.is_active
             ):
@@ -1000,6 +1030,9 @@ def publish_website_service(
             hl.published_at = now
             hl.published_by = request.user
         elif action == "unpublish":
+            for field, value in hl.draft_changes.items():
+                setattr(hl, field, value)
+            hl.draft_changes = {}
             hl.status = WebsiteContentStatus.DRAFT
             hl.published_at = None
             hl.published_by = None
@@ -1056,7 +1089,7 @@ def update_website_settings(request, data: dict[str, Any]) -> WebsiteSettings:
             hospital=hospital,
             defaults={"copyright_text": hospital.hospital_name, "updated_by": request.user},
         )
-        for field in (
+        editable_fields = (
             "hero_primary_cta_label_en",
             "hero_primary_cta_label_te",
             "hero_secondary_cta_label_en",
@@ -1071,10 +1104,22 @@ def update_website_settings(request, data: dict[str, Any]) -> WebsiteSettings:
             "copyright_text",
             "public_enquiries_enabled",
             "public_appointment_requests_enabled",
-        ):
-            if field in data:
-                setattr(settings_obj, field, data[field])
+        )
+        changes = {field: data[field] for field in editable_fields if field in data}
+        if settings_obj.status == WebsiteContentStatus.PUBLISHED:
+            settings_obj.draft_changes = {**settings_obj.draft_changes, **changes}
+        else:
+            for field, value in changes.items():
+                setattr(settings_obj, field, value)
         if "status" in data:
+            if data["status"] == WebsiteContentStatus.PUBLISHED:
+                for field, value in settings_obj.draft_changes.items():
+                    setattr(settings_obj, field, value)
+                settings_obj.draft_changes = {}
+            elif settings_obj.status == WebsiteContentStatus.PUBLISHED:
+                for field, value in settings_obj.draft_changes.items():
+                    setattr(settings_obj, field, value)
+                settings_obj.draft_changes = {}
             settings_obj.status = data["status"]
             if data["status"] == WebsiteContentStatus.PUBLISHED:
                 settings_obj.published_at = now

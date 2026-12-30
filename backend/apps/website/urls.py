@@ -1,3 +1,4 @@
+from .presentation_views import (PresentationCollection, PresentationTransition, PresentationHistory, PresentationTargets, MediaCollection, MediaPublication, PublicMedia, MediaPreview)
 from django.urls import path
 
 from .views import (
@@ -23,6 +24,14 @@ from .views import (
 )
 
 urlpatterns = [
+    path("admin/presentations/", PresentationCollection.as_view()),
+    path("admin/presentations/targets/", PresentationTargets.as_view()),
+    path("admin/presentations/<uuid:row_id>/transition/", PresentationTransition.as_view()),
+    path("admin/presentations/<uuid:row_id>/history/", PresentationHistory.as_view()),
+    path("admin/media/", MediaCollection.as_view()),
+    path("admin/media/<uuid:media_id>/preview/", MediaPreview.as_view()),
+    path("admin/media/<uuid:media_id>/publish/", MediaPublication.as_view()),
+    path("public/media/<uuid:media_id>/", PublicMedia.as_view()),
     # Public read-only & visitor intake (FR-WEB)
     path("public/overview/", PublicWebsiteOverviewView.as_view(), name="web-public-overview"),
     path("public/pages/", PublicWebsitePageListView.as_view(), name="web-public-pages"),

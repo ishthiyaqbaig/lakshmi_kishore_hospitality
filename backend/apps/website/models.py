@@ -119,6 +119,7 @@ class WebsitePage(NonDeletableWebsiteModel):
     show_in_nav = models.BooleanField(default=True)
     display_order = models.PositiveSmallIntegerField(default=10)
     version = models.PositiveIntegerField(default=1)
+    draft_changes = models.JSONField(default=dict, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -205,6 +206,7 @@ class WebsiteServiceHighlight(NonDeletableWebsiteModel):
         db_index=True,
     )
     version = models.PositiveIntegerField(default=1)
+    draft_changes = models.JSONField(default=dict, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -293,6 +295,7 @@ class WebsiteSettings(NonDeletableWebsiteModel):
     public_enquiries_enabled = models.BooleanField(default=True)
     public_appointment_requests_enabled = models.BooleanField(default=True)
     version = models.PositiveIntegerField(default=1)
+    draft_changes = models.JSONField(default=dict, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
     published_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -480,3 +483,48 @@ class PublicAppointmentRequest(NonDeletableWebsiteModel):
 
     def __str__(self) -> str:
         return f"{self.request_number} ({self.status})"
+
+
+class WebsitePresentation(NonDeletableWebsiteModel):
+    """Public presentation of a canonical master or website-wide content."""
+
+    class Kind(models.TextChoices):
+        SITE = "site", "Website and homepage"
+        DEPARTMENT = "department", "Department"
+        DOCTOR = "doctor", "Doctor"
+        ANNOUNCEMENT = "announcement", "Public announcement"
+
+    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    key = models.CharField(max_length=80)
+    draft = models.JSONField(default=dict)
+    published = models.JSONField(null=True, default=None)
+    archived = models.BooleanField(default=False)
+    version = models.PositiveIntegerField(default=1)
+    published_at = models.DateTimeField(null=True, blank=True)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        null=True, blank=True, related_name="+")
+    class Meta:
+        db_table = "website_presentations"
+        constraints = [models.UniqueConstraint(fields=["hospital", "kind", "key"], name="uq_web_presentation_key")]
+
+
+class WebsitePresentationRevision(NonDeletableWebsiteModel):
+    presentation = models.ForeignKey(WebsitePresentation, on_delete=models.PROTECT, related_name="revisions")
+    version = models.PositiveIntegerField()
+    content = models.JSONField(default=dict)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    class Meta:
+        db_table = "website_presentation_revisions"
+        constraints = [models.UniqueConstraint(fields=["presentation", "version"], name="uq_web_presentation_rev")]
+
+
+class WebsitePublicMedia(NonDeletableWebsiteModel):
+    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT)
+    label = models.CharField(max_length=160)
+    png = models.BinaryField()
+    published = models.BooleanField(default=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    class Meta:
+        db_table = "website_public_media"
