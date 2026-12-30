@@ -2,6 +2,7 @@ import "./inventoryDashboard.css";
 import { TransfersReturnsWorkspace } from "./TransfersReturnsWorkspace";
 import { StockVerificationWorkspace } from "./StockVerificationWorkspace";
 import { StockAlertsWorkspace } from "./StockAlertsWorkspace";
+import { InventoryReportsWorkspace } from "./InventoryReportsWorkspace";
 import { Boxes, CircleAlert, Clock3, Filter, RotateCcw, RefreshCw, Wallet, PackageOpen, ClipboardList, Plus } from "lucide-react";
 import { useInventoryOverviewText } from "./inventoryOverviewText";
 import { DashboardMetric } from "@/components/shared/DashboardMetric";
@@ -9,7 +10,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Card } from "@/components/ui/card";
-import { apiRequestLive, apiUrl, type ApiErrorEnvelope } from "@/lib/api/client";
+import { apiRequestLive, type ApiErrorEnvelope } from "@/lib/api/client";
 import {
   approveIssueRequest,
   cancelIssueRequest,
@@ -143,7 +144,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
   useEffect(() => {
     const controller = new AbortController();
     setError("");
-    if (tab === "Transfers & Returns" || tab === "Stock Verification" || tab === "Stock Alerts") { setLoading(false); return () => controller.abort(); }
+    if (tab === "Transfers & Returns" || tab === "Stock Verification" || tab === "Stock Alerts" || tab === "Reports") { setLoading(false); return () => controller.abort(); }
     setLoading(true);
     const run = async () => {
       try {
@@ -251,7 +252,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
   ];
 
   return (
-    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : tab === "Stock Requests" || tab === "Stock register" || tab === "Transfers & Returns" || tab === "Stock Verification" || tab === "Stock Alerts" ? "inv-request-screen" : ""}`} aria-label="Inventory management">
+    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : tab === "Stock Requests" || tab === "Stock register" || tab === "Transfers & Returns" || tab === "Stock Verification" || tab === "Stock Alerts" || tab === "Reports" ? "inv-request-screen" : ""}`} aria-label="Inventory management">
       <nav aria-label="Inventory sections" className="inv-navigation flex flex-wrap gap-2">
         {NAV_TABS.map((item) => {
           const active = tab === item;
@@ -524,6 +525,8 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
 
       {activeTab === "Purchase orders" ? (
         <PurchaseOrdersPanel />
+      ) : tab === "Reports" ? (
+        <InventoryReportsWorkspace permissions={permissions} />
       ) : tab === "Stock Alerts" ? (
         <StockAlertsWorkspace permissions={permissions} />
       ) : tab === "Stock Verification" ? (
@@ -579,9 +582,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
                 <option value="all">All authorized stores</option>
                 {stores.map(s => <option key={s.id} value={s.id}>{s.store_code} — {s.name}</option>)}
               </select></label></div>}
-            {tab === "Reports" ? (
-              <ReportsPanel />
-            ) : loading ? (
+            {loading ? (
               <div role="status" className="inv-empty">Loading authorized recordsâ€¦</div>
             ) : error ? (
               <p role="alert" className="inv-error">
@@ -1147,111 +1148,6 @@ function CountLinesEditor({ batches, value, onChange }: { batches: { id: string;
       ))}
       <button type="button" onClick={() => update([...rows, { stock_batch_id: "", counted_quantity: "", remarks: "" }])} className="text-xs font-medium text-teal-700">Add batch count</button>
     </div>
-  );
-}
-
-const inventoryReports = [
-    { label: "Stock movements", endpoint: "/inventory/movements/?page_size=50", exportKey: "movements" },
-    { label: "Stock valuation", endpoint: "/inventory/valuation/", exportKey: "valuation" },
-    { label: "Stock balance reconciliation", endpoint: "/inventory/reconciliation/", exportKey: "reconciliation" },
-    { label: "In-transit & transfer reconciliation", endpoint: "/inventory/transfers/reconciliation/", exportKey: "" },
-    { label: "Batch & expiry", endpoint: "/inventory/batches/?page_size=100", exportKey: "batches" },
-    { label: "Verification history", endpoint: "/inventory/verifications/?page_size=50", exportKey: "" },
-    { label: "Adjustment history", endpoint: "/inventory/adjustments/?page_size=50", exportKey: "" },
-  ];
-
-function ReportsPanel() {
-  const reports = inventoryReports;
-  const [active, setActive] = useState(0);
-  const [data, setData] = useState<unknown>(null);
-  const [error, setError] = useState("");
-  const [search, setSearch] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
-  const [exporting, setExporting] = useState(false);
-  const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setData(null);
-    setError("");
-    let url = inventoryReports[active].endpoint;
-    if (url.includes("?")) url += `&page=${page}`;
-    if (active === 0) {
-      const p = new URLSearchParams();
-      if (search.trim()) p.set("search", search.trim());
-      if (dateFrom) p.set("date_from", dateFrom);
-      if (dateTo) p.set("date_to", dateTo);
-      const q = p.toString();
-      if (q) url += `&${q}`;
-    }
-    void apiRequestLive<unknown>(url, { signal: controller.signal })
-      .then((response) => { if (!controller.signal.aborted) { setData(response.data); setPages(Number(response.meta.pagination?.total_pages || 1)); } })
-      .catch((e: ApiErrorEnvelope) => { if (!controller.signal.aborted) setError(e.error?.message || "Report unavailable."); });
-    return () => controller.abort();
-  }, [active, search, dateFrom, dateTo, page]);
-
-  async function download(fileType: "pdf" | "xlsx") {
-    const exportKey = reports[active].exportKey;
-    if (!exportKey) return;
-    setExporting(true);
-    setError("");
-    try {
-      const response = await fetch(apiUrl(`/inventory/reports/${exportKey}/export/?${new URLSearchParams({ file_type: fileType, ...(active === 0 ? { search, date_from: dateFrom, date_to: dateTo } : {}) })}`), { credentials: "include", headers: { Accept: "application/json" } });
-      if (!response.ok) throw new Error("Export was rejected.");
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `inventory-${exportKey}.${fileType}`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setExporting(false);
-    }
-  }
-
-  return (
-    <>
-      <div className="flex flex-wrap gap-2">
-        {reports.map((report, index) => (
-          <button
-            key={report.label}
-            type="button"
-            onClick={() => { setActive(index); setPage(1); }}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${active === index ? "bg-teal-700 text-white" : "bg-background text-foreground hover:bg-accent"}`}
-          >
-            {report.label}
-          </button>
-        ))}
-      </div>
-      {active === 0 && (
-        <div className="flex flex-wrap gap-3 text-xs">
-          <label className="grid gap-1 font-semibold text-muted-foreground">
-            Search
-            <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Movement or ref #" className="rounded border border-line bg-background px-2.5 py-1.5 text-foreground" />
-          </label>
-          <label className="grid gap-1 font-semibold text-muted-foreground">
-            From
-            <input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} className="rounded border border-line bg-background px-2.5 py-1.5 text-foreground" />
-          </label>
-          <label className="grid gap-1 font-semibold text-muted-foreground">
-            To
-            <input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} className="rounded border border-line bg-background px-2.5 py-1.5 text-foreground" />
-          </label>
-        </div>
-      )}
-      {reports[active].exportKey && (
-        <div className="flex gap-3 text-xs">
-          <button type="button" disabled={exporting} onClick={() => void download("pdf")} className="inv-secondary">Export PDF</button>
-          <button type="button" disabled={exporting} onClick={() => void download("xlsx")} className="inv-secondary">Export Excel</button>
-        </div>
-      )}
-      {error ? <p role="alert" className="inv-error">{error}</p> : <Data value={data} />}
-      {pages > 1 && <div className="flex items-center gap-3"><button className="inv-secondary" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page} of {pages}</span><button className="inv-secondary" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div>}
-    </>
   );
 }
 

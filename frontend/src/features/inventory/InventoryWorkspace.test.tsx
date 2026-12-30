@@ -107,7 +107,7 @@ describe("InventoryWorkspace", () => {
       return response([]);
     });
 
-    render(<InventoryWorkspace activeTab="Stock" />);
+    render(<InventoryWorkspace activeTab="Stock" permissions={["movement", "batches", "valuation", "report", "stock"].flatMap(resource_code => ["view", "export"].map(action => ({ module_code: "FR-INV", resource_code, action })))} />);
     fireEvent.click(screen.getByRole("button", { name: "Reports" }));
     expect(await screen.findByText("Export PDF")).toBeInTheDocument();
     expect(screen.getByText("Export Excel")).toBeInTheDocument();
