@@ -264,6 +264,7 @@ export function WorkspaceView({
       {isModuleRoute && selectedModule ? (
         <ModuleDashboard
           key={selectedModule.code}
+          currentUserId={user.id}
           module={selectedModule}
           portal={portal}
           roleCode={authorizedGrant.role_code}
@@ -450,7 +451,7 @@ export function WorkspaceView({
       ) : portal.slug === "supply-chain" ? (
         safeActiveTab === "Purchase orders"
           ? <ProcurementWorkspace activeTab="Requisitions" language={dashboardLanguage === "te" ? "te" : "en"} />
-          : <InventoryWorkspace activeTab={safeActiveTab} permissions={user.effective_permissions ?? []}
+          : <InventoryWorkspace activeTab={safeActiveTab} permissions={user.effective_permissions ?? []} currentUserId={user.id}
               section={query.get("inventory_view")}
               onNavigateSection={section => {
                 const params = new URLSearchParams();

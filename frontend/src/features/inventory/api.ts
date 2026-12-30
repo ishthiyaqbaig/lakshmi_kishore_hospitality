@@ -21,7 +21,7 @@ export interface DepartmentIssueRequestRecord {
 
 export interface IssueRequestDecision { note?: string; }
 export interface VerificationLineInput { stock_batch_id: string; counted_quantity: string; remarks?: string; }
-export interface VerificationCreateInput { store_id: string; verification_type: "scheduled" | "ad_hoc"; scheduled_for?: string; counted_by_id?: string; notes?: string; lines: VerificationLineInput[]; }
+export interface VerificationCreateInput { store_id: string; verification_type: "scheduled" | "ad_hoc"; scheduled_for?: string; counted_by_id?: string; notes?: string; submit_immediately?: boolean; lines: VerificationLineInput[]; }
 export interface VerificationReviewInput { approve: boolean; notes?: string; }
 
 /** Canonical, idempotency-aware departmental requisition decision APIs. */

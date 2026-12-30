@@ -136,7 +136,9 @@ export function ModuleDashboard({
   grants,
   effectivePermissions,
   onNavigatePath,
+  currentUserId,
 }: {
+  currentUserId?: string;
   module: FunctionalModule;
   portal: V4PortalMeta;
   roleCode: string;
@@ -467,6 +469,7 @@ export function ModuleDashboard({
         activeTab={searchParams.get("inventory_view") ? "Stock" : "Overview"}
         section={searchParams.get("inventory_view")}
         permissions={effectivePermissions}
+        currentUserId={currentUserId}
         onNavigateSection={section => {
           const params = new URLSearchParams();
           if (section !== "Overview") params.set("inventory_view", section);
