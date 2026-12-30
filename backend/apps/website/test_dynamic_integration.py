@@ -220,3 +220,33 @@ def test_public_availability_respects_operational_closures():
     response = env["anon_client"].get(BASE + f"public/doctors/{env['doc_profile_1'].id}/availability/", {"date": day.isoformat()})
     assert response.status_code == 409
     assert response.data["error"]["code"] == "DEPARTMENT_CLOSED"
+
+
+@pytest.mark.django_db
+def test_media_publication_requires_both_management_and_approval():
+    from apps.iam.models import RolePermission
+    env = _setup_web_env()
+    RolePermission.objects.filter(permission__module_code="FR-WEB", permission__resource_code="page",
+                                  permission__action="approve").delete()
+    for path in ("media", "documents"):
+        response = post(env["admin_client"], f"admin/{path}/{uuid.uuid4()}/publish/", {"published": True})
+        assert response.status_code == 403
+
+
+@pytest.mark.django_db
+def test_public_specializations_are_explicitly_selected_and_active():
+    from apps.administration.models import Specialization, DepartmentSpecialization
+    env = _setup_web_env()
+    admin, anon = env["admin_client"], env["anon_client"]
+    specialty = Specialization.objects.create(code="SYNTH-SP", name="Synthetic specialty")
+    DepartmentSpecialization.objects.create(department=env["opd_dept"], specialization=specialty)
+    saved = post(admin, "admin/presentations/", {"kind": "department", "key": str(env["opd_dept"].id),
+        "content": {"description": "Synthetic department", "specialization_ids": [str(specialty.id)]}})
+    assert saved.status_code == 200, saved.data
+    key = _data(saved)["id"]
+    assert post(admin, f"admin/presentations/{key}/transition/", {"action": "publish"}).status_code == 200
+    depts = _data(anon.get(BASE + "public/overview/"))["presentation"]["departments"]
+    assert depts[0]["specializations"] == [{"id": str(specialty.id), "name": specialty.name}]
+    specialty.is_active = False
+    specialty.save(update_fields=["is_active"])
+    assert _data(anon.get(BASE + "public/overview/"))["presentation"]["departments"][0]["specializations"] == []

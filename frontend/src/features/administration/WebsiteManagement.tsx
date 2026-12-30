@@ -8,7 +8,7 @@ type Content = Record<string, unknown>;
 type Row = { id: string; kind: string; key: string; draft: Content; published: Content | null; archived: boolean; version: number };
 type Page = Content & { id: string; slug: string; status: string; title_en: string };
 type Media = { id: string; label: string; published: boolean };
-type Target = { id: string; name: string; department?: string };
+type Target = { id: string; name: string; department?: string; specializations?:{id:string;name:string}[] };
 type Targets = { departments: Target[]; doctors: Target[] };
 type Section = "Overview" | "Website" | "Hospital info" | "Homepage" | "Navigation" | "Intake routing" | "Departments" | "Doctors" | "Services" | "Pages" | "Announcements" | "Media" | "Settings" | "Enquiries" | "Requests" | "History";
 const sections: Section[] = ["Overview", "Website", "Hospital info", "Homepage", "Navigation", "Intake routing", "Departments", "Doctors", "Services", "Pages", "Announcements", "Media", "Settings", "Enquiries", "Requests", "History"];
@@ -280,6 +280,11 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
       {(kind==="page"||kind==="service"||kind==="announcement") && !selected && <label className="block text-sm font-medium">{kind==="announcement"?"Notice key":"URL slug"}<input required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" className={inputClass} value={key} onChange={e=>{setKey(e.target.value);setDirty(true);}}/></label>}
       {kind==="service" && <label className="block text-sm">Operational service<select className={inputClass} value={text(content.service_id??content.service)} onChange={e=>edit("service_id",e.target.value||null)}><option value="">No linked service</option>{catalog.map(t=><option key={t.id} value={t.id}>{t.service_code} · {t.name}</option>)}</select></label>}
       {kind==="service" && <label className="block text-sm">Department<select className={inputClass} value={text(content.department_id??content.department)} onChange={e=>edit("department_id",e.target.value||null)}><option value="">None</option>{targets.departments.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>}
+      {kind==="department" && key && <fieldset className="space-y-2 rounded-lg border border-line p-3"><legend className="text-sm font-semibold">Public specializations</legend>
+        {(targets.departments.find(d=>d.id===key)?.specializations??[]).map(sp=>{
+          const selected=Array.isArray(content.specialization_ids)?content.specialization_ids as string[]:[];
+          return <label className="flex gap-2 text-sm" key={sp.id}><input type="checkbox" checked={selected.includes(sp.id)} onChange={e=>edit("specialization_ids",e.target.checked?[...selected,sp.id]:selected.filter(x=>x!==sp.id))}/>{sp.name}</label>;
+        })}</fieldset>}
       {section==="Intake routing" && <FieldControl field={{key:"appointment_instructions",label:"Public appointment instructions",type:"long"}} value={content.appointment_instructions} update={v=>edit("appointment_instructions",v)} media={media}/>}
       {section==="Intake routing" && <div className="grid gap-4 md:grid-cols-2">
         {[["enquiry_categories","Allowed enquiry categories",["general","service_info","feedback","directions","corporate"].map(v=>({id:v,name:v.replaceAll("_"," ")}))],
@@ -335,9 +340,9 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
       </form>}
       {documents.map(d=><div key={d.id} className="flex flex-wrap items-center gap-3 border-t border-line py-3"><span>{d.label} · {d.published?"Published":"Draft"}</span>
         {can("preview","view") && <a className={buttonClass} href={"/api/v1/website/admin/documents/"+d.id+"/preview/"}>Download preview</a>}
-        {can("media","configure")&&can("page","approve") && <button className={buttonClass} onClick={()=>{if(window.confirm("Change public document availability?"))void run(async()=>{
+        {can("media","configure")&&can("page","approve") && <button disabled={d.published&&!can("publication","cancel")} className={buttonClass} onClick={()=>{if(window.confirm("Change public document availability?"))void run(async()=>{
           await send("admin/documents/"+d.id+"/publish/","POST",{published:!d.published});await refresh();});}}>{d.published?"Unpublish":"Publish"}</button>}</div>)}
-      {media.map(m=><div key={m.id} className="flex flex-wrap items-center gap-3 border-t border-line py-3"><img alt="" className="h-12 w-16 object-contain" src={"/api/v1/website/admin/media/"+m.id+"/preview/"}/><span>{m.label} · {m.published?"Published":"Draft"}</span>{can("media","configure") && can("page","approve") && <button className={buttonClass} onClick={()=>{if(window.confirm("Change public image availability?"))void run(async()=>{await send("admin/media/"+m.id+"/publish/","POST",{published:!m.published});await refresh();});}}>{m.published?"Unpublish":"Publish"}</button>}</div>)}
+      {media.map(m=><div key={m.id} className="flex flex-wrap items-center gap-3 border-t border-line py-3"><img alt="" className="h-12 w-16 object-contain" src={"/api/v1/website/admin/media/"+m.id+"/preview/"}/><span>{m.label} · {m.published?"Published":"Draft"}</span>{can("media","configure") && can("page","approve") && <button disabled={m.published&&!can("publication","cancel")} className={buttonClass} onClick={()=>{if(window.confirm("Change public image availability?"))void run(async()=>{await send("admin/media/"+m.id+"/publish/","POST",{published:!m.published});await refresh();});}}>{m.published?"Unpublish":"Publish"}</button>}</div>)}
     </section>}
     {(section==="Enquiries"||section==="Requests") && <section className="space-y-3 rounded-xl border border-line bg-surface p-5"><h3 className="font-semibold">{section}</h3>{triage.length===0?<p>No records found.</p>:triage.map(r=><article key={String(r.id)} className="border-t border-line py-3"><p>{text(r.enquiry_number)||text(r.request_number)} · {text(r.status)}</p><p className="text-sm text-muted">{text(r.subject)||text(r.department_name)}</p>
       <form className="mt-2 flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void run(async()=>{

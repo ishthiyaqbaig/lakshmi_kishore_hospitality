@@ -100,6 +100,7 @@ class Site(LocalizedPresentation):
 
 
 class DepartmentPresentation(LocalizedPresentation):
+    specialization_ids = serializers.ListField(child=serializers.UUIDField(), required=False, max_length=100)
     description = serializers.CharField(max_length=3000, allow_blank=True)
     image_id = serializers.UUIDField(required=False, allow_null=True)
     order = serializers.IntegerField(min_value=0, max_value=9999, default=10)
@@ -168,6 +169,14 @@ def validate_content(hospital, kind, key, content, publishing=False):
     for department_id in clean.get("enquiry_department_ids", []) + clean.get("appointment_department_ids", []):
         if not Department.objects.filter(id=department_id, hospital=hospital, is_active=True).exists():
             raise serializers.ValidationError({"enquiry_department_ids": "Select active departments in this hospital."})
+    if kind == "department":
+        from apps.administration.models import DepartmentSpecialization
+        selected = clean.get("specialization_ids", [])
+        linked = set(str(x) for x in DepartmentSpecialization.objects.filter(
+            department_id=key, department__hospital=hospital, specialization__is_active=True,
+            specialization_id__in=selected).values_list("specialization_id", flat=True))
+        if linked != set(selected):
+            raise serializers.ValidationError({"specialization_ids": "Select active specializations linked to this department."})
     if kind == "doctor" and publishing and clean.get("visible", True):
         doctor = DoctorProfile.objects.get(id=key)
         department = WebsitePresentation.objects.filter(hospital=hospital, kind="department",
@@ -311,6 +320,11 @@ def public_presentations(hospital):
             if row.kind == "department":
                 dept = Department.objects.get(id=row.key, hospital=hospital)
                 data.update(name=dept.name, code=dept.code, allows_appointments=dept.allows_appointments)
+                from apps.administration.models import Specialization
+                selected = data.pop("specialization_ids", [])
+                data["specializations"] = [{"id": str(x.id), "name": x.name} for x in
+                    Specialization.objects.filter(is_active=True, id__in=selected,
+                        department_links__department=dept).distinct()]
             if row.kind == "doctor":
                 doctor = DoctorProfile.objects.select_related("department", "specialization").get(id=row.key)
                 if str(doctor.department_id) not in visible_departments:
@@ -325,6 +339,7 @@ def public_presentations(hospital):
             result[{"department": "departments", "doctor": "doctors", "announcement": "announcements"}[row.kind]].append(data)
     for key in ("departments", "doctors"):
         result[key].sort(key=lambda item: item.get("order", 10))
+    result["announcements"].sort(key=lambda item: ({"urgent": 0, "high": 1, "normal": 2}.get(item.get("priority"), 2), item.get("starts_at", "")), reverse=False)
     return result
 
 

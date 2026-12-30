@@ -86,7 +86,10 @@ class PresentationTargets(APIView):
         departments = Department.objects.filter(hospital=hospital, is_active=True).order_by("name")
         doctors = DoctorProfile.objects.filter(department__hospital=hospital, department__is_active=True,
             user__is_active=True, user__account_state=AccountState.ACTIVE).select_related("user", "department")
-        return api_success({"departments": [{"id": str(d.id), "name": d.name} for d in departments],
+        return api_success({"departments": [{"id": str(d.id), "name": d.name,
+            "specializations": [{"id": str(link.specialization_id), "name": link.specialization.name}
+                for link in d.department_specializations.select_related("specialization").filter(specialization__is_active=True)]}
+            for d in departments],
             "doctors": [{"id": str(d.id), "name": d.display_name, "department": d.department.name} for d in doctors]}, request=request)
 
 
@@ -112,15 +115,20 @@ class MediaCollection(APIView):
 
 class MediaPublication(APIView):
     permission_classes = [WebsitePortalPermission]
-    permission_map = {"POST": [("FR-WEB", "media", PermissionAction.CONFIGURE), ("FR-WEB", "page", PermissionAction.APPROVE)]}
+    permission_map = {"POST": [("FR-WEB", "media", PermissionAction.CONFIGURE)]}
     allowed_role_codes = ("R-01", "R-02")
 
     def post(self, request, media_id):
+        check_portal_permission(request, required_permissions=[("FR-WEB", "page", PermissionAction.APPROVE)],
+            allowed_workspaces=("administration",), audit_module_code="FR-WEB")
         from django.db import transaction
         class Input(serializers.Serializer):
             published = serializers.BooleanField()
         data = Input(data=request.data)
         data.is_valid(raise_exception=True)
+        if not data.validated_data["published"]:
+            check_portal_permission(request, required_permissions=[("FR-WEB", "publication", PermissionAction.CANCEL)],
+                allowed_workspaces=("administration",), audit_module_code="FR-WEB")
         hospital = active_hospital_for_grant(request.active_grant)
         with transaction.atomic():
             r = WebsitePublicMedia.objects.select_for_update().filter(id=media_id, hospital=hospital).first()
@@ -228,16 +236,21 @@ class DocumentCollection(APIView):
 
 class DocumentPublication(APIView):
     permission_classes = [WebsitePortalPermission]
-    permission_map = {"POST": [("FR-WEB", "media", PermissionAction.CONFIGURE), ("FR-WEB", "page", PermissionAction.APPROVE)]}
+    permission_map = {"POST": [("FR-WEB", "media", PermissionAction.CONFIGURE)]}
     allowed_role_codes = ("R-01", "R-02")
 
     def post(self, request, document_id):
+        check_portal_permission(request, required_permissions=[("FR-WEB", "page", PermissionAction.APPROVE)],
+            allowed_workspaces=("administration",), audit_module_code="FR-WEB")
         from django.db import transaction
         from .models import WebsitePublicDocument
         class Input(serializers.Serializer):
             published = serializers.BooleanField()
         data = Input(data=request.data)
         data.is_valid(raise_exception=True)
+        if not data.validated_data["published"]:
+            check_portal_permission(request, required_permissions=[("FR-WEB", "publication", PermissionAction.CANCEL)],
+                allowed_workspaces=("administration",), audit_module_code="FR-WEB")
         hospital = active_hospital_for_grant(request.active_grant)
         with transaction.atomic():
             row = WebsitePublicDocument.objects.select_for_update().filter(id=document_id, hospital=hospital).first()

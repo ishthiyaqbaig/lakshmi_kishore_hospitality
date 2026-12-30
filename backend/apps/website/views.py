@@ -528,6 +528,11 @@ class AdminWebsiteSettingsView(APIView):
             check_portal_permission(request, required_permissions=[("FR-WEB", "page", PermissionAction.APPROVE)],
                 allowed_workspaces=WEBSITE_CMS_WORKSPACES, allowed_role_codes=("R-01", "R-02"),
                 audit_module_code="FR-WEB")
+        if ser.validated_data.get("status") in ("draft", "archived"):
+            from apps.iam.permissions import check_portal_permission
+            action = PermissionAction.CANCEL if ser.validated_data["status"] == "draft" else PermissionAction.REVERSE
+            check_portal_permission(request, required_permissions=[("FR-WEB", "publication", action)],
+                allowed_workspaces=WEBSITE_CMS_WORKSPACES, audit_module_code="FR-WEB")
         settings_obj = update_website_settings(request, ser.validated_data)
         return api_success(WebsiteSettingsSerializer(settings_obj).data, request=request)
 

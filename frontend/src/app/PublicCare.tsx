@@ -17,7 +17,7 @@ type Site = Translation & {tagline?:string; description?:string; about?:string; 
   hero_description?:string; cta?:Link; navigation?:Link[]; footer_links?:Link[]; social_links?:Link[];
   enquiry_categories?:string[]; enquiry_department_ids?:string[]; appointment_department_ids?:string[]; appointment_instructions?:string;
   copyright?:string; section_order?:string[]; visible_sections?:string[]; statistics?:{label:string;value:string}[] };
-type Department = Translation & {id:string; name:string; description:string; image_url?:string; featured:boolean; allows_appointments:boolean};
+type Department = Translation & {id:string; name:string; description:string; image_url?:string; featured:boolean; allows_appointments:boolean; specializations?:{id:string;name:string}[]};
 type Doctor = Translation & {id:string; display_name:string; designation?:string; qualifications?:string; experience?:string;
   biography?:string; image_url?:string; department_id:string; department_name:string; specialization_name?:string;
   featured:boolean; booking_enabled:boolean; consultation_times?:{weekday:number;start_time:string;end_time:string}[]};
@@ -168,7 +168,7 @@ export function PublicCare() {
         {site?.banner_url?<img className="public-banner" src={site.banner_url} alt=""/>:<div className="hero-art"><strong>✚</strong><div>{hospital.hospital_name}</div></div>}
       </section>;
       case "departments": return <section key={id} id="departments" className="section"><h2>{t("Departments")}</h2>
-        <div className="service-grid">{data.presentation.departments.filter(d=>d.featured).map(d=>localized(d,lang)).map(d=><article key={d.id}>{d.image_url&&<img className="public-banner" src={d.image_url} alt=""/>}<h3>{d.name}</h3><p>{d.description}</p></article>)}</div>
+        <div className="service-grid">{data.presentation.departments.filter(d=>d.featured).map(d=>localized(d,lang)).map(d=><article key={d.id}>{d.image_url&&<img className="public-banner" src={d.image_url} alt=""/>}<h3>{d.name}</h3><p>{d.description}</p><p>{d.specializations?.map(s=>s.name).join(" · ")}</p></article>)}</div>
         <button className="outline" onClick={()=>setParams({directory:"departments"})}>{t("Departments")} →</button></section>;
       case "doctors": return <section key={id} id="doctors" className="section"><h2>{t("Doctors")}</h2>
         {data.presentation.doctors.filter(d=>d.featured).map(d=>localized(d,lang)).map(d=><article className="doctor-row" key={d.id}>{d.image_url&&<img className="public-avatar" src={d.image_url} alt=""/>}
@@ -210,7 +210,7 @@ export function PublicCare() {
       {state==="ready" && directory && data && <section className="section"><button className="outline" onClick={()=>setParams({})}>← {t("Home")}</button>
         <h1>{t(directory==="departments"?"Departments":directory==="doctors"?"Doctors":directory==="documents"?"Public documents":"Services")}</h1>
         <div className="service-grid">
-          {directory==="departments" && data.presentation.departments.map(d=>localized(d,lang)).map(d=><article key={d.id}><h2>{d.name}</h2><p>{d.description}</p></article>)}
+          {directory==="departments" && data.presentation.departments.map(d=>localized(d,lang)).map(d=><article key={d.id}><h2>{d.name}</h2><p>{d.description}</p><p>{d.specializations?.map(s=>s.name).join(" · ")}</p></article>)}
           {directory==="doctors" && data.presentation.doctors.map(d=>localized(d,lang)).map(d=><article key={d.id}>{d.image_url&&<img className="public-banner" src={d.image_url} alt=""/>}<h2>{d.display_name}</h2><p>{d.department_name} · {d.designation}</p>
             <p>{d.specialization_name} · {d.qualifications}</p><p>{d.experience}</p><p>{d.biography}</p>
             {d.consultation_times?.map((t,i)=><p key={i}>{["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"][t.weekday-1]} · {t.start_time}–{t.end_time}</p>)}
