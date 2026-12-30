@@ -233,6 +233,8 @@ class PurchaseRequisitionCreateSerializer(serializers.Serializer):
 
 
 class RequestForQuotationSerializer(serializers.ModelSerializer):
+    requisition_number = serializers.CharField(source="requisition.requisition_number", read_only=True)
+    invited_suppliers = serializers.SerializerMethodField()
     requisition_id = serializers.UUIDField(read_only=True)
     issued_by_id = serializers.UUIDField(read_only=True)
     invited_supplier_ids = serializers.SerializerMethodField()
@@ -243,8 +245,10 @@ class RequestForQuotationSerializer(serializers.ModelSerializer):
             "id",
             "rfq_number",
             "requisition_id",
+            "requisition_number",
             "title",
             "invited_supplier_ids",
+            "invited_suppliers",
             "status",
             "issued_by_id",
             "issued_at",
@@ -255,6 +259,9 @@ class RequestForQuotationSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = fields
+
+    def get_invited_suppliers(self, obj):
+        return [{"id": str(s.id), "supplier_code": s.supplier_code, "name": s.name} for s in obj.invited_suppliers.all()]
 
     def get_invited_supplier_ids(self, obj: RequestForQuotation) -> list[str]:
         return [str(s.id) for s in obj.invited_suppliers.all()]

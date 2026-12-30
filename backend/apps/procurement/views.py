@@ -491,7 +491,8 @@ class SupplierListCreateView(APIView):
     )
     def get(self, request):
         _require_hospital_scope(request, "suppliers", PermissionAction.VIEW)
-        queryset = Supplier.objects.all()
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        queryset = Supplier.objects.filter(Q(hospital=hospital) | Q(hospital__isnull=True))
         search = (request.query_params.get("search") or "").strip()
         if search:
             queryset = queryset.filter(
@@ -880,10 +881,15 @@ class RfqListCreateView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.VIEW
         )
-        qs = RequestForQuotation.objects.prefetch_related("invited_suppliers")
+        qs = RequestForQuotation.objects.filter(requisition__in=_visible_requisitions(request)).select_related(
+            "requisition"
+        ).prefetch_related("invited_suppliers")
         req_id = request.query_params.get("requisition_id")
         if req_id:
             qs = qs.filter(requisition_id=req_id)
+        status_filter = request.query_params.get("status")
+        if status_filter:
+            qs = qs.filter(status=status_filter)
         if authorized_department_id is not None:
             qs = qs.filter(requisition__department_id=authorized_department_id)
         return paginate_queryset(qs, request, RequestForQuotationSerializer)
@@ -906,12 +912,21 @@ class RfqListCreateView(RequisitionReferenceScopeMixin, APIView):
             department_id=authorized_department_id,
         ).exists():
             raise PermissionDenied("RFQs are limited to your authorized department.")
-        rfq = create_rfq(request=request, data=dict(serializer.validated_data))
-        return api_success(
-            RequestForQuotationSerializer(rfq).data,
-            request=request,
-            status=status.HTTP_201_CREATED,
+        if not _visible_requisitions(request).filter(id=serializer.validated_data["requisition_id"]).exists():
+            raise PermissionDenied("Select a requisition in your hospital.")
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        supplier_ids = set(serializer.validated_data.get("invited_supplier_ids", []))
+        if Supplier.objects.filter(id__in=supplier_ids, is_active=True).filter(
+            Q(hospital=hospital) | Q(hospital__isnull=True)
+        ).count() != len(supplier_ids):
+            raise PermissionDenied("Select active suppliers available to your hospital.")
+        code, data = _execute_optional_idempotent(
+            request=request, scope="procurement.rfq.create", payload=request.data,
+            work_fn=lambda: (status.HTTP_201_CREATED, RequestForQuotationSerializer(
+                create_rfq(request=request, data=dict(serializer.validated_data))
+            ).data),
         )
+        return api_success(data, request=request, status=code)
 
 
 class RfqCloseView(RequisitionReferenceScopeMixin, APIView):
@@ -933,7 +948,7 @@ class RfqCloseView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.CREATE
         )
-        qs = RequestForQuotation.objects.all()
+        qs = RequestForQuotation.objects.filter(requisition__in=_visible_requisitions(request))
         if authorized_department_id is not None:
             qs = qs.filter(requisition__department_id=authorized_department_id)
         rfq = get_object_or_404(qs, id=rfq_id)

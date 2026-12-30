@@ -448,6 +448,27 @@ def test_procurement_api_rbac_denials_and_authorized_supplier_audit():
 
 
 @pytest.mark.django_db
+def test_rfq_issuance_is_scoped_and_idempotent(department_requisition_context):
+    context = department_requisition_context
+    context.own_requisition.status = RequisitionStatus.SUBMITTED
+    context.own_requisition.save(update_fields=["status"])
+    supplier = Supplier.objects.create(
+        hospital=context.authorized_department.hospital, supplier_code="RFQ-SYN", name="Synthetic supplier"
+    )
+    payload = {"requisition_id": str(context.own_requisition.id), "title": "Synthetic RFQ",
+               "invited_supplier_ids": [str(supplier.id)]}
+    path = "/api/v1/procurement/rfqs/"
+    first = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-rfq-1")
+    assert first.status_code == 201, first.content
+    replay = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-rfq-1")
+    assert replay.status_code == 201, replay.content
+    assert replay.json()["data"]["id"] == first.json()["data"]["id"]
+    assert first.json()["data"]["invited_suppliers"][0]["id"] == str(supplier.id)
+    denied = context.client.post(path, {**payload, "requisition_id": str(context.other_requisition.id)}, format="json")
+    assert denied.status_code == 403
+
+
+@pytest.mark.django_db
 def test_requisition_department_lookup_respects_department_scope(department_requisition_context):
     context = department_requisition_context
     response = context.client.get("/api/v1/procurement/requisition-departments/")
