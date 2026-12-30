@@ -154,6 +154,15 @@ class QualityGrievanceCollectionView(APIView):
     @extend_schema(
         summary="List scoped quality grievances and complaints",
         parameters=[
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="state", type=OpenApiTypes.STR, enum=["open", "closed"]),
+            OpenApiParameter(name="category_id", type=OpenApiTypes.UUID),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="resolved_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="resolved_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="priority", type=OpenApiTypes.STR, enum=["unresolved"], description="Current state, independent of reporting dates."),
             OpenApiParameter(name="status", required=False, type=OpenApiTypes.STR, enum=GrievanceStatus.values),
             OpenApiParameter(name="severity", required=False, type=OpenApiTypes.STR, enum=QualitySeverity.values),
             OpenApiParameter(name="page", required=False, type=OpenApiTypes.INT),
@@ -292,6 +301,15 @@ class QualityIncidentCollectionView(APIView):
     @extend_schema(
         summary="List confidential quality/patient-safety incidents within authorized scope",
         parameters=[
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="state", type=OpenApiTypes.STR, enum=["open", "closed"]),
+            OpenApiParameter(name="category_id", type=OpenApiTypes.UUID),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="closed_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="closed_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="priority", type=OpenApiTypes.STR, enum=["critical_unresolved"], description="Current state, independent of reporting dates."),
             OpenApiParameter(name="status", required=False, type=OpenApiTypes.STR, enum=IncidentStatus.values),
             OpenApiParameter(name="severity", required=False, type=OpenApiTypes.STR, enum=QualitySeverity.values),
             OpenApiParameter(name="incident_domain", required=False, type=OpenApiTypes.STR, enum=IncidentDomain.values),
@@ -419,6 +437,13 @@ class InfectionControlCollectionView(APIView):
     @extend_schema(
         summary="List infection-control & HAI surveillance records",
         parameters=[
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="state", type=OpenApiTypes.STR, enum=["open", "closed"]),
+            OpenApiParameter(name="category_id", type=OpenApiTypes.UUID),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="priority", type=OpenApiTypes.STR, enum=["review"], description="Current state, independent of reporting dates."),
             OpenApiParameter(name="status", required=False, type=OpenApiTypes.STR, enum=InfectionControlStatus.values),
             OpenApiParameter(name="infection_type", required=False, type=OpenApiTypes.STR, enum=InfectionType.values),
             OpenApiParameter(name="page", required=False, type=OpenApiTypes.INT),
@@ -485,6 +510,13 @@ class QualityCapaCollectionView(APIView):
     @extend_schema(
         summary="List CAPA actions",
         parameters=[
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="state", type=OpenApiTypes.STR, enum=["open", "closed"]),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="priority", type=OpenApiTypes.STR, enum=["overdue","awaiting_verification"], description="Current state, independent of reporting dates."),
+            OpenApiParameter(name="ageing", type=OpenApiTypes.STR, enum=["not_overdue", "1_7_days", "8_14_days", "15_30_days", "over_30_days"]),
             OpenApiParameter(name="status", required=False, type=OpenApiTypes.STR, enum=CapaStatus.values),
             OpenApiParameter(name="incident_id", required=False, type=OpenApiTypes.UUID),
             OpenApiParameter(name="page", required=False, type=OpenApiTypes.INT),
@@ -599,7 +631,10 @@ class QualityAuditRunCollectionView(APIView):
     @extend_schema(
         summary="List completed quality audit checklist runs",
         parameters=[
-            OpenApiParameter(name="department_id", required=False, type=OpenApiTypes.UUID),
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
             OpenApiParameter(name="page", required=False, type=OpenApiTypes.INT),
             OpenApiParameter(name="page_size", required=False, type=OpenApiTypes.INT),
         ],

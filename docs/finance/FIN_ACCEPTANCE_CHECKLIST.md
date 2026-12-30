@@ -4,6 +4,8 @@
 **Branch / HEAD:** `integration/full-stack-44-modules` / `146260185386461fb0d039c95f856ecb8ad63ed8`
 **Release decision:** **BLOCKED — NOT READY FOR RELEASE**
 
+**Expense status update (2026-12-22):** The expense rows below are superseded by [`FR_FIN_EXPENSE_WORKFLOW.md`](FR_FIN_EXPENSE_WORKFLOW.md). Finance expense draft, evidence-policy, dual-approval, authority, register, accounting and payout APIs are implemented and the 170-test Finance module passed in an isolated PostgreSQL test database. Shared-Neon migration approval, effective IAM grants, Finance configuration, and the Payments/Integration provider adapter remain release dependencies; this is not end-to-end acceptance.
+
 The acceptance gate requires every applicable feature and verification to be PASS. A present source file or historical test result is not runtime proof. In this checklist, **BLOCKED** includes features awaiting safe test infrastructure or explicit hospital/source-owner policy; **FAIL** denotes a currently observed failing criterion or incomplete required behavior.
 
 | Requirement | Status | Evidence / remaining action |
@@ -34,7 +36,8 @@ The acceptance gate requires every applicable feature and verification to be PAS
 | I. Cost-centre master and optional journal attribution | BLOCKED | Source/migration exists; DB/API tests not run. Department summaries and allocation policy are absent. |
 | I. Cost-centre historical identity | BLOCKED | Model, serializer and migration trigger now prevent code/name edits after journal attribution; DB trigger regression is added but unexecuted. |
 | J. Bank references, CSV import, dedup, manual matching, reconcile and audit | PARTIAL | Finance import/matching/reconcile and trigger tests passed in isolated PostgreSQL. Mapping remains blank pending hospital approval; no bank feed exists and partial-file dedup requires stable bank IDs. |
-| K. AR/AP, invoices, receipt/payment/contra/journal vouchers, expenses, petty cash | BLOCKED | Not implemented as Finance workflows; ownership, upstream contracts and accounting policies are unresolved. |
+| K.1 Finance expense lifecycle | IMPLEMENTED IN SOURCE; RELEASE DEPENDENCIES PENDING | Expense workflow APIs and workspace are implemented; see the current workflow document. Do not mark fully accepted until approved IAM grants and Finance configuration are verified, migration 0021 is released to shared Neon, and the Payments/Integration provider adapter is connected. |
+| K.2 AR/AP, invoices, receipt/payment/contra/journal vouchers, petty cash | BLOCKED / SEPARATE WORK | These are not completed by the expense workflow. Keep their source-owner contracts, Finance policy and implementation placeholders separate. |
 | L. INS/GOV/PRL event identity, idempotence, retries, audit and scope | BLOCKED | Existing source posting paths retained; current database/integration suite was not run. |
 | L. BIL/PAY/PRO posting | NOT_APPLICABLE (deferred) | No approved source event/mapping contract; do not duplicate upstream operational transactions. Reassess when approved. |
 | M. Finance route/method parity | PASS (static only) | 34 live URL patterns and 34 Finance OpenAPI paths; static parity has zero route/method gaps. Generated schema/runtime behavior remain blocked. |

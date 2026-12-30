@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol
+
+from django.utils import timezone
 
 from apps.common.exceptions import NextCareApiError
 
@@ -105,6 +107,52 @@ class FailClosedVideoProviderAdapter:
         )
 
 
+class ManualTelephoneProviderAdapter:
+    """Hospital-approved manual telephone call adapter until an external video SDK is configured."""
+
+    adapter_key = "manual_telephone"
+
+    def provision_session(
+        self,
+        *,
+        consultation: TelemedicineConsultation,
+        provider_config: TelemedicineProviderConfig,
+    ) -> VideoSessionProvisionResult:
+        return VideoSessionProvisionResult(
+            adapter_key=self.adapter_key,
+            external_room_ref=f"PHONE-{consultation.consultation_number}",
+            participant_join_endpoint=None,
+            expires_at=timezone.now() + timedelta(hours=2),
+        )
+
+    def issue_participant_join(
+        self,
+        *,
+        consultation: TelemedicineConsultation,
+        provider_config: TelemedicineProviderConfig,
+        role_type: str,
+        participant_user_id: str,
+        expires_at: datetime,
+    ) -> dict[str, Any]:
+        return {
+            "external_room_ref": consultation.external_room_ref,
+            "participant_join_endpoint": None,
+        }
+
+    def revoke_session(
+        self,
+        *,
+        consultation: TelemedicineConsultation,
+        provider_config: TelemedicineProviderConfig,
+        reason: str,
+    ) -> dict[str, Any]:
+        return {
+            "revoked": True,
+            "adapter_key": self.adapter_key,
+            "reason": reason,
+        }
+
+
 def validate_provider_and_regulatory_readiness(
     hospital, provider_config: TelemedicineProviderConfig | None = None
 ) -> TelemedicineProviderConfig:
@@ -139,5 +187,7 @@ def validate_provider_and_regulatory_readiness(
 def get_video_provider_adapter(
     provider_config: TelemedicineProviderConfig,
 ) -> TelemedicineVideoProviderAdapter:
-    """Resolve the active vendor adapter; defaults strictly to fail-closed."""
+    """Resolve the active adapter; defaults strictly to fail-closed for external video vendors."""
+    if (provider_config.adapter_key or "").strip() == ManualTelephoneProviderAdapter.adapter_key:
+        return ManualTelephoneProviderAdapter()
     return FailClosedVideoProviderAdapter()

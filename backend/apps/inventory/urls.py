@@ -1,11 +1,14 @@
 from django.urls import path
 
 from .views import (
+    DepartmentIssueRequestApproveView,
+    DepartmentIssueRequestCancelView,
     DepartmentIssueRequestListCreateView,
     DepartmentIssueRequestRejectView,
     InventoryAlertsView,
     InventoryCategoryDetailView,
     InventoryCategoryListCreateView,
+    InventoryExportView,
     InventoryItemDetailView,
     InventoryItemListCreateView,
     InventoryOverviewView,
@@ -87,6 +90,16 @@ urlpatterns = [
     ),
     path("requests/", DepartmentIssueRequestListCreateView.as_view(), name="inventory-requests"),
     path(
+        "requests/<uuid:issue_request_id>/approve/",
+        DepartmentIssueRequestApproveView.as_view(),
+        name="inventory-request-approve",
+    ),
+    path(
+        "requests/<uuid:issue_request_id>/cancel/",
+        DepartmentIssueRequestCancelView.as_view(),
+        name="inventory-request-cancel",
+    ),
+    path(
         "requests/<uuid:issue_request_id>/reject/",
         DepartmentIssueRequestRejectView.as_view(),
         name="inventory-request-reject",
@@ -122,4 +135,5 @@ urlpatterns = [
     path("valuation/", InventoryValuationView.as_view(), name="inventory-valuation"),
     path("reconciliation/", InventoryReconciliationView.as_view(), name="inventory-reconciliation"),
     path("transfers/reconciliation/", TransferReconciliationView.as_view(), name="inventory-transfer-reconciliation"),
+    path("reports/<str:resource>/export/", InventoryExportView.as_view(), name="inventory-report-export"),
 ]

@@ -1491,3 +1491,71 @@ def test_tel_transaction_rollback_concurrency_and_seed_demo_idempotency(
     assert DocumentNumberSequence.objects.filter(
         document_type="TELEMEDICINE_SESSION"
     ).exists()
+
+
+@pytest.mark.django_db
+def test_tel_manual_telephone_provider_starts_and_completes_consultation_when_approved():
+    env = _setup_tel_env()
+    admin = env["admin_client"]
+    rec = env["rec_client"]
+    doc = env["doc1_client"]
+
+    prov_res = admin.post(
+        "/api/v1/telemedicine/providers/",
+        {
+            "provider_code": "MANUAL-PHONE",
+            "provider_name": "Hospital Manual Telephone Consultation",
+            "adapter_key": "manual_telephone",
+            "is_active": True,
+            "is_regulatory_approved": True,
+            "regulatory_reference": "HOSP-TEL-PHONE-2026-01",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-manual-prov-{uuid.uuid4()}",
+    )
+    assert prov_res.status_code == 201, _err_ctx(prov_res)
+
+    avail = rec.get(
+        f"/api/v1/telemedicine/availability/?doctor_id={env['doc_profile_1'].id}&date=2026-12-07"
+    )
+    slot = _data(avail)["slots"][0]
+    consent_res = rec.post(
+        "/api/v1/telemedicine/consents/",
+        {"patient_id": str(env["patient_1"].id), "consent_type": "telemedicine"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-manual-c-{uuid.uuid4()}",
+    )
+    booking_res = rec.post(
+        "/api/v1/telemedicine/bookings/",
+        {
+            "patient_id": str(env["patient_1"].id),
+            "doctor_id": str(env["doc_profile_1"].id),
+            "department_id": str(env["opd_dept"].id),
+            "consent_record_id": _data(consent_res)["id"],
+            "start_at": slot["start_at"],
+            "end_at": slot["end_at"],
+            "modality": "audio_fallback",
+            "service_code": env["svc_gen"].service_code,
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-manual-b-{uuid.uuid4()}",
+    )
+    assert booking_res.status_code == 201, _err_ctx(booking_res)
+    cid = _data(booking_res)["id"]
+
+    start_res = doc.post(f"/api/v1/telemedicine/sessions/{cid}/start/", format="json")
+    assert start_res.status_code == 200, _err_ctx(start_res)
+    started = _data(start_res)
+    assert started["status"] == TelemedicineConsultationStatus.IN_SESSION
+    assert started["provider_adapter_key"] == "manual_telephone"
+    assert started["encounter"] is not None
+
+    complete_res = doc.post(
+        f"/api/v1/telemedicine/sessions/{cid}/complete/",
+        {"clinical_summary": "Manual phone review completed.", "issue_billing_charge": True},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-manual-done-{uuid.uuid4()}",
+    )
+    assert complete_res.status_code == 200, _err_ctx(complete_res)
+    assert _data(complete_res)["status"] == TelemedicineConsultationStatus.COMPLETED
+    assert TelemedicineChargeTrace.objects.filter(consultation_id=cid).count() == 1

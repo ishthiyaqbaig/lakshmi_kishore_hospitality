@@ -1498,6 +1498,146 @@ def reject_department_issue_request_op(
     return status_code, body
 
 
+def approve_department_issue_request_op(
+    *, request, issue_request_id: uuid.UUID, note: str = ""
+) -> tuple[int, dict[str, Any]]:
+    actor = resolve_inventory_actor(
+        request,
+        required_permissions=[
+            ("FR-INV", "issue_request", PermissionAction.APPROVE),
+            ("FR-INV", "stock", PermissionAction.UPDATE),
+        ],
+        allowed_role_codes=("R-01", "R-02", "R-13"),
+        audit_resource_type="DepartmentIssueRequest",
+        audit_resource_id=issue_request_id,
+    )
+    req_lookup = (
+        DepartmentIssueRequest.objects.select_related("store", "inventory_item")
+        .filter(id=issue_request_id)
+        .first()
+    )
+    if req_lookup is None:
+        raise NextCareApiError(code="ISSUE_REQUEST_NOT_FOUND", message="Department issue request was not found.", status_code=404)
+    assert_store_operator_access(
+        request=request, actor=actor, store=req_lookup.store, require_transact=True
+    )
+    raw_key = request.headers.get("Idempotency-Key")
+
+    def _work() -> tuple[int, dict[str, Any]]:
+        req_obj = DepartmentIssueRequest.objects.select_for_update().get(id=issue_request_id)
+        if req_obj.status != IssueRequestStatus.SUBMITTED:
+            raise NextCareApiError(
+                code="ISSUE_REQUEST_NOT_PENDING",
+                message=f"Issue request '{req_obj.request_number}' is in status '{req_obj.status}'.",
+                status_code=409,
+            )
+        req_obj.status = IssueRequestStatus.APPROVED
+        req_obj.reviewed_by = actor.user
+        req_obj.reviewed_at = timezone.now()
+        req_obj.save(update_fields=["status", "reviewed_by", "reviewed_at", "updated_at"])
+        _record_change(
+            request,
+            action="inventory.issue_request.approved",
+            resource_type="DepartmentIssueRequest",
+            obj=req_obj,
+            snapshot={"request_number": req_obj.request_number, "note": note},
+        )
+        from .serializers import DepartmentIssueRequestSerializer
+
+        return 200, DepartmentIssueRequestSerializer(req_obj).data
+
+    status_code, body, _ = _execute_serialized_idempotent(
+        scope=f"inventory.issue_request.approve:{issue_request_id}",
+        actor=actor,
+        raw_idempotency_key=raw_key,
+        payload=request.data,
+        work_fn=_work,
+        extra_replay_check=lambda: assert_store_operator_access(
+            request=request, actor=actor, store=req_lookup.store, require_transact=True
+        ),
+    )
+    return status_code, body
+
+
+def cancel_department_issue_request_op(
+    *, request, issue_request_id: uuid.UUID, reason: str = ""
+) -> tuple[int, dict[str, Any]]:
+    actor = resolve_inventory_actor(
+        request,
+        required_permissions=[
+            ("FR-INV", "issue_request", PermissionAction.CANCEL),
+            ("FR-INV", "issue_request", PermissionAction.UPDATE),
+            ("FR-INV", "stock", PermissionAction.UPDATE),
+        ],
+        allowed_workspaces=(
+            "supply-chain",
+            "doctor",
+            "nursing",
+            "pharmacy",
+            "operation-theatre",
+            "icu",
+            "emergency",
+            "maternity",
+            "ipd",
+            "laboratory",
+            "radiology",
+        ),
+        allowed_role_codes=("R-01", "R-02", "R-03", "R-04", "R-06", "R-07", "R-08", "R-09", "R-13"),
+        audit_resource_type="DepartmentIssueRequest",
+        audit_resource_id=issue_request_id,
+    )
+    req_lookup = (
+        DepartmentIssueRequest.objects.select_related("store", "inventory_item")
+        .filter(id=issue_request_id)
+        .first()
+    )
+    if req_lookup is None:
+        raise NextCareApiError(code="ISSUE_REQUEST_NOT_FOUND", message="Department issue request was not found.", status_code=404)
+    if actor.role_code in ("R-03", "R-04", "R-06", "R-07", "R-08", "R-09") and (
+        actor.department_id is None or actor.department_id != req_lookup.requesting_department_id
+    ):
+        raise PermissionDenied("Department-scoped roles may only cancel requisitions for their own department.")
+    if actor.role_code == "R-13":
+        assert_store_operator_access(
+            request=request, actor=actor, store=req_lookup.store, require_transact=True
+        )
+    raw_key = request.headers.get("Idempotency-Key")
+
+    def _work() -> tuple[int, dict[str, Any]]:
+        req_obj = DepartmentIssueRequest.objects.select_for_update().get(id=issue_request_id)
+        if req_obj.status not in (IssueRequestStatus.SUBMITTED, IssueRequestStatus.APPROVED):
+            raise NextCareApiError(
+                code="ISSUE_REQUEST_NOT_CANCELLABLE",
+                message=f"Issue request '{req_obj.request_number}' cannot be cancelled in status '{req_obj.status}'.",
+                status_code=409,
+            )
+        req_obj.status = IssueRequestStatus.CANCELLED
+        req_obj.reviewed_by = actor.user
+        req_obj.reviewed_at = timezone.now()
+        if reason:
+            req_obj.rejection_reason = reason
+        req_obj.save(update_fields=["status", "reviewed_by", "reviewed_at", "rejection_reason", "updated_at"])
+        _record_change(
+            request,
+            action="inventory.issue_request.cancelled",
+            resource_type="DepartmentIssueRequest",
+            obj=req_obj,
+            snapshot={"request_number": req_obj.request_number, "reason": reason},
+        )
+        from .serializers import DepartmentIssueRequestSerializer
+
+        return 200, DepartmentIssueRequestSerializer(req_obj).data
+
+    status_code, body, _ = _execute_serialized_idempotent(
+        scope=f"inventory.issue_request.cancel:{issue_request_id}",
+        actor=actor,
+        raw_idempotency_key=raw_key,
+        payload=request.data,
+        work_fn=_work,
+    )
+    return status_code, body
+
+
 def _execute_outbound_issue_or_consumption(
     *,
     request,
@@ -1580,6 +1720,7 @@ def _execute_outbound_issue_or_consumption(
             )
         if req_obj.status not in (
             IssueRequestStatus.SUBMITTED,
+            IssueRequestStatus.APPROVED,
             IssueRequestStatus.PARTIALLY_ISSUED,
         ):
             raise NextCareApiError(
@@ -1939,7 +2080,17 @@ def receive_stock_transfer_op(*, request, transfer_id: uuid.UUID, data: dict[str
         trf.destination_batch = batch
         trf.received_by = actor.user
         trf.received_at = now
-        trf.status = TransferStatus.PARTIALLY_RECEIVED
+        total_accounted = trf.received_quantity + (
+            StockTransferDiscrepancy.objects.filter(transfer=trf).aggregate(total=Sum("quantity"))["total"] or QTY_ZERO
+        )
+        has_open_discrepancies = StockTransferDiscrepancy.objects.filter(
+            transfer=trf, status=TransferDiscrepancyStatus.OPEN
+        ).exists()
+        trf.status = (
+            TransferStatus.COMPLETED
+            if total_accounted == trf.quantity and not has_open_discrepancies
+            else TransferStatus.PARTIALLY_RECEIVED
+        )
         trf.save(update_fields=["received_quantity", "destination_batch", "received_by", "received_at", "status"])
         movement = _record_batch_movement(batch=batch, store=trf.destination_store, counterparty_store=trf.source_store, item=trf.inventory_item, movement_type=StockMovementType.TRANSFER_IN, quantity_delta=qty, actor_user=actor.user, correlation_id=getattr(request, "request_id", None) or uuid.uuid4(), source_module="FR-INV", reference_type="StockTransfer", reference_id=trf.id, reference_number=trf.transfer_number, reason=data.get("notes", "") or "Transfer receipt", occurred_at=now)
         _record_change(request, action="inventory.transfer.received", resource_type="StockTransfer", obj=trf, snapshot={"transfer_number": trf.transfer_number, "receipt_id": str(receipt.id), "accepted_quantity": str(qty)})
@@ -2334,6 +2485,31 @@ def batch_lifecycle_action_op(
                 "movement_number": mov.movement_number,
             },
         )
+        if action == "dispose":
+            _emit_outbox_safe_commit(
+                event_type="inventory.stock_disposed.v1",
+                aggregate_type="StockMovement",
+                aggregate_id=mov.id,
+                payload={
+                    "event_id": str(uuid.uuid4()),
+                    "movement_id": str(mov.id),
+                    "movement_number": mov.movement_number,
+                    "store_id": str(batch.store_id),
+                    "inventory_item_id": str(batch.inventory_item_id),
+                    "batch_id": str(batch.id),
+                    "quantity_disposed": format(abs(qty_delta), "f"),
+                    "total_value_inr": format(abs(mov.total_value), "f"),
+                    "reason": reason,
+                    "default_gl_policy": {
+                        "debit_account": "INVENTORY_LOSS_AND_DISPOSAL",
+                        "credit_account": "INVENTORY_STOCK_ASSET",
+                    },
+                    "occurred_at": now.isoformat(),
+                    "correlation_id": str(correlation_id),
+                },
+                correlation_id=correlation_id,
+                occurred_at=now,
+            )
         from .serializers import StockBatchSerializer, StockMovementSerializer
 
         return 200, {
@@ -3141,7 +3317,9 @@ def build_transfer_reconciliation(*, actor: InventoryActorContext, store_id: uui
         assigned = StoreUserAssignment.objects.filter(user=actor.user, is_active=True, revoked_at__isnull=True, can_view=True).values_list("store_id", flat=True)
         qs = qs.filter(Q(source_store_id__in=assigned) | Q(destination_store_id__in=assigned))
     if store_id:
-        store = Store.objects.get(id=store_id)
+        store = Store.objects.filter(id=store_id).first()
+        if store is None:
+            raise NextCareApiError(code="STORE_NOT_FOUND", message="Store was not found.", status_code=404)
         assert_store_operator_access(actor=actor, store=store)
         qs = qs.filter(Q(source_store=store) | Q(destination_store=store))
     rows, transit_value, unresolved = [], Decimal("0.00"), Decimal("0.000")
@@ -3159,7 +3337,9 @@ def build_inventory_overview(*, actor: InventoryActorContext, store_id: uuid.UUI
     """Authorized current-state inventory snapshot plus hospital-local period movement series."""
     batches = scope_store_queryset_for_actor(StockBatch.objects.select_related("store", "inventory_item").all(), actor=actor, store_field="store")
     if store_id:
-        store = Store.objects.get(id=store_id)
+        store = Store.objects.filter(id=store_id).first()
+        if store is None:
+            raise NextCareApiError(code="STORE_NOT_FOUND", message="Store was not found.", status_code=404)
         assert_store_operator_access(actor=actor, store=store)
         batches = batches.filter(store_id=store_id)
     if category:
@@ -3211,4 +3391,4 @@ def build_inventory_overview(*, actor: InventoryActorContext, store_id: uuid.UUI
     category_values: dict[str, Decimal] = {}
     for batch in rows:
         category_values[batch.inventory_item.category] = category_values.get(batch.inventory_item.category, Decimal("0.00")) + batch.quantity_on_hand * batch.unit_cost
-    return {"as_of": timezone.now().isoformat(), "period": f"{period_days}d", "currency": "INR", "kpis": {"stock_valuation_inr": format(_quantize_money(valuation), "f"), "active_items": len(active_items), "low_stock_items": health["low_stock"], "expiring_batches": expiry["0_30_days"], "incomplete_cost_batches": incomplete_cost}, "stock_movement_trend": day_rows, "category_valuation": [{"category": k, "value_inr": format(_quantize_money(v), "f")} for k, v in sorted(category_values.items())], "stock_health": health, "expiry_distribution": expiry, "action_queue": {"pending_stock_requests": DepartmentIssueRequest.objects.filter(store_id__in=[b.store_id for b in rows], status=IssueRequestStatus.SUBMITTED).count(), "transfers_awaiting_receipt": StockTransfer.objects.filter(destination_store_id__in=[b.store_id for b in rows], status__in=[TransferStatus.DISPATCHED, TransferStatus.PARTIALLY_RECEIVED]).count(), "adjustments_awaiting_approval": StockAdjustmentRequest.objects.filter(store_id__in=[b.store_id for b in rows], status=AdjustmentStatus.PENDING_APPROVAL).count(), "quarantined_batches": StockBatch.objects.filter(id__in=[b.id for b in rows], status=StockBatchStatus.QUARANTINED).count()}}
+    return {"as_of": timezone.now().isoformat(), "period": f"{period_days}d", "currency": "INR", "kpis": {"stock_valuation_inr": format(_quantize_money(valuation), "f"), "active_items": len(active_items), "low_stock_items": health["low_stock"], "out_of_stock_items": health["out_of_stock"], "expiring_batches": expiry["0_30_days"], "expired_batches": expiry["expired"], "incomplete_cost_batches": incomplete_cost}, "stock_movement_trend": day_rows, "category_valuation": [{"category": k, "value_inr": format(_quantize_money(v), "f")} for k, v in sorted(category_values.items())], "stock_health": health, "expiry_distribution": expiry, "action_queue": {"pending_stock_requests": DepartmentIssueRequest.objects.filter(store_id__in=[b.store_id for b in rows], status__in=[IssueRequestStatus.SUBMITTED, IssueRequestStatus.APPROVED]).count(), "transfers_awaiting_receipt": StockTransfer.objects.filter(destination_store_id__in=[b.store_id for b in rows], status__in=[TransferStatus.DISPATCHED, TransferStatus.PARTIALLY_RECEIVED]).count(), "adjustments_awaiting_approval": StockAdjustmentRequest.objects.filter(store_id__in=[b.store_id for b in rows], status=AdjustmentStatus.PENDING_APPROVAL).count(), "pending_verifications": PhysicalVerificationCount.objects.filter(store_id__in=[b.store_id for b in rows], status__in=[VerificationStatus.SCHEDULED, VerificationStatus.IN_PROGRESS, VerificationStatus.SUBMITTED, VerificationStatus.RECOUNT_REQUIRED, VerificationStatus.UNDER_REVIEW]).count(), "quarantined_batches": StockBatch.objects.filter(id__in=[b.id for b in rows], status=StockBatchStatus.QUARANTINED).count()}}

@@ -57,7 +57,7 @@ class QualityCategoryUpsertSerializer(serializers.Serializer):
     requires_director_closure = serializers.BooleanField(required=False, default=False)
     require_capa_before_closure = serializers.BooleanField(required=False, default=True)
     sla_target_hours = serializers.IntegerField(min_value=1, max_value=720, required=False, default=48)
-    is_hospital_approved = serializers.BooleanField(required=False, default=True)
+    is_hospital_approved = serializers.BooleanField(required=False, default=False)
     is_active = serializers.BooleanField(required=False, default=True)
 
     def validate_category_code(self, value: str) -> str:
@@ -457,7 +457,7 @@ class QualityAuditTemplateUpsertSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=200)
     audit_domain = serializers.CharField(max_length=64)
     items = QualityAuditChecklistItemSerializer(many=True, min_length=1)
-    is_hospital_approved = serializers.BooleanField(required=False, default=True)
+    is_hospital_approved = serializers.BooleanField(required=False, default=False)
     is_active = serializers.BooleanField(required=False, default=True)
 
 
@@ -478,6 +478,7 @@ class QualityAuditRunSerializer(serializers.ModelSerializer):
             "maternity_episode",
             "medical_record",
             "responses",
+            "template_snapshot",
             "score_percent",
             "non_compliant_count",
             "critical_failure_count",
