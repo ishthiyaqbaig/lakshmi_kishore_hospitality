@@ -72,9 +72,11 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS fin_expense_attempt_append_only ON fin_expense_approval_attempts;
+DROP TRIGGER IF EXISTS fin_expense_attempt_append_only ON fin_expense_approval_attempts;
 CREATE TRIGGER fin_expense_attempt_append_only
 BEFORE UPDATE OR DELETE ON fin_expense_approval_attempts
 FOR EACH ROW EXECUTE FUNCTION fin_protect_expense_approval_history();
+DROP TRIGGER IF EXISTS fin_expense_decision_append_only ON fin_expense_approval_decisions;
 DROP TRIGGER IF EXISTS fin_expense_decision_append_only ON fin_expense_approval_decisions;
 CREATE TRIGGER fin_expense_decision_append_only
 BEFORE UPDATE OR DELETE ON fin_expense_approval_decisions

@@ -56,6 +56,8 @@ from .attachment_services import (
     upload_journal_attachment,
 )
 from .models import (
+    FinancePettyCashFund,
+    FinancePettyCashMovement,
     AccountType,
     DebtorAccount,
     FinanceAccount,
@@ -8146,6 +8148,7 @@ def test_petty_cash_issue_requires_department_finance_and_separate_poster(ledger
     )
     assignment = FinancePettyCashCustodianAssignment.objects.create(
         hospital=ledger.hospital, fund=fund, custodian=ledger.actor,
+        assigned_by_id=ledger.reviewer.id,
         created_by_id=ledger.reviewer.id, updated_by_id=ledger.reviewer.id,
     )
     finance_approver = User.objects.create_user(
@@ -8217,3 +8220,138 @@ def test_specialized_receipt_links_to_controlled_voucher_without_posting(ledger)
     assert receipt.workflow_voucher_id == workflow.id
     assert workflow.status == "draft"
     assert workflow.journal_entry_id is None
+
+
+@pytest.mark.django_db
+def test_approved_expense_accounting_and_payout_use_balanced_mapped_journals(
+    ledger, tmp_path, monkeypatch
+):
+    case = _expense_workflow_case(ledger)
+    monkeypatch.setattr("apps.finance.services.timezone.localdate", lambda *args, **kwargs: case.expense.expense_date)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    assert (
+        _decide_workflow_expense_api(ledger, case, user=ledger.reviewer).status_code
+        == 200
+    )
+    assert (
+        _decide_workflow_expense_api(
+            ledger, case, user=ledger.reviewer, stage="finance"
+        ).status_code
+        == 200
+    )
+
+    expense_account = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-ACCRUAL-TEST",
+        name="Synthetic expense accrual",
+        account_type=AccountType.EXPENSE,
+    )
+    liability = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-PAYABLE-TEST",
+        name="Synthetic expense payable",
+        account_type=AccountType.LIABILITY,
+    )
+    FinancePostingMapping.objects.create(
+        hospital=ledger.hospital,
+        source_system="FR-FIN-EXPENSE",
+        component="expense_accrual",
+        debit_account=expense_account,
+        credit_account=liability,
+    )
+    accrual = create_expense_accounting_entry(
+        hospital_id=ledger.hospital.id,
+        expense_id=case.expense.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert accrual.total_debit == accrual.total_credit == case.expense.amount
+    assert list(accrual.lines.values_list("cost_centre_id", flat=True)) == [
+        case.cost_centre.id,
+        case.cost_centre.id,
+    ]
+    accrual = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    accrual = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    accrual = post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert accrual.status == JournalEntryStatus.POSTED
+
+    payout_asset = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-PAYOUT-ASSET",
+        name="Synthetic payout bank",
+        account_type=AccountType.ASSET,
+    )
+    FinancePostingMapping.objects.create(
+        hospital=ledger.hospital,
+        source_system="FR-FIN-EXPENSE",
+        component="expense_payout",
+        debit_account=liability,
+        credit_account=payout_asset,
+    )
+    payout = request_expense_payout(
+        hospital_id=ledger.hospital.id,
+        expense_id=case.expense.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert payout.status == "queued"
+    assert request_expense_payout(
+        hospital_id=ledger.hospital.id, expense_id=case.expense.id, actor=ledger.actor, request=None,
+    ).pk == payout.pk
+    assert IntegrationOutbox.objects.filter(
+        event_type="finance.expense.payout.requested.v1",
+        aggregate_id=payout.id,
+    ).count() == 1
+    payout = update_expense_payout(
+        hospital_id=ledger.hospital.id,
+        payout_id=payout.id,
+        actor=ledger.actor,
+        status="submitted",
+        provider_reference="SYN-PAYOUT-001",
+        request=None,
+    )
+    payout = update_expense_payout(
+        hospital_id=ledger.hospital.id,
+        payout_id=payout.id,
+        actor=ledger.actor,
+        status="paid",
+        provider_reference="SYN-PAYOUT-001",
+        request=None,
+    )
+    payout.payment_journal.refresh_from_db()
+    assert payout.status == "paid"
+    assert payout.payment_journal.total_debit == payout.payment_journal.total_credit
+    assert payout.payment_journal.total_debit == payout.amount
+
+
+@pytest.mark.django_db
+def test_expense_payout_rejects_draft_and_wrong_hospital(ledger):
+    from uuid import uuid4
+
+    case = _expense_workflow_case(ledger)
+    params = dict(expense_id=case.expense.pk, actor=ledger.actor, request=None)
+    with pytest.raises(NotFound):
+        request_expense_payout(hospital_id=uuid4(), **params)
+    with pytest.raises(ValidationError, match="Finance-approved"):
+        request_expense_payout(hospital_id=ledger.hospital.pk, **params)
+    assert not case.expense.payout_attempts.exists()

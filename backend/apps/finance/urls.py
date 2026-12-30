@@ -1,6 +1,8 @@
 from django.urls import path
 
 from .views import (
+    FinancePaymentVoucherSubmitView,
+    FinanceContraVoucherSubmitView,
     BalanceSheetView,
     CashFlowMovementView,
     DepartmentRevenueExpenseView,

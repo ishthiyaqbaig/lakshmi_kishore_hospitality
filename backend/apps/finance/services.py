@@ -45,6 +45,18 @@ from .models import (
     FinanceExpenseEvidence,
     FinanceExpenseEvidencePolicy,
     FinanceExpenseSettlementMethod,
+    FinanceExpenseAuthorityAction,
+    FinanceExpenseAuthorityRequest,
+    FinanceExpenseAuthorityRequestStatus,
+    FinanceExpenseAuthorityReview,
+    FinanceExpensePayout,
+    FinanceExpensePayoutStatus,
+    FinancePettyCashCustodianAssignment,
+    FinancePettyCashMovement,
+    FinancePettyCashMovementType,
+    FinancePettyCashMovementStatus,
+    FinanceFinancialAdjustment,
+
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
     FinancePettyCashFund,
@@ -176,7 +188,7 @@ def post_petty_cash_transaction(*, hospital_id, transaction_id, actor, request):
     # Lock only the transaction row. ``journal_entry`` is nullable, so PostgreSQL
     # cannot apply an unrestricted FOR UPDATE to the outer-joined relation.
     row = FinancePettyCashTransaction.objects.select_for_update(of=("self",)).select_related(
-        "fund", "fund__cash_account", "debit_account", "credit_account"
+        "fund", "fund__ledger_account", "debit_account", "credit_account"
     ).filter(id=transaction_id, hospital_id=hospital_id).first()
     if row is None:
         raise NotFound("Petty-cash transaction was not found.")
@@ -976,8 +988,13 @@ def transition_petty_cash_movement(*, movement, actor, request, action, reason="
 
 @transaction.atomic
 def post_petty_cash_movement(*, movement, actor, request):
-    movement = FinancePettyCashMovement.objects.select_for_update().select_related("fund", "period", "counterpart_account").get(id=movement.id)
-    FinancePettyCashFund.objects.select_for_update().get(id=movement.fund_id, hospital_id=movement.hospital_id)
+    # PostgreSQL cannot lock the nullable counterpart on an outer join.
+    movement = FinancePettyCashMovement.objects.select_for_update(
+        of=("self", "period")
+    ).select_related("period", "counterpart_account").get(id=movement.id)
+    movement.fund = FinancePettyCashFund.objects.select_for_update().get(
+        id=movement.fund_id, hospital_id=movement.hospital_id
+    )
     if movement.status != FinancePettyCashMovementStatus.APPROVED:
         raise ValidationError({"status": "Only Finance-approved movements can post."})
     if actor.id in {movement.created_by_id, movement.department_approved_by_id, movement.finance_approved_by_id}:
@@ -1723,6 +1740,10 @@ def submit_approved_expense_for_payment(*, hospital_id, expense_id, actor, reque
     if expense.status != FinanceExpenseDraftStatus.APPROVED:
         raise ValidationError({"status": "Only fully approved expenses can be submitted for payment."})
     source_reference = f"expense:{expense.id}"
+    if JournalEntry.objects.filter(
+        hospital_id=hospital_id, source_system="FR-FIN-EXPENSE", source_reference=str(expense.id)
+    ).exists() or expense.payout_attempts.exists():
+        raise ValidationError({"status": "This expense already uses the accrual and payout workflow."})
     existing = JournalEntry.objects.filter(
         hospital_id=hospital_id, source_system="FR-FIN-EXPENSE", source_reference=source_reference
     ).first()
@@ -3040,3 +3061,544 @@ def reconcile_bank_statement_line(
         },
     )
     return statement
+
+
+@transaction.atomic
+def request_expense_authority_change(
+    *, hospital_id, actor, request, action, authority_id=None,
+    stage=None, department_id=None, approver_id=None, maximum_amount=None,
+):
+    authority = None
+    if action == FinanceExpenseAuthorityAction.NOMINATE:
+        approver = User.objects.filter(
+            id=approver_id,
+            is_active=True,
+            account_state=AccountState.ACTIVE,
+            identity_type=IdentityType.STAFF,
+        ).first()
+        if approver is None:
+            raise ValidationError({"approver_id": "Approver must be an active staff identity."})
+        if stage == FinanceExpenseApprovalStage.DEPARTMENT:
+            department = Department.objects.filter(
+                id=department_id, hospital_id=hospital_id, is_active=True
+            ).first()
+            if department is None:
+                raise ValidationError({"department_id": "Department must be active and belong to this hospital."})
+        elif stage == FinanceExpenseApprovalStage.FINANCE:
+            department = None
+        else:
+            raise ValidationError({"stage": "Select a valid approval stage."})
+    else:
+        authority = FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+            id=authority_id, hospital_id=hospital_id
+        ).first()
+        if authority is None:
+            raise NotFound("Expense authority was not found.")
+        if action == FinanceExpenseAuthorityAction.CHANGE_LIMIT and not authority.is_active:
+            raise ValidationError({"authority_id": "Only an active authority limit can be changed."})
+        if action == FinanceExpenseAuthorityAction.REVOKE and not authority.is_active:
+            raise ValidationError({"authority_id": "Authority is already inactive."})
+        if action == FinanceExpenseAuthorityAction.REACTIVATE and authority.is_active:
+            raise ValidationError({"authority_id": "Authority is already active."})
+        approver = authority.approver
+        stage = authority.stage
+        department = authority.department
+        maximum_amount = (
+            maximum_amount
+            if action == FinanceExpenseAuthorityAction.CHANGE_LIMIT
+            else authority.maximum_amount
+        )
+
+    existing_pending = FinanceExpenseAuthorityRequest.objects.filter(
+        hospital_id=hospital_id,
+        status=FinanceExpenseAuthorityRequestStatus.PENDING,
+    )
+    if authority is not None:
+        existing_pending = existing_pending.filter(authority=authority)
+    else:
+        existing_pending = existing_pending.filter(
+            action=FinanceExpenseAuthorityAction.NOMINATE,
+            approver=approver,
+            stage=stage,
+            department=department,
+        )
+    if existing_pending.exists():
+        raise ValidationError({"authority": "A pending request already exists for this authority assignment."})
+
+    authority_request = FinanceExpenseAuthorityRequest.objects.create(
+        hospital_id=hospital_id,
+        authority=authority,
+        action=action,
+        stage=stage,
+        department=department,
+        approver=approver,
+        maximum_amount=maximum_amount,
+        requested_by_id=actor.id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense_authority.requested",
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseAuthorityRequest",
+        resource_id=authority_request.id,
+        after_snapshot={
+            "action": action,
+            "authority_id": str(authority.id) if authority else None,
+            "approver_id": str(approver.id),
+            "stage": stage,
+            "department_id": str(department.id) if department else None,
+            "maximum_amount": str(maximum_amount),
+            "status": authority_request.status,
+        },
+    )
+    return authority_request
+
+
+@transaction.atomic
+def decide_expense_authority_request(
+    *, hospital_id, request_id, actor, decision, reason, request
+):
+    authority_request = FinanceExpenseAuthorityRequest.objects.select_for_update().filter(
+        id=request_id, hospital_id=hospital_id
+    ).first()
+    if authority_request is None:
+        raise NotFound("Expense authority request was not found.")
+    if authority_request.status != FinanceExpenseAuthorityRequestStatus.PENDING:
+        raise ValidationError({"status": "Only pending authority requests can be reviewed."})
+    if actor.id == authority_request.requested_by_id:
+        raise ValidationError({"reviewer": "The authority requester cannot review their own request."})
+    if actor.id == authority_request.approver_id:
+        raise ValidationError({"reviewer": "The nominated approver cannot approve their own authority."})
+    if decision == FinanceExpenseAuthorityRequestStatus.REJECTED and not reason.strip():
+        raise ValidationError({"reason": "A rejection reason is required."})
+
+    authority = authority_request.authority
+    if decision == FinanceExpenseAuthorityRequestStatus.APPROVED:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('nextcare.finance.expense_authority_request', %s, true)",
+                [str(authority_request.id)],
+            )
+        if authority_request.action == FinanceExpenseAuthorityAction.NOMINATE:
+            try:
+                authority = FinanceExpenseApprovalAuthority.objects.create(
+                    hospital_id=hospital_id,
+                    approver=authority_request.approver,
+                    stage=authority_request.stage,
+                    department=authority_request.department,
+                    maximum_amount=authority_request.maximum_amount,
+                    is_active=True,
+                    created_by_id=actor.id,
+                    updated_by_id=actor.id,
+                )
+            except IntegrityError as exc:
+                raise ValidationError({"authority": "An active authority already exists for this approver and stage."}) from exc
+        else:
+            authority = FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+                id=authority_request.authority_id, hospital_id=hospital_id
+            ).first()
+            if authority is None:
+                raise ValidationError({"authority": "The authority record is no longer available."})
+            if authority_request.action == FinanceExpenseAuthorityAction.CHANGE_LIMIT:
+                authority.maximum_amount = authority_request.maximum_amount
+                authority.updated_by_id = actor.id
+                authority.save(update_fields=["maximum_amount", "updated_by_id", "updated_at"])
+            elif authority_request.action == FinanceExpenseAuthorityAction.REVOKE:
+                authority.is_active = False
+                authority.updated_by_id = actor.id
+                authority.save(update_fields=["is_active", "updated_by_id", "updated_at"])
+            elif authority_request.action == FinanceExpenseAuthorityAction.REACTIVATE:
+                authority.is_active = True
+                authority.updated_by_id = actor.id
+                try:
+                    authority.save(update_fields=["is_active", "updated_by_id", "updated_at"])
+                except IntegrityError as exc:
+                    raise ValidationError({"authority": "Another active authority already exists for this assignment."}) from exc
+            else:
+                raise ValidationError({"action": "Unsupported authority request action."})
+
+    now = timezone.now()
+    authority_request.status = decision
+    authority_request.reviewed_by_id = actor.id
+    authority_request.reviewed_at = now
+    authority_request.review_reason = reason.strip()
+    authority_request.updated_by_id = actor.id
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_authority_review', %s, true)",
+            [f"{authority_request.id}:{decision}"],
+        )
+    authority_request.save(
+        update_fields=[
+            "status", "reviewed_by_id", "reviewed_at", "review_reason",
+            "updated_by_id", "updated_at",
+        ]
+    )
+    FinanceExpenseAuthorityReview.objects.create(
+        request=authority_request,
+        decision=decision,
+        reviewer_id=actor.id,
+        reason=reason.strip(),
+        reviewed_at=now,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action=f"finance.expense_authority.{decision}",
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseAuthorityRequest",
+        resource_id=authority_request.id,
+        reason=reason.strip(),
+        after_snapshot={
+            "action": authority_request.action,
+            "status": authority_request.status,
+            "authority_id": str(authority.id) if authority else None,
+            "reviewer_id": str(actor.id),
+        },
+    )
+    return authority_request
+
+
+@transaction.atomic
+def create_expense_accounting_entry(*, hospital_id, expense_id, actor, request):
+    expense = FinanceExpenseDraft.objects.select_for_update(of=("self",)).filter(
+        id=expense_id, hospital_id=hospital_id
+    ).select_related("cost_centre").first()
+    if expense is None:
+        raise NotFound("Expense was not found.")
+    if expense.status != FinanceExpenseDraftStatus.APPROVED:
+        raise ValidationError({"status": "Only Finance-approved expenses can be journalized."})
+    if JournalEntry.objects.filter(
+        hospital_id=hospital_id, source_system="FR-FIN-EXPENSE", source_reference=f"expense:{expense.id}"
+    ).exists():
+        raise ValidationError({"status": "A direct payment journal already exists for this expense."})
+    source_reference = str(expense.id)
+    existing = JournalEntry.objects.filter(
+        hospital_id=hospital_id,
+        source_system="FR-FIN-EXPENSE",
+        source_reference=source_reference,
+    ).first()
+    if existing is not None:
+        return existing
+    component = "expense_accrual"
+    mapping = FinancePostingMapping.objects.select_for_update().select_related(
+        "debit_account", "credit_account"
+    ).filter(
+        hospital_id=hospital_id,
+        source_system="FR-FIN-EXPENSE",
+        component=component,
+        is_active=True,
+    ).first()
+    if mapping is None:
+        raise ValidationError({"account_mapping": "Configure an active FR-FIN-EXPENSE expense_accrual mapping before journalizing."})
+    if (
+        mapping.debit_account.hospital_id != expense.hospital_id
+        or mapping.credit_account.hospital_id != expense.hospital_id
+        or mapping.debit_account.account_type != "expense"
+        or mapping.credit_account.account_type != "liability"
+        or not mapping.debit_account.is_active
+        or not mapping.debit_account.is_postable
+        or not mapping.credit_account.is_active
+        or not mapping.credit_account.is_postable
+    ):
+        raise ValidationError({"account_mapping": "Expense accrual mapping must use an active expense debit and liability credit account."})
+    periods = FinancialPeriod.objects.select_for_update().filter(
+        hospital_id=hospital_id,
+        starts_on__lte=expense.expense_date,
+        ends_on__gte=expense.expense_date,
+        status=FinancialPeriodStatus.OPEN,
+    )
+    if periods.count() != 1:
+        raise ValidationError({"period": "Exactly one open Finance period must cover the expense date."})
+    entry = create_journal_entry(
+        hospital_id=hospital_id,
+        actor=actor,
+        request=request,
+        data={
+            "period_id": periods.first().id,
+            "entry_number": f"EXP-{str(expense.id).replace('-', '')}",
+            "entry_date": expense.expense_date,
+            "description": f"Approved expense {expense.reference_number or expense.id}",
+            "source_system": "FR-FIN-EXPENSE",
+            "source_reference": source_reference,
+            "lines": [
+                {
+                    "account_id": mapping.debit_account_id,
+                    "debit": str(expense.amount),
+                    "credit": "0.00",
+                    "cost_centre_id": expense.cost_centre_id,
+                    "description": f"Expense: {expense.payee_name}",
+                },
+                {
+                    "account_id": mapping.credit_account_id,
+                    "debit": "0.00",
+                    "credit": str(expense.amount),
+                    "cost_centre_id": expense.cost_centre_id,
+                    "description": f"Payable: {expense.payee_name}",
+                },
+            ],
+        },
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense.accounting_entry_created",
+        module_code="FR-FIN",
+        resource_type="FinanceExpenseDraft",
+        resource_id=expense.id,
+        after_snapshot={
+            "journal_entry_id": str(entry.id),
+            "source_reference": source_reference,
+            "amount": str(expense.amount),
+            "cost_centre_id": str(expense.cost_centre_id),
+            "department_id": str(expense.cost_centre.department_id),
+            "status": entry.status,
+        },
+    )
+    return entry
+
+
+@transaction.atomic
+def request_expense_payout(*, hospital_id, expense_id, actor, request):
+    expense = FinanceExpenseDraft.objects.select_for_update().filter(
+        id=expense_id, hospital_id=hospital_id
+    ).first()
+    if expense is None:
+        raise NotFound("Expense was not found.")
+    if expense.status != FinanceExpenseDraftStatus.APPROVED:
+        raise ValidationError({"status": "Only Finance-approved expenses can be paid."})
+    accrual = JournalEntry.objects.filter(
+        hospital_id=hospital_id,
+        source_system="FR-FIN-EXPENSE",
+        source_reference=str(expense.id),
+        status=JournalEntryStatus.POSTED,
+    ).first()
+    if accrual is None or accrual.total_debit != expense.amount or accrual.total_credit != expense.amount:
+        raise ValidationError({"accounting_entry": "Post the approved expense accrual journal before requesting payout."})
+    if expense.settlement_method not in FinanceExpenseSettlementMethod.values:
+        raise ValidationError({"settlement_method": "A supported payout method is required."})
+    if JournalEntry.objects.filter(
+        hospital_id=hospital_id, source_system="FR-FIN-EXPENSE", source_reference=f"expense:{expense.id}"
+    ).exists():
+        raise ValidationError({"status": "A direct payment journal already exists for this expense."})
+    current = FinanceExpensePayout.objects.filter(
+        expense=expense,
+        status__in=[
+            FinanceExpensePayoutStatus.QUEUED,
+            FinanceExpensePayoutStatus.SUBMITTED,
+            FinanceExpensePayoutStatus.PAID,
+            FinanceExpensePayoutStatus.RECONCILED,
+        ],
+    ).order_by("-attempt_number").first()
+    if current is not None:
+        return current
+    attempt_number = (expense.payout_attempts.aggregate(max_number=models.Max("attempt_number"))["max_number"] or 0) + 1
+    payout = FinanceExpensePayout.objects.create(
+        hospital_id=hospital_id,
+        expense=expense,
+        attempt_number=attempt_number,
+        amount=expense.amount,
+        settlement_method=expense.settlement_method,
+        requested_by_id=actor.id,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    now = timezone.now()
+    event = IntegrationOutbox.objects.create(
+        event_type="finance.expense.payout.requested.v1",
+        schema_version=1,
+        aggregate_type="FinanceExpensePayout",
+        aggregate_id=payout.id,
+        payload={
+            "payout_id": str(payout.id),
+            "payout_reference": str(payout.payout_reference),
+            "expense_id": str(expense.id),
+            "hospital_id": str(hospital_id),
+            "payee_name": expense.payee_name,
+            "amount": str(expense.amount),
+            "currency_code": expense.currency_code,
+            "settlement_method": expense.settlement_method,
+            "source_reference": expense.reference_number,
+        },
+        occurred_at=now,
+        available_at=now,
+        correlation_id=payout.id,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense.payout_queued",
+        module_code="FR-FIN",
+        resource_type="FinanceExpensePayout",
+        resource_id=payout.id,
+        after_snapshot={
+            "expense_id": str(expense.id),
+            "amount": str(payout.amount),
+            "event_id": str(event.event_id),
+            "status": payout.status,
+        },
+    )
+    return payout
+
+
+@transaction.atomic
+def update_expense_payout(*, hospital_id, payout_id, actor, status, request, provider_reference="", failure_reason=""):
+    payout = FinanceExpensePayout.objects.select_for_update(of=("self",)).select_related(
+        "expense__cost_centre"
+    ).filter(id=payout_id, hospital_id=hospital_id).first()
+    if payout is None:
+        raise NotFound("Expense payout was not found.")
+    if payout.status == status and payout.provider_reference == provider_reference:
+        return payout
+    if payout.status != FinanceExpensePayoutStatus.QUEUED and not (
+        payout.status == FinanceExpensePayoutStatus.SUBMITTED
+        and status in {FinanceExpensePayoutStatus.PAID, FinanceExpensePayoutStatus.FAILED}
+    ):
+        raise ValidationError({"status": "Payout status transition is invalid."})
+    now = timezone.now()
+    before = {"status": payout.status, "provider_reference": payout.provider_reference}
+    if status == FinanceExpensePayoutStatus.SUBMITTED:
+        if payout.status != FinanceExpensePayoutStatus.QUEUED or not provider_reference.strip():
+            raise ValidationError({"provider_reference": "A provider reference is required when payment is submitted."})
+        payout.provider_reference = provider_reference.strip()
+        payout.submitted_at = now
+        IntegrationOutbox.objects.filter(
+            event_type="finance.expense.payout.requested.v1",
+            aggregate_type="FinanceExpensePayout",
+            aggregate_id=payout.id,
+            status=OutboxStatus.PENDING,
+        ).update(status=OutboxStatus.PUBLISHED, published_at=now, attempt_count=models.F("attempt_count") + 1)
+    elif status == FinanceExpensePayoutStatus.FAILED:
+        if payout.status != FinanceExpensePayoutStatus.SUBMITTED or not failure_reason.strip():
+            raise ValidationError({"failure_reason": "A submitted payout and nonblank failure reason are required."})
+        payout.failure_reason = failure_reason.strip()
+    elif status == FinanceExpensePayoutStatus.PAID:
+        if payout.status != FinanceExpensePayoutStatus.SUBMITTED or not provider_reference.strip():
+            raise ValidationError({"provider_reference": "A submitted payout and provider reference are required."})
+        if payout.provider_reference and payout.provider_reference != provider_reference.strip():
+            raise ValidationError({"provider_reference": "Paid reference must match the submitted provider reference."})
+        mapping = FinancePostingMapping.objects.select_for_update().select_related(
+            "debit_account", "credit_account"
+        ).filter(
+            hospital_id=hospital_id,
+            source_system="FR-FIN-EXPENSE",
+            component="expense_payout",
+            is_active=True,
+        ).first()
+        if mapping is None:
+            raise ValidationError({"account_mapping": "Configure an active FR-FIN-EXPENSE expense_payout mapping before recording payout."})
+        if (
+            mapping.debit_account.hospital_id != payout.hospital_id
+            or mapping.credit_account.hospital_id != payout.hospital_id
+            or mapping.debit_account.account_type != "liability"
+            or mapping.credit_account.account_type != "asset"
+            or not mapping.debit_account.is_active
+            or not mapping.debit_account.is_postable
+            or not mapping.credit_account.is_active
+            or not mapping.credit_account.is_postable
+        ):
+            raise ValidationError({"account_mapping": "Expense payout mapping must debit a liability and credit an asset account."})
+        paid_date = timezone.localdate()
+        periods = FinancialPeriod.objects.select_for_update().filter(
+            hospital_id=hospital_id,
+            starts_on__lte=paid_date,
+            ends_on__gte=paid_date,
+            status=FinancialPeriodStatus.OPEN,
+        )
+        if periods.count() != 1:
+            raise ValidationError({"period": "Exactly one open Finance period must cover the payout date."})
+        payout_journal = create_journal_entry(
+            hospital_id=hospital_id,
+            actor=actor,
+            request=request,
+            data={
+                "period_id": periods.first().id,
+                "entry_number": f"EXP-PAY-{str(payout.id).replace('-', '')}",
+                "entry_date": paid_date,
+                "description": f"Payout for expense {payout.expense.reference_number or payout.expense_id}",
+                "source_system": "FR-FIN-EXPENSE-PAYOUT",
+                "source_reference": str(payout.payout_reference),
+                "lines": [
+                    {"account_id": mapping.debit_account_id, "debit": str(payout.amount), "credit": "0.00", "cost_centre_id": payout.expense.cost_centre_id, "description": "Clear approved expense payable"},
+                    {"account_id": mapping.credit_account_id, "debit": "0.00", "credit": str(payout.amount), "cost_centre_id": payout.expense.cost_centre_id, "description": "Expense payout"},
+                ],
+            },
+        )
+        payout.payment_journal = payout_journal
+        payout.provider_reference = provider_reference.strip()
+        payout.paid_at = now
+    else:
+        raise ValidationError({"status": "Select submitted, paid, or failed."})
+    payout.status = status
+    payout.updated_by_id = actor.id
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT set_config('nextcare.finance.expense_payout_transition', %s, true)",
+            [f"{payout.id}:{status}"],
+        )
+    payout.save(update_fields=[
+        "status", "provider_reference", "failure_reason", "submitted_at", "paid_at",
+        "payment_journal", "updated_by_id", "updated_at",
+    ])
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action=f"finance.expense.payout.{status}",
+        module_code="FR-FIN",
+        resource_type="FinanceExpensePayout",
+        resource_id=payout.id,
+        before_snapshot=before,
+        after_snapshot={"status": payout.status, "provider_reference": payout.provider_reference, "payment_journal_id": str(payout.payment_journal_id) if payout.payment_journal_id else None, "failure_reason": payout.failure_reason},
+    )
+    return payout
+
+
+@transaction.atomic
+def reconcile_expense_payout(*, hospital_id, payout_id, statement_line_id, actor, request):
+    payout = FinanceExpensePayout.objects.select_for_update(of=("self",)).select_related(
+        "payment_journal"
+    ).filter(id=payout_id, hospital_id=hospital_id).first()
+    if payout is None:
+        raise NotFound("Expense payout was not found.")
+    if payout.status != FinanceExpensePayoutStatus.PAID or payout.payment_journal_id is None:
+        raise ValidationError({"status": "Only paid payouts with a payment journal can be reconciled."})
+    statement = FinanceBankStatementLine.objects.select_for_update().filter(
+        id=statement_line_id, hospital_id=hospital_id,
+        status=BankStatementStatus.RECONCILED,
+        matched_journal_line__entry_id=payout.payment_journal_id,
+        matched_journal_line__entry__status=JournalEntryStatus.POSTED,
+    ).select_related("matched_journal_line__account").first()
+    if statement is None:
+        raise ValidationError({"bank_statement_line_id": "Select a reconciled hospital bank line matched to the posted payout journal."})
+    if statement.reference.strip() != payout.provider_reference:
+        raise ValidationError({"bank_statement_line_id": "Statement reference must match the provider payout reference."})
+    if max(statement.debit, statement.credit) != payout.amount:
+        raise ValidationError({"bank_statement_line_id": "Statement amount must equal the payout amount."})
+    matched_line = statement.matched_journal_line
+    if (
+        matched_line.debit != Decimal("0.00")
+        or matched_line.credit != payout.amount
+        or matched_line.account.account_type != "asset"
+    ):
+        raise ValidationError({"bank_statement_line_id": "The statement must match the payout journal's asset credit line for the exact amount."})
+    payout.status = FinanceExpensePayoutStatus.RECONCILED
+    payout.bank_statement_line = statement
+    payout.reconciled_at = timezone.now()
+    payout.reconciled_by_id = actor.id
+    payout.updated_by_id = actor.id
+    payout.save(update_fields=["status", "bank_statement_line", "reconciled_at", "reconciled_by_id", "updated_by_id", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.expense.payout.reconciled",
+        module_code="FR-FIN",
+        resource_type="FinanceExpensePayout",
+        resource_id=payout.id,
+        after_snapshot={"bank_statement_line_id": str(statement.id), "provider_reference": payout.provider_reference, "amount": str(payout.amount)},
+    )
+    return payout

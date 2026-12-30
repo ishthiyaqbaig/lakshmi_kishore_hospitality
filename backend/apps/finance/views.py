@@ -37,12 +37,14 @@ from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import execute_idempotent_operation
 from apps.common.pagination import NextCarePageNumberPagination
 from apps.common.responses import api_success
-from apps.iam.models import PermissionAction, User
+from apps.iam.models import PermissionAction, RolePermission, ScopeType, User
 from apps.iam.permissions import PortalPermission
 from apps.iam.services import active_grants_for_user
 
 from .attachment_services import upload_expense_evidence, upload_journal_attachment
 from .models import (
+    FinancePettyCashMovement,
+    FinancePettyCashMovementStatus,
     DebtorAccount,
     FinanceAccount,
     FinanceAttachmentStatus,
@@ -88,6 +90,11 @@ from .models import (
     SubledgerStatus,
 )
 from .serializers import (
+    FinancePettyCashMovementSerializer,
+    FinancePettyCashDecisionSerializer,
+    FinanceFinancialAdjustmentInputSerializer,
+    FinanceFinancialAdjustmentSerializer,
+    SpecializedVoucherSubmitSerializer,
     FinanceAccountPatchSerializer,
     FinanceAccountSerializer,
     FinanceActiveStateSerializer,
@@ -141,6 +148,12 @@ from .serializers import (
     SubledgerInvoiceInputSerializer,
 )
 from .services import (
+    post_financial_adjustment,
+    create_financial_adjustment,
+    submit_specialized_voucher,
+    create_petty_cash_movement,
+    post_petty_cash_movement,
+    transition_petty_cash_movement,
     approve_journal_entry,
     close_financial_period,
     close_fiscal_year,
@@ -160,6 +173,8 @@ from .services import (
     import_bank_statement,
     match_bank_statement_line,
     post_finance_voucher,
+    submit_finance_voucher,
+    decide_finance_voucher,
     post_petty_cash_transaction,
     post_journal_entry,
     post_payroll_accounting_batch,
@@ -3509,7 +3524,7 @@ class FinancePettyCashFundListCreateView(
     @extend_schema(responses={200: FinancePettyCashFundSerializer(many=True)}, tags=["Finance"])
     def get(self, request):
         qs = FinancePettyCashFund.objects.filter(hospital_id=self.hospital_id(request)).select_related(
-            "cash_account", "cost_centre"
+            "ledger_account", "cost_centre"
         )
         active = request.query_params.get("is_active")
         if active in {"true", "false"}:
@@ -3555,7 +3570,7 @@ class FinancePettyCashFundListCreateView(
                     after_snapshot={
                         "code": fund.code,
                         "name": fund.name,
-                        "cash_account_id": str(fund.cash_account_id) if fund.cash_account_id else None,
+                        "cash_account_id": str(fund.ledger_account_id) if fund.ledger_account_id else None,
                         "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
                         "is_active": fund.is_active,
                     },
@@ -3580,7 +3595,7 @@ class FinancePettyCashFundDetailView(
 
     @extend_schema(responses={200: FinancePettyCashFundSerializer}, tags=["Finance"])
     def get(self, request, fund_id):
-        fund = FinancePettyCashFund.objects.select_related("cash_account", "cost_centre").filter(
+        fund = FinancePettyCashFund.objects.select_related("ledger_account", "cost_centre").filter(
             id=fund_id, hospital_id=self.hospital_id(request)
         ).select_related("ledger_account", "cost_centre").first()
         if fund is None:
@@ -3599,7 +3614,7 @@ class FinancePettyCashFundDetailView(
                 before = {
                     "code": fund.code,
                     "name": fund.name,
-                    "cash_account_id": str(fund.cash_account_id) if fund.cash_account_id else None,
+                    "cash_account_id": str(fund.ledger_account_id) if fund.ledger_account_id else None,
                     "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
                     "is_active": fund.is_active,
                 }
@@ -3654,7 +3669,7 @@ class FinancePettyCashFundDetailView(
                     after_snapshot={
                         "code": fund.code,
                         "name": fund.name,
-                        "cash_account_id": str(fund.cash_account_id) if fund.cash_account_id else None,
+                        "cash_account_id": str(fund.ledger_account_id) if fund.ledger_account_id else None,
                         "cost_centre_id": str(fund.cost_centre_id) if fund.cost_centre_id else None,
                         "is_active": fund.is_active,
                     },
@@ -3711,6 +3726,7 @@ class FinancePettyCashCustodianView(FinanceScopedView):
             if FinancePettyCashCustodianAssignment.objects.filter(fund=fund, revoked_at__isnull=True).exists():
                 raise ValidationError({"fund_id": "Revoke the current custodian before assigning another."})
             assignment = FinancePettyCashCustodianAssignment.objects.create(
+                hospital_id=fund.hospital_id,
                 fund=fund,
                 custodian=custodian,
                 assigned_by_id=request.user.id,
@@ -6482,3 +6498,56 @@ class FinanceSubledgerView(FinanceScopedView):
                 {"id": str(allocation.id), "reversed": True}, request=request
             )
         raise NotFound("Finance subledger resource was not found.")
+
+
+class FinanceVoucherSubmitView(FinanceScopedView):
+    audit_resource_type = "FinanceVoucher"
+    permission_map = {"POST": [("FR-FIN", "voucher", PermissionAction.SUBMIT)]}
+
+    @extend_schema(request=None, responses={200: FinanceVoucherSerializer})
+    def post(self, request, voucher_id):
+        voucher = submit_finance_voucher(
+            hospital_id=self.hospital_id(request),
+            voucher_id=voucher_id,
+            actor=request.user,
+            request=request,
+        )
+        return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class FinanceVoucherApproveView(FinanceScopedView):
+    audit_resource_type = "FinanceVoucher"
+    permission_map = {"POST": [("FR-FIN", "voucher_approval", PermissionAction.APPROVE)]}
+
+    @extend_schema(request=None, responses={200: FinanceVoucherSerializer})
+    def post(self, request, voucher_id):
+        voucher = decide_finance_voucher(
+            hospital_id=self.hospital_id(request),
+            voucher_id=voucher_id,
+            actor=request.user,
+            request=request,
+            approved=True,
+        )
+        return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class FinanceVoucherRejectView(FinanceScopedView):
+    audit_resource_type = "FinanceVoucher"
+    permission_map = {"POST": [("FR-FIN", "voucher_approval", PermissionAction.REJECT)]}
+
+    @extend_schema(
+        request=FinanceVoucherRejectSerializer,
+        responses={200: FinanceVoucherSerializer},
+    )
+    def post(self, request, voucher_id):
+        serializer = FinanceVoucherRejectSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        voucher = decide_finance_voucher(
+            hospital_id=self.hospital_id(request),
+            voucher_id=voucher_id,
+            actor=request.user,
+            request=request,
+            approved=False,
+            reason=serializer.validated_data["reason"],
+        )
+        return api_success(FinanceVoucherSerializer(voucher).data, request=request)
