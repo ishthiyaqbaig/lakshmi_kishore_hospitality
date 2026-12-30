@@ -1130,6 +1130,7 @@ def test_pro_policy_maker_checker_rfq_grn_inv_posting_returns_and_ap_handoff():
         HTTP_IDEMPOTENCY_KEY="pol-create-1",
     )
     assert pol.status_code == 201, pol.content
+    assert pol.json()["data"]["managed_by_administration"] is False
     pol_id = pol.json()["data"]["id"]
     assert (
         maker_c.post(

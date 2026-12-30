@@ -102,6 +102,7 @@ class SupplierPatchSerializer(serializers.Serializer):
 
 
 class ProcurementApprovalPolicySerializer(serializers.ModelSerializer):
+    managed_by_administration = serializers.SerializerMethodField()
     hospital_id = serializers.UUIDField(read_only=True, allow_null=True)
     configured_by_id = serializers.UUIDField(read_only=True)
     approved_by_id = serializers.UUIDField(read_only=True, allow_null=True)
@@ -118,6 +119,7 @@ class ProcurementApprovalPolicySerializer(serializers.ModelSerializer):
             "require_maker_checker",
             "is_approved",
             "is_active",
+            "managed_by_administration",
             "configured_by_id",
             "approved_by_id",
             "approved_at",
@@ -126,6 +128,9 @@ class ProcurementApprovalPolicySerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = fields
+
+    def get_managed_by_administration(self, obj):
+        return hasattr(obj, "departmentalapprovalversion")
 
 
 class ProcurementApprovalPolicyCreateSerializer(serializers.Serializer):

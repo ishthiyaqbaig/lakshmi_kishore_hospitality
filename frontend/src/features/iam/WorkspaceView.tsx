@@ -450,7 +450,7 @@ export function WorkspaceView({
         />
       ) : portal.slug === "supply-chain" ? (
         safeActiveTab === "Purchase orders"
-          ? <ProcurementWorkspace activeTab={query.get("procurement_view") || "Requisitions"} language={dashboardLanguage === "te" ? "te" : "en"} permissions={user.effective_permissions ?? []} onNavigateTab={tab => { const params = new URLSearchParams({ tab: "Purchase orders", procurement_view: tab }); navigate("/portal/supply-chain?" + params.toString()); }} />
+          ? <ProcurementWorkspace currentUserId={user.id} activeTab={query.get("procurement_view") || "Requisitions"} language={dashboardLanguage === "te" ? "te" : "en"} permissions={user.effective_permissions ?? []} onNavigateTab={tab => { const params = new URLSearchParams({ tab: "Purchase orders", procurement_view: tab }); navigate("/portal/supply-chain?" + params.toString()); }} />
           : <InventoryWorkspace activeTab={safeActiveTab} permissions={user.effective_permissions ?? []} currentUserId={user.id}
               section={query.get("inventory_view")}
               onNavigateSection={section => {

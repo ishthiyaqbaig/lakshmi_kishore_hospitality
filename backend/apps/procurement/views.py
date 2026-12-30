@@ -287,7 +287,7 @@ class ApprovalPolicyListCreateView(APIView):
     def get(self, request):
         _require_hospital_scope(request, "approval_policies", PermissionAction.VIEW)
         return paginate_queryset(
-            visible_approval_policies(request), request, ProcurementApprovalPolicySerializer
+            visible_approval_policies(request).select_related("departmentalapprovalversion"), request, ProcurementApprovalPolicySerializer
         )
 
     @extend_schema(

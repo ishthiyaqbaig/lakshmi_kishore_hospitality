@@ -1,5 +1,6 @@
 import "../inventory/inventoryDashboard.css";
 import "./suppliersWorkspace.css";
+import { ApprovalPoliciesWorkspace } from "./ApprovalPoliciesWorkspace";
 import { SuppliersWorkspace } from "./SuppliersWorkspace";
 import { useCallback, useEffect, useState } from "react";
 
@@ -96,7 +97,7 @@ function formatCellValue(val: unknown) {
   return String(val);
 }
 
-export function ProcurementWorkspace({ activeTab, language = "en", permissions = [], onNavigateTab }: { activeTab: string; language?: PreferredLanguage; permissions?: readonly { module_code: string; resource_code: string; action: string }[]; onNavigateTab?: (tab: string) => void }) {
+export function ProcurementWorkspace({ activeTab, language = "en", permissions = [], currentUserId, onNavigateTab }: { activeTab: string; language?: PreferredLanguage; permissions?: readonly { module_code: string; resource_code: string; action: string }[]; currentUserId?: string; onNavigateTab?: (tab: string) => void }) {
   const [tab, setTab] = useState<string>(TABS.some(t => t === activeTab) ? activeTab : "Requisitions");
   const [rows, setRows] = useState<ResourceRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -119,7 +120,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   useEffect(() => { setTab(TABS.some(t => t === activeTab) ? activeTab : "Requisitions"); }, [activeTab]);
 
   const refresh = useCallback(async () => {
-    if (tab === "Suppliers") { setLoading(false); return; }
+    if (tab === "Suppliers" || tab === "Approval policies") { setLoading(false); return; }
       if (tab === "Overview" || tab === "Reports") {
       setLoading(true); setError("");
       try {
@@ -154,7 +155,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   useEffect(() => { void refresh(); setNotice(""); setComparison(null); setTargetId(""); setReason(""); setForm({}); }, [tab, refresh]);
 
   useEffect(() => {
-    if (tab === "Suppliers") return;
+    if (tab === "Suppliers" || tab === "Approval policies") return;
     let live = true;
     void Promise.all([
       apiRequest<{ id: string; name?: string; code?: string }[] | { data: { id: string; name?: string; code?: string }[] }>("/admin/departments/?page_size=100").catch(() => ({ data: [] })),
@@ -182,8 +183,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
     try {
       if (tab === "Suppliers") {
         await procurementApi.createSupplier({ supplier_code: form.supplier_code, name: form.name, contact_name: form.contact_name || "", email: form.email || "", phone: form.phone || "" });
-      } else if (tab === "Approval policies") {
-        await procurementApi.createApprovalPolicy({ policy_code: form.policy_code, name: form.name, requisition_approval_limit: form.requisition_approval_limit || "50000.00", po_approval_limit: form.po_approval_limit || "100000.00", require_maker_checker: form.require_maker_checker !== "false" });
+
       } else if (tab === "Requisitions") {
         await procurementApi.createRequisition({ department_id: form.department_id, justification: form.justification, lines: [{ description: form.description, quantity: form.quantity || "1.000", unit_of_measure: form.unit_of_measure || "each" }] });
       } else if (tab === "RFQs") {
@@ -256,6 +256,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
     </nav>
   );
 
+  if (tab === "Approval policies") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<ApprovalPoliciesWorkspace permissions={permissions} currentUserId={currentUserId} /></section>;
   if (tab === "Suppliers") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<SuppliersWorkspace permissions={permissions} /></section>;
 
   if (tab === "Overview" || tab === "Reports") {
@@ -412,12 +413,6 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
                   <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Email</span><input type="email" className={inputCls} value={form.email || ""} onChange={(e) => setField("email", e.target.value)} /></label>
                   <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Phone</span><input className={inputCls} value={form.phone || ""} onChange={(e) => setField("phone", e.target.value)} /></label>
                 </>}
-                {tab === "Approval policies" && <>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Policy code *</span><input required className={inputCls} value={form.policy_code || ""} onChange={(e) => setField("policy_code", e.target.value)} /></label>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Policy name *</span><input required className={inputCls} value={form.name || ""} onChange={(e) => setField("name", e.target.value)} /></label>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Requisition limit (INR)</span><input type="number" step="0.01" className={inputCls} value={form.requisition_approval_limit || "50000.00"} onChange={(e) => setField("requisition_approval_limit", e.target.value)} /></label>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>PO limit (INR)</span><input type="number" step="0.01" className={inputCls} value={form.po_approval_limit || "100000.00"} onChange={(e) => setField("po_approval_limit", e.target.value)} /></label>
-                </>}
                 {tab === "Requisitions" && <>
                   <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Requesting department *</span><select required aria-label="Requesting department" value={form.department_id || ""} onChange={(e) => setField("department_id", e.target.value)} className={inputCls}><option value="">Select department</option>{departments.map((d) => <option key={d.id} value={d.id}>{d.code ? `${d.code} — ` : ""}{d.name || d.id}</option>)}</select></label>
                   <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Catalog item *</span><select required aria-label="Catalog item" value={form.description || ""} onChange={(e) => { const item = catalogItems.find((entry) => entry.id === e.target.value); setField("description", item ? `${item.item_code ? `${item.item_code} — ` : ""}${item.item_name || item.id}` : e.target.value); }} className={inputCls}><option value="">Select catalog item</option>{catalogItems.map((item) => <option key={item.id} value={item.id}>{item.item_code ? `${item.item_code} — ` : ""}{item.item_name || item.id}</option>)}</select></label>
@@ -470,7 +465,6 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
                 <button type="submit" disabled={busy} className="inv-primary w-full">{busy ? "Saving…" : CREATE_LABEL[tab]}</button>
               </form>
 
-              {tab === "Approval policies" && <div className="flex flex-wrap gap-2 border-t border-line pt-3"><input aria-label="Policy ID" className={inputCls} placeholder="Approval policy UUID" value={targetId} onChange={(e) => setTargetId(e.target.value)} /><button type="button" className="inv-secondary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.requestPolicyApproval(targetId), "Policy submitted for approval.")}>Request approval</button><button type="button" className="inv-primary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.approvePolicy(targetId), "Approval policy activated.")}>Approve policy</button></div>}
 
               {tab === "Requisitions" && <div className="space-y-2 border-t border-line pt-3"><input aria-label="Requisition ID" className={inputCls} placeholder="Select a requisition to continue" value={targetId} onChange={(e) => setTargetId(e.target.value)} /><input aria-label="Decision note or reason" className={inputCls} placeholder="Note or reason" value={reason} onChange={(e) => setReason(e.target.value)} /><div className="flex flex-wrap gap-2"><button type="button" className="inv-secondary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.submitRequisition(targetId), "Requisition submitted.")}>Submit requisition</button><button type="button" className="inv-primary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.approveRequisition(targetId, reason), "Requisition approved.")}>Approve requisition</button><button type="button" className="inv-secondary" disabled={!targetId || !reason.trim() || busy} onClick={() => void mutate(() => procurementApi.rejectRequisition(targetId, reason), "Requisition rejected.")}>Reject requisition</button><button type="button" className="inv-secondary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.cancelRequisition(targetId, reason), "Requisition cancelled.")}>Cancel requisition</button><button type="button" className="inv-secondary" disabled={!targetId || busy} onClick={async () => { try { setComparison(await procurementApi.compareQuotations(targetId)); } catch (cause) { setError(errorMessage(cause)); } }}>Compare quotations</button></div></div>}
 

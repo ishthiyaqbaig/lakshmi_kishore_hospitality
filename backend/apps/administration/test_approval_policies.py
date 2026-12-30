@@ -44,6 +44,8 @@ def test_managed_purchase_policy_lifecycle_and_domain_consumption(iam_fixture, i
     assert reviewer.post(path + version + "/activate/").status_code == 200
     hospital = fx["dept_rec"].hospital
     policy = resolve_active_approved_policy(hospital)
+    from apps.procurement.serializers import ProcurementApprovalPolicySerializer
+    assert ProcurementApprovalPolicySerializer(policy).data["managed_by_administration"] is True
     assert DepartmentalApprovalVersion.objects.get(id=version).procurement_policy_id == policy.id
     req = PurchaseRequisition.objects.create(department=fx["dept_rec"], requested_by=fx["admin_user"],
         status=RequisitionStatus.SUBMITTED)
