@@ -157,6 +157,46 @@ export async function fetchPayrollProfiles(): Promise<EmployeePayrollProfile[]> 
   return res.data;
 }
 
+export async function createPayrollProfile(payload: {
+  employee: string;
+  payroll_code: string;
+  is_payroll_eligible: boolean;
+  pf_applicable: boolean;
+  esi_applicable: boolean;
+  pt_applicable: boolean;
+  notes: string;
+}): Promise<EmployeePayrollProfile> {
+  const res = await apiRequest<EmployeePayrollProfile>("/payroll/profiles/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function createEmployeeCompensation(payload: {
+  employee_id: string;
+  salary_structure_id: string;
+  base_monthly_salary: string;
+  effective_from: string;
+  revision_reason: string;
+}): Promise<EmployeeCompensation> {
+  const res = await apiRequest<EmployeeCompensation>("/payroll/compensations/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function upsertSalaryStructureComponent(
+  structureId: string,
+  payload: { component_id: string; calculation_method: string; value: string; display_order?: number },
+): Promise<void> {
+  await apiRequest(`/payroll/structures/${structureId}/components/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function fetchEmployeeCompensations(): Promise<EmployeeCompensation[]> {
   const res = await apiRequest<EmployeeCompensation[]>("/payroll/compensations/?page_size=100");
   return res.data;

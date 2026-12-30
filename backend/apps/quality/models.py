@@ -731,6 +731,7 @@ class QualityAuditRun(BaseUUIDModel):
         blank=True,
         related_name="quality_audit_runs",
     )
+    template_snapshot = models.JSONField(default=dict, blank=True)
     responses = models.JSONField(default=list)
     score_percent = models.DecimalField(max_digits=5, decimal_places=2)
     non_compliant_count = models.PositiveIntegerField(default=0)
@@ -916,3 +917,54 @@ class QualityStatusHistory(models.Model):
         raise PermissionError(
             "QualityStatusHistory records cannot be hard-deleted (POL-11 / FR-QLT)."
         )
+
+
+class ImmutableMeasurementModel(models.Model):
+    """Revisions and corrections create new rows; historic evidence is retained."""
+    objects = AppendOnlyQualityManager()
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    created_at = models.DateTimeField(default=timezone.now)
+    class Meta:
+        abstract = True
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise PermissionError("Measurement evidence is immutable; create a revision or correction.")
+        return super().save(*args, **kwargs)
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Measurement evidence cannot be deleted.")
+
+
+class QualityMeasurementDefinition(ImmutableMeasurementModel):
+    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT)
+    department = models.ForeignKey(Department, on_delete=models.PROTECT)
+    code = models.SlugField(max_length=64)
+    version = models.PositiveIntegerField(default=1)
+    name = models.CharField(max_length=160)
+    description = models.TextField(blank=True)
+    unit = models.CharField(max_length=40)
+    target_kind = models.CharField(max_length=12, choices=[('none','No target'),('minimum','Minimum'),('maximum','Maximum'),('range','Range')], default='none')
+    lower_target = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
+    upper_target = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
+    is_synthetic = models.BooleanField(default=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    class Meta:
+        ordering = ['code', '-version']
+        constraints = [models.UniqueConstraint(fields=['hospital','department','code','version'], name='uq_qlt_measure_version')]
+
+
+class QualityMeasurementApproval(ImmutableMeasurementModel):
+    definition = models.OneToOneField(QualityMeasurementDefinition, on_delete=models.PROTECT, related_name='approval')
+    approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reference = models.CharField(max_length=500)
+    rationale = models.TextField()
+
+
+class QualityMeasurementEntry(ImmutableMeasurementModel):
+    definition = models.ForeignKey(QualityMeasurementDefinition, on_delete=models.PROTECT, related_name='entries')
+    measured_on = models.DateField()
+    value = models.DecimalField(max_digits=18, decimal_places=4)
+    notes = models.TextField(blank=True)
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    supersedes = models.OneToOneField('self', on_delete=models.PROTECT, null=True, blank=True, related_name='correction')
+    class Meta:
+        ordering = ['measured_on', 'created_at']

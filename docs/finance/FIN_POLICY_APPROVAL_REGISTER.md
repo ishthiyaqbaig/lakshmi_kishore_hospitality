@@ -11,10 +11,10 @@ No production accounting choices are embedded as defaults. The following approva
 | Billing AR handoff and Procurement AP consumer contract | Authorizes source record, idempotency, acknowledgment and ownership boundaries. | Manual Finance invoices only. No Billing or Procurement business logic is changed, and no deferred Procurement handoff is consumed. |
 | Tax treatment, supplier invoice PO/GRN matching and attachments | Requires approved tax configuration, Procurement source contract, and document retention policy. | Finance captures manual invoice lines and validates their total; no tax is calculated, no Procurement matching is claimed, and no document upload is available. |
 | Supplier invoice approval reason and maker-checker separation | Defines acceptable approval evidence and separation of submitter/approver duties. | Approval/rejection reasons are audited; identity separation is not enforced by the current Finance permissions. |
-| Voucher numbering, maker-checker, limits and payment modes | Defines approval and payment control. | Voucher workflows absent. |
-| Journal reversal and closed-period adjustments | Controls corrections to posted history. | Posted entries immutable; formal reversal and adjustment approval absent. |
+| Voucher numbering, maker-checker, limits and payment modes | Defines approval and payment control. | User approved retained audit history, independent Finance approval, separate posting, and separate Payments execution. No monetary limit was supplied. Voucher-specific approval/posting implementation and IAM grants remain incomplete. |
+| Journal reversal and closed-period adjustments | Controls corrections to posted history. | User approved immutable posted journals and linked, independently approved corrections posted into an open period. Closed periods are not reopened. Adjustment workflow and IAM grants remain incomplete. |
 | Tax categories/rates/statutory treatment | Depends on authorized tax advice and jurisdiction. | No tax report/posting configuration. |
 | Bank reconciliation tolerance and approved bank connectivity/import format | Defines matching and reconciliation acceptance. | No bank connection or auto-generated journal. |
-| Period close checklist, reopen policy and authorization | Defines legal/operational close control. | Draft journals block close; no reopen API. |
+| Period close checklist, reopen policy and authorization | Defines legal/operational close control. | User approved blocking close on unresolved journals and prohibiting application reopen. `period_close:approve` is the source permission. IAM role bindings and approved-environment verification remain incomplete. |
 
 Demo data remains synthetic and clearly labeled. Demo mappings do not constitute production policy.

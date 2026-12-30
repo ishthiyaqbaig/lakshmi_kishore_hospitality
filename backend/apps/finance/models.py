@@ -1,6 +1,7 @@
 from decimal import Decimal
 from uuid import uuid4
 
+from django.conf import settings
 from django.db import models
 
 from apps.administration.models import Department, HospitalProfile
@@ -863,7 +864,7 @@ class FinanceExpenseEvidence(DecoupledAuditableModel):
 
 
 class FinanceReceiptVoucher(DecoupledAuditableModel):
-    """Unposted receipt capture; account mapping and recognition stay policy-gated."""
+    """Receipt draft linked to Finance approval after explicit account mapping."""
 
     hospital = models.ForeignKey(
         HospitalProfile,
@@ -887,6 +888,10 @@ class FinanceReceiptVoucher(DecoupledAuditableModel):
         blank=True,
         on_delete=models.PROTECT,
         related_name="receipt_voucher",
+    )
+    workflow_voucher = models.OneToOneField(
+        "FinanceVoucher", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="receipt_draft_source",
     )
 
     class Meta:
@@ -951,6 +956,10 @@ class FinancePaymentVoucher(DecoupledAuditableModel):
         max_length=12,
         choices=FinancePaymentVoucherStatus.choices,
         default=FinancePaymentVoucherStatus.DRAFT,
+    )
+    workflow_voucher = models.OneToOneField(
+        "FinanceVoucher", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="payment_draft_source",
     )
 
     class Meta:
@@ -1017,6 +1026,10 @@ class FinanceContraVoucher(DecoupledAuditableModel):
         max_length=12,
         choices=FinanceContraVoucherStatus.choices,
         default=FinanceContraVoucherStatus.DRAFT,
+    )
+    workflow_voucher = models.OneToOneField(
+        "FinanceVoucher", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="contra_draft_source",
     )
 
     class Meta:
@@ -1363,14 +1376,13 @@ class FinancePettyCashFund(DecoupledAuditableModel):
         on_delete=models.PROTECT,
         related_name="finance_petty_cash_funds",
     )
-    code = models.CharField(max_length=40)
-    name = models.CharField(max_length=120)
-    cash_account = models.ForeignKey(
+    ledger_account = models.ForeignKey(
         FinanceAccount,
         null=True,
         blank=True,
         on_delete=models.PROTECT,
         related_name="petty_cash_funds",
+        db_column="cash_account_id",
     )
     cost_centre = models.ForeignKey(
         FinanceCostCentre,
@@ -1379,6 +1391,8 @@ class FinancePettyCashFund(DecoupledAuditableModel):
         on_delete=models.PROTECT,
         related_name="petty_cash_funds",
     )
+    code = models.CharField(max_length=40)
+    name = models.CharField(max_length=120)
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -1552,6 +1566,84 @@ class FinancePettyCashReconciliation(DecoupledAuditableModel):
     def delete(self, *args, **kwargs):
         raise PermissionError("Petty-cash reconciliation history cannot be deleted.")
 
+
+class FinancePettyCashMovementType(models.TextChoices):
+    OPENING = "opening_balance", "Opening balance"
+    ISSUE = "issue", "Cash issue or advance"
+    SETTLEMENT = "settlement", "Expense claim settlement"
+    RETURN = "return", "Cash return"
+    REPLENISHMENT = "replenishment", "Replenishment"
+    COUNT = "cash_count", "Physical cash count"
+    VARIANCE = "variance", "Count variance adjustment"
+
+
+class FinancePettyCashMovementStatus(models.TextChoices):
+    DRAFT = "draft", "Draft"
+    SUBMITTED = "submitted", "Submitted"
+    DEPARTMENT_APPROVED = "department_approved", "Department approved"
+    APPROVED = "approved", "Finance approved"
+    REJECTED = "rejected", "Rejected"
+    POSTED = "posted", "Posted"
+
+
+class FinancePettyCashMovement(DecoupledAuditableModel):
+    """Controlled, auditable petty-cash activity. No movement is implicit."""
+
+    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT, related_name="finance_petty_cash_movements")
+    fund = models.ForeignKey(FinancePettyCashFund, on_delete=models.PROTECT, related_name="movements")
+    movement_type = models.CharField(max_length=20, choices=FinancePettyCashMovementType.choices)
+    transaction_date = models.DateField()
+    period = models.ForeignKey(FinancialPeriod, on_delete=models.PROTECT, related_name="petty_cash_movements")
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    physical_cash = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    variance_is_excess = models.BooleanField(null=True, blank=True)
+    counterpart_account = models.ForeignKey(FinanceAccount, null=True, blank=True, on_delete=models.PROTECT, related_name="petty_cash_movements")
+    custodian_assignment = models.ForeignKey("FinancePettyCashCustodianAssignment", null=True, blank=True, on_delete=models.PROTECT, related_name="movements")
+    description = models.CharField(max_length=500)
+    source_reference = models.CharField(max_length=160, blank=True, default="")
+    status = models.CharField(max_length=20, choices=FinancePettyCashMovementStatus.choices, default=FinancePettyCashMovementStatus.DRAFT)
+    department_approved_by_id = models.UUIDField(null=True, blank=True)
+    department_approved_at = models.DateTimeField(null=True, blank=True)
+    finance_approved_by_id = models.UUIDField(null=True, blank=True)
+    finance_approved_at = models.DateTimeField(null=True, blank=True)
+    rejected_by_id = models.UUIDField(null=True, blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    rejection_reason = models.CharField(max_length=500, blank=True, default="")
+    journal_entry = models.OneToOneField(JournalEntry, null=True, blank=True, on_delete=models.PROTECT, related_name="petty_cash_movement")
+    posted_by_id = models.UUIDField(null=True, blank=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "fin_petty_cash_movements"
+        ordering = ["-transaction_date", "-created_at"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0) | models.Q(movement_type=FinancePettyCashMovementType.COUNT, amount=0), name="ck_fin_petty_move_amount_positive"),
+            models.CheckConstraint(condition=models.Q(physical_cash__isnull=True) | models.Q(physical_cash__gte=0), name="ck_fin_petty_physical_cash_nonnegative"),
+            models.UniqueConstraint(fields=["fund"], condition=models.Q(movement_type=FinancePettyCashMovementType.OPENING, status=FinancePettyCashMovementStatus.POSTED), name="uq_fin_petty_posted_opening"),
+        ]
+        indexes = [models.Index(fields=["hospital", "fund", "status", "transaction_date"], name="idx_fin_petty_move_queue")]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Petty cash movement history cannot be deleted.")
+
+
+class FinanceFinancialAdjustment(DecoupledAuditableModel):
+    """Immutable control record linking a posted journal correction to its source."""
+
+    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT, related_name="finance_adjustments")
+    original_journal = models.ForeignKey(JournalEntry, on_delete=models.PROTECT, related_name="financial_adjustments")
+    adjustment_journal = models.OneToOneField(JournalEntry, on_delete=models.PROTECT, related_name="financial_adjustment")
+    reason = models.CharField(max_length=500)
+    posted_by_id = models.UUIDField(null=True, blank=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "fin_financial_adjustments"
+        ordering = ["-created_at"]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Financial adjustment history cannot be deleted.")
+
 class FinanceVoucherType(models.TextChoices):
     RECEIPT = "receipt", "Receipt"
     PAYMENT = "payment", "Payment"
@@ -1560,6 +1652,9 @@ class FinanceVoucherType(models.TextChoices):
 
 class FinanceVoucherStatus(models.TextChoices):
     DRAFT = "draft", "Draft"
+    SUBMITTED = "submitted", "Submitted"
+    APPROVED = "approved", "Approved"
+    REJECTED = "rejected", "Rejected"
     POSTED = "posted", "Posted"
     CANCELLED = "cancelled", "Cancelled"
 
@@ -1579,6 +1674,7 @@ class FinanceVoucher(DecoupledAuditableModel):
     reference_number = models.CharField(max_length=120, blank=True, default="")
     purpose = models.CharField(max_length=500)
     amount = models.DecimalField(max_digits=18, decimal_places=2)
+    cost_centre = models.ForeignKey(FinanceCostCentre, null=True, blank=True, on_delete=models.PROTECT, related_name="accounting_vouchers")
     debit_account = models.ForeignKey(
         FinanceAccount, on_delete=models.PROTECT, related_name="debit_vouchers"
     )
@@ -1599,6 +1695,13 @@ class FinanceVoucher(DecoupledAuditableModel):
     )
     posted_at = models.DateTimeField(null=True, blank=True)
     posted_by_id = models.UUIDField(null=True, blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    submitted_by_id = models.UUIDField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approved_by_id = models.UUIDField(null=True, blank=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+    rejected_by_id = models.UUIDField(null=True, blank=True)
+    rejection_reason = models.CharField(max_length=500, blank=True, default="")
 
     class Meta:
         db_table = "fin_vouchers"
@@ -2011,6 +2114,11 @@ class SubledgerAllocation(DecoupledAuditableModel):
 class FinancePettyCashCustodianAssignment(DecoupledAuditableModel):
     """Append-preserving custodian assignment history for a petty cash fund."""
 
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="finance_petty_cash_custodian_assignments",
+    )
     fund = models.ForeignKey(
         FinancePettyCashFund,
         on_delete=models.PROTECT,
@@ -2054,3 +2162,284 @@ class FinancePettyCashCustodianAssignment(DecoupledAuditableModel):
 
     def delete(self, *args, **kwargs):
         raise PermissionError("Petty cash custodian assignment history cannot be deleted.")
+
+
+class FinanceExpenseAuthorityAction(models.TextChoices):
+    NOMINATE = "nominate", "Nominate authority"
+    CHANGE_LIMIT = "change_limit", "Change authority limit"
+    REVOKE = "revoke", "Revoke authority"
+    REACTIVATE = "reactivate", "Reactivate authority"
+
+
+class FinanceExpenseAuthorityRequestStatus(models.TextChoices):
+    PENDING = "pending", "Pending independent review"
+    APPROVED = "approved", "Approved"
+    REJECTED = "rejected", "Rejected"
+
+
+class FinanceExpensePayoutStatus(models.TextChoices):
+    QUEUED = "queued", "Queued for payment"
+    SUBMITTED = "submitted", "Submitted to payment provider"
+    PAID = "paid", "Paid"
+    FAILED = "failed", "Failed"
+    RECONCILED = "reconciled", "Reconciled"
+
+
+class FinanceExpenseAuthorityRequest(DecoupledAuditableModel):
+    """Immutable nomination/change request awaiting an independent Finance review."""
+
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="expense_authority_requests",
+    )
+    authority = models.ForeignKey(
+        FinanceExpenseApprovalAuthority,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="change_requests",
+    )
+    action = models.CharField(max_length=20, choices=FinanceExpenseAuthorityAction.choices)
+    stage = models.CharField(max_length=20, choices=FinanceExpenseApprovalStage.choices)
+    department = models.ForeignKey(
+        Department,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="finance_expense_authority_requests",
+    )
+    approver = models.ForeignKey(
+        "iam.User", on_delete=models.PROTECT, related_name="expense_authority_requests"
+    )
+    maximum_amount = models.DecimalField(max_digits=18, decimal_places=2)
+    requested_by_id = models.UUIDField(db_index=True)
+    status = models.CharField(
+        max_length=16,
+        choices=FinanceExpenseAuthorityRequestStatus.choices,
+        default=FinanceExpenseAuthorityRequestStatus.PENDING,
+    )
+    reviewed_by_id = models.UUIDField(null=True, blank=True, db_index=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_reason = models.CharField(max_length=1000, blank=True, default="")
+
+    class Meta:
+        db_table = "fin_expense_authority_requests"
+        ordering = ["-created_at", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(maximum_amount__gt=0),
+                name="ck_fin_exp_auth_request_limit_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        stage=FinanceExpenseApprovalStage.DEPARTMENT,
+                        department__isnull=False,
+                    )
+                    | models.Q(
+                        stage=FinanceExpenseApprovalStage.FINANCE,
+                        department__isnull=True,
+                    )
+                ),
+                name="ck_fin_exp_auth_request_stage_scope",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=FinanceExpenseAuthorityRequestStatus.values),
+                name="ck_fin_exp_auth_request_status",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        status=FinanceExpenseAuthorityRequestStatus.PENDING,
+                        reviewed_by_id__isnull=True,
+                        reviewed_at__isnull=True,
+                    )
+                    | models.Q(
+                        status__in=[
+                            FinanceExpenseAuthorityRequestStatus.APPROVED,
+                            FinanceExpenseAuthorityRequestStatus.REJECTED,
+                        ],
+                        reviewed_by_id__isnull=False,
+                        reviewed_at__isnull=False,
+                    )
+                ),
+                name="ck_fin_exp_auth_request_review_meta",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["hospital", "status", "created_at"],
+                name="idx_fin_exp_auth_req_status",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            previous = type(self).objects.filter(pk=self.pk).values(
+                "hospital_id",
+                "authority_id",
+                "action",
+                "stage",
+                "department_id",
+                "approver_id",
+                "maximum_amount",
+                "requested_by_id",
+            ).first()
+            if previous and any(
+                previous[field] != getattr(self, field)
+                for field in previous
+            ):
+                raise PermissionError("Expense authority request terms are immutable after nomination.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Expense authority request history cannot be deleted.")
+
+
+class FinanceExpenseAuthorityReview(DecoupledAuditableModel):
+    request = models.OneToOneField(
+        FinanceExpenseAuthorityRequest,
+        on_delete=models.PROTECT,
+        related_name="review_record",
+    )
+    decision = models.CharField(max_length=16, choices=FinanceExpenseAuthorityRequestStatus.choices)
+    reviewer_id = models.UUIDField(db_index=True)
+    reason = models.CharField(max_length=1000, blank=True, default="")
+    reviewed_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "fin_expense_authority_reviews"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    decision__in=[
+                        FinanceExpenseAuthorityRequestStatus.APPROVED,
+                        FinanceExpenseAuthorityRequestStatus.REJECTED,
+                    ]
+                ),
+                name="ck_fin_exp_auth_review_decision",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(decision=FinanceExpenseAuthorityRequestStatus.APPROVED)
+                    | ~models.Q(reason="")
+                ),
+                name="ck_fin_exp_auth_review_rejection_reason",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise PermissionError("Expense authority review history is append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Expense authority review history cannot be deleted.")
+
+
+class FinanceExpensePayout(DecoupledAuditableModel):
+    """External payout request and reconciliation state for an approved expense."""
+
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="finance_expense_payouts"
+    )
+    expense = models.ForeignKey(
+        FinanceExpenseDraft, on_delete=models.PROTECT, related_name="payout_attempts"
+    )
+    attempt_number = models.PositiveIntegerField()
+    payout_reference = models.UUIDField(default=uuid4, unique=True, editable=False)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    settlement_method = models.CharField(max_length=24, choices=FinanceExpenseSettlementMethod.choices)
+    status = models.CharField(
+        max_length=16,
+        choices=FinanceExpensePayoutStatus.choices,
+        default=FinanceExpensePayoutStatus.QUEUED,
+    )
+    provider_reference = models.CharField(max_length=160, blank=True, default="")
+    failure_reason = models.CharField(max_length=1000, blank=True, default="")
+    payment_journal = models.OneToOneField(
+        JournalEntry,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="expense_payout",
+    )
+    bank_statement_line = models.OneToOneField(
+        FinanceBankStatementLine,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="expense_payout",
+    )
+    requested_by_id = models.UUIDField(db_index=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    reconciled_at = models.DateTimeField(null=True, blank=True)
+    reconciled_by_id = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        db_table = "fin_expense_payouts"
+        ordering = ["-created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["expense", "attempt_number"],
+                name="uq_fin_exp_payout_attempt",
+            ),
+            models.UniqueConstraint(
+                fields=["hospital", "provider_reference"],
+                condition=~models.Q(provider_reference=""),
+                name="uq_fin_exp_payout_provider_ref",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0), name="ck_fin_exp_payout_amount_positive"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=FinanceExpensePayoutStatus.values),
+                name="ck_fin_exp_payout_status",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        status=FinanceExpensePayoutStatus.QUEUED,
+                        submitted_at__isnull=True,
+                        paid_at__isnull=True,
+                        reconciled_at__isnull=True,
+                    )
+                    | models.Q(
+                        status=FinanceExpensePayoutStatus.SUBMITTED,
+                        submitted_at__isnull=False,
+                        paid_at__isnull=True,
+                        reconciled_at__isnull=True,
+                    )
+                    | models.Q(
+                        status=FinanceExpensePayoutStatus.PAID,
+                        submitted_at__isnull=False,
+                        paid_at__isnull=False,
+                        reconciled_at__isnull=True,
+                    )
+                    | models.Q(
+                        status=FinanceExpensePayoutStatus.FAILED,
+                        submitted_at__isnull=False,
+                        paid_at__isnull=True,
+                        reconciled_at__isnull=True,
+                    )
+                    | models.Q(
+                        status=FinanceExpensePayoutStatus.RECONCILED,
+                        submitted_at__isnull=False,
+                        paid_at__isnull=False,
+                        reconciled_at__isnull=False,
+                    )
+                ),
+                name="ck_fin_exp_payout_lifecycle_meta",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["hospital", "status", "created_at"],
+                name="idx_fin_exp_payout_status",
+            )
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Finance expense payout history cannot be deleted.")

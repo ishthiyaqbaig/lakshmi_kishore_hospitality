@@ -124,8 +124,11 @@ class PortalPermission(BasePermission):
     def has_permission(self, request, view) -> bool:
         method = request.method.upper()
         perm_map = getattr(view, "permission_map", None) or {}
-        required_permissions = perm_map.get(
-            method, getattr(view, "required_permissions", None)
+        permission_getter = getattr(view, "get_required_permissions", None)
+        required_permissions = (
+            permission_getter(request)
+            if callable(permission_getter)
+            else perm_map.get(method, getattr(view, "required_permissions", None))
         )
 
         ws_map = getattr(view, "allowed_workspaces_map", None) or {}

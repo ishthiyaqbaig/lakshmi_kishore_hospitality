@@ -2,6 +2,7 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.views import APIView
 
 from apps.appointments.services import get_doctor_availability
+from apps.common.audit import AuditOutcome, record_audit_event
 from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.emr.serializers import ClinicalNoteCreateSerializer
@@ -23,6 +24,7 @@ from .permissions import (
     TelemedicinePortalPermission,
 )
 from .serializers import (
+    DoctorTelemedicineConsultationDetailSerializer,
     TelemedicineBookingCreateSerializer,
     TelemedicineCancelSerializer,
     TelemedicineCompleteSerializer,
@@ -312,6 +314,24 @@ class TelemedicineSessionDetailView(APIView):
     )
     def get(self, request, consultation_id: str):
         consult = get_telemedicine_consultation_detail(request, consultation_id)
+        active_role_code = request.active_grant.user_role.role.code
+        if active_role_code == "R-03" and consult.doctor.user_id == request.user.id:
+            contact = consult.patient.mobile_primary
+            record_audit_event(
+                request=request,
+                actor_user=request.user,
+                actor_role_code=active_role_code,
+                action="tel.patient_contact.viewed",
+                module_code="FR-TEL",
+                resource_type="Patient",
+                resource_id=consult.patient_id,
+                outcome=AuditOutcome.SUCCESS,
+                after_snapshot={"contact_available": bool(contact)},
+            )
+            return api_success(
+                DoctorTelemedicineConsultationDetailSerializer(consult).data,
+                request=request,
+            )
         return api_success(TelemedicineConsultationSerializer(consult).data, request=request)
 
 

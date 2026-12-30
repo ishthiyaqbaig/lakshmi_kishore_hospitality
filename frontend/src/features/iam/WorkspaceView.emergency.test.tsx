@@ -26,7 +26,24 @@ vi.mock("@/features/patients/ReceptionEmergencyHandoff", () => ({
 vi.mock("@/features/opd/DoctorEmergencyCasesPanel", () => ({
   DoctorEmergencyCasesPanel: ({ initialVisitId }: { initialVisitId?: string | null }) => <div data-testid="doctor-emergency-cases" data-visit-id={initialVisitId ?? ""}>Emergency Cases</div>,
 }));
-vi.mock("@/features/opd/DoctorWorkspace", () => ({ DoctorWorkspace: () => <div>Doctor Workspace</div> }));
+vi.mock("@/features/opd/DoctorWorkspace", () => ({
+  DoctorWorkspace: ({
+    onOpenConsultation,
+    consultationId,
+  }: {
+    onOpenConsultation?: (id: string) => void;
+    consultationId?: string;
+  }) => (
+    <div data-testid="doctor-workspace" data-consultation-id={consultationId ?? ""}>
+      Doctor Workspace
+      {onOpenConsultation && (
+        <button type="button" onClick={() => onOpenConsultation("enc-syn-1")}>
+          Open consultation
+        </button>
+      )}
+    </div>
+  ),
+}));
 
 function renderWorkspace(path: string, workspace: "emergency" | "reception" | "doctor", roleCode: string, permissions: EffectivePermission[]) {
   const grant = { grant_id: `${workspace}-grant`, workspace_slug: workspace, workspace_name: workspace, portal_index: 1, role_code: roleCode, department_id: "department-1" };
@@ -34,14 +51,14 @@ function renderWorkspace(path: string, workspace: "emergency" | "reception" | "d
     loading: false,
     user: { id: "user-1", username: "synthetic", full_name: "Synthetic User", identity_type: "staff" as const, effective_permissions: permissions },
     activeWorkspace: { grant_id: grant.grant_id, slug: workspace, name: workspace, portal_index: 1, audience: "staff" as const, role_code: roleCode, department_id: "department-1" },
-    grants: [grant], refreshSession: vi.fn(), loginToPortal: vi.fn(), unifiedLogin: vi.fn(), startDemoPatientSession: vi.fn(), switchWorkspace: vi.fn(), logout: vi.fn(),
+    grants: [grant], refreshSession: vi.fn(), loginToPortal: vi.fn(), unifiedLogin: vi.fn(), switchWorkspace: vi.fn(), logout: vi.fn(),
   } satisfies AuthContextValue;
   function LocationProbe() {
     const location = useLocation();
     const navigate = useNavigate();
     return <div><output data-testid="current-location">{location.pathname}{location.search}</output><button type="button" onClick={() => navigate(-1)}>Back</button><button type="button" onClick={() => navigate(1)}>Forward</button></div>;
   }
-  return render(<AuthContext.Provider value={auth}><MemoryRouter initialEntries={[path]}><Routes><Route path="/portal/:slug" element={<WorkspaceView />} /><Route path="/portal/doctor/emergency-access" element={<div>Break-Glass page</div>} /></Routes><LocationProbe /></MemoryRouter></AuthContext.Provider>);
+  return render(<AuthContext.Provider value={auth}><MemoryRouter initialEntries={[path]}><Routes><Route path="/portal/:slug" element={<WorkspaceView />} /><Route path="/portal/:slug/consultation/:encounterId" element={<WorkspaceView />} /><Route path="/portal/doctor/emergency-access" element={<div>Break-Glass page</div>} /></Routes><LocationProbe /></MemoryRouter></AuthContext.Provider>);
 }
 
 describe("WorkspaceView emergency integration", () => {
@@ -124,5 +141,15 @@ describe("WorkspaceView emergency integration", () => {
       { module_code: "FR-ER", resource_code: "visit", action: "view", scope_type: "department" },
     ]);
     expect(screen.getByTestId("doctor-emergency-cases")).toHaveAttribute("data-visit-id", "visit-syn-1");
+  });
+
+  it("updates Doctor sidebar indicator from Patients to Consultations when clicking Open consultation", () => {
+    renderWorkspace("/portal/doctor", "doctor", "R-03", []);
+    fireEvent.click(screen.getByRole("button", { name: "Patients" }));
+    expect(screen.getByRole("button", { name: "Patients" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("button", { name: "Open consultation" }));
+    expect(screen.getByTestId("current-location")).toHaveTextContent("/portal/doctor/consultation/enc-syn-1");
+    expect(screen.getByRole("button", { name: "Consultations" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Patients" })).not.toHaveAttribute("aria-current", "page");
   });
 });

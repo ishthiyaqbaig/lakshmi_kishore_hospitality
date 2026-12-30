@@ -1,0 +1,266 @@
+{
+  "database": {
+    "host": "preview-db",
+    "database": "nextcare_quality_preview",
+    "user": "quality_preview",
+    "server_address": "172.25.0.2/32"
+  },
+  "generated_at": "2026-12-28T18:33:23.506005+00:00",
+  "today_ist": "2026-12-29",
+  "synthetic_notice": "Illustrative data only; no approved clinical targets",
+  "definitions": [
+    {
+      "id": "7f05404e-8341-5fd0-a0ee-04b97ca17212",
+      "name": "Synthetic demonstration series 1",
+      "department": "SYNTHETIC Department A",
+      "version": 1,
+      "synthetic": true,
+      "target_kind": "minimum",
+      "lower_target": "50.0000",
+      "upper_target": null,
+      "approved": false,
+      "counts": {
+        "7": 2,
+        "30": 4,
+        "90": 7
+      },
+      "entries": [
+        {
+          "measured_on": "2026-09-30",
+          "value": "70.0000"
+        },
+        {
+          "measured_on": "2026-10-29",
+          "value": "40.0000"
+        },
+        {
+          "measured_on": "2026-11-13",
+          "value": "60.0000"
+        },
+        {
+          "measured_on": "2026-11-29",
+          "value": "50.0000"
+        },
+        {
+          "measured_on": "2026-12-14",
+          "value": "65.0000"
+        },
+        {
+          "measured_on": "2026-12-22",
+          "value": "55.0000"
+        },
+        {
+          "measured_on": "2026-12-25",
+          "value": "45.0000"
+        },
+        {
+          "measured_on": "2026-12-28",
+          "value": "35.0000"
+        }
+      ]
+    },
+    {
+      "id": "098012ae-4941-541f-bd5b-b7ef5c02dce4",
+      "name": "Synthetic demonstration series 2",
+      "department": "SYNTHETIC Department B",
+      "version": 1,
+      "synthetic": true,
+      "target_kind": "maximum",
+      "lower_target": null,
+      "upper_target": "50.0000",
+      "approved": false,
+      "counts": {
+        "7": 2,
+        "30": 4,
+        "90": 7
+      },
+      "entries": [
+        {
+          "measured_on": "2026-09-30",
+          "value": "71.0000"
+        },
+        {
+          "measured_on": "2026-10-29",
+          "value": "41.0000"
+        },
+        {
+          "measured_on": "2026-11-13",
+          "value": "61.0000"
+        },
+        {
+          "measured_on": "2026-11-29",
+          "value": "51.0000"
+        },
+        {
+          "measured_on": "2026-12-14",
+          "value": "66.0000"
+        },
+        {
+          "measured_on": "2026-12-22",
+          "value": "56.0000"
+        },
+        {
+          "measured_on": "2026-12-25",
+          "value": "46.0000"
+        },
+        {
+          "measured_on": "2026-12-28",
+          "value": "36.0000"
+        }
+      ]
+    },
+    {
+      "id": "016b44e2-a5d9-563a-a59d-75e47a366ad9",
+      "name": "Synthetic demonstration series 3",
+      "department": "SYNTHETIC Department C",
+      "version": 1,
+      "synthetic": true,
+      "target_kind": "range",
+      "lower_target": "40.0000",
+      "upper_target": "60.0000",
+      "approved": false,
+      "counts": {
+        "7": 2,
+        "30": 4,
+        "90": 7
+      },
+      "entries": [
+        {
+          "measured_on": "2026-09-30",
+          "value": "72.0000"
+        },
+        {
+          "measured_on": "2026-10-29",
+          "value": "42.0000"
+        },
+        {
+          "measured_on": "2026-11-13",
+          "value": "62.0000"
+        },
+        {
+          "measured_on": "2026-11-29",
+          "value": "52.0000"
+        },
+        {
+          "measured_on": "2026-12-14",
+          "value": "67.0000"
+        },
+        {
+          "measured_on": "2026-12-22",
+          "value": "57.0000"
+        },
+        {
+          "measured_on": "2026-12-25",
+          "value": "47.0000"
+        },
+        {
+          "measured_on": "2026-12-28",
+          "value": "37.0000"
+        }
+      ]
+    },
+    {
+      "id": "ed5e8f34-3ec0-50da-9202-0db76d047ee6",
+      "name": "Synthetic demonstration series 4",
+      "department": "SYNTHETIC Department D",
+      "version": 1,
+      "synthetic": true,
+      "target_kind": "none",
+      "lower_target": null,
+      "upper_target": null,
+      "approved": false,
+      "counts": {
+        "7": 2,
+        "30": 4,
+        "90": 7
+      },
+      "entries": [
+        {
+          "measured_on": "2026-09-30",
+          "value": "73.0000"
+        },
+        {
+          "measured_on": "2026-10-29",
+          "value": "43.0000"
+        },
+        {
+          "measured_on": "2026-11-13",
+          "value": "63.0000"
+        },
+        {
+          "measured_on": "2026-11-29",
+          "value": "53.0000"
+        },
+        {
+          "measured_on": "2026-12-14",
+          "value": "68.0000"
+        },
+        {
+          "measured_on": "2026-12-22",
+          "value": "58.0000"
+        },
+        {
+          "measured_on": "2026-12-25",
+          "value": "48.0000"
+        },
+        {
+          "measured_on": "2026-12-28",
+          "value": "38.0000"
+        }
+      ]
+    },
+    {
+      "id": "aef06b7a-37ad-5942-965f-9b602627067a",
+      "name": "Synthetic demonstration series 5",
+      "department": "SYNTHETIC Department E",
+      "version": 1,
+      "synthetic": true,
+      "target_kind": "range",
+      "lower_target": "40.0000",
+      "upper_target": "60.0000",
+      "approved": false,
+      "counts": {
+        "7": 2,
+        "30": 4,
+        "90": 7
+      },
+      "entries": [
+        {
+          "measured_on": "2026-09-30",
+          "value": "74.0000"
+        },
+        {
+          "measured_on": "2026-10-29",
+          "value": "44.0000"
+        },
+        {
+          "measured_on": "2026-11-13",
+          "value": "64.0000"
+        },
+        {
+          "measured_on": "2026-11-29",
+          "value": "54.0000"
+        },
+        {
+          "measured_on": "2026-12-14",
+          "value": "69.0000"
+        },
+        {
+          "measured_on": "2026-12-22",
+          "value": "59.0000"
+        },
+        {
+          "measured_on": "2026-12-25",
+          "value": "49.0000"
+        },
+        {
+          "measured_on": "2026-12-28",
+          "value": "39.0000"
+        }
+      ]
+    }
+  ],
+  "definition_count": 5,
+  "entry_count": 40,
+  "approval_count": 0
+}

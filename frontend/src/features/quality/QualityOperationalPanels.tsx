@@ -1,9 +1,27 @@
-import { useEffect, useState } from "react";
-import { measurementAvailabilityMessage } from "./measurementAvailability";
+import { Link, useSearchParams } from "react-router-dom";
+import { qualityTabSearch } from "./qualityFilters";
 import { Card } from "@/components/ui/card";
-import { apiRequestLive } from "@/lib/api/client";
-type Activity={id?:string;entity_type?:string;entity_id?:string;action_code?:string;occurred_at?:string};
-type Report={priority_attention?:Record<string,number>;recent_activity?:Activity[];quality_measurements?:{status?:string}};
-const keys:[string,string][]=[["Critical unresolved incidents","critical_unresolved_incidents"],["Overdue CAPA actions","overdue_capa"],["Actions awaiting verification","awaiting_capa_verification"],["Unresolved grievances","unresolved_grievances"],["Infection reports requiring review","infection_reports_requiring_review"]];
-export function QualityOperationalPanels(){const[report,setReport]=useState<Report|null>(null);useEffect(()=>{apiRequestLive<Report>("/quality/indicators/").then(r=>setReport(r.data)).catch(()=>setReport(null));},[]);const counts=report?{critical_unresolved_incidents:0,overdue_capa:0,awaiting_capa_verification:0,unresolved_grievances:0,infection_reports_requiring_review:0,...report.priority_attention}:null;const activities=report?.recent_activity??[];return <div className="mt-4 grid gap-4 xl:grid-cols-2"><Card className="p-5"><h3 className="font-semibold">Priority attention</h3><div className="mt-3 space-y-2 text-sm">{keys.map(([name,key])=><div key={key} className="flex justify-between rounded-lg border p-3"><span>{name}</span><strong>{counts?counts[key]:"Unavailable"}</strong></div>)}</div>{counts&&Object.values(counts).every(v=>v===0)&&<p className="mt-3 text-xs text-muted-foreground">No outstanding priority items within your authorized workspace.</p>}</Card><Card className="p-5"><h3 className="font-semibold">Recent quality activity</h3>{activities.length?<div className="mt-3 max-h-72 space-y-2 overflow-auto">{activities.slice(0,25).map((item,index)=><div key={item.id??index} className="rounded-lg border p-3 text-sm">{item.action_code??"Quality activity"} · {item.entity_type??"Record"}<div className="text-xs text-muted-foreground">{item.entity_id??"Authorized record"} · {item.occurred_at?new Date(item.occurred_at).toLocaleString():"Time unavailable"}</div></div>)}</div>:<p className="mt-6 rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No recent quality activity available within your authorized workspace.</p>}</Card><Card className="p-5 xl:col-span-2"><h3 className="font-semibold">Quality measurements and targets</h3><p className="mt-3 rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{measurementAvailabilityMessage(report?.quality_measurements?.status)}</p></Card></div>}
+import { measurementAvailabilityMessage } from "./measurementAvailability";
+import { readable, type Drill, type QualityReport, type QualityResource } from "./qualityFilters";
 
+const priorities: [string, string, QualityResource, string][] = [
+  ["Critical unresolved incidents", "critical_unresolved_incidents", "incidents", "critical_unresolved"],
+  ["Overdue CAPA actions", "overdue_capa", "capas", "overdue"],
+  ["Actions awaiting verification", "awaiting_capa_verification", "capas", "awaiting_verification"],
+  ["Unresolved grievances", "unresolved_grievances", "grievances", "unresolved"],
+  ["Infection reports requiring review", "infection_reports_requiring_review", "infections", "review"],
+];
+const entities: Record<string, QualityResource> = { QualityIncident: "incidents", QualityGrievance: "grievances", InfectionControlRecord: "infections", QualityCapaAction: "capas" };
+export function QualityOperationalPanels({ report, drill, detail }: { report: QualityReport; drill: Drill; detail: (resource: QualityResource, id: string) => void }) {
+  const [search] = useSearchParams();
+  return <div className="grid gap-4 xl:grid-cols-2">
+    <Card className="p-5"><h3 className="font-semibold">Priority attention</h3><p className="mt-1 text-sm text-muted-foreground">Current outstanding work in the selected department, regardless of reporting dates.</p>
+      <div className="mt-3 space-y-2">{priorities.map(([label, key, resource, priority]) => <button key={key} className="flex w-full justify-between gap-3 rounded-lg border p-3 text-left hover:bg-accent focus-visible:ring-2" onClick={() => drill(resource, label, { priority }, "current")}><span>{label}</span><strong>{report.priority_attention?.[key] ?? "Unavailable"}</strong></button>)}</div>
+      {priorities.every(([, key]) => report.priority_attention?.[key] === 0) && <p className="mt-3 text-sm text-muted-foreground">No outstanding priority items in this scope.</p>}
+    </Card>
+    <Card className="p-5"><h3 className="font-semibold">Recent quality activity</h3><p className="mt-1 text-sm text-muted-foreground">Authorized record activity during the selected reporting period.</p>
+      {report.recent_activity?.length ? <ul className="mt-3 max-h-80 space-y-2 overflow-auto">{report.recent_activity.map(item => <li key={item.id}><button className="w-full rounded-lg border p-3 text-left hover:bg-accent focus-visible:ring-2" onClick={() => detail(entities[item.entity_type], item.entity_id)} disabled={!entities[item.entity_type]}><span className="block">{readable(item.action_code)}</span><time className="text-sm text-muted-foreground" dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST</time><span className="mt-1 block text-sm underline">View record</span></button></li>)}</ul> : <p className="mt-5 rounded-lg border border-dashed p-5 text-sm">No recent quality activity in the selected period and authorized scope.</p>}
+    </Card>
+    <Card className="p-5 xl:col-span-2"><h3 className="font-semibold">Quality measurements and targets</h3><p className="mt-3 rounded-lg border border-dashed p-5 text-sm">{measurementAvailabilityMessage(report.quality_measurements?.status)}</p><Link className="mt-3 inline-block underline" to={`?${qualityTabSearch(search.toString(), "Measurements")}`}>Open measurements and targets</Link></Card>
+  </div>;
+}

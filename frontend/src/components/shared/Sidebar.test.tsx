@@ -78,4 +78,49 @@ describe("Sidebar emergency navigation", () => {
     );
     expect(screen.queryByRole("button", { name: "Telemedicine" })).not.toBeInTheDocument();
   });
+
+  it("shows a single Telemedicine entry in Reception sidebar and navigates to /portal/reception/modules/TEL", () => {
+    const onNavigatePath = vi.fn();
+    render(
+      <Sidebar
+        {...baseProps}
+        portal={findPortalBySlug("reception")!}
+        roleCode="R-05"
+        grants={[
+          { grant_id: "reception-grant", workspace_slug: "reception", workspace_name: "Reception", portal_index: 2, role_code: "R-05", department_id: null },
+        ]}
+        activeGrantId="reception-grant"
+        activeModuleCode="TEL"
+        effectivePermissions={[
+          { module_code: "FR-TEL", resource_code: "booking", action: "view", scope_type: "hospital" },
+        ]}
+        onNavigatePath={onNavigatePath}
+      />,
+    );
+
+    const telButtons = screen.getAllByRole("button", { name: "Telemedicine" });
+    expect(telButtons).toHaveLength(1);
+    expect(telButtons[0]).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Overview" })).not.toHaveAttribute("aria-current");
+    fireEvent.click(telButtons[0]);
+    expect(onNavigatePath).toHaveBeenCalledWith("/portal/reception/modules/TEL");
+  });
+
+  it("hides Reception Telemedicine entry when FR-TEL permission is absent", () => {
+    const onNavigatePath = vi.fn();
+    render(
+      <Sidebar
+        {...baseProps}
+        portal={findPortalBySlug("reception")!}
+        roleCode="R-05"
+        grants={[
+          { grant_id: "reception-grant", workspace_slug: "reception", workspace_name: "Reception", portal_index: 2, role_code: "R-05", department_id: null },
+        ]}
+        activeGrantId="reception-grant"
+        effectivePermissions={[]}
+        onNavigatePath={onNavigatePath}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Telemedicine" })).not.toBeInTheDocument();
+  });
 });

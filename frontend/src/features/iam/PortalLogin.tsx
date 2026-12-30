@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
+import {
+  Link,
+  Navigate,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
 
 import { usePreferences } from "@/app/usePreferences";
@@ -207,7 +213,7 @@ export function PortalLogin() {
   const { slug } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, activeWorkspace, loginToPortal, unifiedLogin } = useAuth();
+  const { loading, user, activeWorkspace, grants, loginToPortal, unifiedLogin } = useAuth();
   const { lang, dark, controls } = usePreferences();
   const copy = loginCopy[lang];
   const modal = modalCopy[lang];
@@ -235,7 +241,9 @@ export function PortalLogin() {
   const [recoveryValue, setRecoveryValue] = useState("");
   const [registrationName, setRegistrationName] = useState("");
   const [registrationPhone, setRegistrationPhone] = useState("");
-  const [otpStage, setOtpStage] = useState<"details" | "verify" | "password">("details");
+  const [otpStage, setOtpStage] = useState<"details" | "verify" | "password">(
+    "details",
+  );
   const [otpCode, setOtpCode] = useState("");
   const [otpError, setOtpError] = useState("");
   const [otpSuccess, setOtpSuccess] = useState("");
@@ -266,7 +274,10 @@ export function PortalLogin() {
 
   if (slug && !portal) return <Navigate to="/login" replace />;
   if (portal && !portal.requiresGrant) return <Navigate to="/public" replace />;
-  if (portal && user && activeWorkspace?.slug === portal.slug)
+  // Session identity and grants arrive in separate requests. Wait for both
+  // before redirecting, otherwise WorkspaceView sends us straight back here.
+  if (portal && !loading && user && activeWorkspace?.slug === portal.slug
+    && grants.some(grant => grant.workspace_slug === portal.slug && grant.grant_id === activeWorkspace.grant_id))
     return <Navigate to={`/portal/${portal.slug}`} replace />;
 
   const submit = async (event: FormEvent) => {
@@ -282,7 +293,9 @@ export function PortalLogin() {
         const workspace = await unifiedLogin({
           identifier: identifier.trim(),
           password,
-          ...(location.pathname === "/staff-login" ? { audience: "staff" as const } : {}),
+          ...(location.pathname === "/staff-login"
+            ? { audience: "staff" as const }
+            : {}),
         });
         navigate(`/portal/${workspace.slug}`);
       } else {
@@ -347,13 +360,21 @@ export function PortalLogin() {
       return;
     }
     try {
-      const response = await apiRequest<{ accepted: boolean; challenge_id: string }>("/auth/password/reset/request/", {
+      const response = await apiRequest<{
+        accepted: boolean;
+        challenge_id: string;
+      }>("/auth/password/reset/request/", {
         method: "POST",
-        body: JSON.stringify({ identifier: recoveryValue.trim(), channel: recoveryChannel }),
+        body: JSON.stringify({
+          identifier: recoveryValue.trim(),
+          channel: recoveryChannel,
+        }),
       });
       setRecoveryChallengeId(response.data.challenge_id);
       setOtpStage("verify");
-      setOtpSuccess("If the account is eligible, recovery instructions have been sent.");
+      setOtpSuccess(
+        "If the account is eligible, recovery instructions have been sent.",
+      );
     } catch (error) {
       setOtpError(extractApiErrorMessage(error));
     }
@@ -379,10 +400,16 @@ export function PortalLogin() {
       return;
     }
     try {
-      const response = await apiRequest<{ reset_proof: string }>("/auth/password/reset/verify/", {
-        method: "POST",
-        body: JSON.stringify({ challenge_id: recoveryChallengeId, code: otpCode }),
-      });
+      const response = await apiRequest<{ reset_proof: string }>(
+        "/auth/password/reset/verify/",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            challenge_id: recoveryChallengeId,
+            code: otpCode,
+          }),
+        },
+      );
       setResetProof(response.data.reset_proof);
       setOtpError("");
       setOtpStage("password");
@@ -401,7 +428,11 @@ export function PortalLogin() {
     try {
       await apiRequest("/auth/password/reset/confirm/", {
         method: "POST",
-        body: JSON.stringify({ challenge_id: recoveryChallengeId, reset_proof: resetProof, new_password: newPassword }),
+        body: JSON.stringify({
+          challenge_id: recoveryChallengeId,
+          reset_proof: resetProof,
+          new_password: newPassword,
+        }),
       });
       setOtpError("");
       setOtpSuccess("Password updated. Sign in with your new password.");
@@ -457,9 +488,14 @@ export function PortalLogin() {
                 <p className="mt-4 text-lg text-[#c8deef]">{copy.intro}</p>
               </div>
               {showsPatientAccountEntry && (
-                <section className="rounded-lg border border-[#56cbd0]/60 bg-[#21425e]/70 p-4" aria-label="New patient registration">
+                <section
+                  className="rounded-lg border border-[#56cbd0]/60 bg-[#21425e]/70 p-4"
+                  aria-label="New patient registration"
+                >
                   <p className="font-extrabold text-white">
-                    {isPatientBookingLogin ? "New patient?" : "New to NextCare?"}
+                    {isPatientBookingLogin
+                      ? "New patient?"
+                      : "New to NextCare?"}
                   </p>
                   <p className="mt-1 text-sm leading-6 text-[#c8deef]">
                     {isPatientBookingLogin
@@ -502,8 +538,19 @@ export function PortalLogin() {
                     onChange={(event) => setPassword(event.target.value)}
                     className="w-full rounded-lg border border-[#a8c1d4] bg-transparent px-4 py-3 pr-12 text-base text-white outline-none focus:border-[#56cbd0]"
                   />
-                  <button type="button" onClick={() => setShowPassword((shown) => !shown)} aria-label={showPassword ? "Hide password" : "Show password"} className="absolute inset-y-0 right-0 flex items-center px-4 text-[#b8e9ff] hover:text-white">
-                    {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((shown) => !shown)}
+                    aria-label={
+                      showPassword ? "Hide password" : "Show password"
+                    }
+                    className="absolute inset-y-0 right-0 flex items-center px-4 text-[#b8e9ff] hover:text-white"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-5 w-5" />
+                    ) : (
+                      <Eye className="h-5 w-5" />
+                    )}
                   </button>
                 </span>
               </label>
@@ -538,23 +585,27 @@ export function PortalLogin() {
                 >
                   {copy.forgot}
                 </button>
-                {!showsPatientAccountEntry && demoAuthFlowsEnabled && <button
-                  type="button"
-                  onClick={() => {
-                    setAccountOpen(true);
-                    setRecoveryOpen(false);
-                    setOtpStage("details");
-                    setOtpError("");
-                    setOtpSuccess("");
-                  }}
-                >
-                  {copy.create}
-                </button>}
+                {!showsPatientAccountEntry && demoAuthFlowsEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(true);
+                      setRecoveryOpen(false);
+                      setOtpStage("details");
+                      setOtpError("");
+                      setOtpSuccess("");
+                    }}
+                  >
+                    {copy.create}
+                  </button>
+                )}
               </div>
             </form>
           </section>
         </section>
-        {(recoveryOpen || ((demoAuthFlowsEnabled || patientRegistrationEnabled) && accountOpen)) && (
+        {(recoveryOpen ||
+          ((demoAuthFlowsEnabled || patientRegistrationEnabled) &&
+            accountOpen)) && (
           <div
             className="auth-modal"
             role="dialog"
@@ -710,9 +761,19 @@ export function PortalLogin() {
                             : event.target.value.slice(0, 128),
                         )
                       }
-                      inputMode={accountOpen || recoveryChannel === "mobile" ? "numeric" : "text"}
-                      pattern={accountOpen || recoveryChannel === "mobile" ? "[0-9]{6}" : undefined}
-                      maxLength={accountOpen || recoveryChannel === "mobile" ? 6 : 128}
+                      inputMode={
+                        accountOpen || recoveryChannel === "mobile"
+                          ? "numeric"
+                          : "text"
+                      }
+                      pattern={
+                        accountOpen || recoveryChannel === "mobile"
+                          ? "[0-9]{6}"
+                          : undefined
+                      }
+                      maxLength={
+                        accountOpen || recoveryChannel === "mobile" ? 6 : 128
+                      }
                       autoComplete="one-time-code"
                       placeholder="• • • • • •"
                     />
@@ -743,7 +804,10 @@ export function PortalLogin() {
                 </form>
               ) : (
                 <form onSubmit={completePasswordReset} noValidate>
-                  <p>Choose a password or passphrase of at least 15 characters. This signs out other active sessions.</p>
+                  <p>
+                    Choose a password or passphrase of at least 15 characters.
+                    This signs out other active sessions.
+                  </p>
                   <label>
                     New password
                     <input
@@ -754,8 +818,14 @@ export function PortalLogin() {
                       autoComplete="new-password"
                     />
                   </label>
-                  {otpError && <p className="auth-modal__error" role="alert">{otpError}</p>}
-                  <button className="auth-modal__submit" type="submit">Update password</button>
+                  {otpError && (
+                    <p className="auth-modal__error" role="alert">
+                      {otpError}
+                    </p>
+                  )}
+                  <button className="auth-modal__submit" type="submit">
+                    Update password
+                  </button>
                 </form>
               )}
             </section>

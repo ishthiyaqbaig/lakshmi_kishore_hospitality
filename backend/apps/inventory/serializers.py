@@ -518,6 +518,14 @@ class DepartmentIssueRequestRejectSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255)
 
 
+class DepartmentIssueRequestApproveSerializer(serializers.Serializer):
+    note = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+
+
+class DepartmentIssueRequestCancelSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+
+
 class StockIssueConsumeSerializer(serializers.Serializer):
     store_id = serializers.UUIDField()
     inventory_item_id = serializers.UUIDField()

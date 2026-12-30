@@ -61,4 +61,12 @@ describe("functional module registry", () => {
       { module_code: "FR-RPT", resource_code: "dashboard", action: "view", scope_type: "hospital" },
     ])).toBe(true);
   });
+
+  it("authorizes canonical TEL module routes for Reception (R-05) only with grant and permission", () => {
+    expect(moduleRouteIsAuthorized("TEL", "reception", ["reception"], [
+      { module_code: "FR-TEL", resource_code: "booking", action: "view", scope_type: "hospital" },
+    ])).toBe(true);
+    expect(moduleRouteIsAuthorized("TEL", "reception", ["reception"], [])).toBe(false);
+    expect(moduleRouteIsAuthorized("TEL", "reception", [])).toBe(false);
+  });
 });

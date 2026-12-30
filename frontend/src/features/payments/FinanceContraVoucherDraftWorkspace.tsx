@@ -22,6 +22,8 @@ type ContraDraft = {
   currency_code: "INR";
   reference_number: string;
   narration: string;
+  workflow_voucher_id?: string | null;
+  workflow_status?: string | null;
   status: "draft";
   workflow_status?: string;
   workflow_journal_id: string | null;
@@ -617,6 +619,24 @@ export function FinanceContraVoucherDraftWorkspace({
                 <Button type="button" onClick={() => setEditing(true)}>
                   Edit draft
                 </Button>
+              )}
+              {selected.workflow_voucher_id ? (
+                <p className="text-sm">
+                  Approval workflow {selected.workflow_voucher_id} ·{" "}
+                  {selected.workflow_status}
+                </p>
+              ) : (
+                selected.status === "draft" &&
+                canSubmit && (
+                  <SpecializedVoucherSubmit
+                    kind="contra"
+                    id={selected.id}
+                    allowed={(resource, action) =>
+                      resource === "voucher" && action === "submit" && canSubmit
+                    }
+                    onSubmitted={() => openDetails(selected.id)}
+                  />
+                )
               )}
               <div>
                 <h4 className="font-medium">Audit history</h4>

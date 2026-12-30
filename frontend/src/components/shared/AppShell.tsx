@@ -22,8 +22,10 @@ export interface AppShellProps {
   departmentId?: string | null;
   language?: "en" | "te";
   onNavigatePath?: (path: string) => void;
+  activeModuleCode?: string;
   activeTab: string;
   onSelectTab: (tab: string) => void;
+  additionalTabs?: string[];
   grants: WorkspaceGrantSummary[];
   activeGrantId: string;
   onSwitchGrant: (grantId: string) => void;
@@ -36,8 +38,10 @@ export function AppShell({
   roleCode,
   departmentId = null,
   onNavigatePath,
+  activeModuleCode,
   activeTab,
   onSelectTab,
+  additionalTabs,
   grants,
   activeGrantId,
   onSwitchGrant,
@@ -62,11 +66,13 @@ export function AppShell({
         roleCode={roleCode}
         activeTab={activeTab}
         onSelectTab={onSelectTab}
+        additionalTabs={additionalTabs}
         grants={grants}
         activeGrantId={activeGrantId}
         onSwitchGrant={onSwitchGrant}
         effectivePermissions={user?.effective_permissions ?? []}
         onNavigatePath={onNavigatePath}
+        activeModuleCode={activeModuleCode}
         language={dashboardLanguage}
         collapsed={collapsed}
         onToggleCollapsed={() => setCollapsed((value) => !value)}
@@ -78,7 +84,9 @@ export function AppShell({
               {getCoreText(dashboardLanguage, "workspacePrefix")} / {portalDisplayName.toUpperCase()}
             </p>
             <h1 className="text-2xl font-bold text-ink">
-              {getTabDisplayLabel(activeTab, dashboardLanguage)}
+              {activeModuleCode?.toUpperCase() === "TEL"
+                ? "Telemedicine"
+                : getTabDisplayLabel(activeTab, dashboardLanguage)}
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2">

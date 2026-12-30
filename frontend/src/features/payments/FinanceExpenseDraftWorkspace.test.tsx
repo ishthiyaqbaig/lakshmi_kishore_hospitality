@@ -274,7 +274,7 @@ describe("Finance expense draft capture", () => {
       ),
     ).toBeInTheDocument();
     expect(api.request).toHaveBeenCalledWith(
-      "/finance/expenses/?status=draft&page=1",
+      "/finance/expenses/?page=1",
     );
   });
 
@@ -454,17 +454,17 @@ describe("Finance expense draft capture", () => {
       target: { value: "2026-06-01" },
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Filter expense drafts" }),
+      screen.getByRole("button", { name: "Filter expenses" }),
     );
     await waitFor(() =>
       expect(api.request).toHaveBeenCalledWith(
-        "/finance/expenses/?search=office&from=2026-06-01&status=draft&page=1",
+        "/finance/expenses/?search=office&from=2026-06-01&page=1",
       ),
     );
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() =>
       expect(api.request).toHaveBeenCalledWith(
-        "/finance/expenses/?search=office&from=2026-06-01&status=draft&page=2",
+        "/finance/expenses/?search=office&from=2026-06-01&page=2",
       ),
     );
     expect(screen.getByRole("button", { name: "Previous" })).toBeEnabled();
@@ -476,11 +476,33 @@ describe("Finance expense draft capture", () => {
       },
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Filter expense drafts" }),
+      screen.getByRole("button", { name: "Filter expenses" }),
     );
     expect(
       await screen.findByText("No expense drafts match these filters."),
     ).toBeInTheDocument();
+  });
+
+  it("shows the all-status register and sends an exact status filter", async () => {
+    render(
+      <FinanceExpenseDraftWorkspace
+        canView
+        canCreate={false}
+        canEdit={false}
+        canViewCategories
+      />,
+    );
+    expect(await screen.findByText("Expense register")).toBeInTheDocument();
+    expect(api.request).toHaveBeenCalledWith("/finance/expenses/?page=1");
+
+    fireEvent.change(screen.getByLabelText("Status"), {
+      target: { value: "rejected" },
+    });
+    await waitFor(() =>
+      expect(api.request).toHaveBeenCalledWith(
+        "/finance/expenses/?status=rejected&page=1",
+      ),
+    );
   });
 
   it("uploads append-only evidence as multipart data and labels quarantine state", async () => {
@@ -502,7 +524,7 @@ describe("Finance expense draft capture", () => {
     api.request.mockImplementation((path: string, options?: RequestInit) => {
       if (path.startsWith("/finance/expense-categories/"))
         return Promise.resolve(success(expenseCategories));
-      if (path === "/finance/expenses/?status=draft&page=1")
+      if (path === "/finance/expenses/?page=1")
         return Promise.resolve(
           success([expense], { next: null, previous: null }),
         );
@@ -779,6 +801,9 @@ describe("Finance expense draft capture", () => {
     expect(
       screen.getByText(/remains unpaid and no accounting posting occurred/),
     ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Payment provider integration placeholder"),
+    ).toHaveTextContent(/Payments\/Integration owner must connect an authorized provider adapter/);
   });
 
   it.each([

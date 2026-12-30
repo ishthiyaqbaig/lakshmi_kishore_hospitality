@@ -36,6 +36,12 @@ export function rejectIssueRequest(id: string, reason: string, idempotencyKey: s
   });
 }
 
+export function cancelIssueRequest(id: string, reason: string, idempotencyKey: string) {
+  return apiRequestLive<DepartmentIssueRequestRecord>(`/inventory/requests/${id}/cancel/`, {
+    method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify({ reason }),
+  });
+}
+
 export const createVerification = (body: VerificationCreateInput, key: string) => apiRequestLive("/inventory/verifications/", { method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify(body) });
 export const activateVerification = (id: string, key: string) => apiRequestLive(`/inventory/verifications/${id}/activate/`, { method: "POST", headers: { "Idempotency-Key": key } });
 export const submitVerification = (id: string, lines: VerificationLineInput[], key: string, recount = false) => apiRequestLive(`/inventory/verifications/${id}/${recount ? "recount" : "submit"}/`, { method: "POST", headers: { "Idempotency-Key": key }, body: JSON.stringify({ lines }) });

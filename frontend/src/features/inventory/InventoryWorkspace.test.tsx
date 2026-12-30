@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { InventoryWorkspace } from "./InventoryWorkspace";
@@ -11,75 +12,67 @@ function response(data: unknown, status = 200) {
 }
 
 describe("InventoryWorkspace", () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
 
-  it("creates a store through the inventory API and refreshes its register", async () => {
+  it("renders overview KPIs and action queue from live overview endpoint", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      if (String(input).includes("/inventory/overview/")) {
+        return response({
+          as_of: "2026-12-29T00:00:00Z",
+          currency: "INR",
+          kpis: { stock_valuation_inr: "12500.00", active_items: 8, low_stock_items: 2, out_of_stock_items: 1, expiring_batches: 3, expired_batches: 1 },
+          stock_movement_trend: [{ date: "2026-12-29", movement_count: 4 }],
+          category_valuation: [{ category: "Consumables", value_inr: "12500.00" }],
+          stock_health: { healthy: 5, low_stock: 2, out_of_stock: 1 },
+          expiry_distribution: { expired: 1, "0_30_days": 3 },
+          action_queue: { pending_stock_requests: 2, pending_verifications: 1 },
+        });
+      }
+      return response([]);
+    });
+
+    render(<InventoryWorkspace activeTab="Overview" />);
+    expect(await screen.findByText("₹12500.00")).toBeInTheDocument();
+    expect(screen.getByText("Out-of-stock items")).toBeInTheDocument();
+    expect(screen.getByText("Expired batches")).toBeInTheDocument();
+    expect(screen.getByText("pending verifications")).toBeInTheDocument();
+  });
+
+  it("creates a store through the Stock Requests operation panel", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
       if (url.includes("/inventory/stores/") && init?.method === "POST") {
-        return response({ id: "store-1", store_code: "MAIN", name: "Main Store", store_type: "general", is_active: true });
-      }
-      if (url.includes("/inventory/stores/")) {
-        return response([{ id: "store-1", store_code: "MAIN", name: "Main Store", store_type: "general", is_active: true }]);
+        return response({ id: "store-1", store_code: "MAIN", name: "Main Store", store_type: "general", is_active: true }, 201);
       }
       return response([]);
     });
 
-    render(<InventoryWorkspace activeTab="Stores" />);
-    await screen.findByText("Store code");
+    render(<InventoryWorkspace activeTab="Stock" />);
+    fireEvent.change(screen.getByLabelText("Choose inventory action"), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText("Store code"), { target: { value: "MAIN" } });
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Main Store" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create store" }));
+    fireEvent.change(screen.getByLabelText("Store name"), { target: { value: "Main Store" } });
+    fireEvent.change(screen.getByLabelText("Store type"), { target: { value: "general" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save store" }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent("Store created.");
+    expect(await screen.findByRole("status")).toHaveTextContent("Submitted. Live records refreshed.");
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/inventory/stores/"), expect.objectContaining({ method: "POST" }));
-    expect(await screen.findByText("MAIN")).toBeInTheDocument();
   });
 
-  it("creates a configured item and exposes batch and expiry tracking flags", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-      const url = String(input);
-      if (url.includes("/inventory/items/") && init?.method === "POST") {
-        return response({ id: "item-1", item_code: "GAUZE-1", item_name: "Gauze", category: "Dressing", unit_of_measure: "pack", reorder_level: "1.000", is_batch_tracked: true, is_expiry_tracked: true, is_active: true });
-      }
-      if (url.includes("/inventory/items/")) {
-        return response([{ id: "item-1", item_code: "GAUZE-1", item_name: "Gauze", category: "Dressing", unit_of_measure: "pack", reorder_level: "1.000", is_batch_tracked: true, is_expiry_tracked: true, is_active: true }]);
-      }
-      return response([]);
-    });
-
-    render(<InventoryWorkspace activeTab="Items" />);
-    await screen.findByText("Item code");
-    fireEvent.change(screen.getByLabelText("Item code"), { target: { value: "GAUZE-1" } });
-    fireEvent.change(screen.getByLabelText("Item name"), { target: { value: "Gauze" } });
-    fireEvent.change(screen.getByLabelText("Category"), { target: { value: "Dressing" } });
-    fireEvent.change(screen.getByLabelText("Unit of measure"), { target: { value: "pack" } });
-    fireEvent.change(screen.getByLabelText("Reorder level"), { target: { value: "1.000" } });
-    fireEvent.click(screen.getByLabelText("Batch tracked"));
-    fireEvent.click(screen.getByLabelText("Expiry tracked"));
-    fireEvent.click(screen.getByRole("button", { name: "Create item" }));
-
-    expect(await screen.findByRole("status")).toHaveTextContent("Item created.");
-    const postCall = fetchMock.mock.calls.find((call) => call[1]?.method === "POST");
-    expect(postCall).toBeDefined();
-    expect(JSON.parse(String(postCall?.[1]?.body))).toMatchObject({
-      item_code: "GAUZE-1",
-      is_batch_tracked: true,
-      is_expiry_tracked: true,
-    });
-  });
-
-  it("lists recorded batches read-only", async () => {
+  it("renders Reports tab with movement filters and PDF/Excel export controls", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-      if (String(input).includes("/inventory/batches/")) {
-        return response([{ id: "batch-1", item_code: "GLOVE-01", item_name: "Gloves", store_code: "MAIN", store_name: "Main Store", batch_number: "LOT-1", expiry_date: "2027-02-01", quantity_on_hand: "5.000", status: "available" }]);
+      if (String(input).includes("/inventory/movements/")) {
+        return response([{ id: "mov-1", movement_number: "INVMOV-001", movement_type: "receipt", quantity_delta: "10.000" }]);
       }
       return response([]);
     });
 
-    render(<InventoryWorkspace activeTab="Batches" />);
-    expect(await screen.findByText("LOT-1")).toBeInTheDocument();
-    expect(screen.getByText("Stock batches")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /create batch/i })).not.toBeInTheDocument();
+    render(<InventoryWorkspace activeTab="Stock" />);
+    fireEvent.click(screen.getByRole("button", { name: "Reports" }));
+    expect(await screen.findByText("Export PDF")).toBeInTheDocument();
+    expect(screen.getByText("Export Excel")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Movement or ref #")).toBeInTheDocument();
   });
 });

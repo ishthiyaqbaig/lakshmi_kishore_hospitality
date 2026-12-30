@@ -10,6 +10,7 @@ import {
   createTelemedicinePrescription,
   getTelemedicineAvailability,
   getTelemedicineHistory,
+  listTelemedicineDoctors,
   recordTelemedicineClinicalNote,
   requestTelemedicineJoinToken,
   scheduleTelemedicineFollowUp,
@@ -169,6 +170,22 @@ describe("telemedicine API client", () => {
     expect(request).toHaveBeenNthCalledWith(
       6,
       "/telemedicine/history/?patient_id=patient-1&page_size=100",
+    );
+  });
+
+  it("routes staff vs patient doctor discovery to their permitted endpoints", async () => {
+    const request = vi
+      .spyOn(client, "apiRequestLive")
+      .mockResolvedValue(envelope([]) as never);
+    await listTelemedicineDoctors();
+    await listTelemedicineDoctors(true);
+    expect(request).toHaveBeenNthCalledWith(
+      1,
+      "/appointments/doctors/?available_only=true&page_size=100",
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      "/patient/doctors/?page_size=100",
     );
   });
 

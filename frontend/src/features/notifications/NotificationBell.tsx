@@ -9,6 +9,7 @@ import { buildWebSocketUrl } from "@/lib/realtime/socket";
 
 import {
   getNotificationUnreadCountApi,
+  listAlertPopupsApi,
   listNotificationsApi,
   markAllNotificationsReadApi,
   markNotificationReadApi,
@@ -75,6 +76,31 @@ function extractErrorMessage(err: unknown): string {
   return "Unable to reach notifications service.";
 }
 
+function isUrgentModuleAlert(item: NotificationItem): boolean {
+  return (
+    !item.is_read &&
+    (item.module_code === "FR-ER" ||
+      item.module_code === "FR-TEL" ||
+      item.event_type.startsWith("er.") ||
+      item.event_type.startsWith("tel."))
+  );
+}
+
+function resolveAlertActionPath(item: NotificationItem): string {
+  if (
+    item.module_code === "FR-TEL" ||
+    item.event_type.startsWith("tel.")
+  ) {
+    if (item.action_path === "/portal/doctor") {
+      return "/portal/doctor/modules/TEL";
+    }
+    if (item.action_path === "/portal/reception") {
+      return "/portal/reception/modules/TEL";
+    }
+  }
+  return item.action_path;
+}
+
 function isSafeInternalPath(path: string): boolean {
   return Boolean(path && path.startsWith("/") && !path.startsWith("//"));
 }
@@ -112,19 +138,43 @@ export function NotificationBell({
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
+  const [popupAlerts, setPopupAlerts] = useState<NotificationItem[]>([]);
+  const dismissedPopupsRef = useRef<Set<string>>(new Set());
 
   const openRef = useRef(open);
   openRef.current = open;
+
+  const fetchPopups = useCallback(async () => {
+    try {
+      const rows = await listAlertPopupsApi();
+      const filtered = rows
+        .filter(
+          (item) =>
+            isUrgentModuleAlert(item) &&
+            !dismissedPopupsRef.current.has(item.id),
+        )
+        .slice(0, 2);
+      setPopupAlerts(filtered);
+    } catch {
+      // Popup query degrades silently when optional endpoint or test mock is absent
+    }
+  }, []);
 
   const fetchUnreadCount = useCallback(async () => {
     try {
       const res = await getNotificationUnreadCountApi();
       const count = res.data?.unread_count;
-      setUnreadCount(typeof count === "number" && count >= 0 ? count : 0);
+      const safeCount = typeof count === "number" && count >= 0 ? count : 0;
+      setUnreadCount(safeCount);
+      if (safeCount > 0) {
+        void fetchPopups();
+      } else {
+        setPopupAlerts([]);
+      }
     } catch {
       // Initial bell count degrades silently when backend route or auth session is unavailable
     }
-  }, []);
+  }, [fetchPopups]);
 
   const fetchList = useCallback(
     async (targetPage = page, targetUnreadOnly = unreadOnly) => {
@@ -152,6 +202,7 @@ export function NotificationBell({
     setOpen(false);
     setPage(1);
     setItems([]);
+    setPopupAlerts([]);
     setError(null);
     void fetchUnreadCount();
   }, [workspaceSlug, fetchUnreadCount]);
@@ -361,9 +412,10 @@ export function NotificationBell({
             ) : (
               <ul className="space-y-2">
                 {items.map((item) => {
+                const targetPath = resolveAlertActionPath(item);
                   const canOpen =
                     item.deep_link_allowed &&
-                    isSafeInternalPath(item.action_path) &&
+                    isSafeInternalPath(targetPath) &&
                     typeof onNavigatePath === "function";
                   return (
                     <li
@@ -394,9 +446,9 @@ export function NotificationBell({
                           {canOpen ? (
                             <button
                               type="button"
-                              onClick={() => {
+                            onClick={() => {
                                 setOpen(false);
-                                onNavigatePath(item.action_path);
+                                onNavigatePath(targetPath);
                               }}
                               className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
                             >
@@ -449,6 +501,86 @@ export function NotificationBell({
             </div>
           ) : null}
         </div>
+      ) : null}
+
+      {popupAlerts.length > 0 ? (
+        <aside
+          aria-label="Emergency and Telemedicine alert popups"
+          className="fixed bottom-4 right-4 z-[120] flex w-[340px] max-w-[calc(100vw-2rem)] flex-col gap-2"
+        >
+          {popupAlerts.map((alert) => {
+            const isEmergency =
+              alert.module_code === "FR-ER" ||
+              alert.event_type.startsWith("er.");
+            const targetPath = resolveAlertActionPath(alert);
+            const canNavigate =
+              alert.deep_link_allowed &&
+              isSafeInternalPath(targetPath) &&
+              typeof onNavigatePath === "function";
+            return (
+              <div
+                key={alert.id}
+                role="status"
+                data-testid="live-alert-popup"
+                className={`rounded-xl border p-3 shadow-xl ${
+                  isEmergency
+                    ? "border-red-400 bg-red-50 text-red-950"
+                    : "border-primary/50 bg-surface text-ink"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                      isEmergency
+                        ? "bg-danger text-white"
+                        : "bg-primary text-primary-foreground"
+                    }`}
+                  >
+                    {isEmergency ? "Emergency" : "Telemedicine"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Dismiss ${alert.title}`}
+                    className="rounded p-0.5 text-muted hover:text-ink"
+                    onClick={() => {
+                      dismissedPopupsRef.current.add(alert.id);
+                      setPopupAlerts((prev) =>
+                        prev.filter((item) => item.id !== alert.id),
+                      );
+                    }}
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <p className="mt-1 text-xs font-bold">{alert.title}</p>
+                <p className="mt-0.5 line-clamp-2 text-xs text-muted">
+                  {alert.message}
+                </p>
+                <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-muted">
+                    {formatNotificationTime(alert.created_at)}
+                  </span>
+                  {canNavigate ? (
+                    <button
+                      type="button"
+                      className="rounded bg-primary px-2.5 py-1 font-semibold text-primary-foreground hover:opacity-90"
+                      onClick={() => {
+                        dismissedPopupsRef.current.add(alert.id);
+                        setPopupAlerts((prev) =>
+                          prev.filter((item) => item.id !== alert.id),
+                        );
+                        void handleMarkRead(alert);
+                        onNavigatePath(targetPath);
+                      }}
+                    >
+                      Open
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </aside>
       ) : null}
     </div>
   );

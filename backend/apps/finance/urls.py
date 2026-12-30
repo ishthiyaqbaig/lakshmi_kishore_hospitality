@@ -1,6 +1,8 @@
 from django.urls import path
 
 from .views import (
+    FinancePaymentVoucherSubmitView,
+    FinanceContraVoucherSubmitView,
     BalanceSheetView,
     CashFlowMovementView,
     DepartmentRevenueExpenseView,
@@ -52,9 +54,18 @@ from .views import (
     FinancePostingMappingView,
     FinanceReceiptVoucherDetailView,
     FinanceReceiptVoucherListCreateView,
+    FinanceReceiptVoucherSubmitView,
+    FinanceFinancialAdjustmentListCreateView,
+    FinanceFinancialAdjustmentSubmitView,
+    FinanceFinancialAdjustmentApproveView,
+    FinanceFinancialAdjustmentRejectView,
+    FinanceFinancialAdjustmentPostView,
     FinanceSubledgerView,
     FinanceVoucherListCreateView,
+    FinanceVoucherApproveView,
     FinanceVoucherPostView,
+    FinanceVoucherRejectView,
+    FinanceVoucherSubmitView,
     FinancialPeriodCloseView,
     FinancialPeriodDetailView,
     FinancialPeriodListCreateView,
@@ -143,6 +154,7 @@ urlpatterns = [
         FinancePaymentVoucherDetailView.as_view(),
         name="fin-payment-voucher-detail",
     ),
+    path("payment-vouchers/<uuid:voucher_id>/submit/", FinancePaymentVoucherSubmitView.as_view(), name="fin-payment-voucher-submit"),
     path(
         "contra-vouchers/",
         FinanceContraVoucherListCreateView.as_view(),
@@ -153,6 +165,7 @@ urlpatterns = [
         FinanceContraVoucherDetailView.as_view(),
         name="fin-contra-voucher-detail",
     ),
+    path("contra-vouchers/<uuid:voucher_id>/submit/", FinanceContraVoucherSubmitView.as_view(), name="fin-contra-voucher-submit"),
     path(
         "receipt-vouchers/",
         FinanceReceiptVoucherListCreateView.as_view(),
@@ -352,6 +365,9 @@ urlpatterns = [
         FinanceVoucherPostView.as_view(),
         name="fin-voucher-post",
     ),
+    path("vouchers/<uuid:voucher_id>/submit/", FinanceVoucherSubmitView.as_view(), name="fin-voucher-submit"),
+    path("vouchers/<uuid:voucher_id>/approve/", FinanceVoucherApproveView.as_view(), name="fin-voucher-approve"),
+    path("vouchers/<uuid:voucher_id>/reject/", FinanceVoucherRejectView.as_view(), name="fin-voucher-reject"),
     path(
         "subledger/<path:resource>/",
         FinanceSubledgerView.as_view(),

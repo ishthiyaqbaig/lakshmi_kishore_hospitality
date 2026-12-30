@@ -21,6 +21,7 @@ from apps.appointments.models import (
     DoctorProfile,
 )
 from apps.appointments.services import (
+    IST_ZONE,
     _assert_bookable_patient_and_department,
     _validate_configured_service,
     create_telemedicine_appointment,
@@ -228,6 +229,7 @@ def _try_notify_tel_users(
     department_id: uuid.UUID | None,
     correlation_id: uuid.UUID,
     created_by: User,
+    action_path: str | None = None,
 ) -> None:
     if not django_apps.is_installed("apps.notifications") or not recipient_users:
         return
@@ -244,9 +246,32 @@ def _try_notify_tel_users(
         module_code="FR-TEL",
         workspace_slug=workspace_slug,
         department_id=department_id,
-        action_path=f"/portal/{workspace_slug}",
+        action_path=action_path or f"/portal/{workspace_slug}",
         correlation_id=correlation_id,
         created_by=created_by,
+    )
+
+
+def _notify_tel_doctor_confirmed(
+    *, consultation: TelemedicineConsultation, actor_user: User, correlation_id: uuid.UUID
+) -> None:
+    """Persist one zero-PHI Doctor notification for a newly confirmed booking."""
+    start_ist = consultation.appointment.start_at.astimezone(IST_ZONE)
+    _try_notify_tel_users(
+        recipient_users=[consultation.doctor.user],
+        workspace_slug="doctor",
+        event_type="tel.session_ready",
+        event_key=f"tel-conf-{consultation.id}",
+        title=f"Telemedicine appointment {consultation.consultation_number} confirmed",
+        message=(
+            "New Telemedicine appointment scheduled for "
+            f"{start_ist.strftime('%d %b at %I:%M %p')} IST."
+        ),
+        resource_id=consultation.id,
+        department_id=consultation.department_id,
+        correlation_id=correlation_id,
+        created_by=actor_user,
+        action_path="/portal/doctor/modules/TEL",
     )
 
 
@@ -435,11 +460,22 @@ def _assert_consultation_readable(
         if actor.portal_patient is None or consult.patient_id != actor.portal_patient.id:
             raise PermissionDenied("Teleconsultation belongs to another patient.")
         return
+    if actor.role_code == "R-03" and consult.doctor.user_id != actor.user.id:
+        record_audit_event(
+            request=request,
+            actor_user=actor.user,
+            actor_role_code=actor.role_code,
+            action="auth.permission_denied",
+            module_code="FR-TEL",
+            resource_type="TelemedicineConsultation",
+            resource_id=consult.id,
+            outcome=AuditOutcome.DENIED,
+            reason="non_assigned_practitioner_blocked",
+        )
+        raise PermissionDenied("Only the assigned consulting doctor may access this session.")
     if not actor.is_hospital_scoped:
         if actor.department_id is None or consult.department_id != actor.department_id:
             raise PermissionDenied("Teleconsultation belongs to another clinical department.")
-        if actor.role_code == "R-03" and consult.doctor.user_id != actor.user.id:
-            raise PermissionDenied("Only the assigned consulting doctor may access this session.")
         enforce_doctor_department_patient_scope(request, consult.patient)
 
 
@@ -947,17 +983,10 @@ def book_telemedicine_consultation(
                 role_codes=("R-01", "R-05"),
             )
         else:
-            _try_notify_tel_users(
-                recipient_users=[locked_doc.user],
-                workspace_slug="doctor",
-                event_type="tel.session_ready",
-                event_key=f"tel-conf-{consult.id}",
-                title=f"Teleconsultation Confirmed {consult.consultation_number}",
-                message=f"Confirmed teleconsultation scheduled in {dept.name}.",
-                resource_id=consult.id,
-                department_id=dept.id,
+            _notify_tel_doctor_confirmed(
+                consultation=consult,
+                actor_user=actor.user,
                 correlation_id=corr_id,
-                created_by=actor.user,
             )
         transaction.on_commit(
             lambda cid=consult.id, st=consult.status, did=consult.department_id, crid=corr_id, ts=now: _safe_emit_tel_realtime(
@@ -1020,6 +1049,11 @@ def approve_telemedicine_booking(request, consultation_id_raw: str) -> Telemedic
             outcome=AuditOutcome.SUCCESS,
             after_snapshot={"status": locked.status, "patient_id": str(locked.patient_id)},
         )
+        _notify_tel_doctor_confirmed(
+            consultation=locked,
+            actor_user=actor.user,
+            correlation_id=getattr(request, "request_id", None) or uuid.uuid4(),
+        )
     return _get_consult_or_404(actor.hospital, str(consult.id))
 
 
@@ -1030,7 +1064,13 @@ def list_telemedicine_consultations_queryset(request):
         audit_resource_type="TelemedicineConsultation",
     )
     qs = _detailed_consult_qs().filter(hospital=actor.hospital)
-    if actor.role_code == "R-14":
+    if actor.role_code == "R-03":
+        # Doctor lists are always restricted to consultations assigned to the
+        # authenticated Doctor, including when their effective grant is
+        # hospital-scoped. Department or hospital visibility alone must not
+        # expose another practitioner's patient schedule.
+        qs = qs.filter(doctor__user_id=actor.user.id)
+    elif actor.role_code == "R-14":
         qs = qs.filter(patient=actor.portal_patient)
     elif not actor.is_hospital_scoped:
         if actor.department_id is None:

@@ -21,7 +21,19 @@ from .views import (
     QualityIndicatorReportView,
 )
 
+from .operations import QualityOperationalMetadataView, QualityEntityHistoryView, QualityExportView, QualityFeedbackView
+
+from .workflows import QualityWorkflowView
+
+from .measurements import QualityMeasurementView
+
 urlpatterns = [
+    path("measurements/", QualityMeasurementView.as_view(), name="qlt-measurements"),
+    path("feedback/", QualityFeedbackView.as_view(), name="qlt-feedback"),
+    path("workflow/<path:resource>/<uuid:record_id>/<str:operation>/", QualityWorkflowView.as_view(), name="qlt-workflow"),
+    path("operations/", QualityOperationalMetadataView.as_view(), name="qlt-operations"),
+    path("reports/<path:resource>/export/", QualityExportView.as_view(), name="qlt-export"),
+    path("history/<path:resource>/<uuid:record_id>/", QualityEntityHistoryView.as_view(), name="qlt-history"),
     path("categories/", QualityCategoryCollectionView.as_view(), name="qlt-categories"),
     path("grievances/", QualityGrievanceCollectionView.as_view(), name="qlt-grievances"),
     path("grievances/<str:grievance_id>/assign/", QualityGrievanceAssignView.as_view(), name="qlt-grievance-assign"),

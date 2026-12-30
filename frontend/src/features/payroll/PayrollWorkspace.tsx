@@ -10,11 +10,14 @@ import {
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { fetchEmployees } from "@/features/hr/api";
 import type { V4PortalMeta } from "@/features/iam/portals";
 
 import {
   createPayrollPeriod,
+  createPayrollProfile,
   createPayrollRun,
+  createEmployeeCompensation,
   createSalaryComponent,
   createSalaryStructure,
   extractPayrollError,
@@ -33,6 +36,7 @@ import {
   getPayslipPdfUrl,
   recordPayrollPayment,
   runPayrollAction,
+  upsertSalaryStructureComponent,
 } from "./api";
 import type {
   EmployeeCompensation,
@@ -78,6 +82,7 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
   const [compensations, setCompensations] = useState<EmployeeCompensation[]>([]);
   const [advances, setAdvances] = useState<EmployeeDeductionAdvance[]>([]);
   const [batches, setBatches] = useState<PayrollAccountingBatch[]>([]);
+  const [hrEmployees, setHrEmployees] = useState<Array<{ id: string; employee_code: string; full_name: string }>>([]);
 
   // Quick forms
   const [periodCode, setPeriodCode] = useState("2026-04");
@@ -92,6 +97,16 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
   const [compValue, setCompValue] = useState("0.00");
   const [structCode, setStructCode] = useState("");
   const [structName, setStructName] = useState("");
+  const [profileEmployeeId, setProfileEmployeeId] = useState("");
+  const [profilePayrollCode, setProfilePayrollCode] = useState("");
+  const [compEmployeeId, setCompEmployeeId] = useState("");
+  const [compStructureId, setCompStructureId] = useState("");
+  const [compBaseSalary, setCompBaseSalary] = useState("");
+  const [compEffectiveFrom, setCompEffectiveFrom] = useState(new Date().toISOString().slice(0, 10));
+  const [compRevisionReason, setCompRevisionReason] = useState("Synthetic demo compensation; not a real pay commitment.");
+  const [componentStructureId, setComponentStructureId] = useState("");
+  const [componentId, setComponentId] = useState("");
+  const [componentLineValue, setComponentLineValue] = useState("");
 
   // Confirm dialog state
   const [pendingApproveRunId, setPendingApproveRunId] = useState<string | null>(null);
@@ -145,6 +160,17 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (subTab !== "compensation") return;
+    void fetchEmployees({ page: 1, page_size: 100 })
+      .then((result) => {
+        setHrEmployees(result.data.map(({ id, employee_code, full_name }) => ({ id, employee_code, full_name })));
+        setProfileEmployeeId((current) => current || result.data[0]?.id || "");
+        setCompEmployeeId((current) => current || result.data[0]?.id || "");
+      })
+      .catch((err) => setError(extractPayrollError(err)));
+  }, [subTab]);
 
   const handleSelectRun = async (runId: string) => {
     setSelectedRunId(runId);
@@ -253,6 +279,63 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
       setStructCode("");
       setStructName("");
       setFeedback("Salary structure created.");
+      await loadAll();
+    } catch (err) {
+      setError(extractPayrollError(err));
+    }
+  };
+
+  const handleCreatePayrollProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await createPayrollProfile({
+        employee: profileEmployeeId,
+        payroll_code: profilePayrollCode,
+        is_payroll_eligible: false,
+        pf_applicable: false,
+        esi_applicable: false,
+        pt_applicable: false,
+        notes: "Synthetic demo profile. Eligibility remains off until approved statutory settings and Finance mappings are configured.",
+      });
+      setProfilePayrollCode("");
+      setFeedback("Created an ineligible demo payroll profile. No statutory deductions or payment are configured.");
+      await loadAll();
+    } catch (err) {
+      setError(extractPayrollError(err));
+    }
+  };
+
+  const handleCreateCompensation = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await createEmployeeCompensation({
+        employee_id: compEmployeeId,
+        salary_structure_id: compStructureId,
+        base_monthly_salary: compBaseSalary,
+        effective_from: compEffectiveFrom,
+        revision_reason: compRevisionReason,
+      });
+      setFeedback("Added the synthetic compensation revision. The employee payroll profile remains ineligible.");
+      await loadAll();
+    } catch (err) {
+      setError(extractPayrollError(err));
+    }
+  };
+
+  const handleAttachStructureComponent = async (e: FormEvent) => {
+    e.preventDefault();
+    const component = components.find((item) => item.id === componentId);
+    if (!component) return;
+    setError(null);
+    try {
+      await upsertSalaryStructureComponent(componentStructureId, {
+        component_id: component.id,
+        calculation_method: component.calculation_method,
+        value: componentLineValue || component.default_value,
+      });
+      setFeedback("Added the salary component to the selected structure.");
       await loadAll();
     } catch (err) {
       setError(extractPayrollError(err));
@@ -573,6 +656,103 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
       {subTab === "compensation" ? (
         <div className="grid gap-4 lg:grid-cols-2">
           <Card>
+            <h3 className="mb-2 text-sm font-semibold text-ink">Create Demo Payroll Profile</h3>
+            <p className="mb-3 text-xs text-muted">
+              New profiles stay ineligible. Configure approved statutory settings and Finance mappings before enabling payroll.
+            </p>
+            <form onSubmit={handleCreatePayrollProfile} className="grid gap-2 sm:grid-cols-2">
+              <select
+                className={INPUT_CLASS}
+                aria-label="Payroll employee"
+                value={profileEmployeeId}
+                onChange={(e) => setProfileEmployeeId(e.target.value)}
+                required
+              >
+                <option value="">Select employee</option>
+                {hrEmployees.map((employee) => (
+                  <option key={employee.id} value={employee.id}>
+                    {employee.employee_code} — {employee.full_name}
+                  </option>
+                ))}
+              </select>
+              <input
+                className={INPUT_CLASS}
+                placeholder="Payroll code (e.g. DEMO-PRL-001)"
+                value={profilePayrollCode}
+                onChange={(e) => setProfilePayrollCode(e.target.value)}
+                required
+              />
+              <div className="sm:col-span-2">
+                <Button type="submit" disabled={!profileEmployeeId}>Create Ineligible Profile</Button>
+              </div>
+            </form>
+          </Card>
+          <Card>
+            <h3 className="mb-2 text-sm font-semibold text-ink">Add Compensation Revision</h3>
+            <p className="mb-3 text-xs text-muted">
+              Compensation is audit-recorded. This synthetic employee stays ineligible for payroll until approved configuration is complete.
+            </p>
+            <form onSubmit={handleCreateCompensation} className="grid gap-2 sm:grid-cols-2">
+              <select
+                className={INPUT_CLASS}
+                aria-label="Compensation employee"
+                value={compEmployeeId}
+                onChange={(e) => setCompEmployeeId(e.target.value)}
+                required
+              >
+                <option value="">Select employee</option>
+                {hrEmployees.map((employee) => (
+                  <option key={employee.id} value={employee.id}>
+                    {employee.employee_code} — {employee.full_name}
+                  </option>
+                ))}
+              </select>
+              <select
+                className={INPUT_CLASS}
+                aria-label="Compensation salary structure"
+                value={compStructureId}
+                onChange={(e) => setCompStructureId(e.target.value)}
+                required
+              >
+                <option value="">Select structure</option>
+                {structures.map((structure) => (
+                  <option key={structure.id} value={structure.id}>
+                    {structure.code} — {structure.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                className={INPUT_CLASS}
+                type="number"
+                min="0.01"
+                step="0.01"
+                aria-label="Base monthly salary"
+                placeholder="Synthetic base monthly salary"
+                value={compBaseSalary}
+                onChange={(e) => setCompBaseSalary(e.target.value)}
+                required
+              />
+              <input
+                className={INPUT_CLASS}
+                type="date"
+                aria-label="Compensation effective date"
+                value={compEffectiveFrom}
+                onChange={(e) => setCompEffectiveFrom(e.target.value)}
+                required
+              />
+              <input
+                className={`${INPUT_CLASS} sm:col-span-2`}
+                aria-label="Compensation revision reason"
+                value={compRevisionReason}
+                onChange={(e) => setCompRevisionReason(e.target.value)}
+                required
+              />
+              <div className="sm:col-span-2">
+                <Button type="submit" disabled={!compEmployeeId || !compStructureId}>Add Compensation Revision</Button>
+              </div>
+            </form>
+          </Card>
+          <Card>
             <h3 className="mb-3 text-sm font-semibold text-ink">Employee Payroll Profiles</h3>
             {profiles.length === 0 ? (
               <EmptyState title="No payroll profiles" description="No employee payroll profiles configured yet." />
@@ -645,6 +825,56 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
               </form>
             </Card>
           </div>
+          <Card>
+            <h3 className="mb-3 text-sm font-semibold text-ink">Add Component to Salary Structure</h3>
+            <form onSubmit={handleAttachStructureComponent} className="grid gap-2 sm:grid-cols-4">
+              <select
+                className={INPUT_CLASS}
+                aria-label="Component structure"
+                value={componentStructureId}
+                onChange={(e) => setComponentStructureId(e.target.value)}
+                required
+              >
+                <option value="">Select structure</option>
+                {structures.map((structure) => (
+                  <option key={structure.id} value={structure.id}>
+                    {structure.code} — {structure.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                className={INPUT_CLASS}
+                aria-label="Salary component"
+                value={componentId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setComponentId(nextId);
+                  const nextComponent = components.find((item) => item.id === nextId);
+                  setComponentLineValue(nextComponent?.default_value ?? "");
+                }}
+                required
+              >
+                <option value="">Select component</option>
+                {components.map((component) => (
+                  <option key={component.id} value={component.id}>
+                    {component.code} — {component.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                className={INPUT_CLASS}
+                type="number"
+                min="0"
+                step="0.01"
+                aria-label="Salary component value"
+                placeholder="Line value"
+                value={componentLineValue}
+                onChange={(e) => setComponentLineValue(e.target.value)}
+                required
+              />
+              <Button type="submit" disabled={!componentStructureId || !componentId}>Save Structure Line</Button>
+            </form>
+          </Card>
           <div className="grid gap-4 lg:grid-cols-3">
             <Card>
               <h3 className="mb-2 text-sm font-semibold">Components ({components.length})</h3>

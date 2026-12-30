@@ -203,6 +203,12 @@ function mockRecords(
     if (path.startsWith("/finance/fiscal-years/")) return success([]);
     if (path.startsWith("/finance/periods/")) return success([period]);
     if (path.startsWith("/finance/journal-entries/")) return success(journals);
+    if (path.startsWith("/finance/subledger/ar/invoices/")) return success([]);
+    if (path.startsWith("/finance/subledger/ap/invoices/")) return success([]);
+    if (path.startsWith("/finance/subledger/ar/accounts/")) return success([]);
+    if (path.startsWith("/finance/subledger/ap/suppliers/")) return success([]);
+    if (path.startsWith("/finance/subledger/reports/"))
+      return success({ total_outstanding: "0.00", rows: [] });
     return success({});
   });
 }
@@ -294,6 +300,56 @@ describe("FinanceAccountingWorkspace", () => {
     expect(
       screen.queryByRole("button", { name: "Reject" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("connects permitted AR and AP sections to their invoice lists", async () => {
+    render(
+      <AuthContext.Provider value={auth()}>
+        <FinanceAccountingWorkspace
+          permissions={[
+            {
+              module_code: "FR-FIN",
+              resource_code: "ar_invoice",
+              action: "view",
+            },
+            {
+              module_code: "FR-FIN",
+              resource_code: "ap_invoice",
+              action: "view",
+            },
+          ]}
+        />
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Accounts Receivable" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Receivables" }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(api.request).toHaveBeenCalledWith(
+        expect.stringContaining("/finance/subledger/ar/invoices/"),
+      ),
+    );
+    expect(api.request).not.toHaveBeenCalledWith(
+      expect.stringContaining("/finance/subledger/reports/"),
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Accounts Payable" }),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        name: "Payables and supplier invoices",
+      }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(api.request).toHaveBeenCalledWith(
+        expect.stringContaining("/finance/subledger/ap/invoices/"),
+      ),
+    );
   });
 
   it("exposes independent review actions to an authorized different user", async () => {

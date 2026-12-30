@@ -37,6 +37,7 @@ from apps.iam.models import (
     WorkspaceGrant,
 )
 from apps.integration.models import IntegrationOutbox
+from apps.notifications.models import Notification
 from apps.opd.models import Encounter, EncounterStatus, OpdFollowUpPlan
 from apps.patients.models import ConsentStatus, IdentityStatus, PatientConsent
 from apps.prescriptions.models import Prescription
@@ -51,6 +52,7 @@ from .models import (
     TelemedicineProviderConfig,
 )
 from .serializers import (
+    DoctorTelemedicineConsultationDetailSerializer,
     TelemedicineBookingCreateSerializer,
     TelemedicineCancelSerializer,
     TelemedicineChargeTraceSerializer,
@@ -399,6 +401,7 @@ def test_tel_models_non_deletable_constraints_and_serializers():
         TelemedicineBookingCreateSerializer,
         TelemedicineChargeTraceSerializer,
         TelemedicineConsultationSerializer,
+        DoctorTelemedicineConsultationDetailSerializer,
         TelemedicineParticipantAccessSerializer,
         TelemedicineJoinTokenResponseSerializer,
         TelemedicineCancelSerializer,
@@ -588,6 +591,10 @@ def test_tel_booking_availability_fail_closed_adapter_and_consent_gate():
     b_data = _data(b_res)
     assert b_data["status"] == TelemedicineConsultationStatus.REQUESTED
     assert b_data["booking_mode"] == "portal_requested"
+    doctor_notice_key = f"tel-conf-{b_data['id']}"
+    assert not Notification.objects.filter(
+        recipient_user=env["doc_user_1"], event_key=doctor_notice_key
+    ).exists()
 
     # Patient cannot approve own booking (403)
     assert (
@@ -603,6 +610,21 @@ def test_tel_booking_availability_fail_closed_adapter_and_consent_gate():
     )
     assert app_res.status_code == 200, _err_ctx(app_res)
     assert _data(app_res)["status"] == TelemedicineConsultationStatus.CONFIRMED
+    doctor_notice = Notification.objects.get(
+        recipient_user=env["doc_user_1"], event_key=doctor_notice_key
+    )
+    assert doctor_notice.event_type == "tel.session_ready"
+    assert doctor_notice.resource_id == uuid.UUID(b_data["id"])
+    assert doctor_notice.action_path == "/portal/doctor/modules/TEL"
+    assert "New Telemedicine appointment scheduled for" in doctor_notice.message
+    assert "IST" in doctor_notice.message
+    repeat_approval = rec.post(
+        f"/api/v1/telemedicine/bookings/{b_data['id']}/approve/", format="json"
+    )
+    assert repeat_approval.status_code == 409, _err_ctx(repeat_approval)
+    assert Notification.objects.filter(
+        recipient_user=env["doc_user_1"], event_key=doctor_notice_key
+    ).count() == 1
 
     # Duplicate slot booking by another patient returns 409 APPOINTMENT_SLOT_UNAVAILABLE
     c_p2 = PatientConsent.objects.create(
@@ -676,6 +698,164 @@ def test_tel_booking_availability_fail_closed_adapter_and_consent_gate():
     assert start_fail_adapter.status_code == 424, _err_ctx(start_fail_adapter)
     assert start_fail_adapter.data["error"]["code"] == "TELEMEDICINE_PROVIDER_UNAVAILABLE"
     assert TelemedicineConsultation.objects.get(id=b_data["id"]).encounter is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_tel_and_opd_share_atomic_doctor_slot_conflicts_and_approval_rechecks():
+    env = _setup_tel_env()
+    rec = env["rec_client"]
+    pat = env["pat_client"]
+    availability = rec.get(
+        f"/api/v1/telemedicine/availability/?doctor_id={env['doc_profile_1'].id}&date=2026-12-07"
+    )
+    assert availability.status_code == 200, _err_ctx(availability)
+    slots = _data(availability)["slots"]
+    assert len(slots) >= 3
+
+    consent_response = pat.post(
+        "/api/v1/telemedicine/consents/",
+        {"consent_type": "telemedicine", "witness_name": ""},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-opd-consent-{uuid.uuid4()}",
+    )
+    assert consent_response.status_code == 201, _err_ctx(consent_response)
+    consent_id = _data(consent_response)["id"]
+
+    def book_opd(patient_id: uuid.UUID, slot: dict, key: str, *, client=None):
+        return (client or rec).post(
+            "/api/v1/appointments/",
+            {
+                "patient_id": str(patient_id),
+                "doctor_id": str(env["doc_profile_1"].id),
+                "department_id": str(env["opd_dept"].id),
+                "start_at": slot["start_at"],
+                "end_at": slot["end_at"],
+                "visit_type": "new",
+                "booking_source": "counter",
+                "remarks": "Synthetic OPD/TEL conflict regression",
+                "service_code": env["svc_gen"].service_code,
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+
+    def book_tel(patient_id: uuid.UUID | None, slot: dict, key: str, *, client=None):
+        payload = {
+            "doctor_id": str(env["doc_profile_1"].id),
+            "department_id": str(env["opd_dept"].id),
+            "consent_record_id": consent_id,
+            "start_at": slot["start_at"],
+            "end_at": slot["end_at"],
+            "service_code": env["svc_gen"].service_code,
+            "modality": "video",
+        }
+        if patient_id is not None:
+            payload["patient_id"] = str(patient_id)
+        return (client or rec).post(
+            "/api/v1/telemedicine/bookings/",
+            payload,
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+
+    # Portal requests do not reserve a slot until Reception approves them.
+    pending = book_tel(None, slots[0], f"tel-opd-pending-{uuid.uuid4()}", client=pat)
+    assert pending.status_code == 201, _err_ctx(pending)
+    pending_id = _data(pending)["id"]
+    opd_first = book_opd(
+        env["patient_2"].id, slots[0], f"opd-before-tel-approval-{uuid.uuid4()}"
+    )
+    assert opd_first.status_code == 201, _err_ctx(opd_first)
+    approval_conflict = rec.post(
+        f"/api/v1/telemedicine/bookings/{pending_id}/approve/", format="json"
+    )
+    assert approval_conflict.status_code == 409, _err_ctx(approval_conflict)
+    assert approval_conflict.data["error"]["code"] == "APPOINTMENT_SLOT_UNAVAILABLE"
+    assert (
+        TelemedicineConsultation.objects.get(id=pending_id).status
+        == TelemedicineConsultationStatus.REQUESTED
+    )
+    assert not Notification.objects.filter(
+        recipient_user=env["doc_user_1"], event_key=f"tel-conf-{pending_id}"
+    ).exists()
+
+    # A confirmed TEL reservation blocks a later ordinary OPD appointment.
+    patient_two_consent = PatientConsent.objects.create(
+        patient=env["patient_2"],
+        consent_type="telemedicine",
+        consent_status=ConsentStatus.GRANTED,
+        captured_by_id=env["rec_user"].id,
+    )
+    patient_two_tel = rec.post(
+        "/api/v1/telemedicine/bookings/",
+        {
+            "patient_id": str(env["patient_2"].id),
+            "doctor_id": str(env["doc_profile_1"].id),
+            "department_id": str(env["opd_dept"].id),
+            "consent_record_id": str(patient_two_consent.id),
+            "start_at": slots[1]["start_at"],
+            "end_at": slots[1]["end_at"],
+            "service_code": env["svc_gen"].service_code,
+            "modality": "video",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-before-opd-{uuid.uuid4()}",
+    )
+    assert patient_two_tel.status_code == 201, _err_ctx(patient_two_tel)
+    direct_consultation_id = _data(patient_two_tel)["id"]
+    assert Notification.objects.filter(
+        recipient_user=env["doc_user_1"],
+        event_key=f"tel-conf-{direct_consultation_id}",
+        action_path="/portal/doctor/modules/TEL",
+    ).exists()
+    opd_conflict = book_opd(
+        env["patient_1"].id, slots[1], f"opd-after-tel-{uuid.uuid4()}"
+    )
+    assert opd_conflict.status_code == 409, _err_ctx(opd_conflict)
+    assert opd_conflict.data["error"]["code"] == "APPOINTMENT_SLOT_UNAVAILABLE"
+
+    # Simultaneous ordinary OPD and confirmed TEL bookings share the same doctor lock
+    # and PostgreSQL exclusion constraint: exactly one request may reserve this slot.
+    def competing_opd() -> int:
+        try:
+            cli = APIClient()
+            _attach_session(cli, env["rec_user"], env["rec_grant"])
+            return book_opd(
+                env["patient_2"].id,
+                slots[2],
+                f"opd-race-{uuid.uuid4()}",
+                client=cli,
+            ).status_code
+        finally:
+            connections.close_all()
+
+    def competing_tel() -> int:
+        try:
+            cli = APIClient()
+            _attach_session(cli, env["rec_user"], env["rec_grant"])
+            return book_tel(
+                env["patient_1"].id,
+                slots[2],
+                f"tel-race-{uuid.uuid4()}",
+                client=cli,
+            ).status_code
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        race_statuses = [
+            pool.submit(competing_opd),
+            pool.submit(competing_tel),
+        ]
+        race_statuses = [future.result() for future in race_statuses]
+    assert sorted(race_statuses) == [201, 409], race_statuses
+    active_race_bookings = Appointment.objects.filter(
+        doctor=env["doc_profile_1"],
+        start_at__lt=slots[2]["end_at"],
+        end_at__gt=slots[2]["start_at"],
+        status=AppointmentStatus.CONFIRMED,
+    )
+    assert active_race_bookings.count() == 1
 
 
 @pytest.mark.django_db
@@ -967,6 +1147,8 @@ def test_tel_live_session_join_tokens_emr_rx_billing_followup_and_rural_handoff(
 @pytest.mark.django_db
 def test_tel_rbac_ownership_department_isolation_and_audit():
     env = _setup_tel_env()
+    env["patient_1"].mobile_primary = "+919876543210"
+    env["patient_1"].save(update_fields=["mobile_primary"])
     rec = env["rec_client"]
     doc1 = env["doc1_client"]
     doc2 = env["doc2_client"]
@@ -1002,6 +1184,33 @@ def test_tel_rbac_ownership_department_isolation_and_audit():
     )
     assert b_res.status_code == 201, _err_ctx(b_res)
     cid = _data(b_res)["id"]
+
+    # Doctor collection reads are assigned-practitioner scoped even where the
+    # role's effective permission is hospital-scoped.
+    assigned_consultations = _data(doc1.get("/api/v1/telemedicine/sessions/"))
+    other_doctor_consultations = _data(other_doc.get("/api/v1/telemedicine/sessions/"))
+    assert any(item["id"] == cid for item in assigned_consultations)
+    assert all(item["id"] != cid for item in other_doctor_consultations)
+
+    # Patient phone is available only on the assigned Doctor's detail response,
+    # never on consultation lists or Patient/Reception detail responses.
+    doctor_detail = doc1.get(f"/api/v1/telemedicine/sessions/{cid}/")
+    assert doctor_detail.status_code == 200, _err_ctx(doctor_detail)
+    assert _data(doctor_detail)["patient_phone"] == "+919876543210"
+    assert not any("patient_phone" in item for item in assigned_consultations)
+    patient_detail = pat.get(f"/api/v1/telemedicine/sessions/{cid}/")
+    assert patient_detail.status_code == 200, _err_ctx(patient_detail)
+    assert "patient_phone" not in _data(patient_detail)
+    reception_detail = rec.get(f"/api/v1/telemedicine/sessions/{cid}/")
+    assert reception_detail.status_code == 200, _err_ctx(reception_detail)
+    assert "patient_phone" not in _data(reception_detail)
+    assert other_doc.get(f"/api/v1/telemedicine/sessions/{cid}/").status_code == 403
+    assert AuditEvent.objects.filter(
+        actor_user=env["doc_user_1"],
+        action="tel.patient_contact.viewed",
+        resource_id=env["patient_1"].id,
+        outcome=AuditOutcome.SUCCESS,
+    ).exists()
 
     # Patient 2 cannot read Patient 1's consent, consultation detail, join-token, or cancel
     assert pat2.get(f"/api/v1/telemedicine/sessions/{cid}/").status_code == 403
@@ -1282,3 +1491,71 @@ def test_tel_transaction_rollback_concurrency_and_seed_demo_idempotency(
     assert DocumentNumberSequence.objects.filter(
         document_type="TELEMEDICINE_SESSION"
     ).exists()
+
+
+@pytest.mark.django_db
+def test_tel_manual_telephone_provider_starts_and_completes_consultation_when_approved():
+    env = _setup_tel_env()
+    admin = env["admin_client"]
+    rec = env["rec_client"]
+    doc = env["doc1_client"]
+
+    prov_res = admin.post(
+        "/api/v1/telemedicine/providers/",
+        {
+            "provider_code": "MANUAL-PHONE",
+            "provider_name": "Hospital Manual Telephone Consultation",
+            "adapter_key": "manual_telephone",
+            "is_active": True,
+            "is_regulatory_approved": True,
+            "regulatory_reference": "HOSP-TEL-PHONE-2026-01",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-manual-prov-{uuid.uuid4()}",
+    )
+    assert prov_res.status_code == 201, _err_ctx(prov_res)
+
+    avail = rec.get(
+        f"/api/v1/telemedicine/availability/?doctor_id={env['doc_profile_1'].id}&date=2026-12-07"
+    )
+    slot = _data(avail)["slots"][0]
+    consent_res = rec.post(
+        "/api/v1/telemedicine/consents/",
+        {"patient_id": str(env["patient_1"].id), "consent_type": "telemedicine"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-manual-c-{uuid.uuid4()}",
+    )
+    booking_res = rec.post(
+        "/api/v1/telemedicine/bookings/",
+        {
+            "patient_id": str(env["patient_1"].id),
+            "doctor_id": str(env["doc_profile_1"].id),
+            "department_id": str(env["opd_dept"].id),
+            "consent_record_id": _data(consent_res)["id"],
+            "start_at": slot["start_at"],
+            "end_at": slot["end_at"],
+            "modality": "audio_fallback",
+            "service_code": env["svc_gen"].service_code,
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-manual-b-{uuid.uuid4()}",
+    )
+    assert booking_res.status_code == 201, _err_ctx(booking_res)
+    cid = _data(booking_res)["id"]
+
+    start_res = doc.post(f"/api/v1/telemedicine/sessions/{cid}/start/", format="json")
+    assert start_res.status_code == 200, _err_ctx(start_res)
+    started = _data(start_res)
+    assert started["status"] == TelemedicineConsultationStatus.IN_SESSION
+    assert started["provider_adapter_key"] == "manual_telephone"
+    assert started["encounter"] is not None
+
+    complete_res = doc.post(
+        f"/api/v1/telemedicine/sessions/{cid}/complete/",
+        {"clinical_summary": "Manual phone review completed.", "issue_billing_charge": True},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"tel-manual-done-{uuid.uuid4()}",
+    )
+    assert complete_res.status_code == 200, _err_ctx(complete_res)
+    assert _data(complete_res)["status"] == TelemedicineConsultationStatus.COMPLETED
+    assert TelemedicineChargeTrace.objects.filter(consultation_id=cid).count() == 1

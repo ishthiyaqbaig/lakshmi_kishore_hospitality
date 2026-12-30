@@ -213,6 +213,18 @@ class TelemedicineConsultationSerializer(serializers.ModelSerializer):
         return obj.encounter.encounter_number if obj.encounter_id else None
 
 
+class DoctorTelemedicineConsultationDetailSerializer(TelemedicineConsultationSerializer):
+    """Detail-only patient contact for the assigned Doctor; never used for lists."""
+
+    patient_phone = serializers.CharField(
+        source="patient.mobile_primary", allow_null=True, allow_blank=True, read_only=True
+    )
+
+    class Meta(TelemedicineConsultationSerializer.Meta):
+        fields = (*TelemedicineConsultationSerializer.Meta.fields, "patient_phone")
+        read_only_fields = fields
+
+
 class TelemedicineParticipantAccessSerializer(serializers.ModelSerializer):
     class Meta:
         model = TelemedicineParticipantAccess

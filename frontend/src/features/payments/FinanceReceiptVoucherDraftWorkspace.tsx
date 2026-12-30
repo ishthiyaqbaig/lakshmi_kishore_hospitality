@@ -472,6 +472,24 @@ export function FinanceReceiptVoucherDraftWorkspace({
                   Edit draft
                 </Button>
               )}
+              {selected.workflow_voucher_id ? (
+                <p className="text-sm">
+                  Approval workflow {selected.workflow_voucher_id} ·{" "}
+                  {selected.workflow_status}
+                </p>
+              ) : (
+                selected.status === "draft" &&
+                canSubmit && (
+                  <SpecializedVoucherSubmit
+                    kind="receipt"
+                    id={selected.id}
+                    allowed={(resource, action) =>
+                      resource === "voucher" && action === "submit" && canSubmit
+                    }
+                    onSubmitted={() => openDetails(selected.id)}
+                  />
+                )
+              )}
             </>
           )}
           <div>
