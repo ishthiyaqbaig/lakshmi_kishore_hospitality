@@ -26,6 +26,7 @@ import { ApprovalPolicyPanel } from "./ApprovalPolicyPanel";
 import { ClosurePanel } from "./ClosurePanel";
 import { PresentationPanel } from "./PresentationPanel";
 import { HospitalProfilePage } from "./HospitalProfilePage";
+import { WebsiteManagement } from "./WebsiteManagement";
 import { usePreferences } from "@/app/usePreferences";
 import { useAuth } from "@/features/iam/authContextHelpers";
 
@@ -64,6 +65,7 @@ import {
 } from "./api";
 
 type ConfigSection =
+  | "website"
   | "approval-policies"
   | "numbering"
   | "closures"
@@ -76,6 +78,7 @@ type ConfigSection =
   ;
 
 const CONFIG_SUBTABS: { key: ConfigSection; label: string; teLabel: string; hiLabel: string; urLabel: string }[] = [
+  { key: "website", label: "Website management", teLabel: "వెబ్‌సైట్ నిర్వహణ", hiLabel: "वेबसाइट प्रबंधन", urLabel: "ویب سائٹ کا انتظام" },
   { key: "approval-policies", label: "Approval policies", teLabel: "ఆమోద విధానాలు", hiLabel: "अनुमोदन नीतियाँ", urLabel: "منظوری کی پالیسیاں" },
   { key: "numbering", label: "Document numbering", teLabel: "Document numbering", hiLabel: "Document numbering", urLabel: "Document numbering" },
   { key: "closures", label: "Operational closures", teLabel: "Operational closures", hiLabel: "Operational closures", urLabel: "Operational closures" },
@@ -1040,6 +1043,8 @@ export function AdministrationWorkspace({
             <ClosurePanel />
           ) : configSection === "presentation" ? (
             <PresentationPanel />
+          ) : configSection === "website" ? (
+            <WebsiteManagement onHospitalProfile={()=>setConfigSection("hospital-profile")} />
           ) : configSection === "hospital-profile" ? (
             <HospitalProfilePage />
           ) : configSection === "departments" ? (

@@ -1,628 +1,232 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
+import { apiRequestLive } from "@/lib/api/client";
 import { usePreferences } from "./usePreferences";
 import "./public-care.css";
 
-const rows = [
-  [
-    "Exceptional care. Every step of the way.",
-    "మీ ఆరోగ్యానికి ప్రతి అడుగులో అండగా.",
-    "हर कदम पर आपकी देखभाल।",
-    "ہر قدم پر آپ کی دیکھ بھال۔",
-  ],
-  ["Find a doctor", "వైద్యులను కనుగొనండి", "डॉक्टर खोजें", "ڈاکٹر تلاش کریں"],
-  ["Book appointment", "అపాయింట్‌మెంట్ బుక్ చేయండి", "अपॉइंटमेंट बुक करें", "وقت لیں"],
-  ["Patient login", "రోగి లాగిన్", "रोगी लॉगिन", "مریض لاگ ان"],
-  ["Hospital services", "ఆసుపత్రి సేవలు", "अस्पताल सेवाएँ", "ہسپتال کی خدمات"],
-  ["Staff login", "సిబ్బంది లాగిన్", "कर्मचारी लॉगिन", "عملے کا لاگ ان"],
-  [
-    "Outpatient consultations",
-    "ఔట్‌పేషెంట్ సంప్రదింపులు",
-    "बाह्य रोगी परामर्श",
-    "بیرونی مریضوں کا معائنہ",
-  ],
-  ["Laboratory reports", "ల్యాబ్ నివేదికలు", "जाँच रिपोर्ट", "لیبارٹری رپورٹس"],
-  ["Prescription services", "మందుల చీటీలు", "दवा के पर्चे", "نسخے"],
-  [
-    "Blood bank enquiries",
-    "రక్తనిధి సమాచారం",
-    "ब्लड बैंक पूछताछ",
-    "بلڈ بینک سے معلومات",
-  ],
-  [
-    "Contact the hospital desk for blood availability.",
-    "రక్త లభ్యత కోసం ఆసుపత్రి కౌంటర్‌ను సంప్రదించండి.",
-    "रक्त की उपलब्धता के लिए अस्पताल काउंटर से संपर्क करें।",
-    "خون کی دستیابی کے لیے ہسپتال کے کاؤنٹر سے رابطہ کریں۔",
-  ],
-  [
-    "Loading doctors…",
-    "వివరాలు వస్తున్నాయి…",
-    "सूची लोड हो रही है…",
-    "فہرست لوڈ ہو رہی ہے…",
-  ],
-  [
-    "No doctors currently listed.",
-    "ప్రస్తుతం వైద్యుల జాబితా ఖాళీగా ఉంది.",
-    "अभी कोई डॉक्टर सूचीबद्ध नहीं है।",
-    "فی الحال کوئی ڈاکٹر درج نہیں۔",
-  ],
-  [
-    "Directory unavailable. Try again.",
-    "జాబితా అందుబాటులో లేదు. మళ్లీ ప్రయత్నించండి.",
-    "सूची उपलब्ध नहीं है। फिर प्रयास करें।",
-    "فہرست دستیاب نہیں۔ دوبارہ کوشش کریں۔",
-  ],
-  ["Next", "తదుపరి", "आगे", "اگلا"],
-  ["Previous", "మునుపటి", "पीछे", "پچھلا"],
-  ["Dark mode", "చీకటి మోడ్", "डार्क मोड", "تاریک موڈ"],
-  ["Light mode", "లైట్ మోడ్", "लाइट मोड", "روشن موڈ"],
-  [
-    "Choose a doctor, then log in to arrange your visit.",
-    "వైద్యులను ఎంచుకుని లాగిన్ అవ్వండి.",
-    "डॉक्टर चुनें और अपनी मुलाकात के लिए लॉगिन करें।",
-    "ڈاکٹر منتخب کریں اور ملاقات کے لیے لاگ ان کریں۔",
-  ],
-];
-type Doctor = {
-  id: string;
-  display_name: string;
-  department_name: string;
-  specialization_name: string | null;
-};
-function Directory({ lang }: { lang: number }) {
-  const [page, setPage] = useState(1),
-    [pages, setPages] = useState(1),
-    [doctors, setDoctors] = useState<Doctor[]>([]),
-    [status, setStatus] = useState(11),
-    [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    setStatus(11);
-    fetch("/api/v1/appointments/public-doctors/?page=" + page, {
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) throw Error();
-        const result = await res.json();
-        if (controller.signal.aborted) return;
-        setDoctors(result.data);
-        setPages(result.meta.pagination.total_pages);
-        setStatus(result.data.length ? 0 : 12);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setStatus(13);
-      });
-    return () => controller.abort();
-  }, [page, retry]);
-  return (
-    <section id="doctors" className="section">
-      <h2>{rows[1][lang]}</h2>
-      <p>{rows[18][lang]}</p>
-      {status === 13 ? (
-        <button onClick={() => setRetry(retry + 1)}>{rows[13][lang]}</button>
-      ) : status ? (
-        <p role="status">{rows[status][lang]}</p>
-      ) : (
-        doctors.map((d) => (
-          <article className="doctor-row" key={d.id}>
-            <div>
-              <h3>{d.display_name}</h3>
-              <p>
-                {[d.specialization_name, d.department_name]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            </div>
-            <a
-              className="primary"
-              href={"/login/patient?doctor=" + encodeURIComponent(d.id)}
-            >
-              {rows[2][lang]}
-            </a>
-          </article>
-        ))
-      )}
-      {pages > 1 && (
-        <div>
-          <button disabled={page === 1} onClick={() => setPage(page - 1)}>
-            {rows[15][lang]}
-          </button>{" "}
-          {page}/{pages}{" "}
-          <button disabled={page >= pages} onClick={() => setPage(page + 1)}>
-            {rows[14][lang]}
-          </button>
-        </div>
-      )}
-    </section>
-  );
+type Hospital = { hospital_name:string; address_line:string; district:string; state:string; pin_code:string;
+  contact_number:string; emergency_number:string; email:string; website:string };
+type Link = {label:string; href:string};
+type Translation = {translations?:Record<string,Record<string,string>>};
+function localized<T extends Translation>(value:T, lang:number):T {
+  const code=["en","te","hi","ur"][lang];
+  return {...value,...(value.translations?.[code]??{})};
 }
-const services = [
-  [
-    "✚",
-    "Obstetrics & Gynecology",
-    "Maternity care, normal and high-risk deliveries, fertility and infertility support, and embryology services.",
-  ],
-  [
-    "⌁",
-    "General & Laparoscopic Surgery",
-    "Gall bladder, hernia, gastrointestinal and abdominal procedures, with minimally invasive surgical care.",
-  ],
-  [
-    "◫",
-    "Gastroenterology & Diagnostics",
-    "GI care, endoscopy and laparoscopy support, laboratory services, and imaging and scan facilities.",
-  ],
-  [
-    "♡",
-    "Other Care",
-    "Pediatrics, emergency care, and general consultations for patients and families.",
-  ],
-];
-const homepageCopy: Record<string, string[]> = {
-  "Appointments & Visits": [
-    "అపాయింట్‌మెంట్‌లు మరియు సందర్శనలు",
-    "अपॉइंटमेंट और मुलाकातें",
-    "ملاقاتیں اور دورے",
-  ],
-  "Book appointments, find a doctor and prepare for your visit.": [
-    "అపాయింట్‌మెంట్ బుక్ చేసుకోండి, వైద్యుడిని కనుగొని సందర్శనకు సిద్ధం అవ్వండి.",
-    "अपॉइंटमेंट बुक करें, डॉक्टर खोजें और मुलाकात के लिए तैयार रहें।",
-    "ملاقات بُک کریں، ڈاکٹر تلاش کریں اور اپنے دورے کی تیاری کریں۔",
-  ],
-  "Care & Results": ["చికిత్స మరియు ఫలితాలు", "देखभाल और परिणाम", "نگہداشت اور نتائج"],
-  "Access consultation updates, test reports and prescriptions.": [
-    "సంప్రదింపు వివరాలు, పరీక్ష ఫలితాలు మరియు ప్రిస్క్రిప్షన్‌లను చూడండి.",
-    "परामर्श अपडेट, जाँच रिपोर्ट और पर्चे देखें।",
-    "مشاورت کی تازہ معلومات، ٹیسٹ رپورٹس اور نسخے دیکھیں۔",
-  ],
-  "Bills & Insurance": ["బిల్లులు మరియు బీమా", "बिल और बीमा", "بل اور انشورنس"],
-  "Review bills, receipts and insurance information in one place.": [
-    "బిల్లులు, రసీదులు మరియు బీమా సమాచారాన్ని ఒకే చోట చూడండి.",
-    "बिल, रसीदें और बीमा जानकारी एक ही जगह देखें।",
-    "بل، رسیدیں اور انشورنس کی معلومات ایک جگہ دیکھیں۔",
-  ],
-  "Patient Help & Support": [
-    "రోగి సహాయం మరియు మద్దతు",
-    "रोगी सहायता और समर्थन",
-    "مریض کی مدد اور معاونت",
-  ],
-  "Get hospital contact details, guidance and patient support.": [
-    "ఆసుపత్రి సంప్రదింపు వివరాలు, మార్గదర్శకం మరియు రోగి సహాయం పొందండి.",
-    "अस्पताल संपर्क विवरण, मार्गदर्शन और रोगी सहायता प्राप्त करें।",
-    "ہسپتال کے رابطے کی تفصیلات، رہنمائی اور مریض کی مدد حاصل کریں۔",
-  ],
-  "24×7 Emergency & Patient Support": [
-    "24×7 అత్యవసర మరియు రోగి సహాయం",
-    "24×7 आपातकालीन और रोगी सहायता",
-    "چوبیس گھنٹے ہنگامی اور مریضوں کی مدد",
-  ],
-  "Lakshmi Kishore Super Speciality Hospital · Kurnool": [
-    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి · కర్నూలు",
-    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल · कुरनूल",
-    "لکشمی کشور سپر اسپیشلٹی ہسپتال · کرنول",
-  ],
-  "Hospital Management": ["ఆసుపత్రి నిర్వహణ", "अस्पताल प्रबंधन", "ہسپتال کا انتظام"],
-  Login: ["లాగిన్", "लॉगिन", "لاگ ان"],
-  "CONNECTED CARE, MADE HUMAN": [
-    "సమన్వయంతో వ్యక్తిగత సంరక్షణ",
-    "समन्वित और संवेदनशील देखभाल",
-    "مربوط اور انفرادی نگہداشت",
-  ],
-  "Exceptional care.": ["మెరుగైన సంరక్షణ.", "बेहतरीन देखभाल।", "بہترین نگہداشت۔"],
-  "Every step of the way.": ["ప్రతి అడుగులో.", "हर कदम पर।", "ہر قدم پر۔"],
-  "One hospital platform for patients, clinical teams, diagnostics and operations—with clarity, dignity and confidence.":
-    [
-      "రోగులు, వైద్య బృందాలు, పరీక్షలు మరియు ఆసుపత్రి సేవలకు ఒకే వేదిక.",
-      "मरीज़ों, चिकित्सकों, जाँच और अस्पताल सेवाओं के लिए एक मंच।",
-      "مریضوں، طبی ٹیموں، تشخیص اور ہسپتال کی خدمات کے لیے ایک پلیٹ فارم۔",
-    ],
-  "Access NextCare ": ["NextCare ప్రవేశం", "NextCare खोलें", "NextCare کھولیں"],
-  "Explore services ↓": ["సేవలు చూడండి ↓", "सेवाएँ देखें ↓", "خدمات دیکھیں ↓"],
-  "● Secure role-based access 　 ● Connected patient record": [
-    "● సురక్షిత ప్రవేశం　● సమగ్ర రోగి రికార్డు",
-    "● सुरक्षित पहुँच　● एकीकृत रोगी रिकॉर्ड",
-    "● محفوظ رسائی　● مربوط مریض ریکارڈ",
-  ],
-  "Patient-first care": [
-    "రోగి కేంద్రిత సంరక్షణ",
-    "मरीज़ को प्राथमिकता",
-    "مریض کو ترجیح",
-  ],
-  "Every visit, connected": [
-    "ప్రతి సందర్శనలో సమన్వయం",
-    "हर मुलाकात में समन्वय",
-    "ہر ملاقات میں رابطہ",
-  ],
-  "24/7 Clinical readiness": [
-    "24/7 వైద్య సన్నద్ధత",
-    "चौबीसों घंटे चिकित्सा तैयारी",
-    "چوبیس گھنٹے طبی تیاری",
-  ],
-  "Teams working as one": [
-    "కలిసి పనిచేసే బృందాలు",
-    "एक साथ काम करती टीमें",
-    "مل کر کام کرنے والی ٹیمیں",
-  ],
-  "ABOUT NEXTCARE": [
-    "NextCare గురించి",
-    "NextCare के बारे में",
-    "NextCare کے بارے میں",
-  ],
-  "Care is better when every service is connected.": [
-    "సేవల సమన్వయంతో మెరుగైన సంరక్షణ.",
-    "सेवाओं के समन्वय से बेहतर देखभाल।",
-    "مربوط خدمات سے بہتر نگہداشت۔",
-  ],
-  "NextCare supports the whole hospital experience—from patient registration to clinical care, diagnostics, medicines and transparent billing.":
-    [
-      "నమోదు నుంచి చికిత్స, పరీక్షలు, మందులు మరియు బిల్లుల వరకు NextCare తోడ్పడుతుంది.",
-      "पंजीकरण से लेकर इलाज, जाँच, दवा और बिल तक NextCare साथ देता है।",
-      "رجسٹریشن سے علاج، ٹیسٹ، ادویات اور بل تک NextCare معاون ہے۔",
-    ],
-  "Authorised teams work from dependable information while patient data stays protected by role and workspace.":
-    [
-      "అధీకృత బృందాలకు వారి బాధ్యతలకు అనుగుణంగా రోగి సమాచారం అందుతుంది.",
-      "अधिकृत टीमों को उनकी भूमिका के अनुसार रोगी की जानकारी मिलती है।",
-      "مجاز ٹیموں کو ان کے کردار کے مطابق مریض کی معلومات ملتی ہیں۔",
-    ],
-  "Explore the platform →": [
-    "వేదికను చూడండి →",
-    "प्लेटफ़ॉर्म देखें →",
-    "پلیٹ فارم دیکھیں ←",
-  ],
-  "CARE SERVICES": ["వైద్య సేవలు", "चिकित्सा सेवाएँ", "طبی خدمات"],
-  "Services that work together.": [
-    "కలిసి పనిచేసే సేవలు.",
-    "एक साथ जुड़ी सेवाएँ।",
-    "آپس میں مربوط خدمات۔",
-  ],
-  "Choose a service to see how it fits into the hospital experience.": [
-    "వివరాల కోసం సేవను ఎంచుకోండి.",
-    "जानकारी के लिए सेवा चुनें।",
-    "تفصیلات کے لیے خدمت منتخب کریں۔",
-  ],
-  "Open secure access ": ["సురక్షిత ప్రవేశం", "सुरक्षित प्रवेश", "محفوظ رسائی"],
-  "ONE CONNECTED ECOSYSTEM": [
-    "ఒకే అనుసంధాన వ్యవస్థ",
-    "एक जुड़ी हुई व्यवस्था",
-    "ایک مربوط نظام",
-  ],
-  "The whole hospital, in one calm workspace.": [
-    "ఆసుపత్రి సేవలన్నీ ఒకే వేదికపై.",
-    "पूरे अस्पताल की सेवाएँ एक मंच पर।",
-    "پورے ہسپتال کی خدمات ایک جگہ۔",
-  ],
-  "Explore the modules that make operational and clinical handoffs easier.": [
-    "వైద్య మరియు నిర్వహణ విభాగాల సమన్వయాన్ని చూడండి.",
-    "चिकित्सा और प्रबंधन विभागों का समन्वय देखें।",
-    "طبی اور انتظامی شعبوں کا باہمی رابطہ دیکھیں۔",
-  ],
-  "VISIT & CONTACT": ["సందర్శన మరియు సంప్రదింపు", "आगमन और संपर्क", "آمد اور رابطہ"],
-  "Here when you need us.": [
-    "మీకు అవసరమైనప్పుడు మీతో.",
-    "आपकी ज़रूरत पर आपके साथ।",
-    "ضرورت کے وقت آپ کے ساتھ۔",
-  ],
-  "Lakshmi Kishore Super Speciality Hospital, Kurnool, Andhra Pradesh.": [
-    "లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి, కర్నూలు, ఆంధ్రప్రదేశ్.",
-    "लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल, कुरनूल, आंध्र प्रदेश।",
-    "لکشمی کشور سپر اسپیشلٹی ہسپتال، کرنول، آندھرا پردیش۔",
-  ],
-  "⌖ Kurnool, Andhra Pradesh": [
-    "⌖ కర్నూలు, ఆంధ్రప్రదేశ్",
-    "⌖ कुरनूल, आंध्र प्रदेश",
-    "⌖ کرنول، آندھرا پردیش",
-  ],
-  "◷ Hospital desk and authorised portals": [
-    "◷ ఆసుపత్రి కౌంటర్ మరియు అధీకృత పోర్టళ్లు",
-    "◷ अस्पताल काउंटर और अधिकृत पोर्टल",
-    "◷ ہسپتال کاؤنٹر اور مجاز پورٹل",
-  ],
-  "Access NextCare": ["NextCare ప్రవేశం", "NextCare खोलें", "NextCare کھولیں"],
-  "Patients and authorised hospital teams use one protected sign-in experience.":
-    [
-      "రోగులు మరియు అధీకృత సిబ్బందికి సురక్షిత లాగిన్.",
-      "मरीज़ों और अधिकृत कर्मचारियों के लिए सुरक्षित लॉगिन।",
-      "مریضوں اور مجاز عملے کے لیے محفوظ لاگ ان۔",
-    ],
-  "Sign in ": ["లాగిన్", "लॉगिन", "لاگ ان"],
-  "Staff login": ["సిబ్బంది లాగిన్", "कर्मचारी लॉगिन", "عملے کا لاگ ان"],
-  "Connected care for patients, families and hospital teams.": [
-    "రోగులు, కుటుంబాలు మరియు వైద్య బృందాలకు సమన్వయ సేవలు.",
-    "मरीज़ों, परिवारों और चिकित्सा टीमों के लिए समन्वित देखभाल।",
-    "مریضوں، خاندانوں اور طبی ٹیموں کے لیے مربوط نگہداشت۔",
-  ],
-  "© 2026 Lakshmi Kishore Super Speciality Hospital": [
-    "© 2026 లక్ష్మీ కిశోర్ సూపర్ స్పెషాలిటీ ఆసుపత్రి",
-    "© 2026 लक्ष्मी किशोर सुपर स्पेशलिटी अस्पताल",
-    "© 2026 لکشمی کشور سپر اسپیشلٹی ہسپتال",
-  ],
-  Home: ["హోమ్", "होम", "ہوم"],
-  "About Hospital": ["ఆసుపత్రి గురించి", "अस्पताल परिचय", "ہسپتال کا تعارف"],
-  Services: ["సేవలు", "सेवाएँ", "خدمات"],
-  "NextCare System": ["NextCare వ్యవస్థ", "NextCare प्रणाली", "NextCare نظام"],
-  Contact: ["సంప్రదింపు", "संपर्क", "رابطہ"],
-  "Find a doctor": ["వైద్యులను కనుగొనండి", "डॉक्टर खोजें", "ڈاکٹر تلاش کریں"],
-  "Book an appointment": ["అపాయింట్‌మెంట్ బుక్ చేయండి", "अपॉइंटमेंट बुक करें", "وقت لیں"],
-  "Patient portal": ["రోగి పోర్టల్", "रोगी पोर्टल", "مریض پورٹل"],
-  "Hospital services": ["ఆసుపత్రి సేవలు", "अस्पताल सेवाएँ", "ہسپتال کی خدمات"],
-  "Emergency care": ["అత్యవసర సంరక్షణ", "आपातकालीन देखभाल", "ہنگامی نگہداشت"],
-  "Outpatient care": [
-    "బాహ్య రోగి సేవలు",
-    "बाह्य रोगी सेवा",
-    "بیرونی مریضوں کی نگہداشت",
-  ],
-  Diagnostics: ["వ్యాధి నిర్ధారణ", "निदान", "تشخیص"],
-  Pharmacy: ["ఫార్మసీ", "फ़ार्मेसी", "فارمیسی"],
-  "Blood bank": ["రక్తనిధి", "रक्त बैंक", "بلڈ بینک"],
-  Administration: ["పరిపాలన", "प्रशासन", "انتظامیہ"],
-  "Clinical care": ["వైద్య సంరక్షణ", "चिकित्सा देखभाल", "طبی نگہداشت"],
-  Finance: ["ఆర్థికం", "वित्त", "مالیات"],
-  Operations: ["నిర్వహణ", "संचालन", "عملیات"],
-  Engagement: ["రోగి సంబంధాలు", "रोगी संपर्क", "مریض رابطہ"],
-  "Consultations, clinical records and care plans.": [
-    "సంప్రదింపులు, వైద్య రికార్డులు మరియు చికిత్స ప్రణాళికలు.",
-    "परामर्श, चिकित्सा रिकॉर्ड और उपचार योजना।",
-    "مشاورت، طبی ریکارڈ اور علاج کے منصوبے۔",
-  ],
-  "Laboratory and radiology linked to the encounter.": [
-    "సందర్శనకు సంబంధించిన ల్యాబ్ మరియు రేడియాలజీ పరీక్షలు.",
-    "मुलाकात से जुड़ी लैब और रेडियोलॉजी जाँच।",
-    "ملاقات سے متعلق لیب اور ریڈیالوجی ٹیسٹ۔",
-  ],
-  "Prescriptions and medication support.": [
-    "మందుల చీటీలు మరియు మందుల సహాయం.",
-    "नुस्खे और दवा सहायता।",
-    "نسخے اور ادویات کی معاونت۔",
-  ],
-  "Contact reception for blood bank enquiries.": [
-    "రక్తనిధి సమాచారం కోసం రిసెప్షన్‌ను సంప్రదించండి.",
-    "रक्त बैंक की जानकारी के लिए रिसेप्शन से संपर्क करें।",
-    "بلڈ بینک کی معلومات کے لیے استقبالیہ سے رابطہ کریں۔",
-  ],
-  "Identity, registration, appointments and queues.": [
-    "గుర్తింపు, నమోదు, అపాయింట్‌మెంట్లు మరియు క్యూలు.",
-    "पहचान, पंजीकरण, अपॉइंटमेंट और कतारें।",
-    "شناخت، رجسٹریشن، ملاقاتیں اور قطاریں۔",
-  ],
-  "OPD, nursing and patient records.": [
-    "ఓపీడీ, నర్సింగ్ మరియు రోగి రికార్డులు.",
-    "ओपीडी, नर्सिंग और रोगी रिकॉर्ड।",
-    "او پی ڈی، نرسنگ اور مریض ریکارڈ۔",
-  ],
-  "Laboratory, radiology and pharmacy.": [
-    "ప్రయోగశాల, రేడియాలజీ మరియు ఫార్మసీ.",
-    "प्रयोगशाला, रेडियोलॉजी और फ़ार्मेसी।",
-    "لیبارٹری، ریڈیالوجی اور فارمیسی۔",
-  ],
-  "Charges, invoices and authorised finance workflows.": [
-    "ఛార్జీలు, బిల్లులు మరియు అధీకృత ఆర్థిక ప్రక్రియలు.",
-    "शुल्क, बिल और अधिकृत वित्तीय प्रक्रियाएँ।",
-    "فیس، بل اور مجاز مالی کارروائیاں۔",
-  ],
-  "People, inventory and facilities.": [
-    "సిబ్బంది, నిల్వలు మరియు సౌకర్యాలు.",
-    "कर्मचारी, भंडार और सुविधाएँ।",
-    "عملہ، ذخیرہ اور سہولیات۔",
-  ],
-  "Patient portal and communication.": [
-    "రోగి పోర్టల్ మరియు సమాచార మార్పిడి.",
-    "रोगी पोर्टल और संवाद।",
-    "مریض پورٹل اور رابطہ۔",
-  ],
+type Site = Translation & {tagline?:string; description?:string; about?:string; established_year?:number; accreditations?:string[];
+  certifications?:string[]; ambulance_number?:string; logo_url?:string; banner_url?:string; hero_title?:string;
+  hero_description?:string; cta?:Link; navigation?:Link[]; footer_links?:Link[]; social_links?:Link[];
+  enquiry_categories?:string[]; enquiry_department_ids?:string[]; appointment_department_ids?:string[]; appointment_instructions?:string;
+  copyright?:string; section_order?:string[]; visible_sections?:string[]; statistics?:{label:string;value:string}[] };
+type Department = Translation & {id:string; name:string; description:string; image_url?:string; featured:boolean; allows_appointments:boolean};
+type Doctor = Translation & {id:string; display_name:string; designation?:string; qualifications?:string; experience?:string;
+  biography?:string; image_url?:string; department_id:string; department_name:string; specialization_name?:string;
+  featured:boolean; booking_enabled:boolean; consultation_times?:{weekday:number;start_time:string;end_time:string}[]};
+type Service = {id:string; image_url?:string; title_en:string; title_te?:string; description_en:string; description_te?:string};
+type Notice = Translation & {id:string; title:string; body:string; priority:string};
+type Page = {slug:string; title_en:string; title_te?:string; summary_en?:string; summary_te?:string};
+type Detail = Page & {hero_image_url?:string; hero_title_en?:string; hero_subtitle_en?:string; body_sections?:{heading?:string;body?:string}[];
+  meta_title?:string; meta_description?:string};
+type Overview = {hospital:Hospital; settings:{public_enquiries_enabled:boolean;public_appointment_requests_enabled:boolean;
+  directions_url?:string; consultation_hours_en?:string; emergency_banner_en?:string}|null;
+  navigation_pages:Page[]; featured_services:Service[];
+  presentation:{site:Site|null; departments:Department[]; doctors:Doctor[]; announcements:Notice[]}};
+
+const words: Record<string,string[]> = {
+  Home:["Home","హోమ్","होम","ہوم"], About:["About","మా గురించి","परिचय","تعارف"],
+  Services:["Services","సేవలు","सेवाएँ","خدمات"], Departments:["Departments","విభాగాలు","विभाग","شعبے"],
+  Doctors:["Doctors","వైద్యులు","डॉक्टर","ڈاکٹر"], Contact:["Contact","సంప్రదింపు","संपर्क","رابطہ"],
+  Login:["Login","లాగిన్","लॉगिन","لاگ ان"], Book:["Request appointment","అపాయింట్‌మెంట్ అభ్యర్థన","अपॉइंटमेंट अनुरोध","ملاقات کی درخواست"],
+  Enquiry:["Send enquiry","విచారణ పంపండి","पूछताछ भेजें","استفسار بھیجیں"],
+  Notices:["Notices","ప్రకటనలు","सूचनाएँ","اطلاعات"], Statistics:["Hospital information","ఆసుపత్రి సమాచారం","अस्पताल जानकारी","ہسپتال کی معلومات"],
+  Loading:["Loading hospital information…","సమాచారం లోడ్ అవుతోంది…","जानकारी लोड हो रही है…","معلومات لوڈ ہو رہی ہیں…"],
+  Error:["Hospital information is unavailable. Please try again.","సమాచారం అందుబాటులో లేదు.","जानकारी उपलब्ध नहीं है।","معلومات دستیاب نہیں ہیں۔"],
+  Empty:["No published information available.","ప్రచురించిన సమాచారం లేదు.","प्रकाशित जानकारी उपलब्ध नहीं है।","شائع شدہ معلومات دستیاب نہیں۔"],
+  Retry:["Retry","మళ్లీ ప్రయత్నించండి","फिर प्रयास करें","دوبارہ کوشش کریں"],
 };
-export function getPublicText(lang: number, key: string) {
-  return lang ? (homepageCopy[key]?.[lang - 1] ?? key) : key;
+const tr = (key:string,lang:number)=>words[key]?.[lang]??key;
+const base = "/api/v1/website/";
+function LinkItem({link}:{link:Link}) {
+  return <a href={link.href} rel={link.href.startsWith("https:")?"noopener noreferrer":undefined}>{link.label}</a>;
+}
+function Intake({mode, data, close, initialDoctor}:{mode:"appointment"|"enquiry";data:Overview;close:()=>void;initialDoctor?:Doctor}) {
+  const [busy,setBusy]=useState(false), [error,setError]=useState(""), [receipt,setReceipt]=useState("");
+  const [attempt,setAttempt]=useState(()=>crypto.randomUUID());
+  const [department,setDepartment]=useState(initialDoctor?.department_id??""), [doctor,setDoctor]=useState(initialDoctor?.id??""), [date,setDate]=useState("");
+  const [slots,setSlots]=useState<{start_ist:string;end_ist:string;status:string}[]|null>(null);
+  const [slotError,setSlotError]=useState("");
+  useEffect(()=>{
+    setSlots(null);setSlotError("");
+    if(!doctor||!date||mode!=="appointment")return;
+    const controller=new AbortController();
+    const query=new URLSearchParams({date,department_id:department});
+    apiRequestLive<{slots:{start_ist:string;end_ist:string;status:string}[]}>(base+"public/doctors/"+encodeURIComponent(doctor)+"/availability/?"+query,{signal:controller.signal})
+      .then(r=>{if(!controller.signal.aborted)setSlots(r.data.slots.filter(s=>s.status==="available"));})
+      .catch(()=>{if(!controller.signal.aborted)setSlotError("Availability could not be loaded. Please choose another date or try again.");});
+    return ()=>controller.abort();
+  },[doctor,date,department,mode]);
+  async function submit(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault();setBusy(true);setError("");
+    const f=new FormData(e.currentTarget);
+    const payload=mode==="appointment"?{
+      requester_name:f.get("name"),mobile_number:f.get("phone"),email:f.get("email")||"",
+      department_id:f.get("department"),doctor_id:f.get("doctor")||null,preferred_date:f.get("date"),preferred_slot_note:f.get("slot")||"",
+      visit_reason:f.get("message"),consent_to_contact:f.get("consent")==="on",
+    }:{full_name:f.get("name"),mobile_number:f.get("phone"),email:f.get("email")||"",
+      subject:f.get("subject"),message:f.get("message"),enquiry_type:f.get("category")||"general",
+      department_id:f.get("department")||null};
+    try {
+      const r=await apiRequestLive<{request_number?:string;enquiry_number?:string}>(base+"public/"+(mode==="appointment"?"appointment-requests/":"enquiries/"),
+        {method:"POST",headers:{"Idempotency-Key":attempt},body:JSON.stringify(payload)});
+      setReceipt(r.data.request_number||r.data.enquiry_number||"Submitted");
+    } catch {setError("Unable to submit. Check the details and try again.");}
+    finally {setBusy(false);}
+  }
+  return <div className="public-intake" role="dialog" aria-modal="true" aria-label={mode==="appointment"?"Appointment request":"Public enquiry"}>
+    <div className="secure-card"><button type="button" className="outline" onClick={close}>Close</button>
+      <h2>{mode==="appointment"?"Request an appointment":"Send an enquiry"}</h2>
+      {receipt?<p role="status">Reference: {receipt}</p>:<form onSubmit={submit} onChange={()=>setAttempt(crypto.randomUUID())}>
+        <label>Name<input name="name" required maxLength={160}/></label>
+        <label>Mobile number<input name="phone" required type="tel" maxLength={20}/></label>
+        <label>Email (optional)<input name="email" type="email"/></label>
+        {mode==="appointment"?<>
+          {data.presentation.site?.appointment_instructions&&<p>{data.presentation.site.appointment_instructions}</p>}
+          <label>Department<select name="department" required value={department} onChange={e=>{setDepartment(e.target.value);setDoctor("");}}><option value="">Select department</option>
+            {data.presentation.departments.filter(d=>d.allows_appointments&&(!data.presentation.site?.appointment_department_ids||data.presentation.site.appointment_department_ids.includes(d.id))).map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+          <label>Doctor (optional)<select name="doctor" value={doctor} onChange={e=>setDoctor(e.target.value)} disabled={!department}><option value="">Any available doctor</option>
+            {data.presentation.doctors.filter(d=>d.department_id===department&&d.booking_enabled).map(d=><option key={d.id} value={d.id}>{d.display_name}</option>)}</select></label>
+          <label>Preferred date<input name="date" type="date" required value={date} onChange={e=>setDate(e.target.value)}/></label>
+          {doctor&&date&&<div role="status">{slotError||(!slots?"Checking availability…":slots.length?"Available times (IST)":"No available times on this date.")}
+            {slots&&slots.length>0&&<label>Preferred time (optional)<select name="slot" key={doctor+date}><option value="">No preference</option>{slots.map(s=><option key={s.start_ist} value={s.start_ist+"–"+s.end_ist+" IST"}>{s.start_ist}–{s.end_ist}</option>)}</select></label>}
+            <p>Requests require staff confirmation. Times are subject to change.</p></div>}
+          <label><input name="consent" type="checkbox" required/> I agree to be contacted about this request.</label>
+        </>:<>
+          <label>Category<select name="category" required>{(data.presentation.site?.enquiry_categories??["general","service_info","feedback","directions","corporate"]).map(c=><option key={c} value={c}>{c.replaceAll("_"," ")}</option>)}</select></label>
+          <label>Department (optional)<select name="department"><option value="">General enquiries</option>{data.presentation.departments.filter(d=>!data.presentation.site?.enquiry_department_ids||data.presentation.site.enquiry_department_ids.includes(d.id)).map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+          <label>Subject<input name="subject" required maxLength={200}/></label></>}
+        <label>{mode==="appointment"?"Reason for visit":"Message"}<textarea name="message" required maxLength={mode==="appointment"?300:2000}/></label>
+        {error && <p role="alert">{error}</p>}<button className="primary" disabled={busy}>Submit</button>
+      </form>}
+    </div>
+  </div>;
 }
 export function PublicCare() {
-  const { lang, controls } = usePreferences();
-  const navigate = useNavigate();
-  const t = (key: string) => getPublicText(lang, key);
-  const openLogin = () => navigate("/login");
-  const openPatientPortal = () => navigate("/login/patient");
-  const jump = (id: string) => document.getElementById(id)?.scrollIntoView();
-  const [selected, setSelected] = useState(0);
-  return (
-    <div className="public-care">
-      <div className="hospital-strip">
-        <span>{t("24×7 Emergency & Patient Support")}</span>
-        <div className="hospital-strip__scroller" aria-label="Hospital locations">
-          <span className="hospital-strip__track">
-            <span>Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
-            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
-            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
-            <span aria-hidden="true">Lakshmi Kishore Super Speciality Hospital · Proddatur</span>
-          </span>
-        </div>
-      </div>
-      <header>
-        <button className="brand" onClick={() => jump("home")}>
-          <b>✚</b>
-          <span>
-            NextCare <small>{t("Hospital Management")}</small>
-          </span>
-        </button>
-        <nav>
-          {[
-            ["Home", "home"],
-            ["About Hospital", "about"],
-            ["Services", "services"],
-            ["Contact", "contact"],
-          ].map(([name, id]) => (
-            <button key={id} onClick={() => jump(id)}>
-              {t(name)}
-            </button>
-          ))}
-        </nav>
-        {controls}
-        <button className="outline" onClick={openLogin}>
-          {t("Login")}
-        </button>
-      </header>
-      <main id="home">
-        <section className="hero">
-          <div>
-            <span className="eyebrow">{t("CONNECTED CARE, MADE HUMAN")}</span>
-            <h1>
-              {t("Exceptional care.")}
-              <br />
-              {t("Every step of the way.")}
-            </h1>
-            <p>
-              {t(
-                "One hospital platform for patients, clinical teams, diagnostics and operations—with clarity, dignity and confidence.",
-              )}
-            </p>
-            <div className="row">
-              <button className="primary" onClick={openPatientPortal}>
-                {t("Patient portal")}
-                <i>→</i>
-              </button>
-              <button className="text" onClick={() => jump("services")}>
-                {t("Explore services ↓")}
-              </button>
-            </div>
-            <small className="trust">
-              {t("● Secure role-based access 　 ● Connected patient record")}
-            </small>
-          </div>
-          <div className="hero-art">
-            <strong>✚</strong>
-            <div>
-              {t("Patient-first care")}
-              <small>{t("Every visit, connected")}</small>
-            </div>
-            <div>
-              {t("24/7 Clinical readiness")}
-              <small>{t("Teams working as one")}</small>
-            </div>
-          </div>
-        </section>
-        <section
-          className="care-actions"
-          style={{
-            width: "100vw",
-            maxWidth: "none",
-            marginLeft: "calc(50% - 50vw)",
-            marginRight: "calc(50% - 50vw)",
-            borderRadius: 0,
-          }}
-        >
-          {[
-            "Find a doctor",
-            "Book an appointment",
-            "Patient portal",
-            "Hospital services",
-            "Emergency care",
-          ].map((label, i) => (
-            <button
-              key={label}
-              onClick={
-                i === 2
-                  ? openPatientPortal
-                  : () =>
-                      jump(i < 2 ? "doctors" : i === 3 ? "services" : "contact")
-              }
-            >
-              <b>{["⌕", "□", "♡", "✚", "!"][i]}</b>
-              {t(label)}
-              <i>→</i>
-            </button>
-          ))}
-        </section>
-        <Directory lang={lang} />
-        <section id="about" className="section about">
-          <div>
-            <span className="eyebrow">{t("ABOUT NEXTCARE")}</span>
-            <h2>{t("Care is better when every service is connected.")}</h2>
-          </div>
-          <div>
-            <p className="lead">
-              {t(
-                "NextCare supports the whole hospital experience—from patient registration to clinical care, diagnostics, medicines and transparent billing.",
-              )}
-            </p>
-            <p>
-              {t(
-                "Authorised teams work from dependable information while patient data stays protected by role and workspace.",
-              )}
-            </p>
-            <button className="text" onClick={openLogin}>
-              {t("Explore the platform →")}
-            </button>
-          </div>
-        </section>
-        <section id="services" className="section">
-          <span className="eyebrow">{t("KEY SPECIALTIES & SERVICES")}</span>
-          <h2>{t("Key Specialties & Services")}</h2>
-          <p className="intro">
-            {t(
-              "Explore the hospital specialties and services available to patients and families.",
-            )}
-          </p>
-          <div className="service-layout">
-            <div className="tabs">
-              {services.map(([icon, name], i) => (
-                <button
-                  className={selected === i ? "active" : ""}
-                  onClick={() => setSelected(i)}
-                  key={t(name)}
-                >
-                  <b>{icon}</b>
-                  {t(name)}
-                  <i>→</i>
-                </button>
-              ))}
-            </div>
-            <article>
-              <b className="symbol">{services[selected][0]}</b>
-              <span className="eyebrow">
-                NEXTCARE {String(selected + 1).padStart(2, "0")}
-              </span>
-              <h3>{t(services[selected][1])}</h3>
-              <p>{t(services[selected][2])}</p>
-              <button className="primary" onClick={openLogin}>
-                {t("Open secure access ")}
-                <i>→</i>
-              </button>
-            </article>
-          </div>
-        </section>
-        <section id="contact" className="section contact">
-          <div>
-            <span className="eyebrow">{t("VISIT & CONTACT")}</span>
-            <h2>{t("Here when you need us.")}</h2>
-            <p className="lead">
-              Lakshmi Kishore Super Speciality Hospital
-              <br />
-              5-1895, Gitashram Rd, Sri Ram Nagar, Venkateswara Pet,
-              <br />
-              Gandhi Road, Proddatur, Andhra Pradesh 516360
-            </p>
-            <p className="contact-phone"><strong>Phone:</strong> +91 90002 49144</p>
-          </div>
-          <aside>
-            <h3>Timings</h3>
-            <div className="contact-hours">
-              <p><b>Mon - Thu</b><br />08:00 AM - 03:00 PM<br />05:00 PM - 10:00 PM</p>
-              <p><b>Fri</b><br />12:00 AM - 10:00 PM</p>
-              <p><b>Sat</b><br />12:00 AM - 08:00 PM</p>
-              <p><b>Sun</b><br />12:00 AM - 07:00 PM</p>
-            </div>
-          </aside>
-        </section>
-      </main>
-      <footer>
-        <a href="/staff-login">{t("Staff login")}</a>
-        <span className="brand">
-          <b>✚</b>NextCare
-        </span>
-        <span>
-          {t("Connected care for patients, families and hospital teams.")}
-        </span>
-        <span>{t("© 2026 Lakshmi Kishore Super Speciality Hospital")}</span>
-      </footer>
-    </div>
-  );
+  const {lang,controls}=usePreferences();
+  const t=(key:string)=>tr(key,lang);
+  const [params,setParams]=useSearchParams();
+  const slug=params.get("page");
+  const directory=params.get("directory");
+  const [data,setData]=useState<Overview|null>(null), [detail,setDetail]=useState<Detail|null>(null);
+  const [allServices,setAllServices]=useState<Service[]>([]);
+  const [documents,setDocuments]=useState<{id:string;label:string}[]>([]);
+  const [state,setState]=useState<"loading"|"ready"|"error">("loading");
+  const [attempt,setAttempt]=useState(0);
+  const [intake,setIntake]=useState<"appointment"|"enquiry"|null>(null);
+  const [selectedDoctor,setSelectedDoctor]=useState<Doctor|undefined>();
+  useEffect(()=>{
+    const controller=new AbortController();
+    setState("loading");setDetail(null);
+    async function services() {
+      if(directory!=="services") return [];
+      const items:Service[]=[];
+      for(let page=1;page<=100;page++) {
+        const response=await apiRequestLive<Service[]>(base+"public/services/?page="+page+"&page_size=100",{signal:controller.signal});
+        items.push(...response.data);
+        if(page>=Number(response.meta.pagination?.total_pages??1)) break;
+      }
+      return items;
+    }
+    Promise.all([
+      apiRequestLive<Overview>(base+"public/overview/",{signal:controller.signal}),
+      slug?apiRequestLive<Detail>(base+"public/pages/"+encodeURIComponent(slug)+"/",{signal:controller.signal}):Promise.resolve(null),
+      services(),
+      directory==="documents"?apiRequestLive<{id:string;label:string}[]>(base+"public/documents/",{signal:controller.signal}):Promise.resolve(null)
+    ]).then(([overview,page,serviceList,docs])=>{if(!controller.signal.aborted){setData(overview.data);setDetail(page?.data??null);setAllServices(serviceList);setDocuments(docs?.data??[]);setState("ready");}})
+      .catch(()=>{if(!controller.signal.aborted){setData(null);setState("error");}});
+    return ()=>controller.abort();
+  },[slug,directory,attempt]);
+  useEffect(()=>{
+    document.title=detail?.meta_title||detail?.title_en||data?.hospital.hospital_name||"NextCare";
+    const tag=document.querySelector('meta[name="description"]')??document.createElement("meta");
+    tag.setAttribute("name","description");tag.setAttribute("content",detail?.meta_description??"");
+    if(!tag.parentNode)document.head.appendChild(tag);
+    return ()=>{tag.remove();};
+  },[detail,data]);
+  const site=data?.presentation.site?localized(data.presentation.site,lang):null, hospital=data?.hospital;
+  const jump=(id:string)=>{if(slug){setParams({});setTimeout(()=>document.getElementById(id)?.scrollIntoView(),100);}
+    else document.getElementById(id)?.scrollIntoView();};
+  const sections=site?.section_order??["hero","departments","doctors","services","about","statistics","announcements","contact"];
+  const visible=site?.visible_sections??sections;
+  const pages=data?.navigation_pages??[];
+  function section(id:string) {
+    if(!data || !hospital) return null;
+    switch(id) {
+      case "hero": return <section key={id} id="home" className="hero">
+        <div>{site?.tagline && <span className="eyebrow">{site.tagline}</span>}
+          <h1>{site?.hero_title||hospital.hospital_name}</h1><p>{site?.hero_description||site?.description}</p>
+          <div className="row">{data.settings?.public_appointment_requests_enabled && <button className="primary" onClick={()=>setIntake("appointment")}>{t("Book")} →</button>}
+          {site?.cta && <LinkItem link={site.cta}/>}</div></div>
+        {site?.banner_url?<img className="public-banner" src={site.banner_url} alt=""/>:<div className="hero-art"><strong>✚</strong><div>{hospital.hospital_name}</div></div>}
+      </section>;
+      case "departments": return <section key={id} id="departments" className="section"><h2>{t("Departments")}</h2>
+        <div className="service-grid">{data.presentation.departments.filter(d=>d.featured).map(d=>localized(d,lang)).map(d=><article key={d.id}>{d.image_url&&<img className="public-banner" src={d.image_url} alt=""/>}<h3>{d.name}</h3><p>{d.description}</p></article>)}</div>
+        <button className="outline" onClick={()=>setParams({directory:"departments"})}>{t("Departments")} →</button></section>;
+      case "doctors": return <section key={id} id="doctors" className="section"><h2>{t("Doctors")}</h2>
+        {data.presentation.doctors.filter(d=>d.featured).map(d=>localized(d,lang)).map(d=><article className="doctor-row" key={d.id}>{d.image_url&&<img className="public-avatar" src={d.image_url} alt=""/>}
+          <div><h3>{d.display_name}</h3><p>{[d.designation,d.specialization_name,d.department_name,d.qualifications,d.experience].filter(Boolean).join(" · ")}</p><p>{d.biography}</p>
+            {d.consultation_times?.map((time,i)=><p key={i}>Day {time.weekday} · {time.start_time}–{time.end_time}</p>)}</div>
+          {d.booking_enabled&&data.settings?.public_appointment_requests_enabled&&<button className="primary" onClick={()=>{setSelectedDoctor(d);setIntake("appointment");}}>{t("Book")}</button>}</article>)}
+        <button className="outline" onClick={()=>setParams({directory:"doctors"})}>{t("Doctors")} →</button></section>;
+      case "services": return <section key={id} id="services" className="section"><h2>{t("Services")}</h2><div className="service-grid">
+        {data.featured_services.map(s=><article key={s.id}>{s.image_url&&<img className="public-banner" src={s.image_url} alt=""/>}<h3>{lang===1&&s.title_te?s.title_te:s.title_en}</h3><p>{lang===1&&s.description_te?s.description_te:s.description_en}</p></article>)}</div>
+        <button className="outline" onClick={()=>setParams({directory:"services"})}>{t("Services")} →</button></section>;
+      case "about": return <section key={id} id="about" className="section about"><div><span className="eyebrow">{t("About")}</span><h2>{hospital.hospital_name}</h2></div>
+        <div><p>{site?.about||site?.description}</p>{site?.established_year&&<p>Established {site.established_year}</p>}
+          {[...(site?.accreditations??[]),...(site?.certifications??[])].map(x=><p key={x}>{x}</p>)}</div></section>;
+      case "statistics": return site?.statistics?.length?<section key={id} className="section"><h2>{t("Statistics")}</h2><div className="service-grid">
+        {site.statistics.map(s=><article key={s.label}><h3>{s.value}</h3><p>{s.label}</p></article>)}</div></section>:null;
+      case "announcements": return data.presentation.announcements.length?<section key={id} className="section"><h2>{t("Notices")}</h2>
+        {data.presentation.announcements.map(n=>localized(n,lang)).map(n=><article key={n.id}><h3>{n.title}</h3><p>{n.body}</p></article>)}</section>:null;
+      case "contact": return <section key={id} id="contact" className="section contact"><div><h2>{t("Contact")}</h2>
+        <p className="lead">{hospital.hospital_name}<br/>{[hospital.address_line,hospital.district,hospital.state,hospital.pin_code].filter(Boolean).join(", ")}</p>
+        {hospital.contact_number&&<p><a href={"tel:"+hospital.contact_number}>{hospital.contact_number}</a></p>}
+        {hospital.emergency_number&&<p>Emergency · <a href={"tel:"+hospital.emergency_number}>{hospital.emergency_number}</a></p>}
+        {site?.ambulance_number&&<p>Ambulance · <a href={"tel:"+site.ambulance_number}>{site.ambulance_number}</a></p>}
+        {hospital.email&&<p><a href={"mailto:"+hospital.email}>{hospital.email}</a></p>}
+        {data.settings?.directions_url?.startsWith("https://")&&<a href={data.settings.directions_url}>Directions</a>}
+        {data.settings?.public_enquiries_enabled&&<button className="primary" onClick={()=>setIntake("enquiry")}>{t("Enquiry")}</button>}</div>
+        <aside><p>{data.settings?.consultation_hours_en}</p><p>{data.settings?.emergency_banner_en}</p></aside></section>;
+      default:return null;
+    }
+  }
+  return <div className="public-care" dir={lang===3?"rtl":"ltr"}>
+    <div className="hospital-strip"><span>{hospital?.hospital_name||"NextCare"}</span>{hospital?.emergency_number && <a href={"tel:"+hospital.emergency_number}>Emergency · {hospital.emergency_number}</a>}</div>
+    <header><button className="brand" onClick={()=>{setParams({});jump("home");}}>{site?.logo_url?<img className="public-logo" src={site.logo_url} alt=""/>:<b>✚</b>}<span>{hospital?.hospital_name||"NextCare"}</span></button>
+      <nav>{site?.navigation?.length?site.navigation.map(l=><LinkItem key={l.label} link={l}/>):["Home","About","Services","Contact"].map((n,i)=><button key={n} onClick={()=>jump(["home","about","services","contact"][i])}>{t(n)}</button>)}
+      {pages.map(p=><button key={p.slug} onClick={()=>setParams({page:p.slug})}>{lang===1&&p.title_te?p.title_te:p.title_en}</button>)}</nav>
+      {controls}<a className="outline" href="/login">{t("Login")}</a></header>
+    <main id="home">
+      {state==="loading" && <section className="section" role="status">{t("Loading")}</section>}
+      {state==="error" && <section className="section" role="alert"><p>{t("Error")}</p><button className="outline" onClick={()=>setAttempt(x=>x+1)}>{t("Retry")}</button></section>}
+      {state==="ready" && directory && data && <section className="section"><button className="outline" onClick={()=>setParams({})}>← {t("Home")}</button>
+        <h1>{t(directory==="departments"?"Departments":directory==="doctors"?"Doctors":directory==="documents"?"Public documents":"Services")}</h1>
+        <div className="service-grid">
+          {directory==="departments" && data.presentation.departments.map(d=>localized(d,lang)).map(d=><article key={d.id}><h2>{d.name}</h2><p>{d.description}</p></article>)}
+          {directory==="doctors" && data.presentation.doctors.map(d=>localized(d,lang)).map(d=><article key={d.id}>{d.image_url&&<img className="public-banner" src={d.image_url} alt=""/>}<h2>{d.display_name}</h2><p>{d.department_name} · {d.designation}</p>
+            <p>{d.specialization_name} · {d.qualifications}</p><p>{d.experience}</p><p>{d.biography}</p>
+            {d.consultation_times?.map((t,i)=><p key={i}>{["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"][t.weekday-1]} · {t.start_time}–{t.end_time}</p>)}
+            {d.booking_enabled&&data.settings?.public_appointment_requests_enabled&&<button className="primary" onClick={()=>{setSelectedDoctor(d);setIntake("appointment");}}>{t("Book")}</button>}</article>)}
+          {directory==="documents" && documents.map(d=><article key={d.id}><a href={base+"public/documents/"+d.id+"/"}>{d.label} · PDF</a></article>)}
+          {directory==="services" && allServices.map(s=><article key={s.id}>{s.image_url&&<img className="public-banner" src={s.image_url} alt=""/>}<h2>{lang===1&&s.title_te?s.title_te:s.title_en}</h2><p>{lang===1&&s.description_te?s.description_te:s.description_en}</p></article>)}
+        </div></section>}
+      {state==="ready" && !directory && (detail?<article className="section"><button className="outline" onClick={()=>setParams({})}>← {t("Home")}</button>
+        {detail.hero_image_url&&<img className="public-banner" src={detail.hero_image_url} alt=""/>}
+        <h1>{lang===1&&detail.title_te?detail.title_te:detail.hero_title_en||detail.title_en}</h1><p>{detail.hero_subtitle_en||detail.summary_en}</p>
+        {detail.body_sections?.map((s,i)=><section key={i}><h2>{s.heading}</h2><p>{s.body}</p></section>)}</article>:
+        sections.filter(id=>visible.includes(id)).map(section))}
+    </main>
+    <footer><a href="/staff-login">Staff login</a><span>{hospital?.hospital_name}</span>
+      {site?.footer_links?.map(l=><LinkItem key={l.label} link={l}/>)}{site?.social_links?.map(l=><LinkItem key={l.label} link={l}/>)}
+      <span>{site?.copyright}</span></footer>
+    {intake&&data&&<Intake mode={intake} data={data} initialDoctor={selectedDoctor} close={()=>{setIntake(null);setSelectedDoctor(undefined);}}/>}
+  </div>;
 }

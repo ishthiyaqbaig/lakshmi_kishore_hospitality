@@ -465,3 +465,16 @@ html[data-theme="dark"] .system .hub p {
     padding-inline: 16px;
   }
 }
+
+
+.public-logo { width: 42px; height: 42px; object-fit: contain; border-radius: 8px; }
+.public-banner { max-width: 100%; max-height: 340px; object-fit: cover; border-radius: 16px; }
+.public-avatar { width: 76px; height: 76px; object-fit: cover; border-radius: 12px; }
+.public-intake { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+  padding: 1rem; background: rgb(16 45 67 / 55%); overflow-y: auto; }
+.public-intake .secure-card { width: min(100%, 480px); max-height: 90vh; overflow-y: auto;
+  background: var(--bg, white); padding: 1.5rem; border-radius: 16px; }
+.public-intake form, .public-intake label { display: grid; gap: .5rem; }
+.public-intake form { gap: .9rem; }
+.public-intake input, .public-intake select, .public-intake textarea {
+  border: 1px solid var(--line); border-radius: 8px; padding: .6rem; color: inherit; background: var(--bg, white); }
