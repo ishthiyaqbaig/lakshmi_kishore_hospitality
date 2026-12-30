@@ -1,6 +1,9 @@
 import "./inventoryDashboard.css";
+import { Boxes, CircleAlert, Clock3, Filter, RotateCcw, RefreshCw, Wallet, PackageOpen } from "lucide-react";
+import { useInventoryOverviewText } from "./inventoryOverviewText";
+import { DashboardMetric } from "@/components/shared/DashboardMetric";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Card } from "@/components/ui/card";
 import { apiRequestLive, apiUrl, type ApiErrorEnvelope } from "@/lib/api/client";
@@ -43,7 +46,7 @@ type MovementPreview = { id: string; movement_number: string; movement_type: str
 type Tab = "Overview" | "Stock Requests" | "Transfers & Returns" | "Stock Verification" | "Stock Alerts" | "Reports";
 
 const NAV_TABS: Tab[] = ["Overview", "Stock Requests", "Transfers & Returns", "Stock Verification", "Stock Alerts", "Reports"];
-const COLORS = ["#0f766e", "#1d4ed8", "#7c3aed", "#d97706", "#dc2626"];
+const healthColor = (name: string) => ({ healthy: "var(--nc-success)", "low stock": "var(--nc-warning)", "out of stock": "var(--nc-error)", unclassified: "var(--nc-muted)" } as Record<string, string>)[name] || "var(--nc-muted)";
 const readable = (value: string) => value.replaceAll("_", " ");
 
 function endpointFor(tab: Tab) {
@@ -57,10 +60,11 @@ function endpointFor(tab: Tab) {
 }
 
 function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+  const t = useInventoryOverviewText();
   return (
     <Card className="inv-chart min-w-0 space-y-3 p-5">
-      <h3>{title}</h3>
-      {note && <p className="text-xs text-muted-foreground">{note}</p>}
+      <h3>{t(title)}</h3>
+      {note && <p className="text-xs text-muted-foreground">{t(note)}</p>}
       {children}
     </Card>
   );
@@ -75,6 +79,7 @@ type InventoryPermission = { module_code: string; resource_code: string; action:
 export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }: {
   activeTab?: string; permissions?: readonly InventoryPermission[];
 }) {
+  const t = useInventoryOverviewText();
   const can = (resource: string, action: string) => permissions.some(p =>
     p.module_code === "FR-INV" && p.resource_code === resource && p.action === action
   );
@@ -231,8 +236,8 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
   ];
 
   return (
-    <section className="inv-workspace" aria-label="Inventory management">
-      <nav aria-label="Inventory sections" className="flex flex-wrap gap-2">
+    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : ""}`} aria-label="Inventory management">
+      <nav aria-label="Inventory sections" className="inv-navigation flex flex-wrap gap-2">
         {NAV_TABS.map((item) => {
           const active = tab === item;
           return (
@@ -243,7 +248,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
               onClick={() => { setRecordFilter(""); setRecordPage(1); setDetail(""); setTab(item); }}
               className={`rounded-lg border px-4 py-2 text-sm font-medium focus-visible:ring-2 ${active ? "bg-teal-700 text-white" : "bg-background text-foreground hover:bg-accent"}`}
             >
-              {item}
+              {t(item)}
             </button>
           );
         })}
@@ -251,56 +256,53 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
 
       {tab === "Overview" && (
         <>
-          <Card className="inv-scope space-y-4 p-5">
-            <div className="inv-heading">
+          <header className="inv-overview-header">
+            <div className="inv-header-title">
+              <span className="inv-header-icon" aria-hidden="true"><Boxes size={23} /></span>
               <div>
-                <div className="inv-eyebrow">INVENTORY OVERVIEW</div>
-                <h2>Inventory at a glance</h2>
-                <p>Monitor stock valuation, FEFO batch expiry, replenishment alerts and store workflows across your authorized scope.</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {canViewRequests && <button type="button" className="inv-secondary" onClick={() => drill("Stock Requests")}>Department requests</button>}
-                <button type="button" className="inv-primary" onClick={() => drill("Stock Requests")}>
-                  Open operational workflows
-                </button>
+                <div className="inv-eyebrow">{t('Supply chain / Inventory')}</div>
+                <h2>{t('Inventory at a glance')}</h2>
+                <p>{t('Monitor stock levels, valuation and operational priorities across your authorized stores.')}</p>
               </div>
             </div>
-            <form onSubmit={applyOverviewFilters} className="flex flex-wrap items-end gap-3 pt-1">
-              <label className="grid gap-1">
-                Store
-                <select aria-label="Store" value={draftStore} onChange={(e) => setDraftStore(e.target.value)}>
-                  <option value="all">All authorized stores</option>
-                  {stores.map((s) => (
-                    <option key={s.id} value={s.id}>{s.store_code} — {s.name}</option>
-                  ))}
+            {canViewRequests && <button type="button" className="inv-primary" onClick={() => drill("Stock Requests")}><PackageOpen size={16} aria-hidden="true" /> {t("Department requests")}</button>}
+          </header>
+          <section className="inv-filter-panel" aria-label="Inventory reporting filters">
+            <div className="inv-filter-heading"><Filter size={16} aria-hidden="true" /><h3>{t('Reporting filters')}</h3></div>
+            <form onSubmit={applyOverviewFilters} className="inv-filter-toolbar">
+              <label>{t("Store")}
+                <select aria-label={t('Store')} value={draftStore} onChange={(e) => setDraftStore(e.target.value)}>
+                  <option value="all">{t('All authorized stores')}</option>
+                  {stores.map((s) => <option key={s.id} value={s.id}>{s.store_code} — {s.name}</option>)}
                 </select>
               </label>
-              <label className="grid gap-1">
-                Category
-                <select aria-label="Category" value={draftCategory} onChange={(e) => setDraftCategory(e.target.value)}>
-                  <option value="all">All categories</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.name}>{c.code} — {c.name}</option>
-                  ))}
+              <label>{t("Category")}
+                <select aria-label={t('Category')} value={draftCategory} onChange={(e) => setDraftCategory(e.target.value)}>
+                  <option value="all">{t('All categories')}</option>
+                  {categories.map((c) => <option key={c.id} value={c.name}>{c.code} — {c.name}</option>)}
                 </select>
               </label>
-              <label className="grid gap-1">
-                Reporting period
-                <select aria-label="Period" value={draftPeriod} onChange={(e) => setDraftPeriod(e.target.value)}>
-                  <option value="7d">Last 7 days</option>
-                  <option value="30d">Last 30 days</option>
-                  <option value="90d">Last 90 days</option>
-                  <option value="365d">Last 365 days</option>
+              <label>{t("Reporting period")}
+                <select aria-label={t("Period")} value={draftPeriod} onChange={(e) => setDraftPeriod(e.target.value)}>
+                  <option value="7d">{t("Last 7 days")}</option>
+                  <option value="30d">{t("Last 30 days")}</option>
+                  <option value="90d">{t("Last 90 days")}</option>
+                  <option value="365d">{t("Last 365 days")}</option>
                 </select>
               </label>
-              <button type="submit" className="inv-primary">Apply</button>
-              <button type="button" className="inv-secondary" onClick={clearOverviewFilters}>Clear</button>
-              <button type="button" className="inv-secondary" disabled={loading} onClick={() => setRefresh((x) => x + 1)}>Refresh</button>
+              <div className="inv-filter-actions">
+                <button type="submit" className="inv-primary">{t('Apply')}</button>
+                <button type="button" className="inv-secondary" onClick={clearOverviewFilters}><RotateCcw size={14} aria-hidden="true" /> {t("Reset")}</button>
+                <button type="button" className="inv-secondary" disabled={loading} onClick={() => setRefresh((x) => x + 1)}><RefreshCw size={14} aria-hidden="true" /> {t("Refresh")}</button>
+              </div>
             </form>
-            <p className="text-xs text-muted-foreground">
-              Applied scope: {store === "all" ? "All authorized stores" : stores.find((s) => s.id === store)?.name || store} · {category === "all" ? "All categories" : category} · Period {period} · Asia/Kolkata
+            <p className="inv-applied" aria-live="polite">
+              <strong>{t('Applied scope')}</strong>
+              <span>{store === "all" ? t("All authorized stores") : stores.find((s) => s.id === store)?.name || store}</span>
+              <span>{category === "all" ? t("All categories") : category}</span>
+              <span>Last {period.replace("d", "")} days · Asia/Kolkata</span>
             </p>
-          </Card>
+          </section>
 
           {loading ? (
             <Card className="p-6" role="status">Loading live inventory analytics…</Card>
@@ -313,63 +315,35 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
             </Card>
           ) : overview && (
             <>
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <Card className="inv-metric p-5">
-                  <button type="button" className="w-full text-left" onClick={() => setDetail("valuation")}>
-                    <span className="text-sm text-muted-foreground">Stock valuation</span>
-                    <strong className="mt-2 block text-3xl">{overview.kpis.stock_valuation_inr === null ? "Unavailable" : `INR ${overview.kpis.stock_valuation_inr}`}</strong>
-                    <span className="mt-2 inline-block text-xs underline">View valuation report</span>
-                  </button>
-                  {Boolean(overview.kpis.incomplete_cost_batches) && (
-                    <p className="mt-2 text-xs text-muted-foreground">{overview.kpis.incomplete_cost_batches} batches missing unit cost</p>
-                  )}
-                </Card>
-                <Card className="inv-metric p-5">
-                  <button type="button" className="w-full text-left" onClick={() => setDetail("active_items")}>
-                    <span className="text-sm text-muted-foreground">Active items</span>
-                    <strong className="mt-2 block text-3xl">{overview.kpis.active_items}</strong>
-                    <span className="mt-2 inline-block text-xs underline">Manage items & requests</span>
-                  </button>
-                </Card>
-                <Card className="inv-metric p-5">
-                  <button type="button" className="w-full text-left" onClick={() => setDetail("health:low_stock")}>
-                    <span className="text-sm text-muted-foreground">Low-stock items</span>
-                    <strong className="mt-2 block text-3xl">{overview.kpis.low_stock_items}</strong>
-                    <span className="mt-2 inline-block text-xs underline">View reorder alerts</span>
-                  </button>
-                  <button type="button" className="mt-2 block text-xs underline" onClick={() => setDetail("health:out_of_stock")}>
-                    Out-of-stock: {overview.kpis.out_of_stock_items ?? "Unavailable"}
-                  </button>
-                </Card>
-                <Card className="inv-metric p-5">
-                  <button type="button" className="w-full text-left" onClick={() => setDetail("expiry:0_30_days")}>
-                    <span className="text-sm text-muted-foreground">Expiring batches</span>
-                    <strong className="mt-2 block text-3xl">{overview.kpis.expiring_batches}</strong>
-                    <span className="mt-2 inline-block text-xs underline">Inspect FEFO batches</span>
-                  </button>
-                  <button type="button" className="mt-2 block text-xs underline" onClick={() => setDetail("expiry:expired")}>
-                    Expired: {overview.kpis.expired_batches ?? "Unavailable"}
-                  </button>
-                </Card>
+              <div className="inv-metric-grid" aria-label="Inventory key indicators">
+                <DashboardMetric label={t('Stock valuation')} value={overview.kpis.stock_valuation_inr === null ? "Unavailable" : `INR ${overview.kpis.stock_valuation_inr}`} icon={<Wallet size={19} />} action={t('View valuation report')} onClick={() => setDetail("valuation")} />
+                <DashboardMetric label={t('Active items')} value={overview.kpis.active_items} icon={<Boxes size={19} />} action={t('Manage items & requests')} onClick={() => setDetail("active_items")} />
+                <DashboardMetric label={t('Low-stock items')} value={overview.kpis.low_stock_items} icon={<CircleAlert size={19} />} action={t('View reorder alerts')} tone="warning" onClick={() => setDetail("health:low_stock")} />
+                <DashboardMetric label={t('Out-of-stock items')} value={overview.kpis.out_of_stock_items ?? "Unavailable"} icon={<PackageOpen size={19} />} action={t('View stock availability')} tone="danger" onClick={() => setDetail("health:out_of_stock")} />
               </div>
-
+              <div className="inv-context-line">
+                <span><Clock3 size={14} aria-hidden="true" /> {t("Expiring batches")} <strong>{overview.kpis.expiring_batches}</strong></span>
+                <button type="button" onClick={() => setDetail("expiry:0_30_days")}>{t('Inspect FEFO batches')}</button>
+                <button type="button" onClick={() => setDetail("expiry:expired")}>Expired: {overview.kpis.expired_batches ?? "Unavailable"}</button>
+              </div>
+              {Boolean(overview.kpis.incomplete_cost_batches) && <p role="status" className="inv-notice">{overview.kpis.incomplete_cost_batches} batches missing unit cost</p>}
               {detail && <DashboardDetail detail={detail} query={query} onClose={() => setDetail("")} />}
               <div className="grid gap-4 xl:grid-cols-2">
                 <Section title="Stock movement trend" note="Daily ledger movements across receipts, issues, transfers and returns.">
                   {overview.stock_movement_trend?.length ? (
                     <>
                       <ResponsiveContainer width="100%" height={240}>
-                        <LineChart data={overview.stock_movement_trend}>
+                        <BarChart accessibilityLayer data={overview.stock_movement_trend}>
                           <CartesianGrid strokeDasharray="3 3" />
-                          <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                          <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={(date: string) => date.slice(5)} />
                           <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                           <Tooltip />
                           <Legend />
-                          <Line type="monotone" dataKey="movement_count" name="Movements" stroke="#0f766e" strokeWidth={2.5} dot={false} />
-                        </LineChart>
+                          <Bar dataKey="movement_count" name="Movements" fill="var(--nc-primary)" maxBarSize={18} radius={[3, 3, 0, 0]} />
+                        </BarChart>
                       </ResponsiveContainer>
                       <details>
-                        <summary>View daily movement counts</summary>
+                        <summary>{t('View daily movement counts')}</summary>
                         <div className="mt-2 max-h-52 overflow-auto">
                           {overview.stock_movement_trend.map((r) => (
                             <button key={r.date} type="button" onClick={() => setDetail(`movement:${r.date}`)} className="flex w-full justify-between border-t py-1.5 text-xs hover:bg-accent">
@@ -386,18 +360,18 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
                   {valuationRows.length ? (
                     <>
                       <ResponsiveContainer width="100%" height={240}>
-                        <BarChart data={valuationRows} layout="vertical">
+                        <BarChart accessibilityLayer data={valuationRows} layout="vertical">
                           <CartesianGrid strokeDasharray="3 3" />
                           <XAxis type="number" tick={{ fontSize: 11 }} />
                           <YAxis type="category" dataKey="name" width={120} tick={{ fontSize: 11 }} />
                           <Tooltip />
-                          <Bar dataKey="value" name="Valuation (INR)" fill="#0f766e">
+                          <Bar dataKey="value" name="Valuation (INR)" fill="var(--nc-primary)">
                             {valuationRows.map((r) => <Cell key={r.name} onClick={() => setDetail(`category:${r.name}`)} style={{ cursor: "pointer" }} />)}
                           </Bar>
                         </BarChart>
                       </ResponsiveContainer>
                       <details>
-                        <summary>View category valuation breakdown</summary>
+                        <summary>{t('View category valuation breakdown')}</summary>
                         <ul className="mt-2 space-y-1">
                           {valuationRows.map((r) => (
                             <li key={r.name}>
@@ -416,16 +390,16 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
                   {stockHealthRows.some((r) => r.value > 0) ? (
                     <>
                       <ResponsiveContainer width="100%" height={240}>
-                        <PieChart>
+                        <PieChart accessibilityLayer>
                           <Pie data={stockHealthRows} dataKey="value" nameKey="name" innerRadius={52} outerRadius={82} paddingAngle={3}>
-                            {stockHealthRows.map((row, idx) => <Cell key={row.name} fill={COLORS[idx % COLORS.length]} onClick={() => setDetail(`health:${row.name.replaceAll(" ", "_")}`)} style={{ cursor: "pointer" }} />)}
+                            {stockHealthRows.map((row) => <Cell key={row.name} fill={healthColor(row.name)} onClick={() => setDetail(`health:${row.name.replaceAll(" ", "_")}`)} style={{ cursor: "pointer" }} />)}
                           </Pie>
                           <Tooltip />
                           <Legend />
                         </PieChart>
                       </ResponsiveContainer>
                       <details>
-                        <summary>View availability counts</summary>
+                        <summary>{t('View availability counts')}</summary>
                         <ul className="mt-2 space-y-1">
                           {stockHealthRows.map((r) => (
                             <li key={r.name}>
@@ -444,18 +418,18 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
                   {expiryRows.some((r) => r.value > 0) ? (
                     <>
                       <ResponsiveContainer width="100%" height={240}>
-                        <BarChart data={expiryRows}>
+                        <BarChart accessibilityLayer data={expiryRows}>
                           <CartesianGrid strokeDasharray="3 3" />
                           <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                           <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                           <Tooltip />
-                          <Bar dataKey="value" name="Batches" fill="#1d4ed8">
+                          <Bar dataKey="value" name="Batches" fill="var(--nc-primary)">
                             {expiryRows.map((r) => <Cell key={r.name} onClick={() => setDetail(`expiry:${r.name.replaceAll(" ", "_")}`)} style={{ cursor: "pointer" }} />)}
                           </Bar>
                         </BarChart>
                       </ResponsiveContainer>
                       <details>
-                        <summary>View expiry bucket counts</summary>
+                        <summary>{t('View expiry bucket counts')}</summary>
                         <ul className="mt-2 space-y-1">
                           {expiryRows.map((r) => (
                             <li key={r.name}>
@@ -472,7 +446,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
               </div>
 
               <Section title="Stock valuation by store" note="Current batch valuation in INR across the applied scope.">
-                {overview.store_valuation === null ? <EmptyChart message="Valuation access is unavailable for this account." /> : overview.store_valuation.length ? <div className="inv-table-scroll"><table className="w-full text-left text-sm"><thead><tr><th>Store</th><th>Total</th><th>Reserved</th><th>Available</th></tr></thead><tbody>
+                {overview.store_valuation === null ? <EmptyChart message="Valuation access is unavailable for this account." /> : overview.store_valuation.length ? <div className="inv-table-scroll"><table className="w-full text-left text-sm"><thead><tr><th>{t('Store')}</th><th>Total</th><th>Reserved</th><th>Available</th></tr></thead><tbody>
                   {overview.store_valuation.map((row) => <tr key={row.store_id}><td><button type="button" className="underline" onClick={() => {
                     setStore(row.store_id); setDraftStore(row.store_id); setDetail("valuation");
                   }}>{row.store_code} - {row.store_name}</button></td><td>INR {row.total_value_inr}</td><td>INR {row.reserved_value_inr}</td><td>INR {row.available_value_inr}</td></tr>)}
@@ -480,17 +454,17 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
               </Section>
               <div className="grid gap-4 xl:grid-cols-2">
                 <Card className="inv-panel p-5">
-                  <h3 className="text-base font-semibold">Priority attention</h3>
+                  <h3 className="text-base font-semibold">{t('Priority attention')}</h3>
                   <p className="mt-1 text-xs text-muted-foreground">Current outstanding inventory work and safety alerts across authorized stores.</p>
                   <div className="mt-3 space-y-2">
                     {priorityRows.map((item) => (
                       <button
-                        key={item.label}
+                        key={t(item.label)}
                         type="button"
                         onClick={() => setDetail(item.detail)}
                         className="flex w-full items-center justify-between gap-3 rounded-lg border border-line p-3 text-left transition hover:bg-accent"
                       >
-                        <span className="text-sm font-medium">{item.label}</span>
+                        <span className="text-sm font-medium">{t(item.label)}</span>
                         <strong className="text-sm">{item.count !== undefined ? item.count : "Unavailable"}</strong>
                       </button>
                     ))}
@@ -498,7 +472,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
                 </Card>
 
                 <Card className="inv-panel p-5">
-                  <h3 className="text-base font-semibold">Recent stock activity</h3>
+                  <h3 className="text-base font-semibold">{t('Recent stock activity')}</h3>
                   <p className="mt-1 text-xs text-muted-foreground">Latest immutable ledger postings in your authorized store scope.</p>
                   {recentLoading ? <p role="status">Loading recent activity...</p> : recentError ? <p role="alert" className="inv-error">{recentError}</p> : recentMovements.length ? (
                     <ul className="mt-3 max-h-96 space-y-2 overflow-auto">

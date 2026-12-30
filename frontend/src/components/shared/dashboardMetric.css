@@ -1,0 +1,22 @@
+.dashboard-metric {
+  --metric-accent: var(--nc-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--nc-line);
+  border-radius: 10px;
+  background: var(--nc-card);
+  color: var(--nc-ink);
+  text-align: start;
+}
+.dashboard-metric--warning { --metric-accent: var(--nc-warning); }
+.dashboard-metric--danger { --metric-accent: var(--nc-error); }
+.dashboard-metric:hover { border-color: var(--metric-accent); }
+.dashboard-metric:focus-visible { outline: 2px solid var(--nc-primary); outline-offset: 3px; }
+.dashboard-metric-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--nc-muted); font-size: 13px; font-weight: 600; }
+.dashboard-metric-icon { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; border-radius: 8px; color: var(--metric-accent); background: color-mix(in srgb, var(--metric-accent) 10%, var(--nc-card)); }
+.dashboard-metric > strong { font-size: clamp(21px, 2vw, 29px); line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dashboard-metric-action { color: var(--nc-primary); font-size: 12px; font-weight: 600; }
