@@ -75,3 +75,14 @@ def rejected_inbox_for_hospital(queryset, hospital_id):
             & ~Q(payload_patient_id__in=other_patient_ids)
         )
     )
+
+
+def billing_permission_department(request):
+    from apps.iam.services import active_grants_for_user
+    from .access import hospital_id_for_grant
+    from apps.billing.services import _resolve_billing_department_id
+    session = getattr(request, "auth", None)
+    if session is None or not getattr(request.user, "is_authenticated", False):
+        return None
+    grant = active_grants_for_user(request.user).filter(id=session.active_grant_id).select_related("user_role__department").first()
+    return _resolve_billing_department_id(hospital_id_for_grant(grant)) if grant else None

@@ -4,6 +4,9 @@ from rest_framework.views import APIView
 from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
+from apps.iam.permissions import record_permission_department
+from apps.opd.models import Encounter
+from .models import NursingAssessment
 
 from .permissions import NursingPortalPermission
 from .serializers import (
@@ -69,7 +72,7 @@ class NursingAssessmentCollectionView(APIView):
     def get_permission_department_id(self, request):
         if request.method.upper() == "GET":
             return request.query_params.get("department_id") or None
-        return None
+        return record_permission_department(request, Encounter, request.data.get("encounter_id") if hasattr(request.data, "get") else None)
 
     @extend_schema(
         summary="List nursing assessments (department-scoped for R-04; assigned-doctor completed only for R-03)",
@@ -115,6 +118,9 @@ class NursingAssessmentCollectionView(APIView):
 
 class NursingAssessmentDetailView(APIView):
     """Retrieve or update a draft NursingAssessment (`GET/PATCH /api/v1/nursing/assessments/{assessment_id}/`)."""
+
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, NursingAssessment, self.kwargs.get("assessment_id"))
 
     permission_classes = [NursingPortalPermission]
     audit_module_code = "FR-NUR"
@@ -169,6 +175,9 @@ class NursingAssessmentDetailView(APIView):
 
 class NursingAssessmentCompleteView(APIView):
     """Complete a draft NursingAssessment and confirm handoff (`POST /api/v1/nursing/assessments/{assessment_id}/complete/`)."""
+
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, NursingAssessment, self.kwargs.get("assessment_id"))
 
     permission_classes = [NursingPortalPermission]
     audit_module_code = "FR-NUR"

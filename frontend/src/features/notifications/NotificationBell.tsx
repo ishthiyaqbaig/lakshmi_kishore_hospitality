@@ -234,40 +234,47 @@ export function NotificationBell({
     };
   }, [open]);
 
+  const fetchListRef = useRef(fetchList);
+  fetchListRef.current = fetchList;
   useEffect(() => {
     if (typeof WebSocket === "undefined" || !workspaceSlug) return;
-    const deptQuery = departmentId
-      ? `?department_id=${encodeURIComponent(departmentId)}`
-      : "";
     let socket: WebSocket | null = null;
-    try {
-      socket = new WebSocket(
-        buildWebSocketUrl(`/workspace/${encodeURIComponent(workspaceSlug)}/${deptQuery}`),
-      );
-      socket.onopen = () => {
-        void fetchUnreadCount();
-        if (openRef.current) void fetchList();
-      };
-      socket.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(String(event.data || "{}")) as {
-            event_type?: string;
-          };
-          if (parsed.event_type === "notification.created") {
-            void fetchUnreadCount();
-            if (openRef.current) void fetchList();
-          }
-        } catch {
-          // Ignore malformed WS payloads cleanly
-        }
-      };
-    } catch {
-      // Ignore WS connection failures silently; REST polling/manual refresh remains authoritative
-    }
-    return () => {
-      socket?.close();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    let delay = 1000;
+    const refresh = () => {
+      void fetchUnreadCount();
+      if (openRef.current) void fetchListRef.current();
     };
-  }, [workspaceSlug, departmentId, fetchUnreadCount, fetchList]);
+    const reconnect = () => {
+      if (stopped) return;
+      try {
+        const query = departmentId ? "?department_id=" + encodeURIComponent(departmentId) : "";
+        socket = new WebSocket(buildWebSocketUrl("/workspace/" + encodeURIComponent(workspaceSlug) + "/" + query));
+        socket.onopen = () => { delay = 1000; refresh(); };
+        socket.onmessage = event => {
+          try {
+            if (JSON.parse(String(event.data || "{}")).event_type === "notification.created") refresh();
+          } catch { /* Ignore invalid messages. */ }
+        };
+        socket.onclose = () => {
+          if (!stopped) {
+            timer = setTimeout(reconnect, delay);
+            delay = Math.min(delay * 2, 30000);
+          }
+        };
+      } catch {
+        timer = setTimeout(reconnect, delay);
+        delay = Math.min(delay * 2, 30000);
+      }
+    };
+    reconnect();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      if (socket) { socket.onclose = null; socket.close(); }
+    };
+  }, [workspaceSlug, departmentId, fetchUnreadCount]);
 
   async function handleMarkRead(item: NotificationItem) {
     if (item.is_read) return;

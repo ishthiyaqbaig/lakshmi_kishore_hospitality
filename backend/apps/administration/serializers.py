@@ -46,6 +46,7 @@ class HospitalProfileSerializer(serializers.ModelSerializer):
             "email",
             "website",
             "tax_registration",
+            "timezone_name",
         )
         read_only_fields = fields
 
@@ -63,6 +64,7 @@ class HospitalProfilePatchSerializer(serializers.Serializer):
         "email",
         "website",
         "tax_registration",
+        "timezone_name",
     }
     hospital_name = serializers.CharField(max_length=200, required=False)
     registration_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
@@ -75,6 +77,15 @@ class HospitalProfilePatchSerializer(serializers.Serializer):
     email = serializers.EmailField(required=False, allow_blank=True)
     website = serializers.URLField(required=False, allow_blank=True)
     tax_registration = serializers.CharField(max_length=80, required=False, allow_blank=True)
+    timezone_name = serializers.CharField(max_length=64, required=False)
+
+    def validate_timezone_name(self, value):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise serializers.ValidationError("Use a valid IANA timezone.")
+        return value
 
     def validate(self, attrs):
         _reject_unexpected_keys(

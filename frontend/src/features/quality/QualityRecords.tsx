@@ -1,3 +1,4 @@
+import { QualityIncidents } from "./QualityIncidents";
 import { QualityGrievances } from "./QualityGrievances";
 import { QualityInfections } from "./QualityInfections";
 import { useEffect, useState } from "react";
@@ -50,5 +51,5 @@ function QualityRecordsLegacy({ resource, query, label, recordId, back, openReco
 }
 
 export function QualityRecords(props: Parameters<typeof QualityRecordsLegacy>[0]) {
-  return props.resource === "grievances" ? <QualityGrievances {...props}/> : props.resource === "infections" ? <QualityInfections {...props}/> : props.resource === "capas" ? <QualityActions {...props}/> : props.resource === "checklists/runs" ? <QualityAudits {...props}/> : <QualityRecordsLegacy {...props}/>;
+  return props.resource === "incidents" ? <QualityIncidents {...props}/> : props.resource === "grievances" ? <QualityGrievances {...props}/> : props.resource === "infections" ? <QualityInfections {...props}/> : props.resource === "capas" ? <QualityActions {...props}/> : props.resource === "checklists/runs" ? <QualityAudits {...props}/> : <QualityRecordsLegacy {...props}/>;
 }

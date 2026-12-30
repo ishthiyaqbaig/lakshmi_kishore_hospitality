@@ -38,9 +38,10 @@ class PrescriptionCompletionTests(SimpleTestCase):
             get_authorized_prescription(Mock(), str(uuid4()))
         self.assertEqual(error.exception.status_code, 404)
 
+    @patch("apps.administration.presentation.resolve_presentation", return_value={})
     @patch("apps.prescriptions.pdf.build_hospital_pdf_document")
     @patch("apps.prescriptions.pdf._resolve_hospital_header", return_value=("Hospital", []))
-    def test_pdf_uses_patient_hospital_and_current_version(self, header, build):
+    def test_pdf_uses_patient_hospital_and_current_version(self, header, build, presentation):
         rx = Mock(
             status=PrescriptionStatus.FINALIZED, version=3, finalized_at=timezone.now(),
             valid_until=None, prescription_number="RX-TEST",
@@ -54,6 +55,7 @@ class PrescriptionCompletionTests(SimpleTestCase):
         rx.items.all.return_value.order_by.return_value = []
         render_prescription_pdf(rx)
         header.assert_called_once_with(rx.patient.hospital)
+        self.assertIs(presentation.call_args.args[0], rx.patient.hospital)
         metadata = dict(build.call_args.kwargs["metadata_rows"])
         self.assertEqual(metadata["Version"], "3")
         self.assertEqual(metadata["Encounter Reference"], "ENC-TEST")

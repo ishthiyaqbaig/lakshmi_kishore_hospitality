@@ -63,7 +63,7 @@ class SystemBackupVerifyView(_SystemPermissionView):
     @extend_schema(tags=["FR-SYS Backup"], summary="Queue checksum, authentication and archive verification", responses={202: dict, 403: dict, 404: dict})
     def post(self, request, backup_id):
         run = get_object_or_404(SystemBackupRun, id=backup_id)
-        if run.status != "succeeded":
+        if run.status != "succeeded" or run.verification_status in ("retiring", "retired", "retirement_failed"):
             raise NextCareApiError(code="FR_SYS_BACKUP_NOT_READY", message="Only a completed backup can be verified.", status_code=409)
         from .tasks import verify_system_backup
 

@@ -1,9 +1,10 @@
+import { apiRequest } from "@/lib/api/client";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ArrowLeft, ShieldCheck, Trash2, UserCheck, UserX } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { GovernanceCard as Card } from "./GovernanceCard";
 import {
   EmptyState,
   ErrorState,
@@ -30,13 +31,73 @@ import {
   type IamRoleCatalogItem,
 } from "./api";
 
+type ActivityEvent = {
+  id: string; event_time_ist: string; module_code: string; action: string; outcome: string;
+};
+
 type RoleAccess = {
   assignment: IamUserRoleAssignment;
   grants: IamWorkspaceGrant[];
 };
 
+type Eligibility = { eligible: boolean; role_code: string; granted_at: string | null };
+
+function EmergencyEligibility({ userId, roleId }: { userId: string; roleId: string }) {
+  const [value, setValue] = useState<Eligibility | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const path = "/iam/users/" + userId + "/roles/" + roleId + "/break-glass-eligibility/";
+  const load = useCallback(async () => {
+    setBusy(true); setError(null);
+    try { setValue((await apiRequest<Eligibility>(path)).data); }
+    catch (err) { setError(extractApiErrorMessage(err)); }
+    finally { setBusy(false); }
+  }, [path]);
+  useEffect(() => { void load(); }, [load]);
+  async function change() {
+    if (!value || !window.confirm(value.eligible ? "Revoke emergency eligibility and end active grants?" : "Grant this role emergency-access eligibility?")) return;
+    const reason = window.prompt("Enter the clinical eligibility change reason.");
+    if (!reason?.trim()) return;
+    setBusy(true); setError(null);
+    try {
+      const result = await apiRequest<Eligibility>(path, { method: value.eligible ? "DELETE" : "POST", body: JSON.stringify({ reason }) });
+      setValue(result.data);
+    } catch (err) { setError(extractApiErrorMessage(err)); }
+    finally { setBusy(false); }
+  }
+  return <div className="mt-3 space-y-2 rounded-lg border border-line p-3">
+    <p className="text-sm font-medium">Emergency access eligibility</p>
+    {error && <ErrorState message={error} onRetry={() => void load()} />}
+    {value && <p className="text-sm text-muted">{value.eligible ? "Eligible" : "Not eligible"}</p>}
+    {value && <Button type="button" variant="secondary" disabled={busy} onClick={() => void change()}>
+      {value.eligible ? "Revoke eligibility" : "Grant eligibility"}
+    </Button>}
+    {busy && <p role="status" className="text-sm text-muted">Loading eligibility…</p>}
+  </div>;
+}
+
 export function AccountAccessPage() {
   const { userId } = useParams();
+  async function unlockAccount() {
+    if (!userId) return;
+    const reason = window.prompt("Enter the reason for unlocking this account.");
+    if (!reason?.trim()) return;
+    setSaving(true); setError(null);
+    try {
+      await apiRequest("/iam/users/" + userId + "/unlock/", { method: "POST", body: JSON.stringify({ reason }) });
+      setNotice("Account login restriction cleared.");
+    } catch (e) { setError(extractApiErrorMessage(e)); } finally { setSaving(false); }
+  }
+  async function resetAuthenticator() {
+    if (!userId) return;
+    const reason = window.prompt("Enter the reason for resetting this authenticator.");
+    if (!reason?.trim() || !window.confirm("Revoke the authenticator and all sessions for this account?")) return;
+    setSaving(true); setError(null);
+    try {
+      await apiRequest("/iam/users/" + userId + "/mfa/reset/", { method: "POST", body: JSON.stringify({ reason }) });
+      setNotice("Authenticator and sessions revoked.");
+    } catch (e) { setError(extractApiErrorMessage(e)); } finally { setSaving(false); }
+  }
   const navigate = useNavigate();
   const [account, setAccount] = useState<IamUserSummary | null>(null);
   const [roles, setRoles] = useState<IamRoleCatalogItem[]>([]);
@@ -46,6 +107,26 @@ export function AccountAccessPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [activity, setActivity] = useState<ActivityEvent[] | null>(null);
+  const [activityPage, setActivityPage] = useState(1);
+  const [activityPages, setActivityPages] = useState(1);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  async function loadActivity(page: number) {
+    if (!userId) return;
+    setActivityLoading(true);
+    setActivityError(null);
+    try {
+      const result = await apiRequest<ActivityEvent[]>("/iam/users/" + userId + "/activity/?page=" + page);
+      setActivity(result.data);
+      setActivityPage(page);
+      setActivityPages(Number(result.meta.pagination?.total_pages || 1));
+    } catch (err) {
+      setActivityError(extractApiErrorMessage(err));
+    } finally {
+      setActivityLoading(false);
+    }
+  }
   const [roleId, setRoleId] = useState("");
   const [workspaceId, setWorkspaceId] = useState("");
   const [workspaceForRole, setWorkspaceForRole] = useState<
@@ -260,6 +341,31 @@ export function AccountAccessPage() {
         </Card>
       )}
 
+      <Card className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold text-ink">User activity</h2>
+          <Button type="button" variant="secondary" disabled={activityLoading} onClick={() => void loadActivity(1)}>
+            {activityLoading ? "Loading…" : activity ? "Refresh activity" : "View activity"}
+          </Button>
+        </div>
+        <p className="text-sm text-muted">Activity shown follows your audit permissions and hospital scope.</p>
+        {activityError && <ErrorState message={activityError} onRetry={() => void loadActivity(activityPage)} />}
+        {activity && !activity.length && <EmptyState title="No activity" description="No activity is available for this account." />}
+        {activity?.map((event) => (
+          <div key={event.id} className="flex flex-wrap justify-between gap-2 border-b border-line py-2 text-sm">
+            <span className="font-medium text-ink">{event.action}</span>
+            <span className="text-muted">{event.module_code} · {event.outcome} · {event.event_time_ist}</span>
+          </div>
+        ))}
+        {activity && activityPages > 1 && (
+          <div className="flex items-center gap-3">
+            <Button variant="secondary" disabled={activityLoading || activityPage <= 1} onClick={() => void loadActivity(activityPage - 1)}>Previous</Button>
+            <span className="text-sm text-muted">{activityPage} / {activityPages}</span>
+            <Button variant="secondary" disabled={activityLoading || activityPage >= activityPages} onClick={() => void loadActivity(activityPage + 1)}>Next</Button>
+          </div>
+        )}
+      </Card>
+
       <Card className="space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -335,6 +441,14 @@ export function AccountAccessPage() {
         </form>
       </Card>
 
+      <Card className="space-y-4">
+        <h2 className="text-lg font-semibold">Authenticator recovery</h2>
+        <p className="text-sm text-muted">Requires a separate administrator with recent multifactor authentication.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="secondary" disabled={saving} onClick={() => void resetAuthenticator()}>Reset authenticator</Button>
+          <Button type="button" variant="secondary" disabled={saving} onClick={() => void unlockAccount()}>Unlock account</Button>
+        </div>
+      </Card>
       <Card className="space-y-4">
         <div>
           <h2 className="text-lg font-semibold">
@@ -443,6 +557,8 @@ export function AccountAccessPage() {
                       Remove role
                     </Button>
                   </div>
+                  {userId && ["R-03"].includes(assignment.role_code) &&
+                    <EmergencyEligibility userId={userId} roleId={assignment.id} />}
                   <div className="mt-3 flex flex-wrap gap-2">
                     {grants
                       .filter((grant) => !grant.revoked_at)

@@ -10,6 +10,7 @@ from .views import (
     GoodsReceiptInspectView,
     GoodsReceiptListCreateView,
     GoodsReceiptPostInventoryView,
+    ProcurementExportView,
     ProcurementReconciliationView,
     ProcurementSummaryReportView,
     PurchaseOrderApproveView,
@@ -191,5 +192,10 @@ urlpatterns = [
         "reconciliation/",
         ProcurementReconciliationView.as_view(),
         name="procurement-reconciliation",
+    ),
+    path(
+        "reports/<str:resource>/export/",
+        ProcurementExportView.as_view(),
+        name="procurement-report-export",
     ),
 ]

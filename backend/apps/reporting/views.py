@@ -276,6 +276,7 @@ class ReportingDirectExportView(APIView):
             request,
             report_key=report_key,
             export_format=export_format,
+            language=request.query_params.get("language", "en"),
             raw_date_from=request.query_params.get("date_from"),
             raw_date_to=request.query_params.get("date_to"),
             raw_department_id=request.query_params.get("department_id"),

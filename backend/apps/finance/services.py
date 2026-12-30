@@ -587,6 +587,154 @@ def assert_settlement_posting_configured(*, hospital_id, source_system, componen
             )
 
 
+def consume_inventory_outbox(outbox_id):
+    """Post FR-INV consumption/disposal outbox events only via validated hospital FinancePostingMapping."""
+    import hashlib
+    import json
+
+    from django.core.exceptions import ObjectDoesNotExist
+
+    try:
+        with transaction.atomic():
+            event = (
+                IntegrationOutbox.objects.select_for_update(skip_locked=True)
+                .filter(
+                    id=outbox_id,
+                    event_type__in=("inventory.stock_consumed.v1", "inventory.stock_disposed.v1"),
+                )
+                .first()
+            )
+            if event is None or event.status == OutboxStatus.PUBLISHED:
+                return "idempotent"
+            payload = event.payload or {}
+            hospital_id = payload.get("hospital_id")
+            if not hospital_id and payload.get("store_id"):
+                from apps.inventory.models import Store
+
+                store = Store.objects.filter(id=payload["store_id"]).first()
+                hospital_id = str(store.hospital_id) if store and store.hospital_id else None
+            if not hospital_id:
+                raise ValidationError({"hospital_id": "Hospital context is required for inventory GL posting."})
+
+            component = "stock_disposed" if event.event_type == "inventory.stock_disposed.v1" else "stock_consumed"
+            entry_ref = str(event.aggregate_id)
+            existing = JournalEntry.objects.filter(
+                hospital_id=hospital_id,
+                source_system="FR-INV",
+                source_reference=entry_ref,
+            ).first()
+            if existing:
+                event.status = OutboxStatus.PUBLISHED
+                event.published_at = event.published_at or timezone.now()
+                event.save(update_fields=["status", "published_at"])
+                return "idempotent"
+
+            raw_amount = payload.get("total_value_inr") or "0.00"
+            amount = _amount(raw_amount, "total_value_inr")
+            if amount <= Decimal("0.00"):
+                event.status = OutboxStatus.PUBLISHED
+                event.published_at = event.published_at or timezone.now()
+                event.save(update_fields=["status", "published_at"])
+                return "processed"
+
+            mapping = (
+                FinancePostingMapping.objects.select_for_update()
+                .select_related("debit_account", "credit_account")
+                .filter(
+                    hospital_id=hospital_id,
+                    source_system="FR-INV",
+                    component=component,
+                    is_active=True,
+                )
+                .first()
+            )
+            if mapping is None:
+                raise ValidationError({"account_mapping": f"Configure FR-FIN mapping for FR-INV {component} before posting."})
+            for account in (mapping.debit_account, mapping.credit_account):
+                if (
+                    str(account.hospital_id) != str(hospital_id)
+                    or not account.is_active
+                    or not account.is_postable
+                ):
+                    raise ValidationError({"account_mapping": "Inventory GL mapping contains an unavailable account."})
+
+            entry_date = event.occurred_at.date() if event.occurred_at else timezone.now().date()
+            periods = FinancialPeriod.objects.select_for_update().filter(
+                hospital_id=hospital_id,
+                starts_on__lte=entry_date,
+                ends_on__gte=entry_date,
+                status=FinancialPeriodStatus.OPEN,
+            )
+            if periods.count() != 1:
+                raise ValidationError({"period": "Exactly one open Finance period must cover the inventory event date."})
+            period = periods.first()
+
+            from apps.iam.models import User
+
+            actor = User.objects.filter(is_active=True, is_superuser=True).order_by("id").first()
+            if actor is None:
+                actor = User.objects.filter(is_active=True).order_by("id").first()
+            entry = JournalEntry.objects.create(
+                hospital_id=hospital_id,
+                period=period,
+                entry_number=f"INV-{str(event.aggregate_id)[:8].upper()}",
+                entry_date=entry_date,
+                description=f"FR-INV {component} ({payload.get('movement_number') or payload.get('item_code') or entry_ref})",
+                source_system="FR-INV",
+                source_reference=entry_ref,
+                created_by=actor,
+                updated_by=actor,
+            )
+            JournalLine.objects.create(
+                entry=entry,
+                account=mapping.debit_account,
+                debit=amount,
+                credit=Decimal("0.00"),
+                description=component,
+                created_by=actor,
+                updated_by=actor,
+            )
+            JournalLine.objects.create(
+                entry=entry,
+                account=mapping.credit_account,
+                debit=Decimal("0.00"),
+                credit=amount,
+                description=component,
+                created_by=actor,
+                updated_by=actor,
+            )
+            post_journal_entry(
+                hospital_id=hospital_id,
+                entry_id=entry.id,
+                actor=actor,
+                request=None,
+                system_generated=True,
+            )
+            IntegrationInbox.objects.get_or_create(
+                consumer_name="FR-FIN",
+                event_id=event.event_id,
+                defaults={
+                    "event_type": event.event_type,
+                    "idempotency_key": f"FR-INV:{entry_ref}",
+                    "payload_sha256": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(),
+                    "payload": payload,
+                    "correlation_id": event.correlation_id,
+                    "status": InboxStatus.PROCESSED,
+                    "processed_at": timezone.now(),
+                },
+            )
+            event.status = OutboxStatus.PUBLISHED
+            event.published_at = timezone.now()
+            event.save(update_fields=["status", "published_at"])
+            return "processed"
+    except ObjectDoesNotExist:
+        _mark_settlement_event_retry(outbox_id, "INVENTORY_SOURCE_NOT_FOUND")
+        return "pending"
+    except ValidationError:
+        _mark_settlement_event_retry(outbox_id, "FINANCE_CONFIGURATION_REQUIRED")
+        return "pending"
+
+
 def _amount(value, field):
     try:
         amount = Decimal(str(value))
@@ -1824,25 +1972,89 @@ def submit_opening_balances(*, hospital_id, actor, request, data):
     )
 
 
+def verify_ap_acknowledgement(payable):
+    """Lock and recheck the imported source before authorizing a journal."""
+    from uuid import UUID
+
+    try:
+        key = UUID(payable.source_reference)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError({"source_reference": "Expected a Procurement handoff UUID."}) from exc
+    row = scoped_ap_handoffs(payable.hospital_id).select_related(
+        "supplier", "supplier_invoice", "purchase_order"
+    ).select_for_update().filter(pk=key, supplier_id=payable.supplier_id).first()
+    if not row or (
+        row.status != ApHandoffStatus.PENDING_FINANCE_INTEGRATION
+        or row.supplier_invoice.ap_handoff_status != row.status
+        or row.return_credit_amount < 0
+        or not row.supplier.is_active
+        or row.supplier_invoice.match_status != "exact_match"
+        or row.supplier_invoice.invoice_number != payable.invoice_number
+        or row.supplier_invoice.invoice_date != payable.invoice_date
+        or row.gross_invoice_amount != row.supplier_invoice.submitted_amount
+        or row.net_payable_amount != row.gross_invoice_amount - row.return_credit_amount
+        or row.net_payable_amount != payable.amount or payable.currency != "INR"
+    ):
+        raise ValidationError({"source_reference": "Procurement source no longer matches this payable."})
+    return key
+
+
+def scoped_ap_handoffs(hospital_id):
+    from django.db.models import F
+
+    if not hospital_id:
+        return AccountsPayableHandoff.objects.none()
+    return AccountsPayableHandoff.objects.filter(
+        hospital_id=hospital_id, supplier__hospital_id=hospital_id,
+        supplier_invoice__hospital_id=hospital_id,
+        supplier_invoice__supplier_id=F("supplier_id"),
+        supplier_invoice__purchase_order_id=F("purchase_order_id"),
+        purchase_order__supplier_id=F("supplier_id"),
+    )
+
+
+def require_procurement_contract():
+    from apps.administration.models import SystemConfiguration
+
+    now = timezone.now()
+    cfg = SystemConfiguration.objects.select_for_update().filter(
+        config_key="procurement.approved_finance_contract", is_active=True, effective_from__lte=now
+    ).filter(models.Q(effective_to__isnull=True) | models.Q(effective_to__gt=now)).first()
+    if not cfg or not isinstance(cfg.config_value, dict) or cfg.config_value.get("contract_approved") is not True:
+        raise NextCareApiError(
+            code="PROCUREMENT_FINANCE_CONTRACT_UNAVAILABLE",
+            message="Explicit approval of the Procurement AP contract is required.",
+            status_code=424,
+        )
+
+
 @transaction.atomic
 def import_procurement_ap_handoff(*, hospital_id, actor, request, handoff_id, due_date=None):
-    handoff = AccountsPayableHandoff.objects.select_for_update().select_related(
+    handoff = scoped_ap_handoffs(hospital_id).select_for_update().select_related(
         "supplier", "supplier_invoice", "purchase_order"
     ).filter(
         id=handoff_id,
         status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION,
-    ).filter(models.Q(hospital_id=hospital_id) | models.Q(hospital__isnull=True)).first()
+    ).first()
     if handoff is None:
-        existing_handoff = AccountsPayableHandoff.objects.filter(id=handoff_id).first()
+        existing_handoff = scoped_ap_handoffs(hospital_id).filter(id=handoff_id).first()
         if existing_handoff and existing_handoff.status == ApHandoffStatus.POSTED:
             raise ValidationError({"handoff_id": "This Procurement handoff is already acknowledged as posted."})
         raise NotFound("Pending Procurement AP handoff was not found in this hospital.")
-    existing = PayableInvoice.objects.select_for_update().filter(
+    # The handoff lock serializes imports. Posting locks the payable first,
+    # so taking the payable lock here would invert that order on replay.
+    existing = PayableInvoice.objects.filter(
         hospital_id=hospital_id, source_system="FR-PRO", source_reference=str(handoff.id)
     ).first()
     if existing:
+        verify_ap_acknowledgement(existing)
         return existing
     invoice = handoff.supplier_invoice
+    if (invoice.ap_handoff_status != handoff.status
+            or handoff.return_credit_amount < 0
+            or invoice.submitted_amount != handoff.gross_invoice_amount
+            or handoff.net_payable_amount != handoff.gross_invoice_amount - handoff.return_credit_amount):
+        raise ValidationError({"handoff_id": "Reconcile invoice status, gross amount and return credits before import."})
     if not handoff.supplier.is_active:
         raise ValidationError({"supplier": "Supplier is inactive; Finance AP import is blocked."})
     if invoice.match_status != "exact_match":

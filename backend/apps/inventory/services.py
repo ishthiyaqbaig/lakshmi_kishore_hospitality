@@ -1,7 +1,7 @@
 import hashlib
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -110,19 +110,15 @@ def _record_change(
     )
 
 
-def resolve_inventory_hospital(request=None, *, required: bool = False) -> HospitalProfile | None:
-    grant = getattr(request, "active_grant", None) if request is not None else None
+def resolve_inventory_hospital(request=None, *, grant=None, required: bool = False) -> HospitalProfile | None:
+    """Resolve only the active grant's hospital; unassigned grants have no tenant scope."""
+    grant = grant or getattr(request, "active_grant", None)
     dept = getattr(getattr(grant, "user_role", None), "department", None)
-    if dept is not None and dept.hospital_id is not None and dept.hospital.is_active:
+    if dept is not None and dept.hospital_id and dept.hospital.is_active:
         return dept.hospital
-    hospital = HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
-    if hospital is None and required:
-        raise NextCareApiError(
-            code="HOSPITAL_NOT_CONFIGURED",
-            message="No active HospitalProfile is configured.",
-            status_code=409,
-        )
-    return hospital
+    if required:
+        raise PermissionDenied("An active hospital assignment is required for Inventory.")
+    return None
 
 
 def resolve_inventory_actor(
@@ -134,12 +130,15 @@ def resolve_inventory_actor(
     audit_resource_type: str = "InventoryOperation",
     audit_resource_id: uuid.UUID | None = None,
     department_id: uuid.UUID | None = None,
+    require_all: bool = True,
 ) -> InventoryActorContext:
     user = getattr(request, "user", None)
     session = getattr(request, "auth", None)
-    grant = getattr(request, "active_grant", None)
-    if grant is None and session is not None and user is not None and getattr(user, "is_authenticated", False):
-        grant = active_grants_for_user(user).filter(id=session.active_grant_id).first()
+    grant = (
+        active_grants_for_user(user).filter(id=session.active_grant_id).first()
+        if session is not None and user is not None and getattr(user, "is_authenticated", False)
+        else None
+    )
     if (
         user is None
         or not getattr(user, "is_authenticated", False)
@@ -181,7 +180,13 @@ def resolve_inventory_actor(
         )
         raise PermissionDenied("Role is not authorized for this inventory operation.")
 
-    authorized = any(
+    if role_code in ("R-11", "R-15") and any(
+        action not in (PermissionAction.VIEW, PermissionAction.EXPORT)
+        for _, _, action in required_permissions
+    ):
+        raise PermissionDenied("Inventory oversight access is read-only.")
+
+    permission_results = [
         has_scoped_permission(
             user,
             grant,
@@ -191,7 +196,8 @@ def resolve_inventory_actor(
             department_id=department_id,
         )
         for mod, res, act in required_permissions
-    )
+    ]
+    authorized = bool(permission_results) and (all(permission_results) if require_all else any(permission_results))
     if not authorized:
         record_audit_event(
             request=request,
@@ -217,7 +223,7 @@ def resolve_inventory_actor(
         grant=grant,
         role_code=role_code,
         workspace_slug=ws_slug,
-        hospital=resolve_inventory_hospital(request, required=False),
+        hospital=resolve_inventory_hospital(request, grant=grant, required=True),
         department_id=grant.user_role.department_id,
         is_hospital_scoped=is_hospital_scoped,
     )
@@ -269,8 +275,8 @@ def assert_store_operator_access(
     require_approve_adjustment: bool = False,
 ) -> None:
     """Enforce strict fail-closed R-13 assigned-store authorization."""
-    if store.hospital_id and actor.hospital and store.hospital_id != actor.hospital.id:
-        raise PermissionDenied("Store belongs to a different hospital.")
+    if actor.hospital is None or store.hospital_id is None or store.hospital_id != actor.hospital.id:
+        raise PermissionDenied("Store has no authorized hospital assignment.")
 
     # R-01 / R-02 / R-16 hold hospital-wide governance; R-15 / R-11 are read-only oversight.
     if actor.role_code in ("R-01", "R-02", "R-16") or (
@@ -367,12 +373,10 @@ def scope_store_queryset_for_actor(
     into hospital-wide visibility so authenticated staff can view operational data
     without being granted transactional access to a store.
     """
-    if actor.hospital is not None:
-        prefix = f"{store_field}__" if store_field else ""
-        queryset = queryset.filter(
-            Q(**{f"{prefix}hospital": actor.hospital})
-            | Q(**{f"{prefix}hospital__isnull": True})
-        )
+    if actor.hospital is None:
+        raise PermissionDenied("An active hospital assignment is required for Inventory.")
+    prefix = f"{store_field}__" if store_field else ""
+    queryset = queryset.filter(**{f"{prefix}hospital": actor.hospital})
 
     if actor.role_code != "R-13":
         return queryset
@@ -385,8 +389,6 @@ def scope_store_queryset_for_actor(
             can_view=True,
         ).values_list("store_id", flat=True)
     )
-    if not assigned_store_ids and allow_hospital_read:
-        return queryset
     if not assigned_store_ids:
         record_audit_event(
             request=request,
@@ -687,7 +689,9 @@ def _record_batch_movement(
     reason: str = "",
     occurred_at: datetime | None = None,
 ) -> StockMovement:
-    hospital = store.hospital or resolve_inventory_hospital(required=False)
+    hospital = store.hospital
+    if hospital is None:
+        raise PermissionDenied("Stock movements require a hospital-assigned store.")
     mov_num, _, _ = allocate_sequence_number("INV_MOV", default_prefix="INVMOV")
     abs_qty = abs(quantity_delta)
     total_val = _quantize_money(abs_qty * batch.unit_cost)
@@ -813,6 +817,7 @@ def deliver_low_stock_notification(event, event_type):
             resource_id=item.id,
             module_code="FR-INV",
             workspace_slug="supply-chain",
+            hospital_id=store.hospital_id,
             department_id=store.department_id,
             priority=NotificationPriority.HIGH,
             action_path="/supply-chain",
@@ -1353,10 +1358,14 @@ def release_stock_reservation_op(
 # ---------------------------------------------------------------------------
 
 
+# Existing approval endpoint persists this state alongside the model choices.
+ISSUE_REQUEST_APPROVED = "approved"
+
 def create_department_issue_request_op(*, request, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     actor = resolve_inventory_actor(
         request,
         required_permissions=[("FR-INV", "issue_request", PermissionAction.CREATE)],
+        department_id=data["requesting_department_id"],
         allowed_workspaces=(
             "supply-chain",
             "doctor",
@@ -1376,6 +1385,8 @@ def create_department_issue_request_op(*, request, data: dict[str, Any]) -> tupl
     store = Store.objects.filter(id=data["store_id"], is_active=True).first()
     if store is None:
         raise NextCareApiError(code="STORE_NOT_FOUND", message="Active store was not found.", status_code=404)
+    if store.hospital_id != actor.hospital.id:
+        raise PermissionDenied("Store belongs to a different hospital.")
     if actor.role_code == "R-13":
         assert_store_operator_access(
             request=request, actor=actor, store=store, require_transact=True
@@ -1384,8 +1395,8 @@ def create_department_issue_request_op(*, request, data: dict[str, Any]) -> tupl
     if item is None:
         raise NextCareApiError(code="INVENTORY_ITEM_NOT_FOUND", message="Active inventory item was not found.", status_code=404)
     dept = Department.objects.filter(id=data["requesting_department_id"], is_active=True).first()
-    if dept is None:
-        raise NextCareApiError(code="DEPARTMENT_NOT_FOUND", message="Active requesting department was not found.", status_code=404)
+    if dept is None or dept.hospital_id != actor.hospital.id:
+        raise NextCareApiError(code="DEPARTMENT_NOT_FOUND", message="Active requesting department was not found in the authorized hospital.", status_code=404)
 
     if actor.role_code in ("R-03", "R-04", "R-06", "R-07", "R-08", "R-09") and (
         actor.department_id is None or actor.department_id != dept.id
@@ -1531,7 +1542,7 @@ def approve_department_issue_request_op(
                 message=f"Issue request '{req_obj.request_number}' is in status '{req_obj.status}'.",
                 status_code=409,
             )
-        req_obj.status = IssueRequestStatus.APPROVED
+        req_obj.status = ISSUE_REQUEST_APPROVED
         req_obj.reviewed_by = actor.user
         req_obj.reviewed_at = timezone.now()
         req_obj.save(update_fields=["status", "reviewed_by", "reviewed_at", "updated_at"])
@@ -1563,7 +1574,7 @@ def cancel_department_issue_request_op(
     *, request, issue_request_id: uuid.UUID, reason: str = ""
 ) -> tuple[int, dict[str, Any]]:
     actor = resolve_inventory_actor(
-        request,
+        request, require_all=False,
         required_permissions=[
             ("FR-INV", "issue_request", PermissionAction.CANCEL),
             ("FR-INV", "issue_request", PermissionAction.UPDATE),
@@ -1597,6 +1608,8 @@ def cancel_department_issue_request_op(
         actor.department_id is None or actor.department_id != req_lookup.requesting_department_id
     ):
         raise PermissionDenied("Department-scoped roles may only cancel requisitions for their own department.")
+    if req_lookup.store.hospital_id != actor.hospital.id:
+        raise PermissionDenied("Store belongs to a different hospital.")
     if actor.role_code == "R-13":
         assert_store_operator_access(
             request=request, actor=actor, store=req_lookup.store, require_transact=True
@@ -1605,7 +1618,7 @@ def cancel_department_issue_request_op(
 
     def _work() -> tuple[int, dict[str, Any]]:
         req_obj = DepartmentIssueRequest.objects.select_for_update().get(id=issue_request_id)
-        if req_obj.status not in (IssueRequestStatus.SUBMITTED, IssueRequestStatus.APPROVED):
+        if req_obj.status not in (IssueRequestStatus.SUBMITTED, ISSUE_REQUEST_APPROVED):
             raise NextCareApiError(
                 code="ISSUE_REQUEST_NOT_CANCELLABLE",
                 message=f"Issue request '{req_obj.request_number}' cannot be cancelled in status '{req_obj.status}'.",
@@ -1720,7 +1733,7 @@ def _execute_outbound_issue_or_consumption(
             )
         if req_obj.status not in (
             IssueRequestStatus.SUBMITTED,
-            IssueRequestStatus.APPROVED,
+            ISSUE_REQUEST_APPROVED,
             IssueRequestStatus.PARTIALLY_ISSUED,
         ):
             raise NextCareApiError(
@@ -2492,6 +2505,7 @@ def batch_lifecycle_action_op(
                 aggregate_id=mov.id,
                 payload={
                     "event_id": str(uuid.uuid4()),
+                    "hospital_id": str(batch.store.hospital_id) if batch.store.hospital_id else None,
                     "movement_id": str(mov.id),
                     "movement_number": mov.movement_number,
                     "store_id": str(batch.store_id),
@@ -2848,10 +2862,7 @@ def decide_stock_adjustment_op(
     perm_act = PermissionAction.APPROVE if decision == "approve" else PermissionAction.REJECT
     actor = resolve_inventory_actor(
         request,
-        required_permissions=[
-            ("FR-INV", "adjustment", perm_act),
-            ("FR-INV", "adjustment", PermissionAction.APPROVE),
-        ],
+        required_permissions=[("FR-INV", "adjustment", perm_act)],
         allowed_role_codes=("R-01", "R-02", "R-13"),
         audit_resource_type="StockAdjustmentRequest",
         audit_resource_id=adjustment_id,
@@ -3051,7 +3062,7 @@ def decide_stock_adjustment_op(
 # ---------------------------------------------------------------------------
 
 
-def build_inventory_alerts(*, actor: InventoryActorContext, store_id: uuid.UUID | None = None, expiry_window_days: int = 30) -> dict[str, Any]:
+def build_inventory_alerts(*, actor: InventoryActorContext, store_id: uuid.UUID | None = None, expiry_window_days: int = 30, category: str | None = None, alert_type: str | None = None) -> dict[str, Any]:
     today = _today_ist()
     horizon = today + timedelta(days=expiry_window_days)
 
@@ -3072,6 +3083,9 @@ def build_inventory_alerts(*, actor: InventoryActorContext, store_id: uuid.UUID 
         assert_store_operator_access(actor=actor, store=store_obj)
         batch_qs = batch_qs.filter(store=store_obj)
         store_qs = store_qs.filter(id=store_obj.id)
+
+    if category:
+        batch_qs = batch_qs.filter(inventory_item__category=category)
 
     expired_batches = []
     near_expiry_batches = []
@@ -3171,7 +3185,7 @@ def build_inventory_alerts(*, actor: InventoryActorContext, store_id: uuid.UUID 
     }
 
 
-def build_stock_valuation(*, actor: InventoryActorContext | None = None, hospital: HospitalProfile | None = None, store_id: uuid.UUID | None = None) -> dict[str, Any]:
+def build_stock_valuation(*, actor: InventoryActorContext | None = None, hospital: HospitalProfile | None = None, store_id: uuid.UUID | None = None, category: str | None = None) -> dict[str, Any]:
     if actor is not None:
         batch_qs = scope_store_queryset_for_actor(
             StockBatch.objects.select_related("store", "inventory_item").all(),
@@ -3181,9 +3195,11 @@ def build_stock_valuation(*, actor: InventoryActorContext | None = None, hospita
     else:
         batch_qs = StockBatch.objects.select_related("store", "inventory_item").all()
         if hospital is not None:
-            batch_qs = batch_qs.filter(
-                Q(store__hospital=hospital) | Q(store__hospital__isnull=True)
-            )
+            batch_qs = batch_qs.filter(store__hospital=hospital)
+        else:
+            raise PermissionDenied("Hospital scope is required for Inventory valuation.")
+    if category:
+        batch_qs = batch_qs.filter(inventory_item__category=category)
 
     if store_id is not None:
         store_obj = Store.objects.filter(id=store_id).first()
@@ -3312,7 +3328,9 @@ def reconcile_stock_ledger(*, actor: InventoryActorContext, store_id: uuid.UUID 
 
 
 def build_transfer_reconciliation(*, actor: InventoryActorContext, store_id: uuid.UUID | None = None) -> dict[str, Any]:
-    qs = StockTransfer.objects.select_related("source_store", "destination_store", "inventory_item")
+    qs = StockTransfer.objects.select_related("source_store", "destination_store", "inventory_item").filter(source_store__hospital=actor.hospital, destination_store__hospital=actor.hospital)
+    if actor.hospital is None:
+        raise PermissionDenied("An active hospital assignment is required for Inventory.")
     if actor.role_code == "R-13":
         assigned = StoreUserAssignment.objects.filter(user=actor.user, is_active=True, revoked_at__isnull=True, can_view=True).values_list("store_id", flat=True)
         qs = qs.filter(Q(source_store_id__in=assigned) | Q(destination_store_id__in=assigned))
@@ -3333,31 +3351,52 @@ def build_transfer_reconciliation(*, actor: InventoryActorContext, store_id: uui
     return {"currency": "INR", "in_transit_value_inr": format(_quantize_money(transit_value), "f"), "unresolved_discrepancy_quantity": format(unresolved, "f"), "transfers": rows}
 
 
-def build_inventory_overview(*, actor: InventoryActorContext, store_id: uuid.UUID | None, category: str | None, period_days: int) -> dict[str, Any]:
-    """Authorized current-state inventory snapshot plus hospital-local period movement series."""
-    batches = scope_store_queryset_for_actor(StockBatch.objects.select_related("store", "inventory_item").all(), actor=actor, store_field="store")
+def inventory_dashboard_movements(*, actor, store_id=None, category=None, period_days=30):
+    """Ledger entries in the same inclusive hospital-local calendar days as the trend."""
+    today = _today_ist()
+    start = datetime.combine(today - timedelta(days=period_days - 1), time.min, tzinfo=IST_ZONE)
+    end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=IST_ZONE)
+    qs = scope_store_queryset_for_actor(
+        StockMovement.objects.select_related("store", "inventory_item"),
+        actor=actor, store_field="store",
+    ).filter(occurred_at__gte=start, occurred_at__lt=end)
+    if store_id:
+        qs = qs.filter(store_id=store_id)
+    if category:
+        qs = qs.filter(inventory_item__category=category)
+    return qs.order_by("-occurred_at", "-created_at", "-id")
+
+
+def build_inventory_overview(*, actor: InventoryActorContext, store_id: uuid.UUID | None, category: str | None, period_days: int, detail: str | None = None, resources: set[str] | None = None) -> dict[str, Any]:
+    """Current snapshots use store/category scope. Only ledger activity uses the period."""
+    stores = scope_store_queryset_for_actor(Store.objects.all(), actor=actor, store_field="")
     if store_id:
         store = Store.objects.filter(id=store_id).first()
         if store is None:
             raise NextCareApiError(code="STORE_NOT_FOUND", message="Store was not found.", status_code=404)
         assert_store_operator_access(actor=actor, store=store)
-        batches = batches.filter(store_id=store_id)
+        stores = stores.filter(id=store_id)
+    batches = scope_store_queryset_for_actor(
+        StockBatch.objects.select_related("store", "inventory_item"), actor=actor, store_field="store"
+    ).filter(store_id__in=stores.values("id"))
     if category:
         batches = batches.filter(inventory_item__category=category)
     rows = list(batches)
-    item_store: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {}
-    valuation, incomplete_cost = Decimal("0.00"), 0
+    item_store = {}
+    detail_rows = []
     expiry = {"expired": 0, "0_30_days": 0, "31_60_days": 0, "61_90_days": 0}
     today = _today_ist()
     for batch in rows:
+        key = (batch.store_id, batch.inventory_item_id)
         available = batch.available_quantity if batch.status == StockBatchStatus.AVAILABLE else QTY_ZERO
-        item_store[(batch.store_id, batch.inventory_item_id)] = item_store.get((batch.store_id, batch.inventory_item_id), QTY_ZERO) + available
-        if batch.unit_cost is None:
-            incomplete_cost += 1
-        else:
-            valuation += batch.quantity_on_hand * batch.unit_cost
+        if key not in item_store:
+            item_store[key] = [batch.inventory_item, QTY_ZERO]
+        item_store[key][1] += available
         if batch.quantity_on_hand > QTY_ZERO and batch.expiry_date:
             days = (batch.expiry_date - today).days
+            bucket = "expired" if days < 0 else "0_30_days" if days <= 30 else "31_60_days" if days <= 60 else "61_90_days" if days <= 90 else None
+            if detail == f"expiry:{bucket}":
+                detail_rows.append({"id": str(batch.id), "batch_number": batch.batch_number, "item_code": batch.inventory_item.item_code, "store_code": batch.store.store_code, "expiry_date": batch.expiry_date.isoformat()})
             if days < 0:
                 expiry["expired"] += 1
             elif days <= 30:
@@ -3366,29 +3405,91 @@ def build_inventory_overview(*, actor: InventoryActorContext, store_id: uuid.UUI
                 expiry["31_60_days"] += 1
             elif days <= 90:
                 expiry["61_90_days"] += 1
-    active_items = {b.inventory_item_id for b in rows if b.inventory_item.is_active}
     health = {"healthy": 0, "low_stock": 0, "out_of_stock": 0, "unclassified": 0}
-    for (sid, iid), available in item_store.items():
-        item = next(b.inventory_item for b in rows if b.store_id == sid and b.inventory_item_id == iid)
+    for (store_key, item_key), (item, available) in item_store.items():
         if available <= QTY_ZERO:
-            health["out_of_stock"] += 1
+            state = "out_of_stock"
         elif item.reorder_level is None:
-            health["unclassified"] += 1
+            state = "unclassified"
         elif available <= item.reorder_level:
-            health["low_stock"] += 1
+            state = "low_stock"
         else:
-            health["healthy"] += 1
-    since = timezone.now() - timedelta(days=period_days - 1)
-    movement_qs = StockMovement.objects.filter(stock_batch__in=rows, occurred_at__gte=since)
+            state = "healthy"
+        health[state] += 1
+        if detail == f"health:{state}":
+            detail_rows.append({"id": f"{store_key}:{item_key}", "item_code": item.item_code, "item_name": item.item_name, "store_id": str(store_key), "available_quantity": format(available, "f"), "status": state})
+    if detail == "active_items":
+        seen = set()
+        for batch in rows:
+            if batch.inventory_item.is_active and batch.inventory_item_id not in seen:
+                seen.add(batch.inventory_item_id)
+                detail_rows.append({"id": str(batch.inventory_item_id), "item_code": batch.inventory_item.item_code, "item_name": batch.inventory_item.item_name})
+    if detail == "valuation" or (detail and detail.startswith("category:")):
+        for batch in rows:
+            if detail.startswith("category:") and batch.inventory_item.category != detail.split(":", 1)[1]:
+                continue
+            detail_rows.append({"id": str(batch.id), "batch_number": batch.batch_number, "item_code": batch.inventory_item.item_code, "store_code": batch.store.store_code, "quantity_on_hand": format(batch.quantity_on_hand, "f"), "unit_cost": format(batch.unit_cost, "f")})
+    valuation = build_stock_valuation(actor=actor, store_id=store_id, category=category) if resources is None or "valuation" in resources else None
+    movements = inventory_dashboard_movements(actor=actor, store_id=store_id, category=category, period_days=period_days) if resources is None or "movement" in resources else []
     trend = {}
-    for movement in movement_qs:
+    for movement in movements:
         day = movement.occurred_at.astimezone(IST_ZONE).date().isoformat()
         trend[day] = trend.get(day, 0) + 1
     day_rows = []
     for offset in range(period_days):
-        d = (today - timedelta(days=period_days - 1 - offset)).isoformat()
-        day_rows.append({"date": d, "movement_count": trend.get(d, 0)})
-    category_values: dict[str, Decimal] = {}
-    for batch in rows:
-        category_values[batch.inventory_item.category] = category_values.get(batch.inventory_item.category, Decimal("0.00")) + batch.quantity_on_hand * batch.unit_cost
-    return {"as_of": timezone.now().isoformat(), "period": f"{period_days}d", "currency": "INR", "kpis": {"stock_valuation_inr": format(_quantize_money(valuation), "f"), "active_items": len(active_items), "low_stock_items": health["low_stock"], "out_of_stock_items": health["out_of_stock"], "expiring_batches": expiry["0_30_days"], "expired_batches": expiry["expired"], "incomplete_cost_batches": incomplete_cost}, "stock_movement_trend": day_rows, "category_valuation": [{"category": k, "value_inr": format(_quantize_money(v), "f")} for k, v in sorted(category_values.items())], "stock_health": health, "expiry_distribution": expiry, "action_queue": {"pending_stock_requests": DepartmentIssueRequest.objects.filter(store_id__in=[b.store_id for b in rows], status__in=[IssueRequestStatus.SUBMITTED, IssueRequestStatus.APPROVED]).count(), "transfers_awaiting_receipt": StockTransfer.objects.filter(destination_store_id__in=[b.store_id for b in rows], status__in=[TransferStatus.DISPATCHED, TransferStatus.PARTIALLY_RECEIVED]).count(), "adjustments_awaiting_approval": StockAdjustmentRequest.objects.filter(store_id__in=[b.store_id for b in rows], status=AdjustmentStatus.PENDING_APPROVAL).count(), "pending_verifications": PhysicalVerificationCount.objects.filter(store_id__in=[b.store_id for b in rows], status__in=[VerificationStatus.SCHEDULED, VerificationStatus.IN_PROGRESS, VerificationStatus.SUBMITTED, VerificationStatus.RECOUNT_REQUIRED, VerificationStatus.UNDER_REVIEW]).count(), "quarantined_batches": StockBatch.objects.filter(id__in=[b.id for b in rows], status=StockBatchStatus.QUARANTINED).count()}}
+        day = (today - timedelta(days=period_days - 1 - offset)).isoformat()
+        day_rows.append({"date": day, "movement_count": trend.get(day, 0)})
+    requests = DepartmentIssueRequest.objects.filter(store_id__in=stores.values("id"), status__in=[IssueRequestStatus.SUBMITTED, "approved", IssueRequestStatus.PARTIALLY_ISSUED])
+    transfers = StockTransfer.objects.filter(source_store__hospital=actor.hospital, destination_store_id__in=stores.values("id"), status__in=[TransferStatus.DISPATCHED, TransferStatus.PARTIALLY_RECEIVED])
+    adjustments = StockAdjustmentRequest.objects.filter(store_id__in=stores.values("id"), status=AdjustmentStatus.PENDING_APPROVAL)
+    verifications = PhysicalVerificationCount.objects.filter(store_id__in=stores.values("id"), status__in=[VerificationStatus.SCHEDULED, VerificationStatus.IN_PROGRESS, VerificationStatus.SUBMITTED, VerificationStatus.RECOUNT_REQUIRED, VerificationStatus.UNDER_REVIEW])
+    if category:
+        requests = requests.filter(inventory_item__category=category)
+        transfers = transfers.filter(inventory_item__category=category)
+        adjustments = adjustments.filter(inventory_item__category=category)
+        verifications = verifications.filter(lines__inventory_item__category=category).distinct()
+    if detail and detail.startswith("movement-id:"):
+        try:
+            movement_id = uuid.UUID(detail.split(":", 1)[1])
+        except ValueError as exc:
+            raise ValidationError({"detail": "Invalid movement ID."}) from exc
+        detail_rows = [{"id": str(m.id), "movement_number": m.movement_number, "movement_type": m.movement_type, "occurred_at": m.occurred_at.isoformat(), "quantity_delta": format(m.quantity_delta, "f")} for m in movements if m.id == movement_id]
+    if detail and detail.startswith("movement:"):
+        try:
+            day = date.fromisoformat(detail.split(":", 1)[1])
+        except ValueError as exc:
+            raise ValidationError({"detail": "Invalid movement date."}) from exc
+        detail_rows = [{"id": str(m.id), "movement_number": m.movement_number, "movement_type": m.movement_type, "occurred_at": m.occurred_at.isoformat()} for m in movements if m.occurred_at.astimezone(IST_ZONE).date() == day]
+    if detail:
+        queues = {
+            "queue:requests": (requests, "request_number"),
+            "queue:transfers": (transfers, "transfer_number"),
+            "queue:adjustments": (adjustments, "adjustment_number"),
+            "queue:verifications": (verifications, "verification_number"),
+            "queue:quarantine": (batches.filter(status=StockBatchStatus.QUARANTINED), "batch_number"),
+        }
+        if detail in queues:
+            qs, number = queues[detail]
+            detail_rows = [{"id": str(obj.id), "record_number": getattr(obj, number), "status": obj.status} for obj in qs.order_by("id")]
+        return {"detail": detail, "rows": detail_rows}
+    return {
+        "period_from": (today - timedelta(days=period_days - 1)).isoformat(),
+        "period_to": today.isoformat(),
+        "as_of": timezone.now().isoformat(), "period": f"{period_days}d", "currency": "INR",
+        "kpis": {
+            "stock_valuation_inr": valuation["total_stock_value_inr"] if valuation else None,
+            "active_items": len({b.inventory_item_id for b in rows if b.inventory_item.is_active}),
+            "low_stock_items": health["low_stock"], "out_of_stock_items": health["out_of_stock"],
+            "expiring_batches": expiry["0_30_days"], "expired_batches": expiry["expired"],
+            "incomplete_cost_batches": sum(b.unit_cost is None for b in rows),
+        },
+        "stock_movement_trend": day_rows if resources is None or "movement" in resources else None,
+        "category_valuation": [{"category": r["category"], "value_inr": r["total_value_inr"]} for r in valuation["by_category"]] if valuation else None,
+        "store_valuation": valuation["by_store"] if valuation else None,
+        "stock_health": health, "expiry_distribution": expiry,
+        "action_queue": {
+            "pending_stock_requests": requests.count() if resources is None or "issue_request" in resources else None, "transfers_awaiting_receipt": transfers.count() if resources is None or "stock" in resources else None,
+            "adjustments_awaiting_approval": adjustments.count() if resources is None or "adjustment" in resources else None, "pending_verifications": verifications.count() if resources is None or "verification" in resources else None,
+            "quarantined_batches": batches.filter(status=StockBatchStatus.QUARANTINED).count(),
+        },
+    }

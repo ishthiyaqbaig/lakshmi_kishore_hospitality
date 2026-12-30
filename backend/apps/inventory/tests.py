@@ -460,10 +460,10 @@ def _setup_inv_env():
         "keeper2": storekeeper_2,
         "auditor": auditor_user,
         "doc_user": doc_user,
-        "admin_client": _inv_client(admin_user, "R-01", "supply-chain"),
-        "keeper1_client": _inv_client(storekeeper_1, "R-13", "supply-chain"),
-        "keeper2_client": _inv_client(storekeeper_2, "R-13", "supply-chain"),
-        "auditor_client": _inv_client(auditor_user, "R-15", "supply-chain"),
+        "admin_client": _inv_client(admin_user, "R-01", "supply-chain", department=dept_opd),
+        "keeper1_client": _inv_client(storekeeper_1, "R-13", "supply-chain", department=dept_opd),
+        "keeper2_client": _inv_client(storekeeper_2, "R-13", "supply-chain", department=dept_opd),
+        "auditor_client": _inv_client(auditor_user, "R-15", "supply-chain", department=dept_opd),
         "doc_client": _inv_client(doc_user, "R-03", "doctor", department=dept_opd),
     }
 
@@ -1664,3 +1664,14 @@ def test_inv_idempotency_rollback_concurrency_and_seed_demo(settings, monkeypatc
     )
     assert r03_scopes == {ScopeType.DEPARTMENT}
 
+
+@pytest.mark.django_db
+def test_inv_adjustment_low_stock_preserves_hospital_scope():
+    from apps.administration.models import HospitalProfile
+
+    HospitalProfile.objects.create(
+        hospital_code="INV-OTHER-HOSPITAL",
+        hospital_name="Synthetic second hospital",
+        is_active=True,
+    )
+    test_inv_verification_dual_control_adjustment_valuation_and_reconciliation()

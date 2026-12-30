@@ -42,6 +42,8 @@ class AuditEvent(models.Model):
     module_code = models.CharField(max_length=50, db_index=True)
     resource_type = models.CharField(max_length=80)
     resource_id = models.UUIDField(null=True, blank=True)
+    hospital_id = models.UUIDField(null=True, blank=True, db_index=True)
+    department_id = models.UUIDField(null=True, blank=True, db_index=True)
     patient_id = models.UUIDField(null=True, blank=True, db_index=True)
     outcome = models.CharField(
         max_length=20, choices=AuditOutcome.choices, default=AuditOutcome.SUCCESS

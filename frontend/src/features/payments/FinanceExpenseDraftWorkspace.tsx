@@ -1292,6 +1292,11 @@ export function FinanceExpenseDraftWorkspace({
                 Approval is separate from payout and accounting posting. This
                 expense is marked paid only after its payment journal posts.
               </p>
+              {selected.status === "approved" && !selected.accounting_journal_id && (
+                <p aria-label="Payment provider integration placeholder" className="text-muted">
+                  Payments/Integration owner must connect an authorized provider adapter to initiate external bank transfers. Accounting journals do not initiate transfers.
+                </p>
+              )}
               {selected.payment_status && (
                 <p>
                   Accounting settlement: {selected.payment_status}

@@ -570,6 +570,9 @@ def create_room(request, validated_data: dict[str, Any]) -> Room:
         )
     try:
         with transaction.atomic():
+            ward = Ward.objects.select_for_update().get(id=ward.id, hospital=ctx.hospital)
+            if not ward.is_active:
+                raise NextCareApiError(code="INACTIVE_ROOM_OR_WARD", message="Cannot configure rooms in an inactive ward.", status_code=409)
             room = Room.objects.create(
                 hospital=ctx.hospital,
                 ward=ward,
@@ -610,6 +613,11 @@ def update_room(request, room_id_raw: str, validated_data: dict[str, Any]) -> Ro
             raise NextCareApiError(
                 code="RESOURCE_NOT_FOUND", message="Room was not found.", status_code=404
             )
+        if validated_data.get("is_active") is False and Bed.objects.filter(
+            room=room, status__in=[BedStatus.RESERVED, BedStatus.OCCUPIED]
+        ).exists():
+            raise NextCareApiError(code="ROOM_ACTIVE_OCCUPANCY",
+                message="Cannot deactivate a room with reserved or occupied beds.", status_code=409)
         if "bed_capacity" in validated_data:
             existing_active_beds = Bed.objects.filter(room=room, is_active=True).count()
             if validated_data["bed_capacity"] < existing_active_beds:
@@ -670,7 +678,11 @@ def create_bed(request, validated_data: dict[str, Any]) -> Bed:
 
     try:
         with transaction.atomic():
-            Room.objects.select_for_update().get(id=room.id)
+            ward = Ward.objects.select_for_update().get(id=room.ward_id, hospital=ctx.hospital)
+            room = Room.objects.select_for_update().get(id=room.id, hospital=ctx.hospital)
+            if not room.is_active or not ward.is_active:
+                raise NextCareApiError(code="INACTIVE_ROOM_OR_WARD",
+                    message="Cannot configure beds in an inactive room or ward.", status_code=409)
             active_in_room = Bed.objects.filter(room=room, is_active=True).count()
             if validated_data.get("is_active", True) and active_in_room >= room.bed_capacity:
                 raise NextCareApiError(
@@ -817,6 +829,13 @@ def _resolve_linked_context(
     return enc, adm_rec
 
 
+def _lock_bed_parents(hospital, bed_ids):
+    """Serialize allocation against ward/room deactivation, in a stable lock order."""
+    parents = list(Bed.objects.filter(hospital=hospital, id__in=bed_ids).values_list("ward_id", "room_id"))
+    list(Ward.objects.select_for_update().filter(hospital=hospital, id__in={w for w, _ in parents}).order_by("id"))
+    list(Room.objects.select_for_update().filter(hospital=hospital, id__in={r for _, r in parents}).order_by("id"))
+
+
 def _assert_bed_allocatable_clean(bed: Bed) -> None:
     if not bed.is_active or not bed.room.is_active or not bed.ward.is_active:
         raise NextCareApiError(
@@ -922,6 +941,7 @@ def reserve_or_allocate_bed(
     corr_id = getattr(request, "request_id", None) or uuid.uuid4()
     try:
         with transaction.atomic():
+            _lock_bed_parents(ctx.hospital, [bed_uuid])
             bed = (
                 Bed.objects.select_for_update(of=("self",))
                 .select_related("ward", "ward__department", "room", "daily_charge_service")
@@ -1353,6 +1373,7 @@ def transfer_bed(
         with transaction.atomic():
             # Deterministic UUID-ordered lock prevents AB/BA deadlocks on concurrent bidirectional transfers
             lock_ids = sorted([from_uuid, to_uuid])
+            _lock_bed_parents(ctx.hospital, lock_ids)
             locked = {
                 b.id: b
                 for b in Bed.objects.select_for_update(of=("self",))

@@ -6,7 +6,31 @@ from django.utils import timezone
 
 from apps.iam.models import Permission, PermissionAction, RolePermission, ScopeType
 from .models import IssueRequestStatus, TransferStatus
-from .tests import _data, _setup_inventory_env
+from .tests import _data, _setup_inv_env
+
+
+def _setup_inventory_env():
+    """Build the store-scoped synthetic fixtures through the canonical APIs."""
+    env = _setup_inv_env()
+    admin = env["admin_client"]
+    def create(path, payload):
+        response = admin.post(path, payload, format="json")
+        assert response.status_code == 201, response.content
+        return _data(response)
+    category = create("/api/v1/inventory/categories/", {"code": "COMP", "name": "Synthetic completion"})
+    env["store_a"] = create("/api/v1/inventory/stores/", {"store_code": "COMP-A", "name": "Synthetic A", "store_type": "central"})
+    env["store_b"] = create("/api/v1/inventory/stores/", {"store_code": "COMP-B", "name": "Synthetic B", "store_type": "central"})
+    env["sku"] = create("/api/v1/inventory/items/", {
+        "item_code": "COMP-ITEM", "item_name": "Synthetic pack", "category": "Synthetic completion",
+        "category_ref_id": category["id"], "unit_of_measure": "pack", "reorder_level": "1.000",
+        "is_batch_tracked": True, "is_expiry_tracked": True,
+    })
+    for store in (env["store_a"], env["store_b"]):
+        create(f"/api/v1/inventory/stores/{store['id']}/assignments/", {
+            "user_id": str(env["keeper1"].id), "can_view": True, "can_transact": True,
+        })
+    env["k1_client"] = env["keeper1_client"]
+    return env
 
 
 class InventoryCompletionTests(TestCase):

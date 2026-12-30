@@ -23,6 +23,7 @@ from .authentication import hash_session_token
 from .models import (
     AccountState,
     BreakGlassEvent,
+    BreakGlassEligibility,
     BreakGlassPolicy,
     IdentityType,
     PasswordRecoveryChallenge,
@@ -41,7 +42,7 @@ from .models import (
 )
 
 RECOVERY_MAX_ATTEMPTS = 5
-RECOVERY_MAX_REQUESTS_PER_HOUR = 5
+RECOVERY_MAX_REQUESTS_PER_WINDOW = 3
 BREAK_GLASS_DURATION = timedelta(minutes=30)
 BREAK_GLASS_ELIGIBLE_ROLE_CODES = ("R-03", "R-04")
 
@@ -62,9 +63,15 @@ def _recovery_user_for_identifier(identifier: str, channel: str) -> User | None:
     user = candidates.first()
     if not user or not user.is_active or user.account_state != AccountState.ACTIVE:
         return None
-    if channel == PasswordRecoveryChannel.EMAIL and not user.email:
+    from .security_controls import contact_digest
+    import hmac
+    if channel == PasswordRecoveryChannel.EMAIL:
+        value, verified = user.email, user.email_recovery_digest
+    elif channel == PasswordRecoveryChannel.MOBILE:
+        value, verified = user.phone, user.phone_recovery_digest
+    else:
         return None
-    if channel == PasswordRecoveryChannel.MOBILE and not user.phone:
+    if not value or not verified or not hmac.compare_digest(verified, contact_digest(channel, value)):
         return None
     return user
 
@@ -86,7 +93,7 @@ def _deliver_password_recovery(*, channel: str, recipient: str, challenge_id, co
             subject="NextCare password reset",
             message=(
                 "A password reset was requested for your NextCare account. "
-                f"Use this single-use link within 15 minutes: {reset_url}"
+                f"Use this single-use link within {getattr(settings, 'NEXTCARE_RECOVERY_EXPIRY_MINUTES', 15)} minutes: {reset_url}"
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
             recipient_list=[recipient],
@@ -105,6 +112,10 @@ def _deliver_password_recovery(*, channel: str, recipient: str, challenge_id, co
 
 def request_password_recovery(request, *, identifier: str, channel: str) -> uuid.UUID:
     """Create and deliver one recovery challenge without exposing account existence."""
+    from .security_controls import source_allowed
+    if not source_allowed(request, "recovery", getattr(settings, "NEXTCARE_RECOVERY_SOURCE_LIMIT", 30)):
+        _record_audit(request, action="auth.password_recovery_requested", resource_type="PasswordRecovery", outcome=AuditOutcome.DENIED, reason="source_rate_limited")
+        return uuid.uuid4()
     user = _recovery_user_for_identifier(identifier, channel)
     if user is None:
         _record_audit(request, action="auth.password_recovery_requested", resource_type="PasswordRecovery", outcome=AuditOutcome.DENIED, reason="unmatched_identifier")
@@ -112,9 +123,9 @@ def request_password_recovery(request, *, identifier: str, channel: str) -> uuid
 
     now = timezone.now()
     recent_count = PasswordRecoveryChallenge.objects.filter(
-        user=user, created_at__gte=now - timedelta(hours=1)
+        user=user, created_at__gte=now - timedelta(minutes=getattr(settings, "NEXTCARE_RECOVERY_WINDOW_MINUTES", 15))
     ).count()
-    if recent_count >= RECOVERY_MAX_REQUESTS_PER_HOUR:
+    if recent_count >= getattr(settings, "NEXTCARE_RECOVERY_MAX_REQUESTS", RECOVERY_MAX_REQUESTS_PER_WINDOW):
         _record_audit(request, actor_user=user, action="auth.password_recovery_requested", resource_type="PasswordRecovery", outcome=AuditOutcome.DENIED, reason="rate_limited")
         return uuid.uuid4()
 
@@ -122,6 +133,12 @@ def request_password_recovery(request, *, identifier: str, channel: str) -> uuid
     recipient = user.email if channel == PasswordRecoveryChannel.EMAIL else user.phone
     try:
         with transaction.atomic():
+            User.objects.select_for_update().get(id=user.id)
+            recent_count = PasswordRecoveryChallenge.objects.filter(user=user,
+                created_at__gte=now - timedelta(minutes=getattr(settings, "NEXTCARE_RECOVERY_WINDOW_MINUTES", 15))).count()
+            if recent_count >= getattr(settings, "NEXTCARE_RECOVERY_MAX_REQUESTS", RECOVERY_MAX_REQUESTS_PER_WINDOW):
+                _record_audit(request, actor_user=user, action="auth.password_recovery_requested", resource_type="PasswordRecovery", outcome=AuditOutcome.DENIED, reason="rate_limited")
+                return uuid.uuid4()
             PasswordRecoveryChallenge.objects.filter(
                 user=user, consumed_at__isnull=True, invalidated_at__isnull=True
             ).update(invalidated_at=now)
@@ -129,7 +146,7 @@ def request_password_recovery(request, *, identifier: str, channel: str) -> uuid
                 user=user,
                 channel=channel,
                 secret_hash=make_password(code),
-                expires_at=now + timedelta(minutes=15 if channel == PasswordRecoveryChannel.EMAIL else 5),
+                expires_at=now + timedelta(minutes=getattr(settings, "NEXTCARE_RECOVERY_EXPIRY_MINUTES", 15)),
                 requested_ip=_client_ip(request),
             )
             _deliver_password_recovery(
@@ -145,30 +162,33 @@ def request_password_recovery(request, *, identifier: str, channel: str) -> uuid
 
 
 def verify_password_recovery(request, *, challenge_id, code: str) -> str:
+    from .security_controls import source_allowed
+    if not source_allowed(request, "recovery_verify", getattr(settings, "NEXTCARE_RECOVERY_VERIFY_SOURCE_LIMIT", 60)):
+        raise PasswordRecoveryError("invalid challenge")
     now = timezone.now()
+    proof = None
     with transaction.atomic():
         challenge = PasswordRecoveryChallenge.objects.select_for_update().filter(id=challenge_id).first()
         if (
-            challenge is None
-            or challenge.consumed_at is not None
-            or challenge.invalidated_at is not None
-            or challenge.expires_at <= now
-            or challenge.attempt_count >= RECOVERY_MAX_ATTEMPTS
+            challenge is not None and challenge.consumed_at is None
+            and challenge.invalidated_at is None and challenge.expires_at > now
+            and challenge.attempt_count < getattr(settings, "NEXTCARE_RECOVERY_MAX_ATTEMPTS", RECOVERY_MAX_ATTEMPTS)
         ):
-            raise PasswordRecoveryError("invalid challenge")
-        if not check_password(code, challenge.secret_hash):
-            challenge.attempt_count += 1
-            if challenge.attempt_count >= RECOVERY_MAX_ATTEMPTS:
-                challenge.invalidated_at = now
-            challenge.save(update_fields=["attempt_count", "invalidated_at"])
-            _record_audit(request, actor_user=challenge.user, action="auth.password_recovery_verify_failed", resource_type="PasswordRecovery", resource_id=challenge.id, outcome=AuditOutcome.FAILURE)
-            raise PasswordRecoveryError("invalid challenge")
-        proof = secrets.token_urlsafe(32)
-        challenge.verified_at = now
-        challenge.reset_proof_hash = make_password(proof)
-        challenge.save(update_fields=["verified_at", "reset_proof_hash"])
-        _record_audit(request, actor_user=challenge.user, action="auth.password_recovery_verified", resource_type="PasswordRecovery", resource_id=challenge.id)
-        return proof
+            if not check_password(code, challenge.secret_hash):
+                challenge.attempt_count += 1
+                if challenge.attempt_count >= getattr(settings, "NEXTCARE_RECOVERY_MAX_ATTEMPTS", RECOVERY_MAX_ATTEMPTS):
+                    challenge.invalidated_at = now
+                challenge.save(update_fields=["attempt_count", "invalidated_at"])
+                _record_audit(request, actor_user=challenge.user, action="auth.password_recovery_verify_failed", resource_type="PasswordRecovery", resource_id=challenge.id, outcome=AuditOutcome.FAILURE)
+            else:
+                proof = secrets.token_urlsafe(32)
+                challenge.verified_at = now
+                challenge.reset_proof_hash = make_password(proof)
+                challenge.save(update_fields=["verified_at", "reset_proof_hash"])
+                _record_audit(request, actor_user=challenge.user, action="auth.password_recovery_verified", resource_type="PasswordRecovery", resource_id=challenge.id)
+    if proof is None:
+        raise PasswordRecoveryError("invalid challenge")
+    return proof
 
 
 def confirm_password_recovery(request, *, challenge_id, reset_proof: str, new_password: str) -> None:
@@ -189,8 +209,9 @@ def confirm_password_recovery(request, *, challenge_id, reset_proof: str, new_pa
         challenge.user.set_password(new_password)
         challenge.user.password_changed_at = now
         challenge.user.failed_login_count = 0
+        challenge.user.last_failed_login_at = None
         challenge.user.locked_until = None
-        challenge.user.save(update_fields=["password", "password_changed_at", "failed_login_count", "locked_until", "updated_at"])
+        challenge.user.save(update_fields=["password", "password_changed_at", "failed_login_count", "last_failed_login_at", "locked_until", "updated_at"])
         UserSession.objects.filter(user=challenge.user, revoked_at__isnull=True).update(
             revoked_at=now, revoked_reason="password_reset"
         )
@@ -198,6 +219,21 @@ def confirm_password_recovery(request, *, challenge_id, reset_proof: str, new_pa
         challenge.reset_proof_hash = ""
         challenge.save(update_fields=["consumed_at", "reset_proof_hash"])
         _record_audit(request, actor_user=challenge.user, action="auth.password_reset", resource_type="PasswordRecovery", resource_id=challenge.id)
+        def notify():
+            from .security_controls import contact_digest
+            user = challenge.user
+            try:
+                if user.email and user.email_recovery_digest == contact_digest("email", user.email) and getattr(settings, "NEXTCARE_PASSWORD_RECOVERY_EMAIL_ENABLED", False):
+                    send_mail("NextCare password changed", "Your NextCare password was changed. Contact your administrator if this was unexpected.",
+                        settings.DEFAULT_FROM_EMAIL, [user.email], fail_silently=False)
+                elif user.phone and user.phone_recovery_digest == contact_digest("mobile", user.phone):
+                    sender = getattr(settings, "NEXTCARE_SECURITY_NOTIFICATION_SENDER", "")
+                    if not sender:
+                        raise RuntimeError("Security notification delivery is not configured")
+                    import_string(sender)(recipient=user.phone, message="Your NextCare password was changed.")
+            except Exception:
+                _record_audit(None, actor_user=user, action="auth.password_reset_notification_failed", resource_type="PasswordRecovery", resource_id=challenge.id, outcome=AuditOutcome.FAILURE)
+        transaction.on_commit(notify)
 
 # Explicit mapping from V4 workspace slugs to the operational permission tuples
 # evaluated for department-scoped WebSocket authorization. Unrelated hospital-wide
@@ -247,8 +283,8 @@ WORKSPACE_REALTIME_PERMISSIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "patient": (("FR-POR", "own_records", PermissionAction.VIEW),),
 }
 
-MAX_FAILED_LOGINS = 5
-LOCKOUT_MINUTES = 15
+MAX_FAILED_LOGINS = getattr(settings, "NEXTCARE_MAX_FAILED_LOGINS", 5)
+LOCKOUT_MINUTES = getattr(settings, "NEXTCARE_LOGIN_LOCKOUT_MINUTES", 15)
 
 
 def _client_ip(request) -> str | None:
@@ -270,8 +306,11 @@ def _record_audit(
     outcome: str = AuditOutcome.SUCCESS,
     reason: str = "",
 ):
+    from apps.common.audit import audit_scope
+    hospital_id, department_id = audit_scope(request, actor_user)
     request_id = getattr(request, "request_id", None) if request is not None else None
     AuditEvent.objects.create(
+        hospital_id=hospital_id, department_id=department_id,
         actor_user=actor_user,
         actor_role_code=actor_role_code,
         action=action,
@@ -413,6 +452,10 @@ def create_unlinked_patient_portal_account(*, challenge_id, identifier: str, otp
     return user
 
 
+class BreakGlassEligibilityRequired(BreakGlassError):
+    pass
+
+
 class BreakGlassDisabled(BreakGlassError):
     pass
 
@@ -427,6 +470,21 @@ BREAK_GLASS_CATEGORIES = frozenset(
 
 def break_glass_enabled() -> bool:
     return bool(getattr(settings, "NEXTCARE_ENABLE_BREAK_GLASS", False))
+
+
+def break_glass_governance_approved(policy_id):
+    from .break_glass_governance import BreakGlassGovernanceApproval
+    return BreakGlassGovernanceApproval.objects.filter(policy_id=policy_id, revoked_at__isnull=True).exists()
+
+
+def hospital_break_glass_governance_approved(hospital_id):
+    if not hospital_id:
+        return False
+    from .break_glass_governance import BreakGlassGovernanceApproval
+    return BreakGlassGovernanceApproval.objects.filter(
+        policy__hospital_id=hospital_id, policy__status="published",
+        policy__enabled=True, revoked_at__isnull=True,
+    ).exists()
 
 
 def _break_glass_session(request, user: User) -> UserSession:
@@ -470,20 +528,28 @@ def activate_break_glass(request, *, patient_id, reason_code: str, reason_text: 
         or not grant.user_role.department.is_clinical
     ):
         raise BreakGlassError("A valid clinical department scope is required.")
+    if not has_scoped_permission(user, grant, module_code="FR-IAM", resource_code="break_glass",
+                                 action=PermissionAction.ADMINISTER, department_id=grant.user_role.department_id):
+        raise BreakGlassError("Emergency issuance permission is required.")
+    eligibility = BreakGlassEligibility.objects.select_for_update().filter(
+        user_role=grant.user_role, revoked_at__isnull=True
+    ).first()
+    if eligibility is None:
+        raise BreakGlassEligibilityRequired("Individual emergency-access eligibility is required.")
     policy = (
         BreakGlassPolicy.objects.select_for_update()
         .filter(hospital_id=hospital_id, status="published", enabled=True)
         .first()
     )
-    if policy is None or "R-03" not in policy.eligible_role_codes:
+    if policy is None or not break_glass_governance_approved(policy.id) or "R-03" not in policy.eligible_role_codes:
         raise BreakGlassError("No published emergency-access policy authorizes this role.")
     categories = list(dict.fromkeys(policy.allowed_record_categories or []))
     actions = list(dict.fromkeys(policy.allowed_actions or []))
     if (
         policy.cross_hospital_enabled
         or policy.reauthentication_mode != "password"
-        or not 1 <= policy.duration_minutes <= 240
-        or not 1 <= policy.review_deadline_hours <= 720
+        or not 1 <= policy.duration_minutes <= 60
+        or not 1 <= policy.review_deadline_hours <= 24
         or not categories
         or not set(categories).issubset(BREAK_GLASS_CATEGORIES)
         or actions != ["read"]
@@ -506,6 +572,17 @@ def activate_break_glass(request, *, patient_id, reason_code: str, reason_text: 
     if patient is None or patient.hospital_id != hospital_id:
         _record_audit(request, actor_user=user, actor_role_code=grant.user_role.role.code, action="break_glass.activation_denied", resource_type="Patient", resource_id=patient_id, outcome=AuditOutcome.DENIED, reason="cross_hospital_or_missing_patient")
         raise BreakGlassError("Emergency access is limited to a patient in your hospital.")
+    from apps.emergency.models import EmergencyVisit, ACTIVE_ER_VISIT_STATUSES
+    visits = EmergencyVisit.objects.filter(hospital_id=hospital_id, patient_id=patient.id,
+        encounter__patient_id=patient.id, status__in=ACTIVE_ER_VISIT_STATUSES, is_temporary_identity=False)
+    if patient.identity_status != "verified":
+        raise BreakGlassError("A verified patient identity is required.")
+    if encounter_id:
+        visits = visits.filter(encounter_id=encounter_id)
+    visit = visits.first()
+    if not visit:
+        raise BreakGlassError("An active patient-specific emergency encounter is required.")
+    encounter_id = visit.encounter_id
     active = BreakGlassEvent.objects.select_for_update().filter(
         user=user, patient_id=patient.id, revoked_at__isnull=True,
         ended_at__isnull=True, expires_at__gt=now,
@@ -570,6 +647,11 @@ def active_break_glass_for_request(
         return None
     if str(grant.user_role.department.hospital_id) != str(hospital_id):
         return None
+    if not has_scoped_permission(user, grant, module_code="FR-IAM", resource_code="break_glass",
+                                 action=PermissionAction.ADMINISTER, department_id=grant.user_role.department_id):
+        return None
+    if not BreakGlassEligibility.objects.filter(user_role=grant.user_role, revoked_at__isnull=True).exists():
+        return None
     requested_categories = {record_categories} if isinstance(record_categories, str) else set(record_categories or [])
     if not requested_categories or not requested_categories.issubset(BREAK_GLASS_CATEGORIES):
         return None
@@ -591,9 +673,17 @@ def active_break_glass_for_request(
     )
     if not event:
         return None
+    from apps.emergency.models import EmergencyVisit, ACTIVE_ER_VISIT_STATUSES
+    if not event.encounter_id or not EmergencyVisit.objects.filter(
+        encounter_id=event.encounter_id, patient_id=patient_id, hospital_id=hospital_id,
+        patient__identity_status="verified", is_temporary_identity=False,
+        status__in=ACTIVE_ER_VISIT_STATUSES
+    ).exists():
+        return None
     if (
         not event.step_up_verified_at
         or event.policy_id is None
+        or not break_glass_governance_approved(event.policy_id)
         or event.policy_version is None
         or event.workspace_grant_id != grant.id
         or event.reauthentication_mode != "password"
@@ -701,12 +791,8 @@ def has_scoped_permission(
     if grant is None or grant.revoked_at is not None:
         return False
 
-    bindings = RolePermission.objects.select_related("permission").filter(
-        role=grant.user_role.role,
-        permission__module_code=module_code,
-        permission__resource_code=resource_code,
-        permission__action=action,
-    )
+    from .role_policy import grant_bindings
+    bindings = grant_bindings(grant, module_code=module_code, resource_code=resource_code, action=action)
     for binding in bindings:
         if binding.scope_type == ScopeType.HOSPITAL:
             return True
@@ -788,6 +874,10 @@ def authenticate_portal_login(
     request, *, username: str, password: str, workspace_slug: str
 ) -> tuple[User, WorkspaceGrant, UserSession]:
     """Centralized authentication validating user state, lockout, audience, and grant."""
+    from .security_controls import source_allowed
+    if not source_allowed(request, "login", getattr(settings, "NEXTCARE_LOGIN_SOURCE_LIMIT", 60)):
+        _record_audit(request, action="auth.login_failed", resource_type="User", outcome=AuditOutcome.DENIED, reason="source_rate_limited")
+        raise LoginError("INVALID_CREDENTIALS", "Invalid credentials.", 401)
     now = timezone.now()
     normalized_username = username.strip()
 
@@ -824,12 +914,21 @@ def authenticate_portal_login(
         raise LoginError("INVALID_CREDENTIALS", "Invalid credentials.", 401)
 
     if not user.check_password(password):
-        user.failed_login_count += 1
-        update_fields = ["failed_login_count", "updated_at"]
-        if user.failed_login_count >= MAX_FAILED_LOGINS:
-            user.locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
-            update_fields.append("locked_until")
-        user.save(update_fields=update_fields)
+        with transaction.atomic():
+            locked_user = User.objects.select_for_update().get(id=user.id)
+            if locked_user.locked_until and locked_user.locked_until > now:
+                raise LoginError("INVALID_CREDENTIALS", "Invalid credentials.", 401)
+            if (not locked_user.last_failed_login_at or
+                locked_user.last_failed_login_at <= now - timedelta(minutes=LOCKOUT_MINUTES)):
+                locked_user.failed_login_count = 0
+            locked_user.failed_login_count += 1
+            locked_user.last_failed_login_at = now
+            if locked_user.failed_login_count >= MAX_FAILED_LOGINS:
+                locked_user.locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
+            else:
+                locked_user.locked_until = None
+            locked_user.save(update_fields=["failed_login_count", "last_failed_login_at", "locked_until", "updated_at"])
+            user = locked_user
         _record_audit(
             request,
             actor_user=user,
@@ -905,11 +1004,22 @@ def authenticate_portal_login(
             403,
         )
 
-    # Reset lockout counters and rotate Django session identifier.
+    from .mfa import needs_factor, begin_login
+    if needs_factor(user, matching_grant):
+        begin_login(request, user, matching_grant)
+        raise LoginError("MFA_REQUIRED", "Enter your authenticator or recovery code.", 403)
+    return issue_authenticated_session(request, user, matching_grant)
+
+
+def issue_authenticated_session(request, user, matching_grant, auth_strength="password"):
+    now = timezone.now()
+    workspace = matching_grant.workspace
+    workspace_slug = workspace.slug
     user.failed_login_count = 0
+    user.last_failed_login_at = None
     user.locked_until = None
     user.last_login_at = now
-    user.save(update_fields=["failed_login_count", "locked_until", "last_login_at", "updated_at"])
+    user.save(update_fields=["failed_login_count", "last_failed_login_at", "locked_until", "last_login_at", "updated_at"])
 
     login(request, user)
     request.session.cycle_key()
@@ -924,6 +1034,7 @@ def authenticate_portal_login(
         user=user,
         session_hash=hash_session_token(raw_session_token),
         active_grant=matching_grant,
+        auth_strength=auth_strength,
         ip_address=_client_ip(request),
         user_agent=request.META.get("HTTP_USER_AGENT", "")[:500],
         expires_at=now + timedelta(seconds=session_age),
@@ -956,6 +1067,10 @@ def authenticate_unified_login(
     active grant for the authenticated identity and is then processed by the same
     lockout, session rotation and audit path as portal login.
     """
+    from .security_controls import source_allowed
+    if not source_allowed(request, "unified_lookup", getattr(settings, "NEXTCARE_LOGIN_SOURCE_LIMIT", 60)):
+        _record_audit(request, action="auth.login_failed", resource_type="User", outcome=AuditOutcome.DENIED, reason="source_rate_limited")
+        raise LoginError("INVALID_CREDENTIALS", "Invalid credentials.", 401)
     normalized_identifier = identifier.strip()
     candidates = User.objects.filter(
         Q(username__iexact=normalized_identifier)
@@ -966,6 +1081,7 @@ def authenticate_unified_login(
     ).distinct()
     # Ambiguous shared identifiers fail closed. Never select an arbitrary account.
     if candidates.count() != 1:
+        _record_audit(request, action="auth.login_failed", resource_type="User", outcome=AuditOutcome.FAILURE, reason="unmatched_identifier")
         raise LoginError("INVALID_CREDENTIALS", "Invalid credentials.", 401)
     user = candidates.first()
 
@@ -1040,6 +1156,9 @@ def select_workspace_grant(request, *, grant_id) -> WorkspaceGrant:
         )
         raise PermissionDenied("Workspace grant not found or unauthorized.")
 
+    from .mfa import needs_factor
+    if needs_factor(request.user, grant) and getattr(request.auth, "auth_strength", "") != "mfa":
+        raise PermissionDenied("Sign in again with multifactor authentication.")
     raw_token = request.session.get("nc_session_token")
     if raw_token:
         UserSession.objects.filter(
@@ -1061,6 +1180,37 @@ def select_workspace_grant(request, *, grant_id) -> WorkspaceGrant:
         outcome=AuditOutcome.SUCCESS,
     )
     return grant
+
+
+def scoped_iam_users(grant):
+    from apps.administration.services import active_hospital_for_grant
+    hospital = active_hospital_for_grant(grant)
+    return _hospital_users(hospital)
+
+
+def _hospital_users(hospital):
+    from apps.administration.models import HospitalProfile
+    from django.db.models import Exists, OuterRef
+    matching = UserRole.objects.filter(user_id=OuterRef("pk"), department__hospital=hospital)
+    other = UserRole.objects.filter(user_id=OuterRef("pk"), department__isnull=False).exclude(department__hospital=hospital)
+    qs = User.objects.annotate(_in_hospital=Exists(matching), _other_hospital=Exists(other))
+    if HospitalProfile.objects.filter(is_active=True).count() == 1:
+        legacy = UserRole.objects.filter(user_id=OuterRef("pk"), department__isnull=True)
+        qs = qs.annotate(_legacy=Exists(legacy)).filter(Q(_in_hospital=True) | Q(_legacy=True))
+    else:
+        qs = qs.filter(_in_hospital=True)
+    return qs.filter(_other_hospital=False)
+
+
+def assert_assignment_hospital(department, grant):
+    from apps.administration.services import active_hospital_for_grant
+    from apps.administration.models import HospitalProfile
+    hospital = active_hospital_for_grant(grant)
+    if department is None:
+        if HospitalProfile.objects.filter(is_active=True).count() != 1:
+            raise PermissionDenied("A hospital department is required.")
+    elif department.hospital_id != hospital.id:
+        raise PermissionDenied("Department is outside the active hospital.")
 
 
 IAM_ADMIN_ROLE_CODES: tuple[str, ...] = ("R-01",)
@@ -1204,6 +1354,7 @@ def admin_save_user_role(
 ) -> UserRole:
     """Create a user-role assignment with an immutable IAM audit event."""
     actor_role_code = _assert_iam_admin_actor(actor_user, active_grant=active_grant)
+    assert_assignment_hospital(user_role.department, active_grant)
     assert actor_user is not None
     with transaction.atomic():
         user_role.assigned_by = actor_user

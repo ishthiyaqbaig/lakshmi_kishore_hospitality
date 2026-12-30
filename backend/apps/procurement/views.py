@@ -1,4 +1,5 @@
 from django.db.models import Q
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -71,6 +72,7 @@ from .services import (
     compare_quotations,
     compare_supplier_invoice,
     create_approval_policy,
+    visible_approval_policies,
     create_goods_receipt,
     create_purchase_order,
     create_purchase_return,
@@ -285,7 +287,7 @@ class ApprovalPolicyListCreateView(APIView):
     def get(self, request):
         _require_hospital_scope(request, "approval_policies", PermissionAction.VIEW)
         return paginate_queryset(
-            ProcurementApprovalPolicy.objects.all(), request, ProcurementApprovalPolicySerializer
+            visible_approval_policies(request), request, ProcurementApprovalPolicySerializer
         )
 
     @extend_schema(
@@ -333,7 +335,7 @@ class ApprovalPolicyDetailView(APIView):
     )
     def get(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.VIEW)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
         return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
 
     @extend_schema(
@@ -345,7 +347,11 @@ class ApprovalPolicyDetailView(APIView):
     )
     def patch(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
+        from apps.procurement.services import is_adm_managed_policy
+        if is_adm_managed_policy(policy):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Managed policies must be changed through Administration.")
         serializer = ProcurementApprovalPolicyUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         for field, value in serializer.validated_data.items():
@@ -365,7 +371,11 @@ class ApprovalPolicyDetailView(APIView):
     )
     def delete(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
+        from apps.procurement.services import is_adm_managed_policy
+        if is_adm_managed_policy(policy):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Managed policies must be changed through Administration.")
         policy.is_active = False
         policy.is_approved = False
         policy.approved_by = None
@@ -391,7 +401,11 @@ class ApprovalPolicyApproveView(APIView):
     )
     def post(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.APPROVE)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
+        from apps.procurement.services import is_adm_managed_policy
+        if is_adm_managed_policy(policy):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Activate managed policies through Administration.")
         serializer = ApprovalDecisionSerializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)
         code, data = _execute_optional_idempotent(
@@ -430,7 +444,7 @@ class ApprovalPolicyRequestApprovalView(APIView):
     )
     def post(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
         if policy.is_approved:
             return api_error(code="POLICY_ALREADY_APPROVED", message="This policy is already approved.", status_code=409, request=request)
         created = try_notify_scoped_recipients(
@@ -1888,3 +1902,92 @@ class ProcurementReconciliationView(APIView):
             },
             request=request,
         )
+
+
+class ProcurementExportView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain", "management", "finance")
+    allowed_role_codes = ROLES
+    required_permissions = [("FR-PRO", "reports", PermissionAction.VIEW)]
+    audit_module_code = "FR-PRO"
+    audit_resource_type = "ProcurementReport"
+
+    @extend_schema(
+        operation_id="api_v1_procurement_report_export",
+        summary="Export authorized Procurement records as PDF or Excel",
+        parameters=[
+            OpenApiParameter("file_type", OpenApiTypes.STR, OpenApiParameter.QUERY, enum=["pdf", "xlsx"]),
+        ],
+        responses={200: OpenApiTypes.BINARY, 400: dict, 401: dict, 403: dict},
+        tags=["Procurement"],
+    )
+    def get(self, request, resource: str):
+        if resource not in ("requisitions", "orders", "goods-receipts", "returns", "supplier-invoices"):
+            raise ValidationError({"resource": "Unsupported procurement export resource."})
+        fmt = request.query_params.get("file_type", "pdf")
+        if fmt not in ("pdf", "xlsx"):
+            raise ValidationError({"file_type": "file_type must be pdf or xlsx."})
+        dept_id = _authorized_department_id(request, "purchase_orders", PermissionAction.VIEW)
+        hospital = _resolve_hospital(request)
+
+        if resource == "requisitions":
+            qs = PurchaseRequisition.objects.select_related("department").all()
+            if dept_id:
+                qs = qs.filter(department_id=dept_id)
+            headers = ["Requisition #", "Department", "Status", "Needed By", "Justification"]
+            rows = [[r.requisition_number, r.department.name, r.status, str(r.needed_by or ""), r.justification[:80]] for r in qs[:10000]]
+        elif resource == "orders":
+            qs = PurchaseOrder.objects.select_related("supplier").all()
+            if dept_id:
+                qs = qs.filter(requisition__department_id=dept_id)
+            headers = ["PO #", "Supplier", "Status", "Receipt Status", "Total Amount"]
+            rows = [[o.po_number, o.supplier.name, o.status, o.receipt_status, str(o.total_amount)] for o in qs[:10000]]
+        elif resource == "goods-receipts":
+            qs = GoodsReceipt.objects.select_related("purchase_order").all()
+            if dept_id:
+                qs = qs.filter(purchase_order__requisition__department_id=dept_id)
+            headers = ["GRN #", "PO #", "Status", "Delivery Ref", "Received At"]
+            rows = [[g.grn_number, g.purchase_order.po_number, g.status, g.delivery_reference, g.received_at.isoformat()] for g in qs[:10000]]
+        elif resource == "returns":
+            qs = PurchaseReturn.objects.select_related("supplier", "purchase_order").all()
+            if dept_id:
+                qs = qs.filter(purchase_order__requisition__department_id=dept_id)
+            headers = ["Return #", "PO #", "Supplier", "Status", "Reason"]
+            rows = [[r.return_number, r.purchase_order.po_number, r.supplier.name, r.status, r.reason[:80]] for r in qs[:10000]]
+        else:
+            qs = SupplierInvoice.objects.select_related("supplier", "purchase_order").all()
+            if dept_id:
+                qs = qs.filter(purchase_order__requisition__department_id=dept_id)
+            headers = ["Invoice #", "PO #", "Supplier", "Match Status", "Submitted Amount"]
+            rows = [[i.invoice_number, i.purchase_order.po_number, i.supplier.name, i.match_status, str(i.submitted_amount)] for i in qs[:10000]]
+
+        from apps.reporting.exports import build_reporting_pdf, build_reporting_xlsx
+        from apps.common.audit import record_audit_event
+        from apps.audit.models import AuditOutcome
+        import uuid as _uuid
+
+        ref = str(_uuid.uuid4())
+        hospital_name = hospital.hospital_name if hospital else "NextCare Hospital"
+        kwargs = dict(
+            hospital_name=hospital_name,
+            report_title=f"Procurement {resource.replace('-', ' ').title()} Report",
+            export_reference=ref,
+            metadata_rows=[("Row count", str(len(rows)))],
+            sections=[{"title": f"Procurement {resource}", "headers": headers, "rows": rows}],
+            privacy_notice="Confidential. Authorized hospital use only.",
+        )
+        data = build_reporting_pdf(**kwargs, hospital_lines=[]) if fmt == "pdf" else build_reporting_xlsx(**kwargs)
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=request.active_grant.user_role.role.code,
+            action="procurement.report.exported",
+            module_code="FR-PRO",
+            resource_type="ProcurementReport",
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={"resource": resource, "format": fmt, "count": len(rows), "reference": ref},
+        )
+        response = HttpResponse(data, content_type="application/pdf" if fmt == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        response["Content-Disposition"] = f'attachment; filename="procurement-{resource}.{fmt}"'
+        response["Cache-Control"] = "no-store"
+        return response

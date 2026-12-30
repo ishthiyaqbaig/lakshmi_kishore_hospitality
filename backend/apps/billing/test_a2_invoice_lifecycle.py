@@ -521,6 +521,22 @@ def test_invoice_pdf_generation_authorization_and_stored_values():
     assert "900.00" in draft_pdf_text
     assert "Lakshmi Kishore" in draft_pdf_text
 
+    # The regional download must consume the hospital template through the real renderer.
+    from apps.administration.presentation_models import DocumentPresentationVersion
+    from apps.common.regional_pdf import render_regional_pdf
+    invoice = Invoice.objects.get(id=draft_id)
+    DocumentPresentationVersion.objects.create(
+        hospital=invoice.hospital, kind="invoice", language="te", version=1,
+        header="Synthetic invoice {document_number}", reason="Synthetic test",
+        created_by=invoice.created_by,
+    )
+    with patch("apps.common.regional_pdf.render_regional_pdf", wraps=render_regional_pdf) as renderer:
+        regional = bil_client.get(f"/api/v1/billing/invoices/{draft_id}/pdf/?language=te")
+    assert regional.status_code == 200 and regional.content.startswith(b"%PDF-")
+    assert renderer.call_args.kwargs["presentation"]["header"] == f"Synthetic invoice {invoice.invoice_number}"
+    assert renderer.call_args.kwargs["presentation"]["language"] == "te"
+    assert rec_client.get(f"/api/v1/billing/invoices/{draft_id}/pdf/?language=te").status_code == 403
+
     # Finalize then mutate current Tariff: finalized PDF stays authorized for R-10/R-11/R-15
     assert (
         bil_client.post(
@@ -557,7 +573,7 @@ def test_invoice_pdf_generation_authorization_and_stored_values():
         AuditEvent.objects.filter(
             resource_id=uuid.UUID(draft_id), action="billing.invoice.pdf_viewed"
         ).count()
-        == 3
+        == 4  # Includes the regional draft download above.
     )
 
     # Cancelled draft PDF also renders cleanly

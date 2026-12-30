@@ -52,6 +52,7 @@ from .views import (
     FinancePettyCashTransactionDetailView,
     FinancePettyCashTransactionListCreateView,
     FinancePostingMappingView,
+    InventoryEventReviewView,
     FinanceReceiptVoucherDetailView,
     FinanceReceiptVoucherListCreateView,
     FinanceReceiptVoucherSubmitView,
@@ -89,6 +90,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("inventory-review/", InventoryEventReviewView.as_view(), name="fin-inventory-review"),
     path("expense-evidence-policies/", FinanceExpenseEvidencePolicyListCreateView.as_view(), name="fin-expense-evidence-policies"),
     path("expense-evidence-policies/<uuid:policy_id>/", FinanceExpenseEvidencePolicyDetailView.as_view(), name="fin-expense-evidence-policy-detail"),
     path("expense-approval-authorities/", FinanceExpenseApprovalAuthorityListCreateView.as_view(), name="fin-expense-approval-authorities"),

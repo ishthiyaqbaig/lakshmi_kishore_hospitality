@@ -189,6 +189,9 @@ from .services import (
     submit_approved_expense_for_payment,
     submit_opening_balances,
     import_procurement_ap_handoff,
+    scoped_ap_handoffs,
+    verify_ap_acknowledgement,
+    require_procurement_contract,
     submit_petty_cash_transaction,
     submit_finance_draft_voucher,
     submit_journal_entry,
@@ -4397,6 +4400,23 @@ class FinanceBankStatementReconcileView(FinanceScopedView):
         )
 
 
+class InventoryEventReviewView(FinanceScopedView):
+    audit_resource_type = "IntegrationOutbox"
+    required_permissions = [("FR-FIN", "report", PermissionAction.VIEW)]
+
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
+    def get(self, request):
+        from .inventory_review import inventory_review
+
+        try:
+            page = int(request.query_params.get("page", "1"))
+            if not 1 <= page <= 1000000:
+                raise ValueError
+        except ValueError as exc:
+            raise ValidationError({"page": "Enter a positive page number up to 1000000."}) from exc
+        return api_success(inventory_review(self.hospital_id(request), offset=(page - 1) * 25), request=request)
+
+
 class FinancePostingMappingView(FinanceScopedView):
     audit_resource_type = "FinancePostingMapping"
     permission_map = {
@@ -4898,11 +4918,11 @@ class FinanceSubledgerView(FinanceScopedView):
         self._check_route_permission(request, resource)
         hid = self.hospital_id(request)
         if resource == "ap/procurement-handoffs":
-            from apps.procurement.models import AccountsPayableHandoff, ApHandoffStatus
+            from apps.procurement.models import ApHandoffStatus
 
-            pending = AccountsPayableHandoff.objects.filter(
+            pending = scoped_ap_handoffs(hid).filter(
                 status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION,
-            ).filter(Q(hospital_id=hid) | Q(hospital__isnull=True)).select_related(
+            ).select_related(
                 "supplier", "supplier_invoice"
             ).order_by("created_at", "id")
             imported_handoffs = set(
@@ -5954,6 +5974,8 @@ class FinanceSubledgerView(FinanceScopedView):
                 )
                 return api_success(self._invoice_data(obj, side), request=request)
             if resource == "ap/reject":
+                if obj.status != SubledgerStatus.SUBMITTED or obj.journal_entry_id:
+                    raise ValidationError({"status": "Only submitted unposted invoices can be rejected."})
                 if obj.created_by_id == request.user.id:
                     raise ValidationError(
                         {
@@ -6046,9 +6068,13 @@ class FinanceSubledgerView(FinanceScopedView):
                 raise ValidationError(
                     {"invoice_id": "The invoice creator cannot post their own invoice."}
                 )
+            handoff_id = None
+            if side == "payable" and obj.source_system == "FR-PRO":
+                handoff_id = verify_ap_acknowledgement(obj)
+                require_procurement_contract()
             component = "ar_invoice" if side == "receivable" else "ap_invoice"
             mapping = (
-                FinancePostingMapping.objects.select_related(
+                FinancePostingMapping.objects.select_for_update().select_related(
                     "debit_account", "credit_account"
                 )
                 .filter(
@@ -6070,6 +6096,8 @@ class FinanceSubledgerView(FinanceScopedView):
                 or mapping.credit_account.hospital_id != hid
                 or not mapping.debit_account.is_active
                 or not mapping.credit_account.is_active
+                or not mapping.credit_account.is_postable
+                or not mapping.debit_account.is_postable
             ):
                 raise ValidationError(
                     {
@@ -6092,13 +6120,13 @@ class FinanceSubledgerView(FinanceScopedView):
                         "mapping": "AP mapping must debit expense/asset and credit liability."
                     }
                 )
-            period = FinancialPeriod.objects.filter(
+            periods = list(FinancialPeriod.objects.select_for_update().filter(
                 hospital_id=hid,
                 status="open",
                 starts_on__lte=obj.invoice_date,
                 ends_on__gte=obj.invoice_date,
-            ).first()
-            if period is None:
+            )[:2])
+            if len(periods) != 1:
                 raise ValidationError(
                     {
                         "period": "An open Finance period covering the invoice date is required."
@@ -6110,7 +6138,7 @@ class FinanceSubledgerView(FinanceScopedView):
                 request=request,
                 data={
                     "entry_number": f"{component}-{obj.id.hex[:18]}",
-                    "period_id": period.id,
+                    "period_id": periods[0].id,
                     "entry_date": obj.invoice_date,
                     "description": f"{component} {obj.invoice_number}",
                     "source_system": "FR-FIN-SUBLEDGER",
@@ -6138,18 +6166,17 @@ class FinanceSubledgerView(FinanceScopedView):
             )
             obj.status = SubledgerStatus.POSTED
             obj.save(update_fields=["journal_entry", "status", "updated_at"])
-            if side == "payable" and obj.source_system == "FR-PRO":
+            if handoff_id:
                 from apps.procurement.contracts import acknowledge_ap_posting_contract
 
-                try:
-                    handoff_id = UUID(obj.source_reference)
-                except (TypeError, ValueError) as exc:
-                    raise ValidationError({"source_reference": "Procurement AP source reference must be its handoff UUID."}) from exc
-                acknowledge_ap_posting_contract(
-                    handoff_id=handoff_id,
-                    finance_reference=obj.journal_entry.entry_number,
+                receipt = acknowledge_ap_posting_contract(
+                    handoff_id=handoff_id, finance_reference=obj.journal_entry.entry_number,
                     actor_user_id=request.user.id,
                 )
+                if (not isinstance(receipt, dict) or receipt.get("status") != "posted"
+                        or receipt.get("handoff_id") != str(handoff_id)
+                        or receipt.get("finance_reference") != obj.journal_entry.entry_number):
+                    raise ValidationError({"handoff_id": "Procurement posting acknowledgement mismatch."})
             record_audit_event(
                 request=request,
                 actor_user=request.user,

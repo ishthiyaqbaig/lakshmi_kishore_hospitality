@@ -801,6 +801,12 @@ def release_report(report, *, actor, request=None):
             priority="normal",
             action_path="/portal/doctor",
         )
+    from apps.notifications.services import notify_patient_event
+    notify_patient_event(patient_id=report.order.patient_id, hospital_id=report.order.patient.hospital_id,
+        department_id=report.order.ordering_department_id, event_type="lab.report_released",
+        event_key=f"lab-patient-report-{report.id}-v{version.version}", title="Laboratory report available",
+        message="An approved laboratory report is available in the patient portal.", resource_type="lab_report",
+        resource_id=report.id, module_code="FR-LAB", action_path="/portal/patient", created_by=actor)
     return report
 
 

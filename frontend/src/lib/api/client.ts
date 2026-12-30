@@ -78,6 +78,8 @@ async function requestJson<T>(
     credentials: "include",
   });
 
+  const deadline = response.headers.get("X-NextCare-Session-Deadline");
+  if (response.ok && deadline) window.dispatchEvent(new CustomEvent("nextcare:session-deadline", { detail: deadline }));
   const payload = await response.json();
   if (!response.ok) {
     throw payload as ApiErrorEnvelope;

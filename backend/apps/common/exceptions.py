@@ -84,6 +84,8 @@ def nextcare_exception_handler(exc, context):
     response = exception_handler(exc, context)
 
     if response is None:
+        from apps.audit.operational_errors import record_operational_error
+        record_operational_error(exception=exc, request=request)
         return api_error(
             code="INTERNAL_SERVER_ERROR",
             message="An unexpected server error occurred.",

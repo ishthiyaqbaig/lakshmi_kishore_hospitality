@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from "
 import { useEffect } from "react";
 
 import { Topbar } from "@/components/shared/Topbar";
+import { AccountSecurityPage } from "@/features/iam/AccountSecurityPage";
 import { AuthProvider } from "@/features/iam/AuthContext";
 import { useAuth } from "@/features/iam/authContextHelpers";
 import { PortalLogin } from "@/features/iam/PortalLogin";
@@ -42,7 +43,7 @@ function RoutedApplication() {
 
   return (
     <div className="min-h-screen bg-canvas text-ink flex flex-col">
-      {!isPublicRoute && !isWorkspaceRoute && !isLoginRoute && <Topbar
+      {!isPublicRoute && !isWorkspaceRoute && !isLoginRoute && location.pathname !== "/account/security" && <Topbar
         language={language}
         onToggleLanguage={toggleLanguage}
         dark={preference === "dark"}
@@ -53,6 +54,7 @@ function RoutedApplication() {
       <Routes>
         <Route path="/" element={<PublicCare />} />
         <Route path="/public" element={<PublicCare />} />
+        <Route path="/account/security" element={<AccountSecurityPage />} />
         <Route path="/login" element={<PortalLogin />} />
         <Route path="/login/:slug" element={<PortalLogin />} />
         <Route path="/staff-login" element={<PortalLogin />} />

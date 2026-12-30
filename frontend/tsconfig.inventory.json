@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": { "incremental": false, "tsBuildInfoFile": null },
+  "include": ["src/features/inventory/**/*.ts", "src/features/inventory/**/*.tsx", "src/vite-env.d.ts", "dev/inventory-preview/**/*.ts", "dev/inventory-preview/**/*.tsx"]
+}

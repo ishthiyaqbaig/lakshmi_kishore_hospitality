@@ -139,7 +139,7 @@ class BreakGlassGrantSerializer(serializers.ModelSerializer):
             "revocation_reason", "policy_id", "policy_version",
             "allowed_record_categories", "allowed_actions", "review_deadline_at",
             "activation_audit_id", "end_audit_id", "revocation_audit_id",
-            "expiry_audit_id", "request_audit_id",
+            "expiry_audit_id", "request_audit_id", "reviewed_at", "review_outcome",
         )
         read_only_fields = fields
 
@@ -154,14 +154,25 @@ class BreakGlassGrantSerializer(serializers.ModelSerializer):
 
 class BreakGlassPolicyWriteSerializer(serializers.Serializer):
     eligible_role_codes = serializers.ListField(child=serializers.CharField(max_length=60), min_length=1)
-    duration_minutes = serializers.IntegerField(min_value=1, max_value=240)
-    review_deadline_hours = serializers.IntegerField(min_value=1, max_value=720)
+    duration_minutes = serializers.IntegerField(min_value=1, max_value=60)
+    review_deadline_hours = serializers.IntegerField(min_value=1, max_value=24)
     allowed_record_categories = serializers.ListField(child=serializers.CharField(max_length=60), min_length=1)
     allowed_actions = serializers.ListField(child=serializers.CharField(max_length=30), min_length=1)
     reauthentication_mode = serializers.ChoiceField(choices=("password",))
     notification_recipient_groups = serializers.ListField(child=serializers.CharField(max_length=80), required=False, default=list)
     escalation_after_hours = serializers.IntegerField(min_value=1, max_value=720, required=False, allow_null=True)
     enabled = serializers.BooleanField(required=False, default=True)
+    def to_internal_value(self, data):
+        unknown = set(data) - set(self.fields)
+        if unknown:
+            raise serializers.ValidationError({key: "Unsupported policy field." for key in unknown})
+        return super().to_internal_value(data)
+
+    def validate_eligible_role_codes(self, value):
+        if set(value) != {"R-03"}:
+            raise serializers.ValidationError("Only the Doctor role is supported for emergency issuance.")
+        return ["R-03"]
+
     def validate_allowed_record_categories(self, value):
         allowed = {
             "demographics", "encounters", "allergies", "medications",
@@ -182,6 +193,8 @@ class BreakGlassPolicyWriteSerializer(serializers.Serializer):
         return ["read"]
 
     def validate(self, attrs):
+        if attrs.get("notification_recipient_groups") or attrs.get("escalation_after_hours") is not None:
+            raise serializers.ValidationError("Notification and escalation execution are not supported.")
         if (
             attrs.get("escalation_after_hours")
             and attrs["escalation_after_hours"] > attrs["review_deadline_hours"]
@@ -192,6 +205,12 @@ class BreakGlassPolicyWriteSerializer(serializers.Serializer):
         return attrs
 
 class BreakGlassPolicySerializer(serializers.ModelSerializer):
+    governance_approved = serializers.SerializerMethodField()
+
+    def get_governance_approved(self, policy):
+        from .services import break_glass_governance_approved
+        return break_glass_governance_approved(policy.id)
+
     hospital_id = serializers.UUIDField(read_only=True)
     status = serializers.ChoiceField(
         choices=("draft", "submitted", "approved", "published", "superseded"),
@@ -199,7 +218,7 @@ class BreakGlassPolicySerializer(serializers.ModelSerializer):
     )
     class Meta:
         model = BreakGlassPolicy
-        fields = ("id", "hospital_id", "version", "status", "enabled", "eligible_role_codes", "duration_minutes", "review_deadline_hours", "allowed_record_categories", "allowed_actions", "reauthentication_mode", "notification_recipient_groups", "escalation_after_hours", "cross_hospital_enabled", "created_at", "updated_at", "submitted_at", "approved_at", "published_at")
+        fields = ("governance_approved", "id", "hospital_id", "version", "status", "enabled", "eligible_role_codes", "duration_minutes", "review_deadline_hours", "allowed_record_categories", "allowed_actions", "reauthentication_mode", "notification_recipient_groups", "escalation_after_hours", "cross_hospital_enabled", "created_at", "updated_at", "submitted_at", "approved_at", "published_at")
 
 
 class WorkspaceSelectSerializer(serializers.Serializer):

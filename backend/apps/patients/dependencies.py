@@ -187,8 +187,11 @@ def record_patient_audit(
     correlation_id=None,
 ) -> AuditEvent:
     """Append an immutable FR-PAT audit event using shared `audit.AuditEvent`."""
+    from apps.common.audit import audit_scope
+    hospital_id, department_id = audit_scope(request, actor_user)
     request_id = getattr(request, "request_id", None) if request is not None else None
     return AuditEvent.objects.create(
+        hospital_id=hospital_id, department_id=department_id,
         actor_user=actor_user,
         actor_role_code=actor_role_code,
         action=action,
