@@ -15,10 +15,10 @@ const envelope = <T,>(data: T) => ({
   links: null,
 });
 
-describe("ReceptionOverviewPanel Telemedicine integration", () => {
+describe("ReceptionOverviewPanel TEL separation", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("shows the permission-gated Telemedicine booking workflow inside Reception Overview", async () => {
+  it("keeps Telemedicine booking in its dedicated permission-gated route", async () => {
     vi.spyOn(apiClient, "apiRequest").mockImplementation(async (path) => {
       if (path.startsWith("/patients/")) return envelope([]) as never;
       if (path.startsWith("/appointments/")) return envelope([]) as never;
@@ -26,7 +26,6 @@ describe("ReceptionOverviewPanel Telemedicine integration", () => {
       if (path.startsWith("/appointments/reception-callbacks/")) return envelope([]) as never;
       return envelope([]) as never;
     });
-    vi.spyOn(apiClient, "apiRequestLive").mockResolvedValue(envelope([]) as never);
 
     const workspace = {
       grant_id: "reception-grant",
@@ -77,8 +76,8 @@ describe("ReceptionOverviewPanel Telemedicine integration", () => {
     );
 
     expect(await screen.findByText("Quick Workflows")).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "Telemedicine sections" })).toBeInTheDocument();
-    expect(screen.getByText("Availability & booking")).toBeInTheDocument();
-    expect(screen.getByText("Doctor availability")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Telemedicine sections" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Availability & booking")).not.toBeInTheDocument();
+    expect(screen.queryByText("Doctor availability")).not.toBeInTheDocument();
   });
 });
