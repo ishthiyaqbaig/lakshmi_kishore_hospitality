@@ -1,11 +1,14 @@
 import { apiRequest, type ApiErrorEnvelope } from "@/lib/api/client";
 
 import type {
+  AssetAllocationRecord,
   AssetCategory,
   AssetDashboardSummary,
+  AssetDetailResponse,
   AssetDisposalRecord,
   AssetTransfer,
   AssetVerification,
+  AstDepartmentOption,
   BreakdownRecord,
   CalibrationRecord,
   HospitalAsset,
@@ -36,6 +39,21 @@ export async function fetchAssetOverview(): Promise<AssetDashboardSummary> {
   return res.data;
 }
 
+export async function fetchAstDepartments(): Promise<AstDepartmentOption[]> {
+  try {
+    const res = await apiRequest<AstDepartmentOption[]>("/admin/departments/?active_only=true&page_size=100");
+    return res.data;
+  } catch (err) {
+    if (err && typeof err === "object" && "error" in err) {
+      const code = (err as ApiErrorEnvelope).error.code;
+      if (code === "PERMISSION_DENIED" || code === "FORBIDDEN") {
+        return [];
+      }
+    }
+    throw err;
+  }
+}
+
 export async function fetchAssetCategories(): Promise<AssetCategory[]> {
   const res = await apiRequest<AssetCategory[]>("/assets/categories/?page_size=100");
   return res.data;
@@ -64,10 +82,70 @@ export async function registerAsset(payload: {
   category: string;
   asset_tag_number?: string;
   serial_number?: string;
+  manufacturer?: string;
+  model_number?: string;
+  acquisition_source?: string;
   acquisition_cost?: string;
+  residual_value?: string;
+  useful_life_years?: number;
+  depreciation_method?: string;
+  current_department?: string | null;
   location_label?: string;
+  condition?: string;
 }): Promise<HospitalAsset> {
   const res = await apiRequest<HospitalAsset>("/assets/assets/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function fetchAssetDetail(assetId: string): Promise<AssetDetailResponse> {
+  const res = await apiRequest<AssetDetailResponse>(`/assets/assets/${assetId}/`);
+  return res.data;
+}
+
+export async function updateAsset(
+  assetId: string,
+  payload: {
+    name?: string;
+    category?: string;
+    serial_number?: string | null;
+    manufacturer?: string;
+    model_number?: string;
+    location_label?: string;
+    condition?: string;
+    acquisition_cost?: string;
+  },
+): Promise<HospitalAsset> {
+  const res = await apiRequest<HospitalAsset>(`/assets/assets/${assetId}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function allocateAsset(
+  assetId: string,
+  payload: {
+    department_id: string;
+    location_label: string;
+    responsible_employee_id?: string | null;
+    remarks?: string;
+  },
+): Promise<AssetAllocationRecord> {
+  const res = await apiRequest<AssetAllocationRecord>(`/assets/assets/${assetId}/allocate/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function transitionAssetStatus(
+  assetId: string,
+  payload: { new_status: string; new_condition?: string | null; reason?: string },
+): Promise<HospitalAsset> {
+  const res = await apiRequest<HospitalAsset>(`/assets/assets/${assetId}/status/`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -79,19 +157,50 @@ export async function fetchAssetTransfers(): Promise<AssetTransfer[]> {
   return res.data;
 }
 
+export async function createAssetTransfer(payload: {
+  asset: string;
+  destination_department: string;
+  destination_location: string;
+  reason: string;
+}): Promise<AssetTransfer> {
+  const res = await apiRequest<AssetTransfer>("/assets/transfers/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function transferAction(
   transferId: string,
-  action: "approve" | "receive",
+  action: "approve" | "receive" | "reject",
+  reason?: string,
 ): Promise<AssetTransfer> {
   const res = await apiRequest<AssetTransfer>(`/assets/transfers/${transferId}/${action}/`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify(reason ? { reason } : {}),
   });
   return res.data;
 }
 
 export async function fetchMaintenancePlans(): Promise<MaintenancePlan[]> {
   const res = await apiRequest<MaintenancePlan[]>("/assets/maintenance-plans/?page_size=50");
+  return res.data;
+}
+
+export async function createMaintenancePlan(payload: {
+  plan_code: string;
+  asset: string;
+  title: string;
+  frequency: string;
+  priority?: string;
+  next_due_date: string;
+  service_provider_name?: string;
+  instructions?: string;
+}): Promise<MaintenancePlan> {
+  const res = await apiRequest<MaintenancePlan>("/assets/maintenance-plans/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
   return res.data;
 }
 
@@ -108,9 +217,31 @@ export async function fetchWorkOrders(): Promise<MaintenanceWorkOrder[]> {
   return res.data;
 }
 
+export async function createWorkOrder(payload: {
+  asset: string;
+  maintenance_type: string;
+  breakdown?: string | null;
+  priority?: string;
+  description: string;
+  planned_date?: string | null;
+}): Promise<MaintenanceWorkOrder> {
+  const res = await apiRequest<MaintenanceWorkOrder>("/assets/work-orders/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function closeWorkOrder(
   workOrderId: string,
-  payload: { work_performed: string; labor_cost?: string; parts_cost?: string },
+  payload: {
+    work_performed: string;
+    spare_parts_summary?: string;
+    labor_cost?: string;
+    parts_cost?: string;
+    service_cost?: string;
+    closure_remarks?: string;
+  },
 ): Promise<MaintenanceWorkOrder> {
   const res = await apiRequest<MaintenanceWorkOrder>(`/assets/work-orders/${workOrderId}/close/`, {
     method: "POST",
@@ -141,8 +272,58 @@ export async function fetchCalibrations(): Promise<CalibrationRecord[]> {
   return res.data;
 }
 
+export async function recordCalibration(payload: {
+  asset: string;
+  calibration_type: string;
+  calibration_date: string;
+  due_date: string;
+  provider_name: string;
+  result: string;
+  certificate_reference?: string;
+  remarks?: string;
+}): Promise<CalibrationRecord> {
+  const res = await apiRequest<CalibrationRecord>("/assets/calibrations/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function fetchContracts(): Promise<WarrantyAmcContract[]> {
   const res = await apiRequest<WarrantyAmcContract[]>("/assets/contracts/?page_size=50");
+  return res.data;
+}
+
+export async function createContract(payload: {
+  contract_number: string;
+  asset: string;
+  contract_type: string;
+  provider_name: string;
+  start_date: string;
+  end_date: string;
+  contract_value?: string;
+}): Promise<WarrantyAmcContract> {
+  const res = await apiRequest<WarrantyAmcContract>("/assets/contracts/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateContract(
+  contractId: string,
+  payload: {
+    status?: string;
+    end_date?: string;
+    renewal_date?: string | null;
+    contract_value?: string;
+    coverage_details?: string;
+  },
+): Promise<WarrantyAmcContract> {
+  const res = await apiRequest<WarrantyAmcContract>(`/assets/contracts/${contractId}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
   return res.data;
 }
 
@@ -151,8 +332,59 @@ export async function fetchVerifications(): Promise<AssetVerification[]> {
   return res.data;
 }
 
+export async function createVerification(payload: {
+  verification_code: string;
+  audit_period: string;
+  department?: string | null;
+  verification_date: string;
+  notes?: string;
+}): Promise<AssetVerification> {
+  const res = await apiRequest<AssetVerification>("/assets/verifications/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function createVerificationResult(payload: {
+  verification: string;
+  asset?: string | null;
+  observed_location?: string;
+  observed_condition?: string;
+  outcome: string;
+  remarks?: string;
+}) {
+  const res = await apiRequest<{
+    id: string;
+    verification: string;
+    asset: string | null;
+    asset_code: string;
+    observed_location: string;
+    observed_condition: string;
+    outcome: string;
+    remarks: string;
+  }>("/assets/verification-results/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function fetchDisposals(): Promise<AssetDisposalRecord[]> {
   const res = await apiRequest<AssetDisposalRecord[]>("/assets/disposals/?page_size=50");
+  return res.data;
+}
+
+export async function requestDisposal(payload: {
+  asset: string;
+  disposal_method: string;
+  reason: string;
+  disposal_value?: string;
+}): Promise<AssetDisposalRecord> {
+  const res = await apiRequest<AssetDisposalRecord>("/assets/disposals/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
   return res.data;
 }
 
@@ -164,6 +396,36 @@ export async function approveDisposal(disposalId: string): Promise<AssetDisposal
   return res.data;
 }
 
+export async function rejectDisposal(
+  disposalId: string,
+  reason: string,
+): Promise<AssetDisposalRecord> {
+  const res = await apiRequest<AssetDisposalRecord>(`/assets/disposals/${disposalId}/reject/`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+  return res.data;
+}
+
 export function getAssetRegisterCsvUrl(): string {
   return `${API_BASE}/assets/assets/register.csv`;
+}
+
+export async function downloadAssetRegisterCsv(): Promise<void> {
+  const response = await fetch(getAssetRegisterCsvUrl(), {
+    method: "GET",
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(`Export failed with HTTP ${response.status}`);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "lksh-asset-register.csv";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
