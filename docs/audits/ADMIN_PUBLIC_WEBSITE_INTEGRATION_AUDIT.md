@@ -33,4 +33,4 @@ See [closure](FR_WEB_IMPLEMENTATION_CLOSURE.md) for results, remaining limitatio
 
 ## Final verification
 
-Django checks and website migration consistency passed. The isolated website suite passed 19 tests, the focused frontend suite passed 3 tests and the production build passed with a bundle-size warning. See the closure report for limitations and deployment boundaries.
+Django checks and website migration consistency passed. The isolated website suite passed 22 tests, the focused frontend suite passed 3 tests and the production build passed with a bundle-size warning. See the closure report for limitations and deployment boundaries.
