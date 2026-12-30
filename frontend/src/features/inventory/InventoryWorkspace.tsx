@@ -1,5 +1,5 @@
 import "./inventoryDashboard.css";
-import { Boxes, CircleAlert, Clock3, Filter, RotateCcw, RefreshCw, Wallet, PackageOpen } from "lucide-react";
+import { Boxes, CircleAlert, Clock3, Filter, RotateCcw, RefreshCw, Wallet, PackageOpen, ClipboardList, Plus } from "lucide-react";
 import { useInventoryOverviewText } from "./inventoryOverviewText";
 import { DashboardMetric } from "@/components/shared/DashboardMetric";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
@@ -76,8 +76,9 @@ function EmptyChart({ message = "No activity recorded for this reporting scope."
 
 type InventoryPermission = { module_code: string; resource_code: string; action: string };
 
-export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }: {
-  activeTab?: string; permissions?: readonly InventoryPermission[];
+export function InventoryWorkspace({ activeTab = "Overview", permissions = [], section, onNavigateSection }: {
+  activeTab?: string; permissions?: readonly InventoryPermission[]; section?: string | null;
+  onNavigateSection?: (section: Tab) => void;
 }) {
   const t = useInventoryOverviewText();
   const can = (resource: string, action: string) => permissions.some(p =>
@@ -85,7 +86,8 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
   );
   const canViewRequests = can("issue_request", "view");
   const canIssueRequests = canViewRequests && can("issue_request", "approve") && can("stock", "update");
-  const mappedTab: Tab = activeTab === "Stock" ? "Stock Requests" : activeTab === "Purchase orders" ? "Reports" : "Overview";
+  const mappedTab: Tab = NAV_TABS.includes(section as Tab) && activeTab === "Stock"
+    ? section as Tab : activeTab === "Stock" ? "Stock Requests" : activeTab === "Purchase orders" ? "Reports" : "Overview";
   const [tab, setTab] = useState<Tab>(mappedTab);
   const [draftPeriod, setDraftPeriod] = useState("30d");
   const [draftStore, setDraftStore] = useState("all");
@@ -94,6 +96,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
   const [store, setStore] = useState("all");
   const [category, setCategory] = useState("all");
   const [recordFilter, setRecordFilter] = useState("");
+  const [requestAction, setRequestAction] = useState<{ label: string; id?: string; sequence: number } | null>(null);
   const [recordPage, setRecordPage] = useState(1);
   const [recordPages, setRecordPages] = useState(1);
   const [alertType, setAlertType] = useState("");
@@ -186,11 +189,22 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
   }, [tab, query, refresh, recordFilter, store, category, recordPage, alertType]);
 
   const drill = (next: Tab, filter = "") => {
+    setRequestAction(null);
     setDetail("");
     setRecordPage(1);
     setRecordFilter(filter);
     setTab(next);
+    onNavigateSection?.(next);
   };
+
+  function openRequestAction(label: string, id?: string) {
+    setRequestAction(previous => ({ label, id, sequence: (previous?.sequence || 0) + 1 }));
+    window.requestAnimationFrame(() => {
+      const panel = document.getElementById("inventory-request-actions");
+      panel?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      panel?.querySelector<HTMLSelectElement>("select")?.focus({ preventScroll: true });
+    });
+  }
 
   const applyOverviewFilters = (e: FormEvent) => {
     e.preventDefault();
@@ -236,7 +250,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
   ];
 
   return (
-    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : ""}`} aria-label="Inventory management">
+    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : tab === "Stock Requests" ? "inv-request-screen" : ""}`} aria-label="Inventory management">
       <nav aria-label="Inventory sections" className="inv-navigation flex flex-wrap gap-2">
         {NAV_TABS.map((item) => {
           const active = tab === item;
@@ -245,7 +259,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
               key={item}
               type="button"
               aria-current={active ? "page" : undefined}
-              onClick={() => { setRecordFilter(""); setRecordPage(1); setDetail(""); setTab(item); }}
+              onClick={() => drill(item)}
               className={`rounded-lg border px-4 py-2 text-sm font-medium focus-visible:ring-2 ${active ? "bg-teal-700 text-white" : "bg-background text-foreground hover:bg-accent"}`}
             >
               {t(item)}
@@ -510,16 +524,40 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
       {activeTab === "Purchase orders" ? (
         <PurchaseOrdersPanel />
       ) : tab !== "Overview" && (
-        <div className="grid gap-5 xl:grid-cols-[1.45fr_1fr]">
+        <div className={tab === "Stock Requests" ? "inv-requests" : "grid gap-5 xl:grid-cols-[1.45fr_1fr]"}>
+          {tab === "Stock Requests" && <header className="inv-overview-header">
+            <div className="inv-header-title">
+              <span className="inv-header-icon" aria-hidden="true"><ClipboardList size={23} /></span>
+              <div><div className="inv-eyebrow">Supply chain / Inventory</div><h2>{t("Stock Requests")}</h2>
+                <p>{t('Review departmental requisitions and manage authorized stock issues.')}</p></div>
+            </div>
+            {can("issue_request", "create") && <button type="button" className="inv-primary" onClick={() => openRequestAction("Create departmental request")}><Plus size={16} aria-hidden="true" /> {t('New request')}</button>}
+          </header>}
           <Card className="inv-panel min-h-[28rem] space-y-4 p-6">
-            <div className="inv-heading">
+            {tab === "Stock Requests" ? <div className="inv-request-section-heading">
+              <div><h3>{t('Department requests')}</h3><p>{t('Requests within your authorized store and department scope.')}</p></div>
+              <button type="button" className="inv-secondary" onClick={() => setRefresh(x => x + 1)}><RefreshCw size={14} aria-hidden="true" /> {t('Refresh')}</button>
+            </div> : <div className="inv-heading">
               <div>
                 <div className="inv-eyebrow">INVENTORY OPERATIONS</div>
                 <h2>{tab}</h2>
                 <p>Review authorized records and process controlled workflows. All balances reconcile with the immutable ledger.</p>
               </div>
-              <button type="button" className="inv-secondary" onClick={() => setRefresh((x) => x + 1)}>Refresh</button>
-            </div>
+              <button type="button" className="inv-secondary" onClick={() => setRefresh((x) => x + 1)}>{t('Refresh')}</button>
+            </div>}
+            {tab === "Stock Requests" && <div className="inv-request-filters">
+              <label>{t("Status")}
+                <select aria-label={t("Status")} value={new URLSearchParams(recordFilter).get("status") || ""} onChange={e => {
+                  const params = new URLSearchParams(recordFilter);
+                  if (e.target.value) params.set("status", e.target.value); else params.delete("status");
+                  setRecordFilter(params.toString()); setRecordPage(1);
+                }}>
+                  <option value="">{t('All statuses')}</option>
+                  {["submitted", "approved", "partially_issued", "issued", "rejected", "cancelled"].map(status => <option key={status} value={status}>{readable(status)}</option>)}
+                </select>
+              </label>
+              {recordFilter && <button type="button" className="inv-secondary" onClick={() => { setRecordFilter(""); setRecordPage(1); }}>{t('Reset')}</button>}
+            </div>}
             {tab === "Stock Alerts" && <label className="grid gap-1 text-sm">Alert type
               <select value={alertType} onChange={(e) => setAlertType(e.target.value)}>
                 <option value="">All alerts</option><option value="low_stock">Low stock</option><option value="maximum">Maximum level</option>
@@ -538,7 +576,11 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
               </p>
             ) : (
               <>{tab === "Stock Requests" && canViewRequests
-                ? <DepartmentRequestsPanel canIssue={canIssueRequests} onSuccess={() => setRefresh(x => x + 1)} />
+                ? <DepartmentRequestsPanel rows={Array.isArray(records) ? records as DepartmentIssueRequestRecord[] : []}
+                    canIssue={canIssueRequests} canApprove={can("issue_request", "approve") && can("stock", "update")}
+                    canReject={can("issue_request", "reject") && can("stock", "update")}
+                    canCancel={can("issue_request", "cancel") || can("issue_request", "update") || can("stock", "update")}
+                    onAction={openRequestAction} onSuccess={() => setRefresh(x => x + 1)} />
                 : <Data value={records} />}{tab !== "Stock Alerts" && recordPages > 1 && <div className="flex items-center gap-3">
                 <button className="inv-secondary" disabled={recordPage <= 1} onClick={() => setRecordPage(recordPage - 1)}>Previous</button>
                 <span>Page {recordPage} of {recordPages}</span>
@@ -546,7 +588,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [] }:
               </div>}</>
             )}
           </Card>
-          <OperationPanel tab={tab} onSuccess={() => setRefresh((x) => x + 1)} />
+          <OperationPanel tab={tab} requestAction={tab === "Stock Requests" ? requestAction : null} onSuccess={() => setRefresh((x) => x + 1)} />
         </div>
       )}
     </section>
@@ -653,11 +695,15 @@ function Data({ value }: { value: unknown }) {
   return <p className="rounded-xl border border-line bg-background p-4 text-sm">{String(value)}</p>;
 }
 
-function DepartmentRequestsPanel({ canIssue, onSuccess }: { canIssue: boolean; onSuccess: () => void }) {
-  const [rows, setRows] = useState<DepartmentIssueRequestRecord[]>([]);
+function DepartmentRequestsPanel({ rows, canIssue, canApprove, canReject, canCancel, onAction, onSuccess }: {
+  rows: DepartmentIssueRequestRecord[]; canIssue: boolean; canApprove: boolean; canReject: boolean; canCancel: boolean;
+  onAction: (label: string, id?: string) => void; onSuccess: () => void;
+}) {
+  const t = useInventoryOverviewText();
   const [selected, setSelected] = useState<DepartmentIssueRequestRecord | null>(null);
   const [storeOptions, setStoreOptions] = useState<StoreOption[]>([]);
   const [itemOptions, setItemOptions] = useState<{ id: string; item_code: string; item_name?: string; name?: string }[]>([]);
+  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
   const [quantity, setQuantity] = useState("");
   const [notes, setNotes] = useState("");
   const [message, setMessage] = useState("");
@@ -666,17 +712,17 @@ function DepartmentRequestsPanel({ canIssue, onSuccess }: { canIssue: boolean; o
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    void apiRequestLive<DepartmentIssueRequestRecord[]>("/inventory/requests/?page_size=50", options)
-      .then(r => setRows(r.data)).catch(() => {});
-    void apiRequestLive<StoreOption[]>("/inventory/stores/?page_size=100", options)
-      .then(r => setStoreOptions(r.data)).catch(() => {});
-    void apiRequestLive<{ id: string; item_code: string; item_name?: string; name?: string }[]>("/inventory/items/?page_size=100", options)
-      .then(r => setItemOptions(r.data)).catch(() => {});
+    void apiRequestLive<StoreOption[]>("/inventory/stores/?page_size=100", options).then(r => setStoreOptions(r.data)).catch(() => {});
+    void apiRequestLive<{ id: string; item_code: string; item_name?: string; name?: string }[]>("/inventory/items/?page_size=100", options).then(r => setItemOptions(r.data)).catch(() => {});
+    void apiRequestLive<{ id: string; name: string }[]>("/admin/departments/?page_size=100", options).then(r => setDepartments(r.data)).catch(() => {});
     return () => controller.abort();
-  }, [message]);
+  }, []);
+  const storeName = (id: string) => { const s = storeOptions.find(x => x.id === id); return s ? `${s.store_code} · ${s.name}` : "Store details unavailable"; };
+  const itemName = (id: string) => { const i = itemOptions.find(x => x.id === id); return i ? `${i.item_code} · ${i.item_name || i.name || ""}` : "Item details unavailable"; };
+  const departmentName = (id: string) => departments.find(x => x.id === id)?.name || `Department ${id.slice(0, 8)}`;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!selected || !canIssue) return;
+    if (!selected || !canIssue || busy) return;
     setBusy(true);
     try {
       const result = await apiRequestLive<{ id: string }>("/inventory/issues/", {
@@ -686,34 +732,38 @@ function DepartmentRequestsPanel({ canIssue, onSuccess }: { canIssue: boolean; o
       });
       setMessage(`Issue requested stock completed (${result.data.id}).`);
       setSelected(null); setKey(crypto.randomUUID()); onSuccess();
-    } catch (e) {
-      setMessage((e as ApiErrorEnvelope)?.error?.message || "Issue could not be completed.");
-    } finally { setBusy(false); }
+    } catch (e) { setMessage((e as ApiErrorEnvelope)?.error?.message || "Issue could not be completed."); }
+    finally { setBusy(false); }
   };
-  return <div className="space-y-3">
-    <h3 className="font-semibold">Department requests</h3>
-    {rows.length ? rows.map(row => <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line p-3">
-      <span><strong>{row.request_number}</strong> · {row.status}</span>
-      {canIssue && ["submitted", "approved", "partially_issued"].includes(row.status) &&
-        <button type="button" className="inv-secondary" onClick={() => {
-          setSelected(row); setQuantity(String(Number(row.requested_quantity) - Number(row.issued_quantity || 0)));
-          setNotes(""); setMessage(""); setKey(crypto.randomUUID());
-        }}>Issue requested stock</button>}
-    </div>) : <p className="inv-empty">No authorized department requests.</p>}
-    {selected && canIssue && <form onSubmit={submit} className="space-y-3 rounded-lg border border-line p-4">
-      <h3 className="font-semibold">Issue requested stock</h3>
-      <label>Store ID *<select value={selected.store_id} onChange={() => {}} aria-readonly="true">
-        <option value={selected.store_id}>{storeOptions.find(s => s.id === selected.store_id)?.store_code || selected.store_id}</option>
-      </select></label>
-      <label>Item<select value={selected.inventory_item_id} onChange={() => {}} aria-readonly="true">
-        <option value={selected.inventory_item_id}>{itemOptions.find(i => i.id === selected.inventory_item_id)?.item_code || selected.inventory_item_id}</option>
-      </select></label>
-      <label>Quantity to issue *<input type="number" required min="0.001" step="0.001" value={quantity} onChange={e => setQuantity(e.target.value)} /></label>
-      <label>Issue notes<input value={notes} onChange={e => setNotes(e.target.value)} /></label>
-      <button type="submit" className="inv-primary" disabled={busy}>Confirm Issue requested stock</button>
-      <button type="button" className="inv-secondary" onClick={() => setSelected(null)}>Cancel</button>
+  return <div className="inv-request-list">
+    {rows.length ? <div className="inv-table-scroll"><table className="inv-request-table">
+      <thead><tr><th>{t('Request')}</th><th>{t('Department / item')}</th><th>{t('Quantity')}</th><th>{t('Status')}</th><th>{t('Actions')}</th></tr></thead>
+      <tbody>{rows.map(row => <tr key={row.id}>
+        <td><strong>{row.request_number}</strong><small>{storeName(row.store_id)}</small>{row.priority === "urgent" && <span className="inv-status inv-status-warn">{t("Urgent")}</span>}</td>
+        <td title={row.requesting_department_id}><strong>{departmentName(row.requesting_department_id)}</strong><small>{itemName(row.inventory_item_id)}</small></td>
+        <td className="inv-quantity"><strong>{row.requested_quantity}</strong><small>{row.issued_quantity} issued</small></td>
+        <td><span className={`inv-status ${row.status === "issued" ? "inv-status-ok" : ["submitted", "partially_issued"].includes(row.status) ? "inv-status-warn" : ""}`}>{t(readable(row.status))}</span></td>
+        <td><div className="inv-row-actions">
+          {row.status === "submitted" && canApprove && <button type="button" onClick={() => onAction("Approve request", row.id)}>{t('Approve')}</button>}
+          {row.status === "submitted" && canReject && <button type="button" onClick={() => onAction("Reject request", row.id)}>{t('Reject')}</button>}
+          {["submitted", "approved"].includes(row.status) && canCancel && <button type="button" onClick={() => onAction("Cancel request", row.id)}>{t('Cancel')}</button>}
+          {canIssue && ["submitted", "approved", "partially_issued"].includes(row.status) && <button type="button" onClick={() => {
+            setSelected(row); setQuantity(String(Number(row.requested_quantity) - Number(row.issued_quantity || 0)));
+            setNotes(""); setMessage(""); setKey(crypto.randomUUID());
+          }}>{t('Issue stock')}</button>}
+        </div></td>
+      </tr>)}</tbody>
+    </table></div> : <div className="inv-request-empty"><ClipboardList size={23} aria-hidden="true" /><strong>{t('No department requests')}</strong><p>{t('No authorized requests match the current status filter.')}</p></div>}
+    {selected && canIssue && <form onSubmit={submit} className="inv-request-confirm">
+      <h3>Issue requested stock</h3><p>{selected.request_number} · {storeName(selected.store_id)} · {itemName(selected.inventory_item_id)}</p>
+      <div className="inv-request-fields">
+        <label>Quantity to issue *<input type="number" required min="0.001" step="0.001" value={quantity} onChange={e => setQuantity(e.target.value)} /></label>
+        <label>Issue notes<input value={notes} onChange={e => setNotes(e.target.value)} /></label>
+      </div>
+      <div className="inv-filter-actions"><button type="submit" className="inv-primary" disabled={busy}>{busy ? "Submitting…" : "Confirm Issue requested stock"}</button>
+      <button type="button" className="inv-secondary" onClick={() => setSelected(null)}>{t('Cancel')}</button></div>
     </form>}
-    {message && <p role="status">{message}</p>}
+    {message && <p role="status" className="inv-notice">{message}</p>}
   </div>;
 }
 
@@ -727,7 +777,7 @@ const operations: Record<Exclude<Tab, "Overview">, Operation[]> = {
     { label: "Record stock receipt", endpoint: "/inventory/receipts/", fields: [{ name: "store_id", label: "Store", required: true }, { name: "inventory_item_id", label: "Item", required: true }, { name: "batch_number", label: "Batch number" }, { name: "expiry_date", label: "Expiry date (YYYY-MM-DD)" }, { name: "unit_cost", label: "Unit cost (INR)", required: true }, { name: "quantity", label: "Received quantity", required: true }, { name: "vendor_reference", label: "Vendor reference" }, { name: "grn_reference", label: "GRN reference" }, { name: "reason", label: "Reason" }] },
     { label: "Assign / modify store staff", endpoint: "/inventory/stores/{store_id}/assignments/", fields: [{ name: "store_id", label: "Store", required: true }, { name: "user_id", label: "Staff member", required: true }, { name: "can_view", label: "Can view (true/false)" }, { name: "can_transact", label: "Can transact (true/false)" }, { name: "can_approve_adjustment", label: "Can approve adjustments (true/false)" }, { name: "notes", label: "Assignment notes" }] },
     { label: "Revoke store staff", endpoint: "/inventory/store-assignments/{assignment_id}/revoke/", fields: [{ name: "assignment_id", label: "Active store assignment", required: true }] },
-    { label: "Create departmental request", endpoint: "/inventory/requests/", fields: [{ name: "store_id", label: "Store", required: true }, { name: "requesting_department_id", label: "Department", required: true }, { name: "inventory_item_id", label: "Item", required: true }, { name: "requested_quantity", label: "Quantity", required: true }, { name: "justification", label: "Justification" }] },
+    { label: "Create departmental request", endpoint: "/inventory/requests/", fields: [{ name: "store_id", label: "Store", required: true }, { name: "requesting_department_id", label: "Department", required: true }, { name: "inventory_item_id", label: "Item", required: true }, { name: "requested_quantity", label: "Quantity", required: true }, { name: "priority", label: "Priority" }, { name: "justification", label: "Justification" }] },
     { label: "Approve request", endpoint: "typed:request-approve", fields: [{ name: "issue_request_id", label: "Request", required: true }, { name: "note", label: "Decision note" }] },
     { label: "Reject request", endpoint: "typed:request-reject", fields: [{ name: "issue_request_id", label: "Request", required: true }, { name: "reason", label: "Rejection reason", required: true }] },
     { label: "Cancel request", endpoint: "typed:request-cancel", fields: [{ name: "issue_request_id", label: "Request", required: true }, { name: "reason", label: "Cancellation reason" }] },
@@ -760,7 +810,9 @@ const operations: Record<Exclude<Tab, "Overview">, Operation[]> = {
   "Reports": [],
 };
 
-function OperationPanel({ tab, onSuccess }: { tab: Exclude<Tab, "Overview">; onSuccess: () => void }) {
+function OperationPanel({ tab, onSuccess, requestAction }: { tab: Exclude<Tab, "Overview">; onSuccess: () => void;
+  requestAction?: { label: string; id?: string; sequence: number } | null }) {
+  const t = useInventoryOverviewText();
   const [selected, setSelected] = useState(0);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -768,10 +820,47 @@ function OperationPanel({ tab, onSuccess }: { tab: Exclude<Tab, "Overview">; onS
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [choices, setChoices] = useState<Record<string, { id: string; label: string }[]>>({});
 
-  useEffect(() => { setSelected(0); setMessage(""); }, [tab]);
+  useEffect(() => { setSelected(tab === "Stock Requests" ? 7 : 0); setValues({}); setMessage(""); }, [tab]);
+  useEffect(() => {
+    if (!requestAction || tab !== "Stock Requests") return;
+    const index = operations[tab].findIndex(item => item.label === requestAction.label);
+    if (index < 0) return;
+    setSelected(index); setValues(requestAction.id ? { issue_request_id: requestAction.id } : {});
+    setMessage(""); setIdempotencyKey(crypto.randomUUID());
+  }, [requestAction, tab]);
   const operation = operations[tab][selected];
 
   useEffect(() => {
+    if (tab !== "Stock Requests" || !operation) return;
+    const controller = new AbortController();
+    const fields = new Set(operation.fields.map(field => field.name));
+    const load = async (names: string[], path: string, label: (row: Record<string, string>) => string) => {
+      const needed = names.filter(name => fields.has(name));
+      if (!needed.length) return;
+      setChoices(previous => ({ ...previous, ...Object.fromEntries(needed.map(name => [name, []])) }));
+      try {
+        const response = await apiRequestLive<Record<string, string>[]>(path, { signal: controller.signal });
+        if (controller.signal.aborted || !Array.isArray(response.data)) return;
+        const rows = response.data.filter(row => !needed.includes("issue_request_id") ||
+          (operation.label === "Issue request" ? ["approved", "partially_issued"].includes(row.status) :
+            operation.label === "Cancel request" ? ["submitted", "approved"].includes(row.status) : row.status === "submitted"));
+        const options = rows.map(row => ({ id: row.id, label: label(row) }));
+        setChoices(previous => ({ ...previous, ...Object.fromEntries(needed.map(name => [name, options])) }));
+      } catch { /* The selector stays empty when the lookup is unavailable. */ }
+    };
+    const storeLabel = (r: Record<string, string>) => `${r.store_code} · ${r.name}`;
+    const itemLabel = (r: Record<string, string>) => `${r.item_code} · ${r.item_name}`;
+    void load(["store_id"], "/inventory/stores/?page_size=100", storeLabel);
+    void load(["inventory_item_id"], "/inventory/items/?page_size=100", itemLabel);
+    void load(["requesting_department_id"], "/admin/departments/?page_size=100", r => r.name);
+    void load(["issue_request_id"], "/inventory/requests/?page_size=100", r => `${r.request_number} · ${readable(r.status)}`);
+    void load(["category"], "/inventory/categories/?page_size=100", r => `${r.code} · ${r.name}`);
+    void load(["user_id"], "/iam/users/?page_size=100", r => r.full_name || r.username);
+    return () => controller.abort();
+  }, [tab, operation]);
+
+  useEffect(() => {
+    if (tab === "Stock Requests") return;
     let live = true;
     void Promise.all([
       apiRequestLive<{ id: string; store_code: string; name: string }[]>("/inventory/stores/?page_size=100"),
@@ -808,9 +897,10 @@ function OperationPanel({ tab, onSuccess }: { tab: Exclude<Tab, "Overview">; onS
         .catch(() => undefined);
     }).catch(() => undefined);
     return () => { live = false; };
-  }, []);
+  }, [tab]);
 
   useEffect(() => {
+    if (tab === "Stock Requests") return;
     let live = true;
     void apiRequestLive<DepartmentIssueRequestRecord[]>("/inventory/requests/?page_size=100")
       .then((response) => {
@@ -830,7 +920,7 @@ function OperationPanel({ tab, onSuccess }: { tab: Exclude<Tab, "Overview">; onS
       })
       .catch(() => undefined);
     return () => { live = false; };
-  }, []);
+  }, [tab]);
 
   useEffect(() => {
     let live = true;
@@ -916,18 +1006,19 @@ function OperationPanel({ tab, onSuccess }: { tab: Exclude<Tab, "Overview">; onS
 
   const groups = tab === "Stock Requests"
     ? [
-      { label: "Master data", items: operations[tab].slice(0, 7) },
-      { label: "Stock setup & receipts", items: operations[tab].slice(7, 11) },
-      { label: "Requests & issues", items: operations[tab].slice(11, 12) },
+      { label: "Master data", items: operations[tab].slice(0, 3) },
+      { label: "Stock setup & receipts", items: operations[tab].slice(3, 5) },
+      { label: "Store access", items: operations[tab].slice(5, 7) },
+      { label: "Requests & issues", items: operations[tab].slice(7, 12) },
       { label: "Reservations", items: operations[tab].slice(12) },
     ].filter((g) => g.items.length)
     : [{ label: "Workflows", items: operations[tab] }];
 
   return (
-    <Card className="inv-panel p-5">
+    <Card id={tab === "Stock Requests" ? "inventory-request-actions" : undefined} className="inv-panel inv-operation-panel p-5">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <div className="inv-eyebrow">AUTHORIZED ACTION</div>
+          <div className="inv-eyebrow">{tab === "Stock Requests" ? "INVENTORY WORKFLOWS" : "AUTHORIZED ACTION"}</div>
           <p className="text-xs text-muted-foreground">Choose a workflow to manage inventory safely.</p>
         </div>
         <span className="inv-status">{operations[tab].length} actions</span>
@@ -937,40 +1028,55 @@ function OperationPanel({ tab, onSuccess }: { tab: Exclude<Tab, "Overview">; onS
         <select
           aria-label="Choose inventory action"
           value={selected}
-          onChange={(e) => { setSelected(Number(e.target.value)); setMessage(""); }}
+          onChange={(e) => { setSelected(Number(e.target.value)); setValues({}); setMessage(""); setIdempotencyKey(crypto.randomUUID()); }}
           className="mt-1.5 w-full rounded-lg border border-line bg-background px-3 py-2.5 text-sm text-foreground"
         >
           {groups.map((group) => (
             <optgroup key={group.label} label={group.label}>
               {group.items.map((item) => {
                 const index = operations[tab].indexOf(item);
-                return <option key={item.label} value={index}>{item.label}</option>;
+                return <option key={item.label} value={index}>{t(item.label)}</option>;
               })}
             </optgroup>
           ))}
         </select>
       </label>
       <div className="mt-4 border-t border-line pt-4">
-        <h3 className="text-base font-semibold">{operation.label}</h3>
+        <h3 className="text-base font-semibold">{t(operation.label)}</h3>
       </div>
       <form className="mt-3 space-y-3" onSubmit={submit}>
         {operation.fields.map((field) => (
           <label key={field.name} className="block text-xs font-semibold text-muted-foreground">
-            {field.label}
-            {choices[field.name] ? (
+            {t(field.label)}
+            {field.name === "priority" ? (
+              <select value={values.priority || "normal"} onChange={e => setValues(v => ({ ...v, priority: e.target.value }))}
+                className="mt-1 w-full rounded-lg border border-line bg-background px-3 py-2 text-sm text-foreground">
+                <option value="normal">{t("Normal")}</option><option value="urgent">{t("Urgent")}</option>
+              </select>
+            ) : field.name === "requesting_department_id" && choices[field.name]?.length === 0 ? (
+              <><input required value={values[field.name] || ""} placeholder="Department UUID"
+                onChange={e => setValues(v => ({ ...v, [field.name]: e.target.value }))}
+                className="mt-1 w-full rounded-lg border border-line bg-background px-3 py-2 text-sm text-foreground" />
+                <span className="text-xs font-normal">Enter the department ID provided by your administrator. Department lookup is unavailable for this account.</span></>
+            ) : choices[field.name] ? (
               <select
                 required={field.required}
                 value={values[field.name] || ""}
                 onChange={(e) => setValues((v) => ({ ...v, [field.name]: e.target.value }))}
                 className="mt-1 w-full rounded-lg border border-line bg-background px-3 py-2 text-sm text-foreground"
               >
-                <option value="">Select authorized record</option>
+                <option value="">{choices[field.name].length ? "Select authorized record" : "No authorized records available"}</option>
+                {field.name === "issue_request_id" && values[field.name] && !choices[field.name].some(choice => choice.id === values[field.name]) &&
+                  <option value={values[field.name]}>Selected request · {values[field.name].slice(0, 8)}</option>}
                 {choices[field.name].map((choice) => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
               </select>
             ) : field.name === "lines" ? (
               <CountLinesEditor batches={choices.stock_batch_id || []} value={values.lines || ""} onChange={(value) => setValues((v) => ({ ...v, lines: value }))} />
             ) : (
               <input
+                type={field.name === "requested_quantity" ? "number" : "text"}
+                min={field.name === "requested_quantity" ? "0.001" : undefined}
+                step={field.name === "requested_quantity" ? "0.001" : undefined}
                 required={field.required}
                 value={values[field.name] || ""}
                 onChange={(e) => setValues((v) => ({ ...v, [field.name]: e.target.value }))}
@@ -979,7 +1085,7 @@ function OperationPanel({ tab, onSuccess }: { tab: Exclude<Tab, "Overview">; onS
             )}
           </label>
         ))}
-        <button disabled={busy} className="inv-primary w-full">{busy ? "Submitting…" : operation.label}</button>
+        <button disabled={busy} className="inv-primary w-full">{busy ? "Submitting…" : t(operation.label)}</button>
       </form>
       {message && <p role="status" className="inv-notice mt-3">{message}</p>}
     </Card>

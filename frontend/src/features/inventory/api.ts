@@ -11,6 +11,7 @@ export interface DepartmentIssueRequestRecord {
   requested_quantity: string;
   issued_quantity: string;
   status: IssueRequestStatus;
+  priority?: "normal" | "urgent";
   justification: string;
   reviewed_by_id: string | null;
   reviewed_at: string | null;

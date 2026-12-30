@@ -202,7 +202,7 @@ export function WorkspaceView({
         ? "Consultations"
         : portal.slug === "quality"
           ? (query.get("tab") ?? "Overview")
-          : portal.slug === "administration" || portal.slug === "hrms"
+          : portal.slug === "administration" || portal.slug === "hrms" || portal.slug === "supply-chain"
             ? (query.get("tab") ?? activeTab)
             : activeTab);
   if (portal.slug === "administration" && routeTab === "Communication configuration" &&
@@ -450,7 +450,14 @@ export function WorkspaceView({
       ) : portal.slug === "supply-chain" ? (
         safeActiveTab === "Purchase orders"
           ? <ProcurementWorkspace activeTab="Requisitions" language={dashboardLanguage === "te" ? "te" : "en"} />
-          : <InventoryWorkspace activeTab={safeActiveTab} permissions={user.effective_permissions ?? []} />
+          : <InventoryWorkspace activeTab={safeActiveTab} permissions={user.effective_permissions ?? []}
+              section={query.get("inventory_view")}
+              onNavigateSection={section => {
+                const params = new URLSearchParams();
+                params.set("tab", section === "Overview" ? "Overview" : "Stock");
+                if (section !== "Overview") params.set("inventory_view", section);
+                navigate(`/portal/supply-chain?${params}`);
+              }} />
       ) : safeActiveTab === "Overview" ? (
         <div className="space-y-5">
           <section
