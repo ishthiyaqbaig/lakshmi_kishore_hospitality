@@ -45,6 +45,7 @@ from apps.patients.models import (
     PatientGuardian,
     PatientType,
 )
+from apps.patients.serializers import PatientDetailSerializer
 from apps.patients.services import canonical_registration_fingerprint, register_patient
 
 
@@ -286,6 +287,30 @@ def test_patient_model_constraints_and_non_deletable_protection():
     )
     with pytest.raises(ValidationError):
         bad.full_clean()
+
+
+@pytest.mark.django_db
+def test_patient_detail_reports_only_canonical_portal_link_status():
+    fx = _seed_iam_patient_fixtures()
+    patient = Patient.objects.create(
+        hospital=fx["hospital"],
+        uhid="NC-2026-900010",
+        patient_type=PatientType.REGULAR,
+        first_name="Portal Status Synthetic",
+        age_years_estimate=40,
+    )
+
+    unlinked = PatientDetailSerializer(patient).data
+    assert unlinked["portal_account_linked"] is False
+    assert "portal_user" not in unlinked
+    assert "portal_user_id" not in unlinked
+
+    patient.portal_user = fx["pat_user"]
+    patient.save(update_fields=["portal_user"])
+    linked = PatientDetailSerializer(patient).data
+    assert linked["portal_account_linked"] is True
+    assert "portal_user" not in linked
+    assert "portal_user_id" not in linked
 
 
 @pytest.mark.django_db

@@ -16,6 +16,7 @@ import {
   patchPatientApi,
 } from "./api";
 import { PatientSubResourcesSection } from "./PatientSubResourcesSection";
+import { PatientPortalAccountProvisioningStatus } from "./PatientPortalAccountProvisioningStatus";
 import type {
   AdvisoryDuplicateCandidate,
   PatientDetail,
@@ -649,6 +650,12 @@ export function PatientDirectoryPanel({
                     selectedDetail.sex,
                   )}
                   allergyNotice="Permanent UHID & UUID are locked server-side. Clinical encounters remain restricted to authorized care team."
+                />
+
+                <PatientPortalAccountProvisioningStatus
+                  portalAccountLinked={selectedDetail.portal_account_linked}
+                  patientId={selectedDetail.id}
+                  identityStatus={selectedDetail.identity_status}
                 />
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-lg bg-canvas p-3 text-xs border border-line">

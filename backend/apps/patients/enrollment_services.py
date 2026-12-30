@@ -58,6 +58,8 @@ class EnrollmentPolicy(Protocol):
     @property
     def policy_version(self) -> str: ...
 
+    def authorize_enrollment_request(self, **context: Any) -> None: ...
+
     def authorize_first_visit_verification_review(self, **context: Any) -> None: ...
 
     def authorize_first_visit_verification_queue(self, **context: Any) -> None: ...
@@ -132,6 +134,42 @@ class ApprovedHospitalEnrollmentPolicy:
         ):
             raise PermissionDenied("The explicit hospital-scoped ENR-07A permission is required.")
         return grant
+
+    def authorize_enrollment_request(self, *, actor, request, patient, hospital_id, **_):
+        """Allow only an authorized Receptionist to request enrollment for a same-hospital PAT."""
+        from apps.iam.models import IdentityType
+        from apps.iam.services import active_grants_for_user, has_scoped_permission
+
+        if not self.policy_version:
+            raise EnrollmentPolicyUnavailable("An active enrollment policy version is required.")
+        if (
+            not actor
+            or not getattr(actor, "is_authenticated", False)
+            or actor.identity_type != IdentityType.STAFF
+            or not actor.is_active
+            or patient.hospital_id != hospital_id
+        ):
+            raise PermissionDenied("An active same-hospital Receptionist is required.")
+        request_grant = getattr(request, "active_grant", None)
+        grant = (
+            active_grants_for_user(actor).filter(
+                id=getattr(request_grant, "id", None),
+                hospital_id=hospital_id,
+                workspace__slug="reception",
+                user_role__role__code="R-05",
+            ).first()
+            if request_grant is not None
+            else None
+        )
+        if grant is None or not has_scoped_permission(
+            actor,
+            grant,
+            module_code="FR-PAT",
+            resource_code="patient",
+            action="update",
+            department_id=None,
+        ):
+            raise PermissionDenied("Hospital-scoped Reception Patient update permission is required.")
 
     def authorize_first_visit_verification_queue(self, *, actor, request, hospital_id, **_):
         self._authorize(
@@ -1517,7 +1555,12 @@ def request_patient_portal_enrollment(
         validate_patient_hospital_scope(patient, hospital_id)
         policy = _get_policy()
         _require_methods(policy, "authorize_enrollment_request", "policy_version")
-        policy.authorize_enrollment_request(actor=actor, patient=patient, hospital_id=hospital_id)
+        policy.authorize_enrollment_request(
+            actor=actor,
+            request=request,
+            patient=patient,
+            hospital_id=hospital_id,
+        )
         validate_patient_hospital_scope(patient, hospital_id)
         key_hash = hash_idempotency_key(idempotency_key)
         fingerprint = request_fingerprint({"patient_id": str(patient.id), "hospital_id": str(hospital_id)})
@@ -1598,3 +1641,17 @@ def request_patient_portal_enrollment(
             reason=type(exc).__name__,
         )
         raise
+
+
+def get_patient_portal_enrollment_status(*, patient: Patient):
+    """Return the latest request row for a canonical Patient without IAM data."""
+    validate_patient_hospital_scope(patient, patient.hospital_id)
+    return (
+        PatientPortalEnrollmentRequest.objects.filter(
+            patient_id=patient.id,
+            hospital_id=patient.hospital_id,
+        )
+        .order_by("-requested_at", "-id")
+        .only("state", "requested_at")
+        .first()
+    )

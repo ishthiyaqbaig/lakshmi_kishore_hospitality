@@ -25,6 +25,8 @@ from .enrollment_serializers import (
     PatientIdentityVerificationResponseSerializer,
     PatientPortalEnrollmentRequestSerializer,
     PatientPortalEnrollmentResponseSerializer,
+    PatientPortalEnrollmentStatusQuerySerializer,
+    PatientPortalEnrollmentStatusSerializer,
 )
 from .enrollment_services import (
     EnrollmentConflict,
@@ -33,6 +35,7 @@ from .enrollment_services import (
     decide_identity_verification,
     first_visit_link_eligibility,
     get_first_visit_verification_status,
+    get_patient_portal_enrollment_status,
     link_verified_first_visit_patient,
     list_first_visit_verification_queue,
     list_my_first_visit_verifications,
@@ -198,6 +201,50 @@ class PatientIdentityVerificationDecisionView(_PatientEnrollmentStaffView):
 
 
 class PatientPortalEnrollmentRequestView(_PatientEnrollmentStaffView):
+    permission_map = {
+        "GET": [("FR-PAT", "patient", PermissionAction.VIEW)],
+        "POST": [("FR-PAT", "patient", PermissionAction.UPDATE)],
+    }
+    allowed_workspaces_map = {
+        "POST": ("reception",),
+        "GET": ("reception", "doctor", "emergency"),
+    }
+    allowed_role_codes_map = {
+        "POST": ("R-05",),
+        "GET": ("R-05", "R-03"),
+    }
+
+    @extend_schema(
+        summary="Read the latest Patient Portal enrollment request state",
+        responses={200: PatientPortalEnrollmentStatusSerializer, 401: dict, 403: dict, 404: dict},
+        tags=["Patients"],
+    )
+    def get(self, request):
+        serializer = PatientPortalEnrollmentStatusQuerySerializer(data=request.query_params)
+        serializer.is_valid(raise_exception=True)
+        patient = get_patient_detail_or_404(str(serializer.validated_data["patient_id"]), request)
+        record = get_patient_portal_enrollment_status(patient=patient)
+        grant = getattr(request, "active_grant", None)
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=getattr(getattr(getattr(grant, "user_role", None), "role", None), "code", None),
+            action="patient.portal_enrollment.status_viewed",
+            module_code="FR-PAT",
+            resource_type="PatientPortalEnrollmentRequest",
+            resource_id=record.id if record else patient.id,
+            patient_id=patient.id,
+            outcome=AuditOutcome.SUCCESS,
+        )
+        response_data = {
+            "state": record.state if record else None,
+            "requested_at": record.requested_at if record else None,
+        }
+        return api_success(
+            PatientPortalEnrollmentStatusSerializer(response_data).data,
+            request=request,
+        )
+
     @extend_schema(
         summary="Request Patient Portal enrollment for a verified patient",
         parameters=[IDEMPOTENCY_PARAMETER],

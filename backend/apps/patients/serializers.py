@@ -647,6 +647,7 @@ class PatientPatchRequestSerializer(serializers.Serializer):
 
 class PatientDetailSerializer(serializers.ModelSerializer):
     hospital_name = serializers.CharField(source="hospital.hospital_name", read_only=True)
+    portal_account_linked = serializers.SerializerMethodField()
     approximate_age = serializers.IntegerField(source="age_years_estimate", allow_null=True)
     sex = serializers.CharField(source="sex_at_registration", allow_null=True)
     phone = serializers.CharField(source="mobile_primary", allow_null=True)
@@ -658,6 +659,10 @@ class PatientDetailSerializer(serializers.ModelSerializer):
     emergency_contacts = EmergencyContactOutputSerializer(many=True, read_only=True)
     consents = ConsentOutputSerializer(many=True, read_only=True)
     identifiers = IdentifierOutputSerializer(many=True, read_only=True)
+
+    def get_portal_account_linked(self, obj):
+        """Expose only the canonical Patient link, never the IAM account ID."""
+        return obj.portal_user_id is not None
 
     class Meta:
         model = Patient
@@ -687,6 +692,7 @@ class PatientDetailSerializer(serializers.ModelSerializer):
             "state",
             "pin_code",
             "identity_status",
+            "portal_account_linked",
             "merged_into_patient_id",
             "registration_source",
             "is_assisted_registration",
