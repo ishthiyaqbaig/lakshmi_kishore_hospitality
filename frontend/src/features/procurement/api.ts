@@ -9,10 +9,11 @@ export interface ApprovalPolicy {
   requisition_approval_limit: string; po_approval_limit: string;
   require_maker_checker: boolean; is_active: boolean;
 }
-export interface RequisitionLine { id: string; description: string; quantity: string; unit_of_measure: string }
+export interface RequisitionLine { id: string; description: string; quantity: string; unit_of_measure: string; estimated_unit_price?: string | null }
 export interface Requisition {
   id: string; requisition_number?: string; department_id: string; requested_by_id: string;
   needed_by: string | null; justification: string; status: string; lines: RequisitionLine[];
+  created_at?: string; decision_notes?: string;
 }
 export interface Rfq { id: string; rfq_number: string; requisition_id: string; title: string; status: string; response_deadline: string | null }
 export interface Quotation { id: string; requisition_id: string; supplier_id: string; quotation_reference: string; quoted_at: string; valid_until: string | null; is_selected?: boolean; lines: { id: string; requisition_line_id: string; description: string; quantity: string; unit_price: string }[] }

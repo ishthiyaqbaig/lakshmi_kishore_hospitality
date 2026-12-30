@@ -19,6 +19,7 @@ from .views import (
     PurchaseOrderListCreateView,
     PurchaseOrderRejectView,
     PurchaseOrderSubmitView,
+    RequisitionDepartmentLookupView,
     PurchaseRequisitionApproveView,
     PurchaseRequisitionCancelView,
     PurchaseRequisitionDetailView,
@@ -67,6 +68,7 @@ urlpatterns = [
         SupplierDetailView.as_view(),
         name="procurement-supplier-detail",
     ),
+    path("requisition-departments/", RequisitionDepartmentLookupView.as_view(), name="procurement-requisition-departments"),
     path(
         "requisitions/",
         PurchaseRequisitionListCreateView.as_view(),

@@ -1,5 +1,7 @@
 import "../inventory/inventoryDashboard.css";
 import "./suppliersWorkspace.css";
+import "./requisitionsWorkspace.css";
+import { RequisitionsWorkspace } from "./RequisitionsWorkspace";
 import { ApprovalPoliciesWorkspace } from "./ApprovalPoliciesWorkspace";
 import { SuppliersWorkspace } from "./SuppliersWorkspace";
 import { useCallback, useEffect, useState } from "react";
@@ -109,8 +111,6 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   const [comparison, setComparison] = useState<unknown>(null);
   const [reportData, setReportData] = useState<{ summary?: Record<string, unknown>; reconciliation?: Record<string, unknown> } | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
-  const [departments, setDepartments] = useState<{ id: string; name?: string; code?: string }[]>([]);
-  const [catalogItems, setCatalogItems] = useState<{ id: string; item_name?: string; item_code?: string; unit_of_measure?: string }[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [requisitions, setRequisitions] = useState<Requisition[]>([]);
   const [orders, setOrders] = useState<PurchaseOrder[]>([]);
@@ -120,7 +120,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   useEffect(() => { setTab(TABS.some(t => t === activeTab) ? activeTab : "Requisitions"); }, [activeTab]);
 
   const refresh = useCallback(async () => {
-    if (tab === "Suppliers" || tab === "Approval policies") { setLoading(false); return; }
+    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions") { setLoading(false); return; }
       if (tab === "Overview" || tab === "Reports") {
       setLoading(true); setError("");
       try {
@@ -155,19 +155,15 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   useEffect(() => { void refresh(); setNotice(""); setComparison(null); setTargetId(""); setReason(""); setForm({}); }, [tab, refresh]);
 
   useEffect(() => {
-    if (tab === "Suppliers" || tab === "Approval policies") return;
+    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions") return;
     let live = true;
     void Promise.all([
-      apiRequest<{ id: string; name?: string; code?: string }[] | { data: { id: string; name?: string; code?: string }[] }>("/admin/departments/?page_size=100").catch(() => ({ data: [] })),
-      apiRequest<{ id: string; item_name?: string; item_code?: string; unit_of_measure?: string }[] | { data: { id: string; item_name?: string; item_code?: string; unit_of_measure?: string }[] }>("/inventory/items/?page_size=100").catch(() => ({ data: [] })),
       procurementApi.suppliers().catch(() => ({ data: [] })),
       procurementApi.requisitions().catch(() => ({ data: [] })),
       procurementApi.orders().catch(() => ({ data: [] })),
       procurementApi.receipts().catch(() => ({ data: [] })),
-    ]).then(([deptRes, itemRes, supRes, reqRes, ordRes, recRes]) => {
+    ]).then(([supRes, reqRes, ordRes, recRes]) => {
       if (!live) return;
-      setDepartments(rowsOf(deptRes.data as { id: string; name?: string; code?: string }[]));
-      setCatalogItems(rowsOf(itemRes.data as { id: string; item_name?: string; item_code?: string; unit_of_measure?: string }[]));
       setSuppliers(rowsOf(supRes.data as Supplier[]));
       setRequisitions(rowsOf(reqRes.data as Requisition[]));
       setOrders(rowsOf(ordRes.data as PurchaseOrder[]));
@@ -184,8 +180,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
       if (tab === "Suppliers") {
         await procurementApi.createSupplier({ supplier_code: form.supplier_code, name: form.name, contact_name: form.contact_name || "", email: form.email || "", phone: form.phone || "" });
 
-      } else if (tab === "Requisitions") {
-        await procurementApi.createRequisition({ department_id: form.department_id, justification: form.justification, lines: [{ description: form.description, quantity: form.quantity || "1.000", unit_of_measure: form.unit_of_measure || "each" }] });
+
       } else if (tab === "RFQs") {
         await procurementApi.createRfq({ requisition_id: form.requisition_id, title: form.title, supplier_ids: form.supplier_id ? [form.supplier_id] : [] });
       } else if (tab === "Quotations") {
@@ -256,6 +251,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
     </nav>
   );
 
+  if (tab === "Requisitions") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<RequisitionsWorkspace permissions={permissions} currentUserId={currentUserId} /></section>;
   if (tab === "Approval policies") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<ApprovalPoliciesWorkspace permissions={permissions} currentUserId={currentUserId} /></section>;
   if (tab === "Suppliers") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<SuppliersWorkspace permissions={permissions} /></section>;
 
@@ -413,13 +409,6 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
                   <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Email</span><input type="email" className={inputCls} value={form.email || ""} onChange={(e) => setField("email", e.target.value)} /></label>
                   <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Phone</span><input className={inputCls} value={form.phone || ""} onChange={(e) => setField("phone", e.target.value)} /></label>
                 </>}
-                {tab === "Requisitions" && <>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Requesting department *</span><select required aria-label="Requesting department" value={form.department_id || ""} onChange={(e) => setField("department_id", e.target.value)} className={inputCls}><option value="">Select department</option>{departments.map((d) => <option key={d.id} value={d.id}>{d.code ? `${d.code} — ` : ""}{d.name || d.id}</option>)}</select></label>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Catalog item *</span><select required aria-label="Catalog item" value={form.description || ""} onChange={(e) => { const item = catalogItems.find((entry) => entry.id === e.target.value); setField("description", item ? `${item.item_code ? `${item.item_code} — ` : ""}${item.item_name || item.id}` : e.target.value); }} className={inputCls}><option value="">Select catalog item</option>{catalogItems.map((item) => <option key={item.id} value={item.id}>{item.item_code ? `${item.item_code} — ` : ""}{item.item_name || item.id}</option>)}</select></label>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Quantity *</span><input required aria-label="Quantity" type="number" min="0.001" step="0.001" value={form.quantity || "1.000"} onChange={(e) => setField("quantity", e.target.value)} className={inputCls} /></label>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Unit of measure</span><input value={form.unit_of_measure || "each"} onChange={(e) => setField("unit_of_measure", e.target.value)} className={inputCls} /></label>
-                  <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Justification *</span><textarea required aria-label="Justification" value={form.justification || ""} onChange={(e) => setField("justification", e.target.value)} placeholder="Explain the operational need" className={`min-h-20 ${inputCls}`} /></label>
-                </>}
                 {tab === "RFQs" && <>
                   <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>Requisition *</span><select required className={inputCls} value={form.requisition_id || ""} onChange={(e) => setField("requisition_id", e.target.value)}><option value="">Select requisition</option>{requisitions.map((r) => <option key={r.id} value={r.id}>{r.requisition_number || r.id} ({r.status})</option>)}</select></label>
                   <label className="space-y-1 text-xs font-semibold text-muted-foreground"><span>RFQ title *</span><input required className={inputCls} value={form.title || ""} onChange={(e) => setField("title", e.target.value)} /></label>
@@ -466,7 +455,6 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
               </form>
 
 
-              {tab === "Requisitions" && <div className="space-y-2 border-t border-line pt-3"><input aria-label="Requisition ID" className={inputCls} placeholder="Select a requisition to continue" value={targetId} onChange={(e) => setTargetId(e.target.value)} /><input aria-label="Decision note or reason" className={inputCls} placeholder="Note or reason" value={reason} onChange={(e) => setReason(e.target.value)} /><div className="flex flex-wrap gap-2"><button type="button" className="inv-secondary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.submitRequisition(targetId), "Requisition submitted.")}>Submit requisition</button><button type="button" className="inv-primary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.approveRequisition(targetId, reason), "Requisition approved.")}>Approve requisition</button><button type="button" className="inv-secondary" disabled={!targetId || !reason.trim() || busy} onClick={() => void mutate(() => procurementApi.rejectRequisition(targetId, reason), "Requisition rejected.")}>Reject requisition</button><button type="button" className="inv-secondary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.cancelRequisition(targetId, reason), "Requisition cancelled.")}>Cancel requisition</button><button type="button" className="inv-secondary" disabled={!targetId || busy} onClick={async () => { try { setComparison(await procurementApi.compareQuotations(targetId)); } catch (cause) { setError(errorMessage(cause)); } }}>Compare quotations</button></div></div>}
 
               {tab === "RFQs" && <div className="flex flex-wrap gap-2 border-t border-line pt-3"><input aria-label="RFQ ID" className={inputCls} placeholder="RFQ UUID" value={targetId} onChange={(e) => setTargetId(e.target.value)} /><button type="button" className="inv-secondary" disabled={!targetId || busy} onClick={() => void mutate(() => procurementApi.closeRfq(targetId), "RFQ closed.")}>Close RFQ</button></div>}
 

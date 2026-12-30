@@ -448,6 +448,38 @@ def test_procurement_api_rbac_denials_and_authorized_supplier_audit():
 
 
 @pytest.mark.django_db
+def test_requisition_department_lookup_respects_department_scope(department_requisition_context):
+    context = department_requisition_context
+    response = context.client.get("/api/v1/procurement/requisition-departments/")
+    assert response.status_code == 200, response.content
+    assert [row["id"] for row in response.json()["data"]] == [str(context.authorized_department.id)]
+
+
+@pytest.mark.django_db
+def test_requisition_hospital_scope_excludes_foreign_departments():
+    hospital = HospitalProfile.objects.create(hospital_code="REQ-HOSP", hospital_name="Request hospital")
+    other = HospitalProfile.objects.create(hospital_code="REQ-EXT", hospital_name="Other hospital")
+    own = Department.objects.create(hospital=hospital, code="OWN", name="Own department")
+    foreign = Department.objects.create(hospital=other, code="EXT", name="Other department")
+    client, user = _procurement_api_client(
+        username="hospital-procurement-scope", workspace_slug="supply-chain", department=own,
+        permissions=(("requisitions", PermissionAction.VIEW), ("requisitions", PermissionAction.CREATE)),
+    )
+    PurchaseRequisition.objects.create(department=own, requested_by=user)
+    PurchaseRequisition.objects.create(department=foreign, requested_by=user)
+    lookup = client.get("/api/v1/procurement/requisition-departments/")
+    assert lookup.status_code == 200
+    assert [row["id"] for row in lookup.json()["data"]] == [str(own.id)]
+    listing = client.get("/api/v1/procurement/requisitions/")
+    assert listing.status_code == 200
+    assert [row["department_id"] for row in listing.json()["data"]] == [str(own.id)]
+    denied = client.post("/api/v1/procurement/requisitions/", {
+        "department_id": str(foreign.id), "lines": [{"description": "Synthetic", "quantity": "1", "unit_of_measure": "box"}],
+    }, format="json")
+    assert denied.status_code == 403
+
+
+@pytest.mark.django_db
 def test_requisition_list_is_limited_to_the_authorized_department(
     department_requisition_context,
 ):
