@@ -78,9 +78,46 @@ async function requestJson<T>(
     credentials: "include",
   });
 
-  const payload = await response.json();
+  const rawBody = await response.text();
+  let payload: unknown = null;
+  if (rawBody) {
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      payload = null;
+    }
+  }
   if (!response.ok) {
-    throw payload as ApiErrorEnvelope;
+    if (payload && typeof payload === "object" && "error" in payload) {
+      throw payload as ApiErrorEnvelope;
+    }
+    throw {
+      error: {
+        code: `HTTP_${response.status}`,
+        message:
+          response.status === 404
+            ? "The requested service endpoint is unavailable on this server."
+            : response.status >= 500
+              ? "The backend service is temporarily unavailable. Please try again."
+              : response.statusText || `Request failed with status ${response.status}.`,
+        details: null,
+        request_id: null,
+        retryable: response.status >= 500,
+        field_errors: null,
+      },
+    } satisfies ApiErrorEnvelope;
+  }
+  if (!payload || typeof payload !== "object") {
+    throw {
+      error: {
+        code: "INVALID_RESPONSE",
+        message: "The server returned an unexpected response format.",
+        details: null,
+        request_id: null,
+        retryable: false,
+        field_errors: null,
+      },
+    } satisfies ApiErrorEnvelope;
   }
   return payload as ApiSuccessEnvelope<T>;
 }

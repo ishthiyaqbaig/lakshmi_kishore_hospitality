@@ -4,6 +4,7 @@ import type {
   EnsureWalkInEncounterResponse,
   QueueDisplayBoard,
   QueueTokenItem,
+  PublicQueueDisplayBoard,
 } from "./types";
 
 function extractCount(res: ApiSuccessEnvelope<unknown[]>): number {
@@ -123,6 +124,17 @@ export async function getQueueDisplayApi(params: {
   const qs = query.toString();
   return apiRequest<QueueDisplayBoard>(
     qs ? `/queue/display/?${qs}` : "/queue/display/",
+  );
+}
+
+export async function getPublicQueueDisplayApi(params: {
+  department_id?: string;
+} = {}): Promise<ApiSuccessEnvelope<PublicQueueDisplayBoard>> {
+  const query = new URLSearchParams();
+  if (params.department_id) query.set("department_id", params.department_id);
+  const qs = query.toString();
+  return apiRequest<PublicQueueDisplayBoard>(
+    qs ? `/queue/public-display/?${qs}` : "/queue/public-display/",
   );
 }
 
