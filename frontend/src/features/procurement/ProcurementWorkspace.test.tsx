@@ -21,10 +21,10 @@ describe("ProcurementWorkspace", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const url = String(input);
       if (url.includes("/procurement/orders/") && init?.method === "POST") {
-        return response({ id: "po-1", po_number: "PO-001", status: "approved" });
+        return response({ id: "po-1", po_number: "PO-001", supplier_id: "s1", status: "approved", receipt_status: "not_received", created_at: "2026-12-01T12:00:00Z", lines: [] });
       }
       if (url.includes("/procurement/orders/")) {
-        return response([{ id: "po-1", po_number: "PO-001", status: "submitted", receipt_status: "pending" }]);
+        return response([{ id: "po-1", po_number: "PO-001", supplier_id: "s1", status: "pending_approval", receipt_status: "not_received", created_at: "2026-12-01T12:00:00Z", lines: [] }]);
       }
       if (url.includes("/procurement/goods-receipts/") && url.includes("/post-inventory/")) {
         return response({ id: "grn-1", status: "posted" });
@@ -35,10 +35,14 @@ describe("ProcurementWorkspace", () => {
       return response([]);
     });
 
-    render(<ProcurementWorkspace activeTab="Purchase orders" />);
+    render(<ProcurementWorkspace activeTab="Purchase orders" permissions={[
+      { module_code: "FR-PRO", resource_code: "purchase_orders", action: "view" },
+      { module_code: "FR-PRO", resource_code: "purchase_orders", action: "approve" },
+    ]} />);
     expect(await screen.findByText("PO-001")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     fireEvent.click(screen.getByRole("button", { name: "Approve order" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm approve" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/procurement/orders/po-1/approve/"), expect.objectContaining({ method: "POST" })));
 
     fireEvent.click(screen.getByRole("button", { name: "Goods receipts" }));

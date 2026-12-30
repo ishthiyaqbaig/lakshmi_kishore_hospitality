@@ -400,6 +400,9 @@ class PurchaseOrderLineSerializer(serializers.ModelSerializer):
 
 
 class PurchaseOrderSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    requisition_number = serializers.CharField(source="requisition.requisition_number", read_only=True, allow_null=True)
+    quotation_reference = serializers.CharField(source="quotation.quotation_reference", read_only=True, allow_null=True)
     supplier_id = serializers.UUIDField(read_only=True)
     requisition_id = serializers.UUIDField(read_only=True, allow_null=True)
     quotation_id = serializers.UUIDField(read_only=True, allow_null=True)
@@ -415,8 +418,11 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "id",
             "po_number",
             "supplier_id",
+            "supplier_name",
             "requisition_id",
+            "requisition_number",
             "quotation_id",
+            "quotation_reference",
             "target_store_id",
             "status",
             "receipt_status",

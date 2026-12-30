@@ -7,6 +7,7 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.views import APIView
 
+from apps.inventory.models import Store
 from apps.administration.models import Department
 from apps.administration.services import active_hospital_for_grant
 from apps.common.exceptions import api_error
@@ -1086,6 +1087,16 @@ class QuotationComparisonView(RequisitionReferenceScopeMixin, APIView):
         return api_success(compare_quotations(requisition), request=request)
 
 
+def _visible_purchase_orders(request):
+    hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+    if not hospital:
+        return PurchaseOrder.objects.none()
+    return PurchaseOrder.objects.filter(
+        Q(requisition__department__hospital=hospital)
+        | Q(requisition__isnull=True, supplier__hospital=hospital)
+    )
+
+
 class PurchaseOrderListCreateView(PurchaseOrderReferenceScopeMixin, APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = WORKSPACE
@@ -1112,7 +1123,7 @@ class PurchaseOrderListCreateView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.VIEW
         )
-        queryset = PurchaseOrder.objects.select_related(
+        queryset = _visible_purchase_orders(request).select_related(
             "supplier", "requisition", "quotation", "target_store"
         ).prefetch_related("lines")
         if authorized_department_id is not None:
@@ -1136,6 +1147,27 @@ class PurchaseOrderListCreateView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.CREATE
         )
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        data = serializer.validated_data
+        supplier = Supplier.objects.filter(id=data["supplier_id"], is_active=True).filter(
+            Q(hospital=hospital) | Q(hospital__isnull=True)
+        ).first()
+        if not hospital or not supplier:
+            raise PermissionDenied("Select a supplier available to your hospital.")
+        requisition_id = data.get("requisition_id")
+        quotation_id = data.get("quotation_id")
+        if requisition_id and not _visible_requisitions(request).filter(id=requisition_id).exists():
+            raise PermissionDenied("Select a requisition in your hospital.")
+        if quotation_id and not SupplierQuotation.objects.filter(
+            id=quotation_id, requisition__in=_visible_requisitions(request)
+        ).exists():
+            raise PermissionDenied("Select a quotation in your hospital.")
+        if not requisition_id and not quotation_id and supplier.hospital_id != hospital.id:
+            raise PermissionDenied("Unlinked orders require a supplier assigned to your hospital.")
+        if data.get("target_store_id") and not Store.objects.filter(
+            id=data["target_store_id"], is_active=True
+        ).filter(Q(hospital=hospital) | Q(hospital__isnull=True)).exists():
+            raise PermissionDenied("Select a store available to your hospital.")
         if authorized_department_id is not None:
             requisition_id = serializer.validated_data.get("requisition_id")
             quotation_id = serializer.validated_data.get("quotation_id")
@@ -1185,7 +1217,7 @@ class PurchaseOrderDetailView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.VIEW
         )
-        queryset = PurchaseOrder.objects.select_related(
+        queryset = _visible_purchase_orders(request).select_related(
             "supplier", "requisition", "quotation", "target_store"
         ).prefetch_related("lines")
         if authorized_department_id is not None:
@@ -1213,7 +1245,7 @@ class PurchaseOrderSubmitView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.UPDATE
         )
-        queryset = PurchaseOrder.objects.all()
+        queryset = _visible_purchase_orders(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
         order = get_object_or_404(queryset, id=order_id)
@@ -1240,7 +1272,7 @@ class PurchaseOrderApproveView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.APPROVE
         )
-        queryset = PurchaseOrder.objects.all()
+        queryset = _visible_purchase_orders(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
         order = get_object_or_404(queryset, id=order_id)
@@ -1290,7 +1322,7 @@ class PurchaseOrderRejectView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.APPROVE
         )
-        queryset = PurchaseOrder.objects.all()
+        queryset = _visible_purchase_orders(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
         order = get_object_or_404(queryset, id=order_id)
@@ -1321,7 +1353,7 @@ class PurchaseOrderCancelView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.UPDATE
         )
-        queryset = PurchaseOrder.objects.all()
+        queryset = _visible_purchase_orders(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
         order = get_object_or_404(queryset, id=order_id)

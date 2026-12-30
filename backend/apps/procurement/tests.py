@@ -2213,3 +2213,39 @@ def test_quotation_recording_selection_and_scope(department_requisition_context)
     comparison = context.client.get(path + "compare/" + str(context.own_requisition.id) + "/")
     assert comparison.status_code == 200, comparison.content
     assert comparison.json()["data"]["quotations"][0]["quoted_total"] == "20.00"
+
+@pytest.mark.django_db
+def test_purchase_order_workspace_scope_and_lifecycle(department_requisition_context):
+    context = department_requisition_context
+    context.own_requisition.status = RequisitionStatus.SUBMITTED
+    context.own_requisition.save(update_fields=["status"])
+    line = PurchaseRequisitionLine.objects.create(
+        requisition=context.own_requisition, description="Synthetic gloves",
+        quantity=Decimal("2.000"), unit_of_measure="box",
+    )
+    supplier = Supplier.objects.create(
+        hospital=context.authorized_department.hospital, supplier_code="PO-SYN", name="Synthetic order supplier",
+    )
+    role = context.user.user_roles.get().role
+    permission, _ = Permission.objects.get_or_create(module_code="FR-PRO", resource_code="purchase_orders", action=PermissionAction.UPDATE)
+    RolePermission.objects.get_or_create(role=role, permission=permission, scope_type=ScopeType.DEPARTMENT)
+    payload = {"supplier_id": str(supplier.id), "requisition_id": str(context.own_requisition.id),
+               "lines": [{"requisition_line_id": str(line.id), "description": line.description,
+                          "quantity": "2.000", "unit_of_measure": "box", "unit_price": "10.00"}]}
+    path = "/api/v1/procurement/orders/"
+    first = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-po-test")
+    assert first.status_code == 201, first.content
+    order = first.json()["data"]
+    assert order["supplier_name"] == supplier.name
+    assert order["requisition_number"] == context.own_requisition.requisition_number
+    replay = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-po-test")
+    assert replay.status_code == 201
+    assert replay.json()["data"]["id"] == order["id"]
+    denied = context.client.post(path, {**payload, "requisition_id": str(context.other_requisition.id)}, format="json")
+    assert denied.status_code == 403
+    submitted = context.client.post(path + order["id"] + "/submit/", {}, format="json")
+    assert submitted.status_code == 200, submitted.content
+    assert submitted.json()["data"]["status"] == "pending_approval"
+    listing = context.client.get(path, {"status": "pending_approval"})
+    assert listing.status_code == 200
+    assert [row["id"] for row in listing.json()["data"]] == [order["id"]]

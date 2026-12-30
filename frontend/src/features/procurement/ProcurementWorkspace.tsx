@@ -3,6 +3,8 @@ import "./suppliersWorkspace.css";
 import "./requisitionsWorkspace.css";
 import "./rfqsWorkspace.css";
 import "./quotationsWorkspace.css";
+import "./purchaseOrdersWorkspace.css";
+import { PurchaseOrdersWorkspace } from "./PurchaseOrdersWorkspace";
 import { QuotationsWorkspace } from "./QuotationsWorkspace";
 import { RfqsWorkspace } from "./RfqsWorkspace";
 import { RequisitionsWorkspace } from "./RequisitionsWorkspace";
@@ -124,7 +126,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   useEffect(() => { setTab(TABS.some(t => t === activeTab) ? activeTab : "Requisitions"); }, [activeTab]);
 
   const refresh = useCallback(async () => {
-    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions" || tab === "RFQs" || tab === "Quotations") { setLoading(false); return; }
+    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions" || tab === "RFQs" || tab === "Quotations" || tab === "Purchase orders") { setLoading(false); return; }
       if (tab === "Overview" || tab === "Reports") {
       setLoading(true); setError("");
       try {
@@ -159,7 +161,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   useEffect(() => { void refresh(); setNotice(""); setComparison(null); setTargetId(""); setReason(""); setForm({}); }, [tab, refresh]);
 
   useEffect(() => {
-    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions" || tab === "RFQs" || tab === "Quotations") return;
+    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions" || tab === "RFQs" || tab === "Quotations" || tab === "Purchase orders") return;
     let live = true;
     void Promise.all([
       procurementApi.suppliers().catch(() => ({ data: [] })),
@@ -250,6 +252,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
     </nav>
   );
 
+  if (tab === "Purchase orders") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<PurchaseOrdersWorkspace permissions={permissions} /></section>;
   if (tab === "Quotations") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<QuotationsWorkspace permissions={permissions} /></section>;
   if (tab === "RFQs") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<RfqsWorkspace permissions={permissions} /></section>;
   if (tab === "Requisitions") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<RequisitionsWorkspace permissions={permissions} currentUserId={currentUserId} /></section>;
