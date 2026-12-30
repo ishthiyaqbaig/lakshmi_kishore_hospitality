@@ -15,6 +15,8 @@ import { Card } from "@/components/ui/card";
 import type { ApiErrorEnvelope } from "@/lib/api/client";
 
 import { listPatientsApi } from "@/features/patients/api";
+import { PatientRegistrationForm } from "@/features/patients/PatientRegistrationForm";
+import type { PatientRegistrationResult } from "@/features/patients/types";
 import type { PatientSummary, PreferredLanguage } from "@/features/patients/types";
 
 import {
@@ -237,6 +239,9 @@ export function AppointmentsWorkspace({
   const [firstVisitCandidateId, setFirstVisitCandidateId] = useState("");
   const [firstVisitStatus, setFirstVisitStatus] = useState<FirstVisitVerificationStatus | null>(null);
   const [firstVisitBusy, setFirstVisitBusy] = useState(false);
+  const [showFirstVisitRegistration, setShowFirstVisitRegistration] = useState(false);
+  const [newFirstVisitPatient, setNewFirstVisitPatient] = useState<Pick<PatientRegistrationResult, "id" | "full_name" | "uhid" | "identity_status"> | null>(null);
+  const [firstVisitSearchCompleted, setFirstVisitSearchCompleted] = useState(false);
 
   const bookIdempRef = useRef<{ fp: string; key: string } | null>(null);
   const checkInIdempRef = useRef<{ fp: string; key: string } | null>(null);
@@ -373,6 +378,9 @@ export function AppointmentsWorkspace({
     setFirstVisitStatus(null);
     setFirstVisitCandidateId("");
     setFirstVisitCandidates([]);
+    setNewFirstVisitPatient(null);
+    setFirstVisitSearchCompleted(false);
+    setShowFirstVisitRegistration(false);
     setFirstVisitPatientQuery("");
     try {
       const status = await getFirstVisitVerificationStatusApi(appointment.id);
@@ -396,6 +404,7 @@ export function AppointmentsWorkspace({
       });
       setFirstVisitCandidates(result.data);
       setFirstVisitCandidateId("");
+      setFirstVisitSearchCompleted(true);
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -1440,7 +1449,10 @@ export function AppointmentsWorkspace({
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <SearchInput
                     value={firstVisitPatientQuery}
-                    onChange={setFirstVisitPatientQuery}
+                    onChange={(value) => {
+                      setFirstVisitPatientQuery(value);
+                      setFirstVisitSearchCompleted(false);
+                    }}
                     placeholder={t.firstVisitSearch}
                     ariaLabel={t.firstVisitSearch}
                   />
@@ -1448,6 +1460,40 @@ export function AppointmentsWorkspace({
                     Search Patients
                   </Button>
                 </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={firstVisitBusy || !firstVisitSearchCompleted || firstVisitCandidates.length > 0}
+                  onClick={() => setShowFirstVisitRegistration((open) => !open)}
+                >
+                  {showFirstVisitRegistration ? "Close registration" : "Register new clinical Patient"}
+                </Button>
+                {!firstVisitSearchCompleted && (
+                  <p className="text-sm text-muted">Search the hospital Patient directory before registering a new clinical Patient.</p>
+                )}
+                {firstVisitSearchCompleted && firstVisitCandidates.length > 0 && (
+                  <p className="text-sm text-amber-800">Potential existing records were found. Select a candidate for verification; new registration is unavailable while candidates are listed.</p>
+                )}
+                {showFirstVisitRegistration && (
+                  <div className="space-y-3">
+                    <p role="status" className="text-sm text-amber-800">
+                      Registration creates a clinical Patient and UHID only. It does not verify identity or link the Portal account.
+                    </p>
+                    <PatientRegistrationForm
+                      language={language}
+                      onRegistered={(patient) => {
+                        setNewFirstVisitPatient({
+                          id: patient.id,
+                          full_name: patient.full_name,
+                          uhid: patient.uhid,
+                          identity_status: patient.identity_status,
+                        });
+                        setFirstVisitCandidateId(patient.id);
+                        setShowFirstVisitRegistration(false);
+                      }}
+                    />
+                  </div>
+                )}
                 <FormField id="first-visit-candidate" label={t.firstVisitCandidate} required>
                   <select
                     id="first-visit-candidate"
@@ -1461,6 +1507,11 @@ export function AppointmentsWorkspace({
                         {patient.full_name} · {patient.uhid} · {patient.identity_status}
                       </option>
                     ))}
+                    {newFirstVisitPatient && !firstVisitCandidates.some((patient) => patient.id === newFirstVisitPatient.id) && (
+                      <option key={newFirstVisitPatient.id} value={newFirstVisitPatient.id}>
+                        {newFirstVisitPatient.full_name} · {newFirstVisitPatient.uhid} · {newFirstVisitPatient.identity_status}
+                      </option>
+                    )}
                   </select>
                 </FormField>
                 <Button

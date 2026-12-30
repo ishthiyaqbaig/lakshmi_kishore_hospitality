@@ -46,6 +46,26 @@ export interface PatientPortalAppointment {
   consultation_room_label: string;
 }
 
+export interface MyFirstVisitVerification {
+  id: string;
+  appointment_id: string;
+  appointment_number: string;
+  state: "requested" | "verified" | "rejected";
+  account_owner_confirmed: boolean;
+  account_owner_confirmed_at: string | null;
+}
+
+export async function listMyFirstVisitVerifications() {
+  return apiRequest<MyFirstVisitVerification[]>("/patients/first-visit-verifications/mine/");
+}
+
+export async function confirmMyFirstVisitAccountOwnership(verificationId: string) {
+  return apiRequest<MyFirstVisitVerification>(
+    `/patients/first-visit-verifications/${encodeURIComponent(verificationId)}/confirm-account-ownership/`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
 export interface PatientPortalDoctorOption {
   id: string;
   display_name: string;

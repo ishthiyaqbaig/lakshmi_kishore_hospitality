@@ -374,8 +374,11 @@ describe("AppointmentsWorkspace (FR-APT)", () => {
         reviewed_at: null,
         decision_code: "",
         policy_version: "",
+        portal_account_owner_confirmed_at: null,
         link_available: false,
         link_blocker: "FINAL_LINK_POLICY_REQUIRED",
+        linked_by_id: null,
+        linked_at: null,
         created: true,
       },
       meta: { request_id: "9", timestamp: "", pagination: null },
@@ -412,5 +415,142 @@ describe("AppointmentsWorkspace (FR-APT)", () => {
     const selectedPatient = screen.getByText(/Selected clinical Patient/);
     expect(selectedPatient).toHaveTextContent("Kiran Rao");
     expect(selectedPatient).toHaveTextContent("NC-2026-001001");
+  });
+
+  it("keeps verifier decisions and final linkage out of the Reception workspace", async () => {
+    const preRegistration: AppointmentItem = {
+      ...sampleAppointment,
+      id: "apt-first-visit-link-1",
+      appointment_number: "APT-2026-009003",
+      patient_id: null,
+      portal_user_id: "restricted-patient-account-3",
+      patient_name: null,
+      uhid: null,
+      status: "confirmed",
+    };
+    const status = {
+      id: "verification-link-1",
+      appointment_id: preRegistration.id,
+      candidate_patient_id: "pat-verified-1",
+      candidate_patient_name: "Mina Rao",
+      candidate_patient_uhid: "NC-2026-001002",
+      candidate_identity_status: "verified",
+      hospital_id: "hospital-1",
+      state: "verified" as const,
+      requested_by_id: "rec-1",
+      requested_at: "2026-12-07T03:00:00Z",
+      reviewed_by_id: "verifier-1",
+      reviewed_at: "2026-12-07T03:30:00Z",
+      decision_code: "IDENTITY_VERIFIED",
+      policy_version: "hospital-policy-1",
+      portal_account_owner_confirmed_at: "2026-12-07T03:20:00Z",
+      link_available: true,
+      link_blocker: "",
+      linked_by_id: null,
+      linked_at: null,
+    };
+    vi.spyOn(aptApi, "listAppointmentsApi").mockResolvedValue({
+      items: [preRegistration],
+      totalCount: 1,
+    });
+    vi.spyOn(aptApi, "getFirstVisitVerificationStatusApi").mockResolvedValue(status);
+    render(<AppointmentsWorkspace language="en" />);
+    fireEvent.change(await screen.findByLabelText("Actions for APT-2026-009003"), {
+      target: { value: "first-visit" },
+    });
+    expect(await screen.findByText(/Linkage status: Available/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Complete approved Patient linkage" })).not.toBeInTheDocument();
+  });
+
+  it("requires a Patient search before canonical registration and returns the new Patient to verification", async () => {
+    const preRegistration: AppointmentItem = {
+      ...sampleAppointment,
+      id: "apt-first-visit-new-1",
+      appointment_number: "APT-2026-009004",
+      patient_id: null,
+      portal_user_id: "restricted-patient-account-4",
+      patient_name: null,
+      uhid: null,
+      status: "confirmed",
+    };
+    vi.spyOn(aptApi, "listAppointmentsApi").mockResolvedValue({ items: [preRegistration], totalCount: 1 });
+    vi.spyOn(aptApi, "getFirstVisitVerificationStatusApi").mockRejectedValue({
+      error: { code: "FIRST_VISIT_VERIFICATION_NOT_FOUND", message: "Not found." },
+    });
+    const patientsSearch = vi.spyOn(patientApi, "listPatientsApi").mockResolvedValue({
+      data: [],
+      meta: { request_id: "11", timestamp: "", pagination: null },
+      links: null,
+    });
+    const register = vi.spyOn(patientApi, "registerPatientApi").mockResolvedValue({
+      data: {
+        id: "new-patient-1",
+        full_name: "Mina Rao",
+        uhid: "NC-2026-001003",
+        identity_status: "unverified",
+        guardians: [],
+        emergency_contacts: [],
+        consents: [],
+      } as unknown as import("@/features/patients/types").PatientRegistrationResult,
+      meta: { request_id: "12", timestamp: "", pagination: null },
+      links: null,
+    });
+    const submit = vi.spyOn(aptApi, "requestFirstVisitVerificationApi").mockResolvedValue({
+      data: {
+        id: "verification-new-1",
+        appointment_id: preRegistration.id,
+        candidate_patient_id: "new-patient-1",
+        candidate_patient_name: "Mina Rao",
+        candidate_patient_uhid: "NC-2026-001003",
+        candidate_identity_status: "unverified",
+        hospital_id: "hospital-1",
+        state: "requested",
+        requested_by_id: "rec-1",
+        requested_at: "2026-12-07T03:00:00Z",
+        reviewed_by_id: null,
+        reviewed_at: null,
+        decision_code: "",
+        policy_version: "",
+        portal_account_owner_confirmed_at: null,
+        link_available: false,
+        link_blocker: "FINAL_LINK_POLICY_REQUIRED",
+        linked_by_id: null,
+        linked_at: null,
+      },
+      meta: { request_id: "13", timestamp: "", pagination: null },
+      links: null,
+    });
+
+    render(<AppointmentsWorkspace language="en" />);
+    fireEvent.change(await screen.findByLabelText("Actions for APT-2026-009004"), {
+      target: { value: "first-visit" },
+    });
+    expect(await screen.findByRole("button", { name: "Register new clinical Patient" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("searchbox", { name: /search existing patients/i }), {
+      target: { value: "Mina Rao" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search Patients" }));
+    await waitFor(() => expect(patientsSearch).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Register new clinical Patient" }));
+    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: "Mina" } });
+    fireEvent.change(screen.getByLabelText(/Approximate age/i), { target: { value: "28" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Register patient$/i }));
+    await waitFor(() => expect(register).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("option", { name: /Mina Rao.*NC-2026-001003/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Submit verification request" }));
+    await waitFor(() => {
+      expect(submit).toHaveBeenCalledWith(
+        preRegistration.id,
+        "new-patient-1",
+        expect.stringMatching(/^first-visit-verification-/),
+      );
+    });
+  });
+
+  it("does not expose the verifier queue to Reception", async () => {
+    vi.spyOn(aptApi, "listAppointmentsApi").mockResolvedValue({ items: [], totalCount: 0 });
+    render(<AppointmentsWorkspace language="en" />);
+    expect(await screen.findByText("Appointment Management")).toBeInTheDocument();
+    expect(screen.queryByText("First-visit verifier review queue")).not.toBeInTheDocument();
   });
 });

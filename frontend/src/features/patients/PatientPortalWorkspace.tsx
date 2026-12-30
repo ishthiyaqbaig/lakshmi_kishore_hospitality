@@ -30,6 +30,7 @@ import { TelemedicinePortalBooking } from "@/features/telemedicine/TelemedicineP
 import {
   cancelPatientPortalAppointment,
   cancelRestrictedPatientAppointment,
+  confirmMyFirstVisitAccountOwnership,
   createPatientAppointmentIdempotencyKey,
   downloadPatientInvoicePdf,
   downloadPatientLabReportPdf,
@@ -42,6 +43,7 @@ import {
   getRestrictedPatientAvailability,
   listPatientPortalRescheduleRequests,
   listPatientPortalAppointments,
+  listMyFirstVisitVerifications,
   listPatientPortalDoctors,
   listPatientPortalInvoices,
   listPatientPortalLabReports,
@@ -58,6 +60,7 @@ import {
   requestPatientPortalAppointment,
   requestPatientPortalReschedule,
   type PatientEnrollmentStatus,
+  type MyFirstVisitVerification,
   type PatientPortalAppointment,
   type PatientPortalRescheduleRequest,
   type PatientPortalAvailabilitySlot,
@@ -327,6 +330,8 @@ export function PatientPortalWorkspace({
   const [restrictedDepartments, setRestrictedDepartments] = useState<RestrictedPatientDepartment[]>([]);
   const [restrictedDoctors, setRestrictedDoctors] = useState<RestrictedPatientDoctor[]>([]);
   const [restrictedRequests, setRestrictedRequests] = useState<RestrictedPatientAppointment[]>([]);
+  const [myFirstVisitVerifications, setMyFirstVisitVerifications] = useState<MyFirstVisitVerification[]>([]);
+  const [confirmingFirstVisitId, setConfirmingFirstVisitId] = useState<string | null>(null);
   const [rescheduleRequests, setRescheduleRequests] = useState<PatientPortalRescheduleRequest[]>([]);
 
   const [loading, setLoading] = useState(true);
@@ -368,15 +373,18 @@ export function PatientPortalWorkspace({
         setInvoices(null);
         setPayments(null);
         if (status.access_class === "restricted" && status.grant_active) {
-          const [requests, reschedules] = await Promise.all([
+          const [requests, reschedules, verifications] = await Promise.all([
             listRestrictedPatientAppointmentStatus(),
             listRestrictedPatientRescheduleRequests(),
+            listMyFirstVisitVerifications(),
           ]);
           setRestrictedRequests(requests.items);
           setRescheduleRequests(reschedules.items);
+          setMyFirstVisitVerifications(verifications.data);
         } else {
           setRestrictedRequests([]);
           setRescheduleRequests([]);
+          setMyFirstVisitVerifications([]);
         }
         return;
       }
@@ -608,6 +616,22 @@ export function PatientPortalWorkspace({
     }
   };
 
+  const handleConfirmFirstVisitAccount = async (verificationId: string) => {
+    setConfirmingFirstVisitId(verificationId);
+    setError(null);
+    try {
+      const response = await confirmMyFirstVisitAccountOwnership(verificationId);
+      setMyFirstVisitVerifications((current) =>
+        current.map((item) => item.id === verificationId ? response.data : item),
+      );
+      setActionNotice("Patient Portal account control confirmed. This does not verify clinical identity or unlock medical records.");
+    } catch (err) {
+      setError(extractApiErrorMessage(err));
+    } finally {
+      setConfirmingFirstVisitId(null);
+    }
+  };
+
   async function loadPrescriptionPage(page: number) {
     setPrescriptionLoading(true);
     setError(null);
@@ -687,6 +711,34 @@ export function PatientPortalWorkspace({
         {activeTab === "Appointments" && canRequestAppointments ? (
           <div className="space-y-4">
             {actionNotice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">{actionNotice}</p>}
+            {myFirstVisitVerifications.length > 0 && (
+              <Card className="space-y-3 p-6">
+                <h2 className="text-lg font-bold text-ink">First-visit account confirmation</h2>
+                <p className="text-sm text-muted">
+                  Confirm only that you control this Patient Portal account. This does not verify your clinical identity or unlock medical records.
+                </p>
+                {myFirstVisitVerifications.map((verification) => (
+                  <div key={verification.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line p-3">
+                    <div>
+                      <p className="font-medium text-ink">Appointment {verification.appointment_number}</p>
+                      <p className="text-xs text-muted">Verification status: {verification.state}</p>
+                    </div>
+                    {verification.account_owner_confirmed ? (
+                      <StatusBadge label="Account control confirmed" tone="ok" />
+                    ) : verification.state === "requested" ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={confirmingFirstVisitId !== null}
+                        onClick={() => void handleConfirmFirstVisitAccount(verification.id)}
+                      >
+                        {confirmingFirstVisitId === verification.id ? "Confirming..." : "Confirm my Portal account"}
+                      </Button>
+                    ) : null}
+                  </div>
+                ))}
+              </Card>
+            )}
             <Card className="space-y-4 p-6">
               <div>
                 <h2 className="text-lg font-bold text-ink">{rescheduleApptTarget ? `Request a new time for ${rescheduleApptTarget.appointment_number}` : t.requestHeading}</h2>

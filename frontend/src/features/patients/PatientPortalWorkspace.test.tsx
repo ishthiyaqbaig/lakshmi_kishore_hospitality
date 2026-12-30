@@ -111,6 +111,23 @@ describe("PatientPortalWorkspace", () => {
     });
     vi.spyOn(api, "listPatientPortalRescheduleRequests").mockResolvedValue({ items: [], totalCount: 0 });
     vi.spyOn(api, "listRestrictedPatientRescheduleRequests").mockResolvedValue({ items: [], totalCount: 0 });
+    vi.spyOn(api, "listMyFirstVisitVerifications").mockResolvedValue({
+      data: [],
+      meta: { request_id: "first-visit-empty", timestamp: "", pagination: null },
+      links: null,
+    });
+    vi.spyOn(api, "confirmMyFirstVisitAccountOwnership").mockImplementation(async (id) => ({
+      data: {
+        id,
+        appointment_id: "appointment-1",
+        appointment_number: "APT-2026-001001",
+        state: "requested",
+        account_owner_confirmed: true,
+        account_owner_confirmed_at: "2026-12-28T10:00:00Z",
+      },
+      meta: { request_id: "first-visit-confirmed", timestamp: "", pagination: null },
+      links: null,
+    }));
     vi.spyOn(api, "listPatientPortalQueueStatus").mockResolvedValue({
       items: [mockOverview.active_queue_token!],
       totalCount: 1,
@@ -356,6 +373,33 @@ describe("PatientPortalWorkspace", () => {
     fireEvent.change(screen.getByLabelText(/Cancellation reason/), { target: { value: "Plans changed" } });
     fireEvent.click(screen.getAllByRole("button", { name: /^Cancel$/ }).at(-1)!);
     await waitFor(() => expect(cancel).toHaveBeenCalledWith(ownAppointment.id, "Plans changed", expect.stringMatching(/^pat-cancel-/)));
+  });
+
+  it("lets a restricted Patient confirm control of only their own Portal account", async () => {
+    vi.spyOn(api, "getPatientEnrollmentStatus").mockResolvedValue({
+      status: "restricted", access_class: "restricted", clinical_linked: false, verified: true, grant_active: true,
+    });
+    vi.spyOn(api, "listRestrictedPatientAppointmentStatus").mockResolvedValue({ items: [], totalCount: 0 });
+    const list = vi.spyOn(api, "listMyFirstVisitVerifications").mockResolvedValue({
+      data: [{
+        id: "verification-owner-1",
+        appointment_id: "appointment-owner-1",
+        appointment_number: "APT-OWNER-1",
+        state: "requested",
+        account_owner_confirmed: false,
+        account_owner_confirmed_at: null,
+      }],
+      meta: { request_id: "owner-list", timestamp: "", pagination: null },
+      links: null,
+    });
+    const confirm = vi.spyOn(api, "confirmMyFirstVisitAccountOwnership");
+    renderTab("Appointments");
+    expect(await screen.findByText("First-visit account confirmation")).toBeInTheDocument();
+    expect(screen.getByText(/does not verify your clinical identity/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm my Portal account" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith("verification-owner-1"));
+    expect(list).toHaveBeenCalled();
+    expect(await screen.findByText(/This does not verify clinical identity or unlock medical records/)).toBeInTheDocument();
   });
 
   it("renders Prescriptions and Bills & Receipts tabs with PDF download handlers and no v4-hero", async () => {

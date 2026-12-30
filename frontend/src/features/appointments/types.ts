@@ -115,9 +115,18 @@ export interface FirstVisitVerificationStatus {
   reviewed_at: string | null;
   decision_code: string;
   policy_version: string;
-  link_available: false;
-  link_blocker: "FINAL_LINK_POLICY_REQUIRED" | string;
+  portal_account_owner_confirmed_at: string | null;
+  link_available: boolean;
+  link_blocker: string;
+  linked_by_id: string | null;
+  linked_at: string | null;
   created?: boolean;
+}
+
+export interface FirstVisitVerificationQueueItem extends FirstVisitVerificationStatus {
+  appointment_number: string;
+  portal_user_id: string;
+  evidence_references: string[];
 }
 
 export interface EligibleStaffUser {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, Eye, EyeOff, Pencil, UserCheck, UserX } from "lucide-react";
 
 import { DataTable } from "@/components/shared/DataTable";
@@ -217,11 +217,15 @@ export function AdministrationWorkspace({
   activeTab,
   language,
   onNavigateTab,
+  canReviewFirstVisitIdentity = false,
+  firstVisitVerifierPanel,
 }: {
   portal: V4PortalMeta;
   activeTab: string;
   language?: UiLanguage;
   onNavigateTab?: (tab: string) => void;
+  canReviewFirstVisitIdentity?: boolean;
+  firstVisitVerifierPanel?: ReactNode;
 }) {
   const { language: ctxLang } = useI18n();
   const { lang: preferenceLang } = usePreferences();
@@ -330,7 +334,7 @@ export function AdministrationWorkspace({
       if (!newAccountRoleId && roleList[0]) setNewAccountRoleId(roleList[0].id);
       if (newAccountWorkspaceIds.length === 0 && workspaceList[0]) setNewAccountWorkspaceIds([workspaceList[0].id]);
       void listIamUsers()
-        .then((users) => setIamUsers([...users].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))))
+        .then((users) => setIamUsers([...users].sort((a, b) => Date.parse(b.created_at ?? "") - Date.parse(a.created_at ?? ""))))
         .catch(() => setIamUsers([]));
       if (!newTariffSvcId && svcs.length > 0) {
         setNewTariffSvcId(svcs[0].id);
@@ -645,6 +649,8 @@ export function AdministrationWorkspace({
             </div>
           )}
 
+          {canReviewFirstVisitIdentity && firstVisitVerifierPanel}
+
         </>
       )}
 
@@ -775,7 +781,7 @@ export function AdministrationWorkspace({
                       } },
                       { key: "identity", header: "Identity", render: (account) => account.identity_type },
                       { key: "state", header: "State", render: (account) => <StatusBadge label={account.account_state} tone={account.is_active ? "ok" : "warn"} /> },
-                      { key: "created", header: "Created (IST)", render: (account) => new Date(account.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) },
+                      { key: "created", header: "Created (IST)", render: (account) => account.created_at ? new Date(account.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "—" },
                       { key: "lastLogin", header: "Last successful login (IST)", render: (account) => account.last_login_at ? new Date(account.last_login_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "Never" },
                       { key: "actions", header: "Manage", render: (account) => <div className="flex flex-wrap gap-2"><Button type="button" variant="secondary" onClick={() => window.location.assign(`/portal/administration/accounts/${account.id}`)}><Pencil className="mr-1 h-3.5 w-3.5" />Manage access</Button><Button type="button" variant="secondary" onClick={() => void toggleAccountAccess(account)}>{account.is_active ? <UserX className="mr-1 h-3.5 w-3.5" /> : <UserCheck className="mr-1 h-3.5 w-3.5" />}{account.is_active ? "Deactivate" : "Restore"}</Button></div> },
                     ]}
