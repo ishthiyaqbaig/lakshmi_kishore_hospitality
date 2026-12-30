@@ -2175,3 +2175,41 @@ def test_concurrent_ap_invoices_share_accepted_quantity(related_department_procu
     assert handoff.net_payable_amount == Decimal("5.00")
     event = IntegrationOutbox.objects.get(event_type="procurement.ap_invoice_ready.v1")
     assert str(event.event_id) == event.payload["event_id"] == str(handoff.outbox_event_id)
+
+@pytest.mark.django_db
+def test_quotation_recording_selection_and_scope(department_requisition_context):
+    context = department_requisition_context
+    context.own_requisition.status = RequisitionStatus.SUBMITTED
+    context.own_requisition.save(update_fields=["status"])
+    line = PurchaseRequisitionLine.objects.create(
+        requisition=context.own_requisition, description="Synthetic gloves",
+        quantity=Decimal("2.000"), unit_of_measure="box",
+    )
+    supplier = Supplier.objects.create(
+        hospital=context.authorized_department.hospital,
+        supplier_code="QUOTE-SYN", name="Synthetic quotation supplier",
+    )
+    payload = {
+        "requisition_id": str(context.own_requisition.id), "supplier_id": str(supplier.id),
+        "quotation_reference": "SYN-QUOTE-TEST", "quoted_at": timezone.now().isoformat(),
+        "lines": [{"requisition_line_id": str(line.id), "quantity": "2.000", "unit_price": "10.00"}],
+    }
+    path = "/api/v1/procurement/quotations/"
+    first = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-quote-test")
+    assert first.status_code == 201, first.content
+    quote = first.json()["data"]
+    assert quote["supplier_name"] == supplier.name
+    assert quote["requisition_number"] == context.own_requisition.requisition_number
+    replay = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-quote-test")
+    assert replay.status_code == 201, replay.content
+    assert replay.json()["data"]["id"] == quote["id"]
+    denied = context.client.post(path, {**payload, "requisition_id": str(context.other_requisition.id)}, format="json")
+    assert denied.status_code == 403
+    selected = context.client.post(path + quote["id"] + "/select/", {}, format="json")
+    assert selected.status_code == 200, selected.content
+    listing = context.client.get(path, {"selected": "true"})
+    assert listing.status_code == 200
+    assert [row["id"] for row in listing.json()["data"]] == [quote["id"]]
+    comparison = context.client.get(path + "compare/" + str(context.own_requisition.id) + "/")
+    assert comparison.status_code == 200, comparison.content
+    assert comparison.json()["data"]["quotations"][0]["quoted_total"] == "20.00"

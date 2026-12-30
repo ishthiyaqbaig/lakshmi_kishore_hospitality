@@ -298,6 +298,10 @@ class SupplierQuotationLineSerializer(serializers.ModelSerializer):
 
 
 class SupplierQuotationSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    supplier_code = serializers.CharField(source="supplier.supplier_code", read_only=True)
+    requisition_number = serializers.CharField(source="requisition.requisition_number", read_only=True)
+    rfq_number = serializers.CharField(source="rfq.rfq_number", read_only=True, allow_null=True)
     rfq_id = serializers.UUIDField(read_only=True, allow_null=True)
     requisition_id = serializers.UUIDField(read_only=True)
     supplier_id = serializers.UUIDField(read_only=True)
@@ -310,6 +314,10 @@ class SupplierQuotationSerializer(serializers.ModelSerializer):
             "rfq_id",
             "requisition_id",
             "supplier_id",
+            "supplier_name",
+            "supplier_code",
+            "requisition_number",
+            "rfq_number",
             "quotation_reference",
             "quoted_at",
             "valid_until",

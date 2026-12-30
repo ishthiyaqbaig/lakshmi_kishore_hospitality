@@ -982,7 +982,7 @@ class SupplierQuotationListCreateView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.VIEW
         )
-        queryset = SupplierQuotation.objects.select_related(
+        queryset = SupplierQuotation.objects.filter(requisition__in=_visible_requisitions(request)).select_related(
             "supplier", "requisition", "rfq"
         ).prefetch_related("lines__requisition_line")
         requisition_id = request.query_params.get("requisition_id")
@@ -994,6 +994,9 @@ class SupplierQuotationListCreateView(RequisitionReferenceScopeMixin, APIView):
             queryset = queryset.filter(requisition_id=requisition_id)
         elif authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
+        selected = parse_bool_param(request, "selected")
+        if selected is not None:
+            queryset = queryset.filter(is_selected=selected)
         return paginate_queryset(queryset, request, SupplierQuotationSerializer)
 
     @extend_schema(
@@ -1014,12 +1017,20 @@ class SupplierQuotationListCreateView(RequisitionReferenceScopeMixin, APIView):
             department_id=authorized_department_id,
         ).exists():
             raise PermissionDenied("Quotations can only be recorded for your authorized department.")
-        quotation = create_quotation(request=request, data=dict(serializer.validated_data))
-        return api_success(
-            SupplierQuotationSerializer(quotation).data,
-            request=request,
-            status=status.HTTP_201_CREATED,
+        if not _visible_requisitions(request).filter(id=serializer.validated_data["requisition_id"]).exists():
+            raise PermissionDenied("Select a requisition in your hospital.")
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        if not Supplier.objects.filter(id=serializer.validated_data["supplier_id"], is_active=True).filter(
+            Q(hospital=hospital) | Q(hospital__isnull=True)
+        ).exists():
+            raise PermissionDenied("Select an active supplier available to your hospital.")
+        code, data = _execute_optional_idempotent(
+            request=request, scope="procurement.quotation.create", payload=request.data,
+            work_fn=lambda: (status.HTTP_201_CREATED, SupplierQuotationSerializer(
+                create_quotation(request=request, data=dict(serializer.validated_data))
+            ).data),
         )
+        return api_success(data, request=request, status=code)
 
 
 class QuotationSelectView(RequisitionReferenceScopeMixin, APIView):
@@ -1041,7 +1052,7 @@ class QuotationSelectView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.CREATE
         )
-        qs = SupplierQuotation.objects.all()
+        qs = SupplierQuotation.objects.filter(requisition__in=_visible_requisitions(request))
         if authorized_department_id is not None:
             qs = qs.filter(requisition__department_id=authorized_department_id)
         quotation = get_object_or_404(qs, id=quotation_id)
