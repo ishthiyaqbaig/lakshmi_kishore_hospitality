@@ -42,7 +42,7 @@ def test_site_draft_publish_restore_and_access():
     env = _setup_web_env()
     admin, anon = env["admin_client"], env["anon_client"]
     path = "admin/presentations/"
-    payload = {"kind": "site", "key": "site", "content": {"hero_title": "First"}}
+    payload = {"kind": "site", "key": "site", "content": {"hero_title": "First", "hero_primary_cta_label": "Request visit"}}
     assert post(env["doc1_client"], path, payload).status_code == 403
     saved = post(admin, path, payload)
     assert saved.status_code == 200, saved.data
@@ -50,6 +50,7 @@ def test_site_draft_publish_restore_and_access():
     assert _data(anon.get(BASE + "public/overview/"))["presentation"]["site"] is None
     assert post(admin, f"admin/presentations/{key}/transition/", {"action": "publish"}).status_code == 200
     assert _data(anon.get(BASE + "public/overview/"))["presentation"]["site"]["hero_title"] == "First"
+    assert _data(anon.get(BASE + "public/overview/"))["presentation"]["site"]["hero_primary_cta_label"] == "Request visit"
     payload["content"] = {"hero_title": "Draft"}
     assert post(admin, path, payload).status_code == 200
     assert _data(anon.get(BASE + "public/overview/"))["presentation"]["site"]["hero_title"] == "First"
@@ -106,6 +107,8 @@ def test_public_media_requires_validation_and_publication():
     assert post(admin, "admin/presentations/", {"kind": "site", "key": "site", "content": {"logo_id": key}}).status_code == 200
     row = WebsitePresentation.objects.get(kind="site", key="site")
     assert post(admin, f"admin/presentations/{row.id}/transition/", {"action": "publish"}).status_code == 200
+    usage = _data(admin.get(BASE + "admin/media/"))[0]["usage"]
+    assert any(entry["kind"] == "site" and entry["status"] == "published" for entry in usage)
     assert post(admin, f"admin/media/{key}/publish/", {"published": False}).status_code == 400
 
 
@@ -250,3 +253,62 @@ def test_public_specializations_are_explicitly_selected_and_active():
     specialty.is_active = False
     specialty.save(update_fields=["is_active"])
     assert _data(anon.get(BASE + "public/overview/"))["presentation"]["departments"][0]["specializations"] == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind,collection,content", [
+    ("page", "pages", {"slug": "synthetic-page", "title_en": "First page"}),
+    ("service", "services", {"slug": "synthetic-service", "title_en": "First service", "description_en": "Synthetic"})
+])
+def test_published_versions_restore_to_draft_with_translations(kind, collection, content):
+    env = _setup_web_env()
+    admin, anon = env["admin_client"], env["anon_client"]
+    content = {**content, "translations": {"hi": {"title_en": "Synthetic Hindi"}}}
+    created = post(admin, f"admin/{collection}/", content)
+    assert created.status_code == 201, created.data
+    key = _data(created)["id"]
+    assert post(admin, f"admin/{collection}/{key}/publish/", {"action": "publish"}).status_code == 200
+    history = admin.get(BASE + f"admin/versions/{kind}/{key}/")
+    assert history.status_code == 200, history.data
+    version = _data(history)[0]["version"]
+    edited = admin.patch(BASE + f"admin/{collection}/{key}/", {"title_en": "Second"}, format="json")
+    assert edited.status_code == 200
+    assert post(admin, f"admin/{collection}/{key}/publish/", {"action": "publish"}).status_code == 200
+    restored = post(admin, f"admin/versions/{kind}/{key}/", {"version": version})
+    assert restored.status_code == 200, restored.data
+    public = anon.get(BASE + ("public/pages/synthetic-page/" if kind == "page" else "public/services/"))
+    assert public.status_code == 200
+    result = _data(public) if kind == "page" else _data(public)[0]
+    assert result["title_en"] == "Second"
+    assert result["translations"]["hi"]["title_en"] == "Synthetic Hindi"
+    assert post(admin, f"admin/{collection}/{key}/publish/", {"action": "publish"}).status_code == 200
+    public = anon.get(BASE + ("public/pages/synthetic-page/" if kind == "page" else "public/services/"))
+    result = _data(public) if kind == "page" else _data(public)[0]
+    assert result["title_en"].startswith("First")
+    invalid = admin.patch(BASE + f"admin/{collection}/{key}/", {"translations": {"ur": {"title_en": "<script>"}}}, format="json")
+    assert invalid.status_code == 400
+
+
+@pytest.mark.django_db
+def test_canonical_branding_logo_requires_explicit_publication():
+    from apps.administration.presentation_models import DocumentPresentationVersion
+    env = _setup_web_env()
+    admin, anon = env["admin_client"], env["anon_client"]
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8), "white").save(image, "PNG")
+    brand = DocumentPresentationVersion.objects.create(hospital=env["hospital"], kind="branding", version=1,
+        logo_png=image.getvalue(), reason="Synthetic", created_by=env["admin_user"])
+    private = DocumentPresentationVersion.objects.create(hospital=env["hospital"], kind="invoice", version=1,
+        logo_png=image.getvalue(), reason="Synthetic", created_by=env["admin_user"])
+    assert anon.get(BASE + f"public/branding-logo/{brand.id}/").status_code == 404
+    assert post(admin, "admin/presentations/", {"kind": "site", "key": "site",
+        "content": {"branding_version_id": str(private.id)}}).status_code == 400
+    saved = post(admin, "admin/presentations/", {"kind": "site", "key": "site",
+        "content": {"branding_version_id": str(brand.id)}})
+    assert saved.status_code == 200
+    key = _data(saved)["id"]
+    assert post(admin, f"admin/presentations/{key}/transition/", {"action": "publish"}).status_code == 200
+    assert anon.get(BASE + f"public/branding-logo/{brand.id}/").status_code == 200
+    assert anon.get(BASE + f"public/branding-logo/{private.id}/").status_code == 404
+    assert post(admin, f"admin/presentations/{key}/transition/", {"action": "unpublish"}).status_code == 200
+    assert anon.get(BASE + f"public/branding-logo/{brand.id}/").status_code == 404

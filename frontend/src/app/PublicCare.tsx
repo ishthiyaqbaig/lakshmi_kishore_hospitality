@@ -4,6 +4,13 @@ import { apiRequestLive } from "@/lib/api/client";
 import { usePreferences } from "./usePreferences";
 import "./public-care.css";
 
+function copyFor<T extends object>(value:T, lang:number):T {
+  const source=value as T & {translations?:Record<string,Record<string,unknown>>};
+  const result={...value} as Record<string,unknown>;
+  if(lang===1) for(const [key,v] of Object.entries(value)) if(key.endsWith("_te") && v) result[key.slice(0,-3)+"_en"]=v;
+  return {...result,...(source.translations?.[["en","te","hi","ur"][lang]]??{})} as T;
+}
+
 type Hospital = { hospital_name:string; address_line:string; district:string; state:string; pin_code:string;
   contact_number:string; emergency_number:string; email:string; website:string };
 type Link = {label:string; href:string};
@@ -15,19 +22,22 @@ function localized<T extends Translation>(value:T, lang:number):T {
 type Site = Translation & {tagline?:string; description?:string; about?:string; established_year?:number; accreditations?:string[];
   certifications?:string[]; ambulance_number?:string; logo_url?:string; banner_url?:string; hero_title?:string;
   hero_description?:string; cta?:Link; navigation?:Link[]; footer_links?:Link[]; social_links?:Link[];
+  hero_primary_cta_label?:string; hero_secondary_cta_label?:string;
   enquiry_categories?:string[]; enquiry_department_ids?:string[]; appointment_department_ids?:string[]; appointment_instructions?:string;
   copyright?:string; section_order?:string[]; visible_sections?:string[]; statistics?:{label:string;value:string}[] };
 type Department = Translation & {id:string; name:string; description:string; image_url?:string; featured:boolean; allows_appointments:boolean; specializations?:{id:string;name:string}[]};
 type Doctor = Translation & {id:string; display_name:string; designation?:string; qualifications?:string; experience?:string;
   biography?:string; image_url?:string; department_id:string; department_name:string; specialization_name?:string;
   featured:boolean; booking_enabled:boolean; consultation_times?:{weekday:number;start_time:string;end_time:string}[]};
-type Service = {id:string; image_url?:string; title_en:string; title_te?:string; description_en:string; description_te?:string};
+type Service = {translations?:Record<string,Record<string,unknown>>;id:string; image_url?:string; title_en:string; title_te?:string; description_en:string; description_te?:string};
 type Notice = Translation & {id:string; title:string; body:string; priority:string};
-type Page = {slug:string; title_en:string; title_te?:string; summary_en?:string; summary_te?:string};
+type Page = {translations?:Record<string,Record<string,unknown>>;slug:string; title_en:string; title_te?:string; summary_en?:string; summary_te?:string};
 type Detail = Page & {hero_image_url?:string; hero_title_en?:string; hero_subtitle_en?:string; body_sections?:{heading?:string;body?:string}[];
   meta_title?:string; meta_description?:string};
 type Overview = {hospital:Hospital; settings:{public_enquiries_enabled:boolean;public_appointment_requests_enabled:boolean;
-  directions_url?:string; consultation_hours_en?:string; emergency_banner_en?:string}|null;
+  directions_url?:string; consultation_hours_en?:string; emergency_banner_en?:string;
+  hero_primary_cta_label_en?:string;hero_primary_cta_label_te?:string;
+  hero_secondary_cta_label_en?:string;hero_secondary_cta_label_te?:string}|null;
   navigation_pages:Page[]; featured_services:Service[];
   presentation:{site:Site|null; departments:Department[]; doctors:Doctor[]; announcements:Notice[]}};
 
@@ -145,12 +155,14 @@ export function PublicCare() {
     return ()=>controller.abort();
   },[slug,directory,attempt]);
   useEffect(()=>{
-    document.title=detail?.meta_title||detail?.title_en||data?.hospital.hospital_name||"NextCare";
+    const copy=detail?copyFor(detail,lang):null;
+    document.title=copy?.meta_title||copy?.title_en||data?.hospital.hospital_name||"NextCare";
     const tag=document.querySelector('meta[name="description"]')??document.createElement("meta");
-    tag.setAttribute("name","description");tag.setAttribute("content",detail?.meta_description??"");
+    tag.setAttribute("name","description");tag.setAttribute("content",copy?.meta_description??"");
     if(!tag.parentNode)document.head.appendChild(tag);
     return ()=>{tag.remove();};
-  },[detail,data]);
+  },[detail,data,lang]);
+  const displayDetail=detail?copyFor(detail,lang):null;
   const site=data?.presentation.site?localized(data.presentation.site,lang):null, hospital=data?.hospital;
   const jump=(id:string)=>{if(slug){setParams({});setTimeout(()=>document.getElementById(id)?.scrollIntoView(),100);}
     else document.getElementById(id)?.scrollIntoView();};
@@ -163,7 +175,9 @@ export function PublicCare() {
       case "hero": return <section key={id} id="home" className="hero">
         <div>{site?.tagline && <span className="eyebrow">{site.tagline}</span>}
           <h1>{site?.hero_title||hospital.hospital_name}</h1><p>{site?.hero_description||site?.description}</p>
-          <div className="row">{data.settings?.public_appointment_requests_enabled && <button className="primary" onClick={()=>setIntake("appointment")}>{t("Book")} →</button>}
+          <div className="row">{data.settings?.public_appointment_requests_enabled && <button className="primary" onClick={()=>setIntake("appointment")}>{site?.hero_primary_cta_label||t("Book")} →</button>}
+          {visible.includes("services") && <button className="outline" onClick={()=>jump("services")}>{site?.hero_secondary_cta_label||(lang===1?data.settings?.hero_secondary_cta_label_te:data.settings?.hero_secondary_cta_label_en)||t("Services")}</button>}
+          {data.settings && !site?.cta && <a className="outline" href="/login">{(lang===1?data.settings.hero_primary_cta_label_te:data.settings.hero_primary_cta_label_en)||t("Login")}</a>}
           {site?.cta && <LinkItem link={site.cta}/>}</div></div>
         {site?.banner_url?<img className="public-banner" src={site.banner_url} alt=""/>:<div className="hero-art"><strong>✚</strong><div>{hospital.hospital_name}</div></div>}
       </section>;
@@ -177,7 +191,7 @@ export function PublicCare() {
           {d.booking_enabled&&data.settings?.public_appointment_requests_enabled&&<button className="primary" onClick={()=>{setSelectedDoctor(d);setIntake("appointment");}}>{t("Book")}</button>}</article>)}
         <button className="outline" onClick={()=>setParams({directory:"doctors"})}>{t("Doctors")} →</button></section>;
       case "services": return <section key={id} id="services" className="section"><h2>{t("Services")}</h2><div className="service-grid">
-        {data.featured_services.map(s=><article key={s.id}>{s.image_url&&<img className="public-banner" src={s.image_url} alt=""/>}<h3>{lang===1&&s.title_te?s.title_te:s.title_en}</h3><p>{lang===1&&s.description_te?s.description_te:s.description_en}</p></article>)}</div>
+        {data.featured_services.map(s=>copyFor(s,lang)).map(s=><article key={s.id}>{s.image_url&&<img className="public-banner" src={s.image_url} alt=""/>}<h3>{s.title_en}</h3><p>{s.description_en}</p></article>)}</div>
         <button className="outline" onClick={()=>setParams({directory:"services"})}>{t("Services")} →</button></section>;
       case "about": return <section key={id} id="about" className="section about"><div><span className="eyebrow">{t("About")}</span><h2>{hospital.hospital_name}</h2></div>
         <div><p>{site?.about||site?.description}</p>{site?.established_year&&<p>Established {site.established_year}</p>}
@@ -202,7 +216,7 @@ export function PublicCare() {
     <div className="hospital-strip"><span>{hospital?.hospital_name||"NextCare"}</span>{hospital?.emergency_number && <a href={"tel:"+hospital.emergency_number}>Emergency · {hospital.emergency_number}</a>}</div>
     <header><button className="brand" onClick={()=>{setParams({});jump("home");}}>{site?.logo_url?<img className="public-logo" src={site.logo_url} alt=""/>:<b>✚</b>}<span>{hospital?.hospital_name||"NextCare"}</span></button>
       <nav>{site?.navigation?.length?site.navigation.map(l=><LinkItem key={l.label} link={l}/>):["Home","About","Services","Contact"].map((n,i)=><button key={n} onClick={()=>jump(["home","about","services","contact"][i])}>{t(n)}</button>)}
-      {pages.map(p=><button key={p.slug} onClick={()=>setParams({page:p.slug})}>{lang===1&&p.title_te?p.title_te:p.title_en}</button>)}</nav>
+      {pages.map(p=>copyFor(p,lang)).map(p=><button key={p.slug} onClick={()=>setParams({page:p.slug})}>{p.title_en}</button>)}</nav>
       {controls}<a className="outline" href="/login">{t("Login")}</a></header>
     <main id="home">
       {state==="loading" && <section className="section" role="status">{t("Loading")}</section>}
@@ -216,12 +230,12 @@ export function PublicCare() {
             {d.consultation_times?.map((t,i)=><p key={i}>{["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"][t.weekday-1]} · {t.start_time}–{t.end_time}</p>)}
             {d.booking_enabled&&data.settings?.public_appointment_requests_enabled&&<button className="primary" onClick={()=>{setSelectedDoctor(d);setIntake("appointment");}}>{t("Book")}</button>}</article>)}
           {directory==="documents" && documents.map(d=><article key={d.id}><a href={base+"public/documents/"+d.id+"/"}>{d.label} · PDF</a></article>)}
-          {directory==="services" && allServices.map(s=><article key={s.id}>{s.image_url&&<img className="public-banner" src={s.image_url} alt=""/>}<h2>{lang===1&&s.title_te?s.title_te:s.title_en}</h2><p>{lang===1&&s.description_te?s.description_te:s.description_en}</p></article>)}
+          {directory==="services" && allServices.map(s=>copyFor(s,lang)).map(s=><article key={s.id}>{s.image_url&&<img className="public-banner" src={s.image_url} alt=""/>}<h2>{s.title_en}</h2><p>{s.description_en}</p></article>)}
         </div></section>}
-      {state==="ready" && !directory && (detail?<article className="section"><button className="outline" onClick={()=>setParams({})}>← {t("Home")}</button>
-        {detail.hero_image_url&&<img className="public-banner" src={detail.hero_image_url} alt=""/>}
-        <h1>{lang===1&&detail.title_te?detail.title_te:detail.hero_title_en||detail.title_en}</h1><p>{detail.hero_subtitle_en||detail.summary_en}</p>
-        {detail.body_sections?.map((s,i)=><section key={i}><h2>{s.heading}</h2><p>{s.body}</p></section>)}</article>:
+      {state==="ready" && !directory && (displayDetail?<article className="section"><button className="outline" onClick={()=>setParams({})}>← {t("Home")}</button>
+        {displayDetail.hero_image_url&&<img className="public-banner" src={displayDetail.hero_image_url} alt=""/>}
+        <h1>{displayDetail.hero_title_en||displayDetail.title_en}</h1><p>{displayDetail.hero_subtitle_en||displayDetail.summary_en}</p>
+        {displayDetail.body_sections?.map((s,i)=><section key={i}><h2>{s.heading}</h2><p>{s.body}</p></section>)}</article>:
         sections.filter(id=>visible.includes(id)).map(section))}
     </main>
     <footer><a href="/staff-login">Staff login</a><span>{hospital?.hospital_name}</span>
@@ -229,4 +243,23 @@ export function PublicCare() {
       <span>{site?.copyright}</span></footer>
     {intake&&data&&<Intake mode={intake} data={data} initialDoctor={selectedDoctor} close={()=>{setIntake(null);setSelectedDoctor(undefined);}}/>}
   </div>;
+}
+
+
+/** Read-only rendering of an authorized editor's draft using public styles. */
+export function PublicContentPreview({kind,content}:{kind:string;content:Record<string,unknown>}) {
+  const str=(key:string)=>typeof content[key]==="string"?String(content[key]):"";
+  const imageId=str("hero_image_id")||str("image_id")||str("banner_id");
+  const image=imageId?"/api/v1/website/public/media/"+encodeURIComponent(imageId)+"/":"";
+  const sections=Array.isArray(content.body_sections)?content.body_sections as {heading?:string;body?:string}[]:[];
+  return <div className="public-care"><main>
+    {kind==="site"?<section className="hero"><div>{str("tagline")&&<span className="eyebrow">{str("tagline")}</span>}
+      <h1>{str("hero_title")||"Homepage"}</h1><p>{str("hero_description")||str("description")}</p></div>
+      {image&&<img className="public-banner" src={image} alt=""/>}</section>:
+      <article className="section">{image&&<img className="public-banner" src={image} alt=""/>}
+        <h1>{str("hero_title_en")||str("title_en")||str("display_name")||str("title")||"Draft"}</h1>
+        <p>{str("hero_subtitle_en")||str("summary_en")||str("description_en")||str("description")||str("biography")||str("body")}</p>
+        {sections.map((section,i)=><section key={i}><h2>{section.heading}</h2><p>{section.body}</p></section>)}
+      </article>}
+  </main></div>;
 }

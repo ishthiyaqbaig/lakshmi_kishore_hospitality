@@ -1,4 +1,4 @@
-from .presentation_views import (PresentationCollection, PresentationTransition, PresentationHistory, PresentationTargets, MediaCollection, MediaPublication, PublicMedia, MediaPreview, WebsiteAuditHistory, PresentationPreview, DocumentCollection, DocumentPublication, PublicDocuments, DocumentPreview)
+from .presentation_views import (PresentationCollection, PresentationTransition, PresentationHistory, PresentationTargets, MediaCollection, MediaPublication, PublicMedia, MediaPreview, WebsiteAuditHistory, PresentationPreview, DocumentCollection, DocumentPublication, PublicDocuments, DocumentPreview, ContentVersions, PublicBrandingLogo)
 from django.urls import path
 
 from .views import (
@@ -24,6 +24,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("admin/versions/<str:kind>/<uuid:content_id>/", ContentVersions.as_view()),
     path("admin/documents/", DocumentCollection.as_view()),
     path("admin/documents/<uuid:document_id>/publish/", DocumentPublication.as_view()),
     path("admin/documents/<uuid:document_id>/preview/", DocumentPreview.as_view()),
@@ -38,6 +39,7 @@ urlpatterns = [
     path("admin/media/", MediaCollection.as_view()),
     path("admin/media/<uuid:media_id>/preview/", MediaPreview.as_view()),
     path("admin/media/<uuid:media_id>/publish/", MediaPublication.as_view()),
+    path("public/branding-logo/<uuid:version_id>/", PublicBrandingLogo.as_view()),
     path("public/media/<uuid:media_id>/", PublicMedia.as_view()),
     # Public read-only & visitor intake (FR-WEB)
     path("public/overview/", PublicWebsiteOverviewView.as_view(), name="web-public-overview"),

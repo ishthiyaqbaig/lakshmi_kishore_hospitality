@@ -52,6 +52,9 @@ class TranslatedCopy(serializers.Serializer):
     tagline = serializers.CharField(max_length=220, required=False, allow_blank=True)
     description = serializers.CharField(max_length=3000, required=False, allow_blank=True)
     about = serializers.CharField(max_length=6000, required=False, allow_blank=True)
+    hero_primary_cta_label = serializers.CharField(max_length=80, required=False, allow_blank=True)
+    hero_secondary_cta_label = serializers.CharField(max_length=80, required=False, allow_blank=True)
+    appointment_instructions = serializers.CharField(max_length=2000, required=False, allow_blank=True)
     hero_title = serializers.CharField(max_length=220, required=False, allow_blank=True)
     hero_description = serializers.CharField(max_length=2000, required=False, allow_blank=True)
     display_name = serializers.CharField(max_length=200, required=False, allow_blank=True)
@@ -85,9 +88,12 @@ class Site(LocalizedPresentation):
     navigation = Link(many=True, required=False)
     footer_links = Link(many=True, required=False)
     copyright = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    hero_primary_cta_label = serializers.CharField(max_length=80, required=False, allow_blank=True)
+    hero_secondary_cta_label = serializers.CharField(max_length=80, required=False, allow_blank=True)
     hero_title = serializers.CharField(max_length=220, required=False, allow_blank=True)
     hero_description = serializers.CharField(max_length=2000, required=False, allow_blank=True)
     cta = Link(required=False)
+    branding_version_id = serializers.UUIDField(required=False, allow_null=True)
     logo_id = serializers.UUIDField(required=False, allow_null=True)
     banner_id = serializers.UUIDField(required=False, allow_null=True)
     section_order = serializers.ListField(child=serializers.ChoiceField(choices=SECTIONS), max_length=len(SECTIONS), required=False)
@@ -192,6 +198,13 @@ def validate_content(hospital, kind, key, content, publishing=False):
     for field in ("section_order", "visible_sections"):
         if len(set(clean.get(field, []))) != len(clean.get(field, [])):
             raise serializers.ValidationError({field: "Duplicate sections are not allowed."})
+    if kind == "site" and clean.get("branding_version_id"):
+        from apps.administration.presentation_models import DocumentPresentationVersion
+        if clean.get("logo_id"):
+            raise serializers.ValidationError("Choose a public logo or canonical branding logo.")
+        if not DocumentPresentationVersion.objects.filter(id=clean["branding_version_id"], hospital=hospital,
+                kind="branding", enabled=True, logo_png__isnull=False).exists():
+            raise serializers.ValidationError("Choose an enabled branding version with a logo.")
     if kind == "site" and publishing:
         from .models import WebsitePage
         for field in ("navigation", "footer_links", "social_links"):
@@ -303,6 +316,13 @@ def public_presentations(hospital):
                 exists = WebsitePublicMedia.objects.filter(id=media_id, hospital=hospital, published=True).exists()
                 data[key.replace("_id", "_url")] = f"/api/v1/website/public/media/{media_id}/" if exists else ""
         if row.kind == "site":
+            if data.get("branding_version_id"):
+                from apps.administration.presentation_models import DocumentPresentationVersion
+                version = data["branding_version_id"]
+                if DocumentPresentationVersion.objects.filter(id=version, hospital=hospital, kind="branding",
+                        enabled=True, logo_png__isnull=False).exists():
+                    data["logo_url"] = f"/api/v1/website/public/branding-logo/{version}/"
+                data.pop("branding_version_id", None)
             from .models import WebsitePage
             published_slugs = set(WebsitePage.objects.filter(hospital=hospital, status="published").values_list("slug", flat=True))
             def available_link(link):

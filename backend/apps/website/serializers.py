@@ -73,6 +73,7 @@ class PublicWebsitePageSummarySerializer(serializers.ModelSerializer):
     class Meta:
         model = WebsitePage
         fields = [
+            "translations",
             "slug",
             "page_type",
             "title_en",
@@ -95,6 +96,7 @@ class PublicWebsitePageSerializer(serializers.ModelSerializer):
     class Meta:
         model = WebsitePage
         fields = [
+            "translations",
             "id",
             "slug",
             "hero_image_url",
@@ -142,6 +144,7 @@ class PublicServiceHighlightSerializer(serializers.ModelSerializer):
     class Meta:
         model = WebsiteServiceHighlight
         fields = [
+            "translations",
             "id",
             "slug",
             "image_url",
@@ -365,6 +368,35 @@ class AdminDraftRepresentation:
         return result
 
 
+def validate_localized_copy(value, *, service=False):
+    allowed = {"title_en", "description_en", "category_label"} if service else {
+        "title_en", "summary_en", "hero_badge_en", "hero_title_en", "hero_subtitle_en",
+        "body_sections", "meta_title", "meta_description"}
+    if not isinstance(value, dict) or set(value) - {"te", "hi", "ur"}:
+        raise serializers.ValidationError("Use Telugu, Hindi or Urdu translations.")
+    for copy in value.values():
+        if not isinstance(copy, dict) or set(copy) - allowed:
+            raise serializers.ValidationError("Unsupported translated fields.")
+        for key, text in copy.items():
+            if key == "body_sections":
+                if not isinstance(text, list) or len(text) > 50 or any(not isinstance(x, dict) for x in text):
+                    raise serializers.ValidationError("Invalid translated sections.")
+                validate_plain_sections(text)
+            elif not isinstance(text, str) or len(text) > 12000 or "<" in text or ">" in text:
+                raise serializers.ValidationError("Translations must contain plain text.")
+    return value
+
+
+class PageTranslations(serializers.JSONField):
+    def to_internal_value(self, data):
+        return validate_localized_copy(super().to_internal_value(data))
+
+
+class ServiceTranslations(serializers.JSONField):
+    def to_internal_value(self, data):
+        return validate_localized_copy(super().to_internal_value(data), service=True)
+
+
 class WebsitePageSerializer(AdminDraftRepresentation, serializers.ModelSerializer):
     hero_image_id = serializers.UUIDField(read_only=True, allow_null=True)
     published_by_username = serializers.CharField(
@@ -374,6 +406,7 @@ class WebsitePageSerializer(AdminDraftRepresentation, serializers.ModelSerialize
     class Meta:
         model = WebsitePage
         fields = [
+            "translations",
             "id",
             "hospital",
             "slug",
@@ -418,6 +451,7 @@ def validate_plain_sections(sections):
 
 
 class WebsitePageCreateSerializer(serializers.Serializer):
+    translations = PageTranslations(required=False)
     hero_image_id = serializers.UUIDField(required=False, allow_null=True)
     def validate_slug(self, value):
         if value.lower() in {"login", "admin", "public", "portal", "api", "staff-login"}:
@@ -451,6 +485,7 @@ class WebsitePageCreateSerializer(serializers.Serializer):
 
 
 class WebsitePageUpdateSerializer(serializers.Serializer):
+    translations = PageTranslations(required=False)
     hero_image_id = serializers.UUIDField(required=False, allow_null=True)
     def validate_body_sections(self, value):
         return validate_plain_sections(value)
@@ -494,6 +529,7 @@ class WebsiteServiceHighlightSerializer(AdminDraftRepresentation, serializers.Mo
     class Meta:
         model = WebsiteServiceHighlight
         fields = [
+            "translations",
             "id",
             "hospital",
             "slug",
@@ -523,6 +559,7 @@ class WebsiteServiceHighlightSerializer(AdminDraftRepresentation, serializers.Mo
 
 
 class WebsiteServiceHighlightCreateSerializer(serializers.Serializer):
+    translations = ServiceTranslations(required=False)
     image_id = serializers.UUIDField(required=False, allow_null=True)
     slug = serializers.SlugField(max_length=80)
     service_id = serializers.UUIDField(required=False, allow_null=True)
@@ -542,6 +579,7 @@ class WebsiteServiceHighlightCreateSerializer(serializers.Serializer):
 
 
 class WebsiteServiceHighlightUpdateSerializer(serializers.Serializer):
+    translations = ServiceTranslations(required=False)
     image_id = serializers.UUIDField(required=False, allow_null=True)
     service_id = serializers.UUIDField(required=False, allow_null=True)
     department_id = serializers.UUIDField(required=False, allow_null=True)

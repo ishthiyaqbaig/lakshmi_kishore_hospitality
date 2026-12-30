@@ -664,6 +664,7 @@ def create_website_page(request, data: dict[str, Any]) -> tuple[WebsitePage, boo
             page_type=data["page_type"],
             title_en=data["title_en"],
             hero_image_id=data.get("hero_image_id"),
+            translations=data.get("translations", {}),
             title_te=data.get("title_te", ""),
             summary_en=data.get("summary_en", ""),
             summary_te=data.get("summary_te", ""),
@@ -731,6 +732,7 @@ def update_website_page(request, page_id_raw: str, data: dict[str, Any]) -> Webs
         if "hero_image_id" in data:
             validate_public_image(hospital, data["hero_image_id"])
         editable_fields = (
+            "translations",
             "hero_image_id",
             "page_type",
             "title_en",
@@ -770,7 +772,8 @@ def update_website_page(request, page_id_raw: str, data: dict[str, Any]) -> Webs
             resource_id=page.id,
             outcome=AuditOutcome.SUCCESS,
             before_snapshot=before,
-            after_snapshot={"title_en": page.title_en, "version": page.version},
+            after_snapshot={"title_en": page.draft_changes.get("title_en", page.title_en), "version": page.version,
+                "changed_fields": sorted(changes)},
         )
     return WebsitePage.objects.select_related("published_by").get(id=page.id)
 
@@ -825,6 +828,9 @@ def publish_website_page(
         page.version += 1
         page.updated_by = request.user
         page.save()
+        if action == "publish":
+            from .revisions import snapshot
+            snapshot(page, page.version)
 
         corr_id = getattr(request, "request_id", None) or uuid.uuid4()
         _emit_web_outbox(
@@ -910,6 +916,7 @@ def create_website_service(
             hospital=hospital,
             service=svc,
             image_id=data.get("image_id"),
+            translations=data.get("translations", {}),
             department=dept,
             slug=slug,
             title_en=data["title_en"],
@@ -967,6 +974,7 @@ def update_website_service(
             raise NextCareApiError(
                 code="RESOURCE_NOT_FOUND", message="Website service was not found.", status_code=404
             )
+        before = {"title_en": hl.draft_changes.get("title_en", hl.title_en), "version": hl.version}
         if "image_id" in data:
             validate_public_image(hospital, data["image_id"])
             hl.image_id = data["image_id"]
@@ -995,6 +1003,7 @@ def update_website_service(
                     )
                 hl.service = svc
         for field in (
+            "translations",
             "title_en",
             "title_te",
             "description_en",
@@ -1026,7 +1035,9 @@ def update_website_service(
             resource_type="WebsiteServiceHighlight",
             resource_id=hl.id,
             outcome=AuditOutcome.SUCCESS,
-            after_snapshot={"slug": hl.slug, "version": hl.version},
+            before_snapshot=before,
+            after_snapshot={"slug": hl.slug, "title_en": hl.draft_changes.get("title_en", hl.title_en),
+                "version": hl.version, "changed_fields": sorted(data)},
         )
     return WebsiteServiceHighlight.objects.select_related("department", "service").get(
         id=hl.id
@@ -1093,6 +1104,9 @@ def publish_website_service(
         hl.version += 1
         hl.updated_by = request.user
         hl.save()
+        if action == "publish":
+            from .revisions import snapshot
+            snapshot(hl, hl.version)
         record_audit_event(
             request=request,
             actor_user=request.user,

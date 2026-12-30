@@ -119,6 +119,7 @@ class WebsitePage(NonDeletableWebsiteModel):
     show_in_nav = models.BooleanField(default=True)
     display_order = models.PositiveSmallIntegerField(default=10)
     version = models.PositiveIntegerField(default=1)
+    translations = models.JSONField(default=dict, blank=True)
     draft_changes = models.JSONField(default=dict, blank=True)
     hero_image = models.ForeignKey("WebsitePublicMedia", null=True, blank=True, on_delete=models.PROTECT,
         related_name="+")
@@ -208,6 +209,7 @@ class WebsiteServiceHighlight(NonDeletableWebsiteModel):
         db_index=True,
     )
     version = models.PositiveIntegerField(default=1)
+    translations = models.JSONField(default=dict, blank=True)
     draft_changes = models.JSONField(default=dict, blank=True)
     image = models.ForeignKey("WebsitePublicMedia", null=True, blank=True, on_delete=models.PROTECT,
         related_name="+")
@@ -542,3 +544,19 @@ class WebsitePublicDocument(NonDeletableWebsiteModel):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
     class Meta:
         db_table = "website_public_documents"
+
+
+class WebsiteContentRevision(NonDeletableWebsiteModel):
+    page = models.ForeignKey(WebsitePage, null=True, blank=True, on_delete=models.PROTECT, related_name="revisions")
+    service = models.ForeignKey(WebsiteServiceHighlight, null=True, blank=True, on_delete=models.PROTECT, related_name="revisions")
+    version = models.PositiveIntegerField()
+    content = models.JSONField()
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    class Meta:
+        db_table = "website_content_revisions"
+        constraints = [
+            models.CheckConstraint(condition=(Q(page__isnull=False, service__isnull=True) |
+                Q(page__isnull=True, service__isnull=False)), name="ck_web_revision_owner"),
+            models.UniqueConstraint(fields=["page", "version"], name="uq_web_page_revision"),
+            models.UniqueConstraint(fields=["service", "version"], name="uq_web_service_revision"),
+        ]

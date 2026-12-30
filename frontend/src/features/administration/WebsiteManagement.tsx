@@ -1,3 +1,4 @@
+import { PublicContentPreview } from "@/app/PublicCare";
 import { useEffect, useState, type FormEvent } from "react";
 import { ExternalLink, Globe, Image, RefreshCw } from "lucide-react";
 import { apiRequestLive } from "@/lib/api/client";
@@ -7,9 +8,9 @@ import { usePreferences } from "@/app/usePreferences";
 type Content = Record<string, unknown>;
 type Row = { id: string; kind: string; key: string; draft: Content; published: Content | null; archived: boolean; version: number };
 type Page = Content & { id: string; slug: string; status: string; title_en: string };
-type Media = { id: string; label: string; published: boolean };
+type Media = { id: string; label: string; published: boolean; usage?:{kind:string;label:string;status:string}[] };
 type Target = { id: string; name: string; department?: string; specializations?:{id:string;name:string}[] };
-type Targets = { departments: Target[]; doctors: Target[] };
+type Targets = { departments: Target[]; doctors: Target[]; branding?:Target[] };
 type Section = "Overview" | "Website" | "Hospital info" | "Homepage" | "Navigation" | "Intake routing" | "Departments" | "Doctors" | "Services" | "Pages" | "Announcements" | "Media" | "Settings" | "Enquiries" | "Requests" | "History";
 const sections: Section[] = ["Overview", "Website", "Hospital info", "Homepage", "Navigation", "Intake routing", "Departments", "Doctors", "Services", "Pages", "Announcements", "Media", "Settings", "Enquiries", "Requests", "History"];
 const translated: Record<string,string[]> = {
@@ -63,6 +64,7 @@ const siteFields: Field[] = [
   {key:"about",label:"About the hospital",type:"long"}, {key:"established_year",label:"Established year",type:"number"},
   {key:"accreditations",label:"Accreditations (one per line)",type:"lines"}, {key:"certifications",label:"Certifications (one per line)",type:"lines"},
   {key:"ambulance_number",label:"Public ambulance number"}, {key:"logo_id",label:"Public logo",type:"image"},
+  {key:"hero_primary_cta_label",label:"Appointment button label"},{key:"hero_secondary_cta_label",label:"Services button label"},
   {key:"hero_title",label:"Homepage heading"}, {key:"hero_description",label:"Homepage description",type:"long"},
   {key:"banner_id",label:"Homepage banner",type:"image"}, {key:"cta",label:"Homepage call to action",type:"links"},
   {key:"section_order",label:"Homepage section order",type:"sections"}, {key:"visible_sections",label:"Visible homepage sections",type:"sections"},
@@ -207,7 +209,7 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
         setSelected(r.id);setContent(r.draft);
       } else if(kind==="page" || kind==="service") {
         const path=kind==="page"?"admin/pages/":"admin/services/";
-        const allowed=new Set((fields[kind]??[]).map(f=>f.key));
+        const allowed=new Set([...(fields[kind]??[]).map(f=>f.key),"translations"]);
         const payload=Object.fromEntries(Object.entries(clean).filter(([k])=>allowed.has(k)));
         if(kind==="service" && "department_id" in clean) payload.department_id=clean.department_id;
         if(kind==="service" && "service_id" in clean) payload.service_id=clean.service_id;
@@ -244,7 +246,7 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
   const siteGroups: Partial<Record<Section,string[]>> = {
     Website:["tagline","description","logo_id","copyright"],
     "Hospital info":["about","established_year","accreditations","certifications","ambulance_number"],
-    Homepage:["hero_title","hero_description","banner_id","cta","section_order","visible_sections","statistics"],
+    Homepage:["hero_primary_cta_label","hero_secondary_cta_label","hero_title","hero_description","banner_id","cta","section_order","visible_sections","statistics"],
     Navigation:["navigation","footer_links","social_links","copyright"],
     "Intake routing":[]
   };
@@ -271,6 +273,10 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
       {kind!=="department" && kind!=="doctor" && <button className={primary} type="button" onClick={()=>{if(dirty&&!window.confirm("Discard unsaved changes?"))return;setSelected("");setKey("");setContent({});setDirty(false);setPreview(false);}}>New {kind}</button>}
     </section>}
     {canEdit && <form onSubmit={e=>void save(e)} className="space-y-5 rounded-xl border border-line bg-surface p-5 shadow-sm">
+      {section==="Website" && <label className="block text-sm font-medium">Canonical branding logo
+        <select className={inputClass} value={text(content.branding_version_id)} onChange={e=>edit("branding_version_id",e.target.value||null)}>
+          <option value="">Use public image or default mark</option>{targets.branding?.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}
+        </select></label>}
       {section==="Hospital info" && onHospitalProfile && <button type="button" className={buttonClass} onClick={()=>{if(!dirty||window.confirm("Discard unsaved changes?"))onHospitalProfile();}}>Edit canonical hospital profile</button>}
       <div><h3 className="text-lg font-semibold">{t(section)} editor</h3><p className="text-sm text-muted">{current?.archived?"Archived":current?.published || item?.status==="published"?"Published · edits remain private until published":"Draft"}</p></div>
       {(kind==="department"||kind==="doctor") && <label className="block text-sm font-medium">Canonical {kind}
@@ -302,18 +308,39 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
       {isPresentation && <details className="rounded-lg border border-line p-4"><summary className="cursor-pointer font-semibold">Public translations</summary>
         <div className="mt-3 space-y-3"><label className="block text-sm">Language<select className={inputClass} value={locale} onChange={e=>setLocale(e.target.value as "te"|"hi"|"ur")}>
           <option value="te">Telugu</option><option value="hi">Hindi</option><option value="ur">Urdu</option></select></label>
-        {visibleFields.filter(f=>!f.type||f.type==="long").filter(f=>["tagline","description","about","hero_title","hero_description","display_name","designation","qualifications","experience","biography","title","body"].includes(f.key)).map(f=>{
+        {visibleFields.filter(f=>!f.type||f.type==="long").filter(f=>["tagline","description","about","hero_title","hero_description","display_name","designation","qualifications","experience","biography","title","body","hero_primary_cta_label","hero_secondary_cta_label"].includes(f.key)).map(f=>{
           const translations=(content.translations??{}) as Content;
           const copy=(translations[locale]??{}) as Content;
           return <FieldControl key={f.key} field={{...f,label:f.label+" ("+locale+")"}} value={copy[f.key]} media={media} update={v=>edit("translations",{...translations,[locale]:{...copy,[f.key]:v}})}/>;
         })}</div></details>}
-      {preview && <article className="space-y-2 rounded-xl border border-line bg-canvas p-4"><h4 className="font-semibold">Draft preview</h4>{visibleFields.filter(f=>f.type!=="bool").map(f=><div key={f.key} className="text-sm"><span className="text-muted">{f.label} · </span>{typeof content[f.key]==="string"?text(content[f.key]):Array.isArray(content[f.key])?(content[f.key] as unknown[]).map(x=>typeof x==="string"?x: Object.values(x as Content).join(" — ")).join(" · "):""}</div>)}</article>}
+      {(kind==="page"||kind==="service") && <details className="rounded-lg border border-line p-4"><summary className="cursor-pointer font-semibold">Content translations</summary>
+        <div className="mt-3 space-y-3"><label className="block text-sm">Language<select className={inputClass} value={locale} onChange={e=>setLocale(e.target.value as "te"|"hi"|"ur")}>
+          <option value="te">Telugu</option><option value="hi">Hindi</option><option value="ur">Urdu</option></select></label>
+        {(kind==="page"?[
+          {key:"title_en",label:"Page title"},{key:"summary_en",label:"Summary",type:"long" as const},
+          {key:"hero_badge_en",label:"Hero label"},{key:"hero_title_en",label:"Heading"},
+          {key:"hero_subtitle_en",label:"Introduction",type:"long" as const},
+          {key:"body_sections",label:"Page sections",type:"sectionsBody" as const},
+          {key:"meta_title",label:"SEO title"},{key:"meta_description",label:"SEO description",type:"long" as const}
+        ]:[{key:"title_en",label:"Service name"},{key:"description_en",label:"Description",type:"long" as const},{key:"category_label",label:"Category"}]).map(f=>{
+          const translations=(content.translations??{}) as Content, copy=(translations[locale]??{}) as Content;
+          return <FieldControl key={f.key} field={f} value={copy[f.key]} media={media} update={v=>edit("translations",{...translations,[locale]:{...copy,[f.key]:v}})}/>;
+        })}</div></details>}
+      {preview && <section className="space-y-2 rounded-xl border border-line bg-canvas p-4">
+        <h4 className="font-semibold">Draft preview</h4><PublicContentPreview kind={kind} content={content}/>
+      </section>}
       <div className="flex flex-wrap gap-2">{editable && <button disabled={busy || ((kind==="department"||kind==="doctor")&&!key)} className={primary} type="submit">{t("Save draft")}</button>}
         {can("preview","view") && <button type="button" className={buttonClass} onClick={()=>setPreview(!preview)}>{preview?"Close preview":t("Preview")}</button>}
         {publishable && (selected||kind==="settings") && ["publish","unpublish",...(kind==="settings"?[]:["archive"])].map(a=><button type="button" key={a} disabled={busy || (a==="unpublish"&&!can("publication","cancel")) || (a==="archive"&&!can("publication","reverse"))} className={buttonClass} onClick={()=>void transition(a)}>{t(a[0].toUpperCase()+a.slice(1))}</button>)}
+        {selected && (kind==="page"||kind==="service") && can("history","view") && <button type="button" className={buttonClass} onClick={()=>void run(async()=>{
+          setHistory(await read<Content[]>("admin/versions/"+kind+"/"+selected+"/"));setHistoryRow(kind);
+        })}>Version history</button>}
         {current && can("history","view") && <button type="button" className={buttonClass} onClick={()=>void run(async()=>setHistory(await read<Content[]>("admin/presentations/"+current.id+"/history/")))}>Version history</button>}
       </div>
-      {history.map(h=><div className="flex items-center gap-3" key={String(h.version)}>Version {String(h.version)}<button type="button" disabled={!can("publication","reverse")} className={buttonClass} onClick={()=>void transition("restore",Number(h.version))}>Restore to draft</button></div>)}
+      {history.map(h=><div className="flex items-center gap-3" key={String(h.version)}>Version {String(h.version)}<button type="button" disabled={!can("publication","reverse")} className={buttonClass} onClick={()=>{if(kind==="page"||kind==="service"){if(window.confirm("Restore this version to the draft?"))void run(async()=>{
+          const restored=await send<Page>("admin/versions/"+kind+"/"+selected+"/","POST",{version:Number(h.version)});
+          setContent(restored);setDirty(false);setNotice("Version restored to draft.");await refresh();
+        });}else void transition("restore",Number(h.version));}}>Restore to draft</button></div>)}
     </form>}
     {section==="History" && <section className="space-y-3 rounded-xl border border-line bg-surface p-5">
       <h3 className="font-semibold">Publication history</h3>
@@ -342,7 +369,8 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
         {can("preview","view") && <a className={buttonClass} href={"/api/v1/website/admin/documents/"+d.id+"/preview/"}>Download preview</a>}
         {can("media","configure")&&can("page","approve") && <button disabled={d.published&&!can("publication","cancel")} className={buttonClass} onClick={()=>{if(window.confirm("Change public document availability?"))void run(async()=>{
           await send("admin/documents/"+d.id+"/publish/","POST",{published:!d.published});await refresh();});}}>{d.published?"Unpublish":"Publish"}</button>}</div>)}
-      {media.map(m=><div key={m.id} className="flex flex-wrap items-center gap-3 border-t border-line py-3"><img alt="" className="h-12 w-16 object-contain" src={"/api/v1/website/admin/media/"+m.id+"/preview/"}/><span>{m.label} · {m.published?"Published":"Draft"}</span>{can("media","configure") && can("page","approve") && <button disabled={m.published&&!can("publication","cancel")} className={buttonClass} onClick={()=>{if(window.confirm("Change public image availability?"))void run(async()=>{await send("admin/media/"+m.id+"/publish/","POST",{published:!m.published});await refresh();});}}>{m.published?"Unpublish":"Publish"}</button>}</div>)}
+      {media.map(m=><div key={m.id} className="flex flex-wrap items-center gap-3 border-t border-line py-3"><img alt="" className="h-12 w-16 object-contain" src={"/api/v1/website/admin/media/"+m.id+"/preview/"}/><span>{m.label} · {m.published?"Published":"Draft"}</span>
+        {!!m.usage?.length && <span className="text-xs text-muted">Used by {m.usage.map(u=>u.kind+" "+u.label+" ("+u.status+")").join(", ")}</span>}{can("media","configure") && can("page","approve") && <button disabled={m.published&&!can("publication","cancel")} className={buttonClass} onClick={()=>{if(window.confirm("Change public image availability?"))void run(async()=>{await send("admin/media/"+m.id+"/publish/","POST",{published:!m.published});await refresh();});}}>{m.published?"Unpublish":"Publish"}</button>}</div>)}
     </section>}
     {(section==="Enquiries"||section==="Requests") && <section className="space-y-3 rounded-xl border border-line bg-surface p-5"><h3 className="font-semibold">{section}</h3>{triage.length===0?<p>No records found.</p>:triage.map(r=><article key={String(r.id)} className="border-t border-line py-3"><p>{text(r.enquiry_number)||text(r.request_number)} · {text(r.status)}</p><p className="text-sm text-muted">{text(r.subject)||text(r.department_name)}</p>
       <form className="mt-2 flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void run(async()=>{

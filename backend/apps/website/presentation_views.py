@@ -86,11 +86,33 @@ class PresentationTargets(APIView):
         departments = Department.objects.filter(hospital=hospital, is_active=True).order_by("name")
         doctors = DoctorProfile.objects.filter(department__hospital=hospital, department__is_active=True,
             user__is_active=True, user__account_state=AccountState.ACTIVE).select_related("user", "department")
-        return api_success({"departments": [{"id": str(d.id), "name": d.name,
+        from apps.administration.presentation_models import DocumentPresentationVersion
+        branding = DocumentPresentationVersion.objects.filter(hospital=hospital, kind="branding", enabled=True,
+            logo_png__isnull=False).values("id", "version", "language").order_by("-version")
+        return api_success({"branding": [{"id": str(b["id"]), "name": b["language"] + " · version " + str(b["version"])} for b in branding],
+            "departments": [{"id": str(d.id), "name": d.name,
             "specializations": [{"id": str(link.specialization_id), "name": link.specialization.name}
                 for link in d.department_specializations.select_related("specialization").filter(specialization__is_active=True)]}
             for d in departments],
             "doctors": [{"id": str(d.id), "name": d.display_name, "department": d.department.name} for d in doctors]}, request=request)
+
+
+def image_usage(hospital, media_id):
+    from django.db.models import Q
+    from .models import WebsitePage, WebsiteServiceHighlight
+    key = str(media_id)
+    usage = []
+    for model, field, kind in ((WebsitePage, "hero_image_id", "page"),
+                               (WebsiteServiceHighlight, "image_id", "service")):
+        query = Q(**{field: media_id}) | Q(**{"draft_changes__" + field: key})
+        for obj in model.objects.filter(query, hospital=hospital).values("slug", "status"):
+            usage.append({"kind": kind, "label": obj["slug"], "status": obj["status"]})
+    query = Q()
+    for field in ("logo_id", "banner_id", "image_id"):
+        query |= Q(**{"draft__" + field: key}) | Q(**{"published__" + field: key})
+    for obj in WebsitePresentation.objects.filter(query, hospital=hospital).values("kind", "key", "published"):
+        usage.append({"kind": obj["kind"], "label": obj["key"], "status": "published" if obj["published"] else "draft"})
+    return usage
 
 
 class MediaCollection(APIView):
@@ -101,7 +123,8 @@ class MediaCollection(APIView):
     def get(self, request):
         hospital = active_hospital_for_grant(request.active_grant)
         rows = WebsitePublicMedia.objects.filter(hospital=hospital).defer("png").order_by("-created_at")
-        return api_success([{"id": str(r.id), "label": r.label, "published": r.published} for r in rows], request=request)
+        return api_success([{"id": str(r.id), "label": r.label, "published": r.published,
+            "usage": image_usage(hospital, r.id)} for r in rows], request=request)
 
     def post(self, request):
         class Input(serializers.Serializer):
@@ -300,4 +323,57 @@ class DocumentPreview(APIView):
         response["Content-Disposition"] = 'attachment; filename="hospital-information.pdf"'
         response["X-Content-Type-Options"] = "nosniff"
         response["Cache-Control"] = "private, no-store"
+        return response
+
+
+class ContentVersions(APIView):
+    permission_classes = [WebsitePortalPermission]
+    permission_map = {"GET": [("FR-WEB", "history", PermissionAction.VIEW)],
+                      "POST": [("FR-WEB", "publication", PermissionAction.REVERSE)]}
+    allowed_role_codes = ("R-01", "R-02")
+
+    def check_kind(self, request, kind, action):
+        if kind not in ("page", "service"):
+            raise serializers.ValidationError("Unknown content type.")
+        check_portal_permission(request, required_permissions=[("FR-WEB", kind, action)],
+            allowed_workspaces=("administration",), audit_module_code="FR-WEB")
+
+    def get(self, request, kind, content_id):
+        from .revisions import get_owner
+        self.check_kind(request, kind, PermissionAction.VIEW)
+        owner = get_owner(request, kind, content_id)
+        return api_success([{"version": r.version, "content": r.content, "created_at": r.created_at}
+            for r in owner.revisions.order_by("-version")], request=request)
+
+    def post(self, request, kind, content_id):
+        from .revisions import restore
+        self.check_kind(request, kind, PermissionAction.UPDATE)
+        class Input(serializers.Serializer):
+            version = serializers.IntegerField(min_value=1)
+        data = Input(data=request.data)
+        data.is_valid(raise_exception=True)
+        owner = restore(request, kind, content_id, data.validated_data["version"])
+        from .serializers import WebsitePageSerializer, WebsiteServiceHighlightSerializer
+        schema = WebsitePageSerializer if kind == "page" else WebsiteServiceHighlightSerializer
+        return api_success(schema(owner).data, request=request)
+
+
+class PublicBrandingLogo(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request, version_id):
+        from django.http import Http404
+        from apps.administration.presentation_models import DocumentPresentationVersion
+        hospital = resolve_hospital(required_status=404)
+        site = WebsitePresentation.objects.filter(hospital=hospital, kind="site", key="site", archived=False).first()
+        if not site or not site.published or site.published.get("branding_version_id") != str(version_id):
+            raise Http404
+        row = DocumentPresentationVersion.objects.filter(id=version_id, hospital=hospital, kind="branding",
+            enabled=True, logo_png__isnull=False).first()
+        if not row:
+            raise Http404
+        response = HttpResponse(bytes(row.logo_png), content_type="image/png")
+        response["X-Content-Type-Options"] = "nosniff"
+        response["Cache-Control"] = "no-store"
         return response
