@@ -165,6 +165,12 @@ def _setup_web_env():
         ("service", PermissionAction.APPROVE),
         ("settings", PermissionAction.VIEW),
         ("settings", PermissionAction.CONFIGURE),
+        ("preview", PermissionAction.VIEW),
+        ("publication", PermissionAction.CANCEL),
+        ("publication", PermissionAction.REVERSE),
+        ("media", PermissionAction.CONFIGURE),
+        ("history", PermissionAction.VIEW),
+        ("audit", PermissionAction.VIEW),
         ("enquiry", PermissionAction.VIEW),
         ("enquiry", PermissionAction.UPDATE),
         ("appointment_request", PermissionAction.VIEW),
@@ -285,6 +291,23 @@ def _setup_web_env():
         "doc1_client": _client_for(fx["doc_user_1"], fx["doc1_grant"]),
         "pat_client": _client_for(fx["pat_user"], fx["pat_grant"]),
     }
+
+
+def _publish_synthetic_directory(env):
+    """Explicitly approve the synthetic public directory for public workflow tests."""
+    admin = env["admin_client"]
+    base = "/api/v1/website/admin/presentations/"
+    entries = [
+        ("department", str(env["opd_dept"].id), {"description": "Synthetic department", "visible": True}),
+        ("doctor", str(env["doc_profile_1"].id), {"display_name": "Synthetic Doctor",
+            "visible": True, "booking_enabled": True, "show_schedule": True}),
+    ]
+    for kind, key, content in entries:
+        response = admin.post(base, {"kind": kind, "key": key, "content": content}, format="json")
+        assert response.status_code == 200, _err_ctx(response)
+        published = admin.post(base + str(_data(response)["id"]) + "/transition/",
+            {"action": "publish"}, format="json")
+        assert published.status_code == 200, _err_ctx(published)
 
 
 @pytest.mark.django_db
@@ -549,6 +572,7 @@ def test_web_cms_draft_isolation_publication_rbac_audit_and_outbox():
 @pytest.mark.django_db
 def test_web_public_discovery_doctors_services_availability_and_no_phi():
     env = _setup_web_env()
+    _publish_synthetic_directory(env)
     anon = env["anon_client"]
     admin_cli = env["admin_client"]
 
@@ -683,6 +707,7 @@ def test_web_public_discovery_doctors_services_availability_and_no_phi():
 @pytest.mark.django_db
 def test_web_public_enquiry_and_appointment_request_intake_triage_and_gates():
     env = _setup_web_env()
+    _publish_synthetic_directory(env)
     anon = env["anon_client"]
     admin_cli = env["admin_client"]
     rec_cli = env["rec_client"]
@@ -691,6 +716,7 @@ def test_web_public_enquiry_and_appointment_request_intake_triage_and_gates():
     dis_cfg = admin_cli.patch(
         "/api/v1/website/admin/settings/",
         {
+            "status": WebsiteContentStatus.PUBLISHED,
             "public_enquiries_enabled": False,
             "public_appointment_requests_enabled": False,
         },
@@ -729,6 +755,7 @@ def test_web_public_enquiry_and_appointment_request_intake_triage_and_gates():
     en_cfg = admin_cli.patch(
         "/api/v1/website/admin/settings/",
         {
+            "status": WebsiteContentStatus.PUBLISHED,
             "public_enquiries_enabled": True,
             "public_appointment_requests_enabled": True,
         },
@@ -943,6 +970,11 @@ def test_web_public_enquiry_and_appointment_request_intake_triage_and_gates():
 @pytest.mark.django_db(transaction=True)
 def test_web_transaction_rollback_and_concurrency_safety(monkeypatch):
     env = _setup_web_env()
+    _publish_synthetic_directory(env)
+    configured = env["admin_client"].patch("/api/v1/website/admin/settings/",
+        {"status": WebsiteContentStatus.PUBLISHED, "public_enquiries_enabled": True,
+         "public_appointment_requests_enabled": True}, format="json")
+    assert configured.status_code == 200, _err_ctx(configured)
     anon = env["anon_client"]
 
     # 1. Transaction rollback: outbox failure returns canonical 500 and rolls back enquiry,
@@ -953,7 +985,7 @@ def test_web_transaction_rollback_and_concurrency_safety(monkeypatch):
     )
     before_enq_count = PublicEnquiry.objects.count()
     before_outbox_count = IntegrationOutbox.objects.count()
-    before_audit_count = AuditEvent.objects.count()
+    before_audit_count = AuditEvent.objects.exclude(action="sys.operational_failure").count()
     before_notif_count = Notification.objects.count()
     before_seq = DocumentNumberSequence.objects.filter(
         document_type="WEBSITE_ENQUIRY"
@@ -979,7 +1011,8 @@ def test_web_transaction_rollback_and_concurrency_safety(monkeypatch):
     assert rb_res.data["error"]["code"] == "INTERNAL_SERVER_ERROR"
     assert PublicEnquiry.objects.count() == before_enq_count
     assert IntegrationOutbox.objects.count() == before_outbox_count
-    assert AuditEvent.objects.count() == before_audit_count
+    assert AuditEvent.objects.exclude(action="sys.operational_failure").count() == before_audit_count
+    assert AuditEvent.objects.filter(action="sys.operational_failure", request_id=rb_res.data["error"]["request_id"]).exists()
     assert Notification.objects.count() == before_notif_count
     after_seq = DocumentNumberSequence.objects.filter(
         document_type="WEBSITE_ENQUIRY"
@@ -1064,7 +1097,7 @@ def test_web_seed_demo_idempotency(settings):
 
     assert Workspace.objects.count() == ws_count_1 == len(V4_PORTALS)
     assert Workspace.objects.get(slug="public-website").portal_index == 23
-    assert Permission.objects.filter(module_code="FR-WEB").count() == 14
+    assert Permission.objects.filter(module_code="FR-WEB").exclude(resource_code__in=["preview", "publication", "media", "history", "audit"]).count() == 14
     assert WebsitePage.objects.filter(is_system_page=True).count() == page_count_1 == 5
     assert WebsiteSettings.objects.count() == 1
     assert DocumentNumberSequence.objects.filter(document_type="WEBSITE_ENQUIRY").exists()
