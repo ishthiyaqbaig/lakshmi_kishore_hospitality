@@ -13,6 +13,8 @@ import {
 export function PharmacyReportsPanel() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [committedFrom, setCommittedFrom] = useState("");
+  const [committedTo, setCommittedTo] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<PharmacyStockReport | null>(null);
@@ -22,8 +24,8 @@ export function PharmacyReportsPanel() {
     setError(null);
     try {
       const res = await getPharmacyStockReportApi({
-        date_from: dateFrom || undefined,
-        date_to: dateTo || undefined,
+        date_from: committedFrom || undefined,
+        date_to: committedTo || undefined,
       });
       setReport(res);
     } catch (err) {
@@ -31,7 +33,7 @@ export function PharmacyReportsPanel() {
     } finally {
       setLoading(false);
     }
-  }, [dateFrom, dateTo]);
+  }, [committedFrom, committedTo]);
 
   useEffect(() => {
     void loadReport();
@@ -56,7 +58,13 @@ export function PharmacyReportsPanel() {
           className="flex flex-wrap items-end gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void loadReport();
+            if (dateFrom && dateTo && dateFrom > dateTo) {
+              setError("From date must be on or before To date.");
+              return;
+            }
+            setError(null);
+            setCommittedFrom(dateFrom);
+            setCommittedTo(dateTo);
           }}
         >
           <label className="text-xs font-medium text-ink">

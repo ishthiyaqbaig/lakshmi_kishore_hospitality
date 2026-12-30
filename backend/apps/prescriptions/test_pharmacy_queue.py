@@ -1183,3 +1183,276 @@ def test_phm_dispensing_history_list_blocked_batches_and_billing_readiness():
     other_client = APIClient()
     _attach_session(other_client, other_u, other_grant)
     assert other_client.get("/api/v1/pharmacy/dispensations/").json()["data"] == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_phm_doctor_rx_to_billing_e2e_insurance_tariff_and_safety_blocks():
+    from apps.insurance.models import (
+        InsurerMaster,
+        PatientInsurancePolicy,
+        PolicyStatus,
+    )
+    from apps.patients.models import IdentityStatus
+
+    env = _seed_phm_integration_env()
+    now = timezone.now()
+    today = pharmacy._today_ist()
+    hospital = env["hospital"]
+    admin_user = env["rec_grant"].approved_by
+
+    # Give Doctor R-03 permissions for full Rx creation & finalization via API
+    r03 = env["doc1_grant"].user_role.role
+    for mod, res, act in [
+        ("FR-RX", "prescription", PermissionAction.VIEW),
+        ("FR-RX", "prescription", PermissionAction.CREATE),
+        ("FR-RX", "prescription", PermissionAction.UPDATE),
+        ("FR-RX", "prescription", PermissionAction.APPROVE),
+        ("FR-RX", "medicine", PermissionAction.VIEW),
+    ]:
+        perm, _ = Permission.objects.get_or_create(module_code=mod, resource_code=res, action=act)
+        RolePermission.objects.get_or_create(role=r03, permission=perm, scope_type=ScopeType.DEPARTMENT)
+
+    # Give Admin R-01 permissions to configure PharmacyBillingServiceMapping via API
+    adm_role, _ = Role.objects.get_or_create(
+        code="R-01",
+        defaults={"name": "Administrator", "is_system_role": True, "is_active": True},
+    )
+    adm_ws, _ = Workspace.objects.get_or_create(
+        slug="administration",
+        defaults={"portal_index": 0, "name": "Administration", "audience": "staff", "requires_grant": True},
+    )
+    for act in (PermissionAction.VIEW, PermissionAction.CONFIGURE):
+        perm, _ = Permission.objects.get_or_create(
+            module_code="FR-RX", resource_code="medicine", action=act
+        )
+        RolePermission.objects.get_or_create(
+            role=adm_role, permission=perm, scope_type=ScopeType.HOSPITAL
+        )
+    adm_ur = UserRole.objects.create(
+        user=admin_user, role=adm_role, department=None, valid_from=now - timedelta(minutes=5), assigned_by=admin_user
+    )
+    adm_grant = WorkspaceGrant.objects.create(
+        user_role=adm_ur, workspace=adm_ws, valid_from=now - timedelta(minutes=5), approved_by=admin_user
+    )
+    adm_client = APIClient()
+    _attach_session(adm_client, admin_user, adm_grant)
+
+    # Configure mapping via API (verifying service_code whitespace trimming and R-01 guard)
+    service = ServiceCatalog.objects.get(service_code=f"SVC-{env['med'].medicine_code}")
+    map_res = adm_client.put(
+        "/api/v1/prescriptions/pharmacy-billing-mappings/",
+        data={"medicine_id": str(env["med"].id), "service_code": f" {service.service_code} ", "is_active": True},
+        format="json",
+    )
+    assert map_res.status_code == 200
+    assert map_res.json()["data"]["service_code"] == service.service_code
+
+    phm_client = APIClient()
+    _attach_session(phm_client, env["phm_user"], env["phm_grant"])
+    assert (
+        phm_client.put(
+            "/api/v1/prescriptions/pharmacy-billing-mappings/",
+            data={"medicine_id": str(env["med"].id), "service_code": service.service_code, "is_active": True},
+            format="json",
+        ).status_code
+        == 403
+    )
+
+    # Patient with active insurance policy & INSURANCE encounter
+    patient = Patient.objects.create(
+        hospital=hospital,
+        uhid="UHID-PHM-E2E",
+        first_name="E2E",
+        last_name="Insured",
+        age_years_estimate=40,
+        patient_type=PatientType.REGULAR,
+    )
+    encounter = Encounter.objects.create(
+        encounter_number="ENC-PHM-E2E",
+        patient=patient,
+        department=env["opd_dept"],
+        doctor=env["doc_profile_1"],
+        visit_type=VisitType.NEW,
+        status=EncounterStatus.IN_PROGRESS,
+    )
+    insurer = InsurerMaster.objects.create(
+        hospital=hospital,
+        insurer_code="INS-PHM-1",
+        name="Synthetic Health Insurer",
+        payer_category="INSURANCE",
+        is_active=True,
+        created_by=admin_user,
+        updated_by=admin_user,
+    )
+    policy = PatientInsurancePolicy.objects.create(
+        policy_record_number="POLREC-PHM-1",
+        hospital=hospital,
+        patient=patient,
+        insurer=insurer,
+        policy_number="POL-PHM-1",
+        valid_from=today - timedelta(days=5),
+        valid_to=today + timedelta(days=30),
+        status=PolicyStatus.ACTIVE,
+        created_by=admin_user,
+        updated_by=admin_user,
+    )
+    OutpatientPayerSelection.objects.create(
+        hospital=hospital,
+        patient=patient,
+        encounter=encounter,
+        payer_category="INSURANCE",
+        insurance_policy=policy,
+        selected_by_id=env["rec_user"].id,
+    )
+
+    # 1. Doctor creates draft and finalizes Prescription via API
+    doc_client = APIClient()
+    _attach_session(doc_client, env["doc_user_1"], env["doc1_grant"])
+    create_rx = doc_client.post(
+        "/api/v1/prescriptions/",
+        data={
+            "encounter_id": str(encounter.id),
+            "clinical_instructions": "After food",
+            "valid_until": (today + timedelta(days=3)).isoformat(),
+            "items": [
+                {
+                    "medicine_id": str(env["med"].id),
+                    "dose": "1.000",
+                    "dose_unit": "tablet",
+                    "route": "oral",
+                    "frequency": "BD",
+                    "duration": 2,
+                    "duration_unit": "days",
+                    "quantity": "4.000",
+                }
+            ],
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-e2e-create",
+    )
+    assert create_rx.status_code == 201
+    rx_id = create_rx.json()["data"]["id"]
+    item_id = create_rx.json()["data"]["items"][0]["id"]
+
+    fin_rx = doc_client.post(
+        f"/api/v1/prescriptions/{rx_id}/finalize/",
+        data={},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="rx-e2e-finalize",
+    )
+    assert fin_rx.status_code == 200
+
+    # 2. Missing INSURANCE tariff fails closed 424 BEFORE deducting any stock!
+    qty_early_before = StockBatch.objects.get(id=env["batch_early"].id).quantity_on_hand
+    no_tariff = phm_client.post(
+        f"/api/v1/pharmacy/prescriptions/{rx_id}/dispense/",
+        data={"item_id": item_id, "quantity": "2.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-e2e-no-tariff",
+    )
+    assert no_tariff.status_code == 424
+    assert no_tariff.json()["error"]["code"] == "TARIFF_NOT_CONFIGURED"
+    env["batch_early"].refresh_from_db()
+    assert env["batch_early"].quantity_on_hand == qty_early_before
+
+    # Configure active INSURANCE tariff -> expired policy blocked (424) before stock deduction
+    Tariff.objects.create(
+        service=service,
+        payer_category="INSURANCE",
+        unit_price=Decimal("12.50"),
+        effective_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    policy.valid_to = today - timedelta(days=1)
+    policy.save(update_fields=["valid_to"])
+    exp_pol = phm_client.post(
+        f"/api/v1/pharmacy/prescriptions/{rx_id}/dispense/",
+        data={"item_id": item_id, "quantity": "2.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-e2e-exp-policy",
+    )
+    assert exp_pol.status_code == 424
+    assert exp_pol.json()["error"]["code"] == "PAYER_CONTEXT_INVALID"
+    env["batch_early"].refresh_from_db()
+    assert env["batch_early"].quantity_on_hand == qty_early_before
+
+    # Restore valid policy -> inactive/recalled Medicine blocked (424) with no stock deduction
+    policy.valid_to = today + timedelta(days=30)
+    policy.save(update_fields=["valid_to"])
+    env["med"].is_active = False
+    env["med"].save(update_fields=["is_active"])
+    stock_inactive = phm_client.get(f"/api/v1/pharmacy/stock/?item_codes={env['med'].medicine_code}").json()["data"]
+    assert stock_inactive["items"][0]["medicine_active"] is False
+    assert stock_inactive["items"][0]["expired_batch_count"] == 1
+    assert stock_inactive["items"][0]["quarantined_batch_count"] == 1
+    rec_block = phm_client.post(
+        f"/api/v1/pharmacy/prescriptions/{rx_id}/dispense/",
+        data={"item_id": item_id, "quantity": "2.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-e2e-recalled-med",
+    )
+    assert rec_block.status_code == 424
+    assert rec_block.json()["error"]["code"] == "MEDICINE_UNAVAILABLE"
+    env["batch_early"].refresh_from_db()
+    assert env["batch_early"].quantity_on_hand == qty_early_before
+
+    # Restore active medicine -> merged patient blocked (409 PRESCRIPTION_PATIENT_MERGED)
+    env["med"].is_active = True
+    env["med"].save(update_fields=["is_active"])
+    patient.identity_status = IdentityStatus.MERGED
+    patient.save(update_fields=["identity_status"])
+    merged_res = phm_client.post(
+        f"/api/v1/pharmacy/prescriptions/{rx_id}/dispense/",
+        data={"item_id": item_id, "quantity": "2.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-e2e-merged-pat",
+    )
+    assert merged_res.status_code == 409
+    assert merged_res.json()["error"]["code"] == "PRESCRIPTION_PATIENT_MERGED"
+
+    # Restore patient -> authorized dispense of 4.000 succeeds (3.000 FEFO early + 1.000 late)
+    patient.identity_status = IdentityStatus.VERIFIED
+    patient.save(update_fields=["identity_status"])
+    disp = phm_client.post(
+        f"/api/v1/pharmacy/prescriptions/{rx_id}/dispense/",
+        data={"item_id": item_id, "quantity": "4.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-e2e-dispense-ok",
+    )
+    assert disp.status_code == 201
+    assert disp.json()["data"]["dispensed_quantity"] == "4.000"
+    env["batch_early"].refresh_from_db()
+    env["batch_late"].refresh_from_db()
+    assert env["batch_early"].quantity_on_hand == Decimal("0.000")
+    assert env["batch_late"].quantity_on_hand == Decimal("3.000")
+
+    # Verify BillingChargeRequest records persisted with INSURANCE payer & 12.50 tariff
+    e2e_mov_ids = [uuid.UUID(m["movement_id"]) for m in disp.json()["data"]["issue_movements"]]
+    charges = BillingChargeRequest.objects.filter(
+        source_module="FR-PHM", source_record_id__in=e2e_mov_ids
+    )
+    assert charges.count() == 2
+    assert {c.payer_category for c in charges} == {"INSURANCE"}
+    assert sum((c.net_amount for c in charges), Decimal("0.00")) == Decimal("50.00")
+
+    # Verify dispensing history & ledger reflect persisted data (page refresh simulation)
+    ledger = phm_client.get(f"/api/v1/pharmacy/dispensations/?search={patient.uhid}").json()["data"]
+    assert len(ledger) == 2
+    assert {r["billing_status"]["payer_category"] for r in ledger} == {"INSURANCE"}
+    assert {r["billing_status"]["service_code"] for r in ledger} == {service.service_code}
+
+    # Expired valid_until prescription rejected 409 on dispense
+    exp_rx, exp_item = _create_finalized_rx(
+        env,
+        suffix="E2E-EXP",
+        quantity=Decimal("1.000"),
+        valid_until=today - timedelta(days=1),
+    )
+    exp_res = phm_client.post(
+        f"/api/v1/pharmacy/prescriptions/{exp_rx.id}/dispense/",
+        data={"item_id": str(exp_item.id), "quantity": "1.000"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY="phm-e2e-expired-rx",
+    )
+    assert exp_res.status_code == 409
+    assert exp_res.json()["error"]["code"] == "PRESCRIPTION_NOT_DISPENSABLE"

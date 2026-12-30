@@ -13,6 +13,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 from rest_framework.views import APIView
 
+from apps.administration.services import resolve_active_tariff
 from apps.audit.models import AuditOutcome
 from apps.billing.models import BillingChargeRequest, OutpatientPayerSelection
 from apps.common.audit import record_audit_event
@@ -45,6 +46,7 @@ from apps.inventory.models import (
     StoreType,
 )
 from apps.ipd.models import Admission, AdmissionStatus
+from apps.patients.models import IdentityStatus
 
 from .models import (
     Medicine,
@@ -56,6 +58,10 @@ from .models import (
 from .permissions import PharmacyPortalPermission
 from .serializers import PrescriptionSerializer
 from .services import list_prescriptions_queryset
+
+
+def _today_ist():
+    return timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date()
 
 
 def _actor_display_name(user) -> str:
@@ -77,6 +83,7 @@ def _dispense_remaining_quantity(*, prescribed, issued, reserved, requested):
 
 
 def _resolve_pharmacy_payer_context(*, prescription, hospital_id):
+    today = _today_ist()
     admission = (
         Admission.objects.select_for_update()
         .filter(
@@ -85,32 +92,63 @@ def _resolve_pharmacy_payer_context(*, prescription, hospital_id):
             hospital_id=hospital_id,
         )
         .exclude(status=AdmissionStatus.CANCELLED)
+        .order_by("-created_at", "-id")
         .first()
     )
     if admission:
-        return admission.id, admission.insurance_payer_category.strip().upper()
-    selection = OutpatientPayerSelection.objects.select_for_update().filter(
-        encounter_id=prescription.encounter_id, patient_id=prescription.patient_id,
-        hospital_id=hospital_id,
-    ).first()
+        payer_category = (admission.insurance_payer_category or "").strip().upper()
+        if not payer_category:
+            raise NextCareApiError(
+                code="PAYER_CONTEXT_INVALID",
+                message="Admission payer category is missing or invalid.",
+                status_code=424,
+            )
+        return admission.id, payer_category
+    selection = (
+        OutpatientPayerSelection.objects.select_for_update(of=("self",))
+        .select_related("insurance_policy", "insurance_policy__insurer")
+        .filter(
+            encounter_id=prescription.encounter_id,
+            patient_id=prescription.patient_id,
+            hospital_id=hospital_id,
+        )
+        .first()
+    )
     if selection is None:
         raise NextCareApiError(
             code="PAYER_CONTEXT_REQUIRED",
             message="An authorized outpatient payer selection is required before dispensing medicines for billing.",
             status_code=424,
         )
+    payer_category = (selection.payer_category or "").strip().upper()
+    if not payer_category:
+        raise NextCareApiError(
+            code="PAYER_CONTEXT_INVALID",
+            message="Selected outpatient payer category is missing or invalid.",
+            status_code=424,
+        )
+    if payer_category != "SELF_PAY" and not selection.insurance_policy_id:
+        raise NextCareApiError(
+            code="PAYER_CONTEXT_INVALID",
+            message="An active insurance policy is required for non-self-pay outpatient dispensing.",
+            status_code=424,
+        )
     if selection.insurance_policy_id:
         policy = selection.insurance_policy
         if (
             policy.status != "active"
-            or policy.valid_from > timezone.localdate()
-            or policy.valid_to < timezone.localdate()
+            or policy.valid_from > today
+            or policy.valid_to < today
             or policy.patient_id != prescription.patient_id
             or policy.hospital_id != hospital_id
             or not policy.insurer.is_active
         ):
-            raise NextCareApiError(code="PAYER_CONTEXT_INVALID", message="The selected outpatient insurance policy is no longer active.", status_code=424)
-    return None, selection.payer_category.strip().upper()
+            raise NextCareApiError(
+                code="PAYER_CONTEXT_INVALID",
+                message="The selected outpatient insurance policy is no longer active.",
+                status_code=424,
+            )
+    return None, payer_category
 
 
 def _emit_dispense_billing_events(*, issues, item, prescription, mapping, admission_id, payer_category, actor_id, correlation_id):
@@ -168,7 +206,7 @@ class PharmacyQueueView(APIView):
     )
     def get(self, request):
         queryset = list_prescriptions_queryset(request).filter(
-            Q(valid_until__isnull=True) | Q(valid_until__gte=timezone.localdate()),
+            Q(valid_until__isnull=True) | Q(valid_until__gte=_today_ist()),
             status=PrescriptionStatus.FINALIZED,
             finalized_at__isnull=False,
         )
@@ -235,12 +273,19 @@ class PharmacyDispenseView(APIView):
                 message="Prescription patient or department does not match its encounter.",
                 status_code=409,
             )
+        if getattr(getattr(prescription, "patient", None), "identity_status", None) == IdentityStatus.MERGED:
+            raise NextCareApiError(
+                code="PRESCRIPTION_PATIENT_MERGED",
+                message="Cannot dispense prescriptions for a merged patient record.",
+                status_code=409,
+            )
+        today = _today_ist()
         if (
             prescription.status != PrescriptionStatus.FINALIZED
             or prescription.finalized_at is None
             or (
                 prescription.valid_until is not None
-                and prescription.valid_until < timezone.localdate()
+                and prescription.valid_until < today
             )
         ):
             raise NextCareApiError(
@@ -275,6 +320,13 @@ class PharmacyDispenseView(APIView):
                 message="The prescription item has no formulary item or authoritative quantity.",
                 status_code=424,
             )
+        pre_med = getattr(item, "medicine", None)
+        if pre_med is not None and not getattr(pre_med, "is_active", True):
+            raise NextCareApiError(
+                code="MEDICINE_UNAVAILABLE",
+                message="This medicine is inactive or discontinued in the formulary and cannot be dispensed.",
+                status_code=424,
+            )
 
         correlation_id = getattr(request, "request_id", None)
         try:
@@ -301,7 +353,7 @@ class PharmacyDispenseView(APIView):
                 or locked_prescription.finalized_at is None
                 or (
                     locked_prescription.valid_until is not None
-                    and locked_prescription.valid_until < timezone.localdate()
+                    and locked_prescription.valid_until < today
                 )
             ):
                 raise NextCareApiError(
@@ -312,6 +364,13 @@ class PharmacyDispenseView(APIView):
             locked_item = PrescriptionItem.objects.select_for_update().get(
                 id=item.id, prescription=locked_prescription
             )
+            locked_med = getattr(locked_item, "medicine", None)
+            if locked_med is not None and not getattr(locked_med, "is_active", True):
+                raise NextCareApiError(
+                    code="MEDICINE_UNAVAILABLE",
+                    message="This medicine is inactive or discontinued in the formulary and cannot be dispensed.",
+                    status_code=424,
+                )
             issued_delta = StockMovement.objects.filter(
                 source_module="FR-PHM",
                 movement_type=StockMovementType.ISSUE,
@@ -362,6 +421,7 @@ class PharmacyDispenseView(APIView):
                 hospital_id=department.hospital_id,
                 item_code=locked_item.medicine_code_snapshot,
                 store_id=locked_store.id,
+                as_of_date=today,
             )
             available = Decimal(availability["total_available_quantity"])
             fulfill_quantity = min(quantity, available)
@@ -388,6 +448,33 @@ class PharmacyDispenseView(APIView):
             admission_id, payer_category = _resolve_pharmacy_payer_context(
                 prescription=locked_prescription, hospital_id=department.hospital_id
             )
+            service_code = getattr(mapping.service, "service_code", None)
+            if service_code:
+                try:
+                    tariff = resolve_active_tariff(
+                        service_code=service_code,
+                        payer_category=payer_category,
+                        at=timezone.now(),
+                    )
+                    if tariff.unit_price is None or tariff.unit_price < Decimal("0.00"):
+                        raise NextCareApiError(
+                            code="INVALID_TARIFF_CONFIG",
+                            message="Resolved tariff has an invalid negative or missing unit price.",
+                            status_code=424,
+                        )
+                except NextCareApiError as exc:
+                    if exc.code in (
+                        "RESOURCE_NOT_FOUND",
+                        "INVALID_TARIFF_CONFIG",
+                        "TARIFF_NOT_CONFIGURED",
+                    ):
+                        raise NextCareApiError(
+                            code=exc.code,
+                            message=exc.message,
+                            status_code=424,
+                            details=exc.details,
+                        ) from exc
+                    raise
 
             reservation = reserve_stock_for_pharmacy_fefo(
                 hospital_id=department.hospital_id,
@@ -1059,8 +1146,17 @@ class PharmacyStockView(APIView):
                     "reorder_level": format(batch.inventory_item.reorder_level, "f"),
                     "registered_in_inventory": True,
                     "total_available_quantity": Decimal("0"),
+                    "expired_batch_count": 0,
+                    "quarantined_batch_count": 0,
+                    "blocked_batch_count": 0,
                     "eligible_batches": [],
                 }
+            if batch.status == StockBatchStatus.QUARANTINED and batch.quantity_on_hand > Decimal("0"):
+                item_map[code_key]["quarantined_batch_count"] += 1
+            elif batch.status == StockBatchStatus.BLOCKED and batch.quantity_on_hand > Decimal("0"):
+                item_map[code_key]["blocked_batch_count"] += 1
+            elif is_expired and batch.quantity_on_hand > Decimal("0"):
+                item_map[code_key]["expired_batch_count"] += 1
             if is_dispensable and batch.available_quantity > Decimal("0"):
                 item_map[code_key]["total_available_quantity"] += batch.available_quantity
 
@@ -1112,6 +1208,10 @@ class PharmacyStockView(APIView):
                 service__is_active=True,
             ).select_related("medicine", "service")
         }
+        med_active_by_code = {
+            med_code.upper(): is_act
+            for med_code, is_act in Medicine.objects.values_list("medicine_code", "is_active")
+        }
 
         seen_resolved: set[str] = set()
         items_payload = []
@@ -1124,6 +1224,7 @@ class PharmacyStockView(APIView):
             seen_resolved.add(upper_code)
             mapped_service_code = billing_service_by_code.get(upper_code)
             has_billing_mapping = mapped_service_code is not None
+            medicine_active = med_active_by_code.get(upper_code, True)
             try:
                 avail = get_pharmacy_stock_availability(
                     hospital_id=department.hospital_id,
@@ -1152,6 +1253,10 @@ class PharmacyStockView(APIView):
                         "reorder_level": reorder_str,
                         "is_low_stock": is_low_stock,
                         "registered_in_inventory": True,
+                        "medicine_active": medicine_active,
+                        "expired_batch_count": meta.get("expired_batch_count", 0),
+                        "quarantined_batch_count": meta.get("quarantined_batch_count", 0),
+                        "blocked_batch_count": meta.get("blocked_batch_count", 0),
                         "has_billing_mapping": has_billing_mapping,
                         "billing_service_code": mapped_service_code,
                         "total_available_quantity": avail["total_available_quantity"],
@@ -1170,6 +1275,10 @@ class PharmacyStockView(APIView):
                         "reorder_level": "0.000",
                         "is_low_stock": False,
                         "registered_in_inventory": False,
+                        "medicine_active": medicine_active,
+                        "expired_batch_count": 0,
+                        "quarantined_batch_count": 0,
+                        "blocked_batch_count": 0,
                         "has_billing_mapping": has_billing_mapping,
                         "billing_service_code": mapped_service_code,
                         "total_available_quantity": "0.000",

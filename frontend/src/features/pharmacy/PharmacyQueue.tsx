@@ -34,12 +34,21 @@ function formatQty3(milliUnits: number): string {
   return (Math.max(0, milliUnits) / 1000).toFixed(3);
 }
 
-function todayLocalIsoDate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+function todayIstIsoDate(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
 }
 
 export function PharmacyQueue({
@@ -174,10 +183,10 @@ export function PharmacyQueue({
           ? ""
           : "No active pharmacy store is assigned to this department.",
       );
-    } catch {
+    } catch (err) {
       setStockByCode({});
       setStockStoreConfigured(null);
-      setStockNotice("Live stock availability preview could not be loaded.");
+      setStockNotice(extractRxApiError(err, "Live stock availability preview could not be loaded."));
     }
   }, []);
 
@@ -267,7 +276,7 @@ export function PharmacyQueue({
       );
       return;
     }
-    if (prescription.valid_until && prescription.valid_until < todayLocalIsoDate()) {
+    if (prescription.valid_until && prescription.valid_until < todayIstIsoDate()) {
       setActionError("This prescription is past its valid-until date and cannot be dispensed.");
       return;
     }
@@ -300,7 +309,6 @@ export function PharmacyQueue({
         const [nextHistory, queueOk] = await Promise.all([
           getPharmacyDispenseHistoryApi(prescription.id),
           loadQueue(),
-          loadSelectedStock(prescription),
         ]);
         setHistory(nextHistory);
         if (!queueOk) {
@@ -388,7 +396,7 @@ export function PharmacyQueue({
     }
   };
 
-  const todayStr = todayLocalIsoDate();
+  const todayStr = todayIstIsoDate();
 
   return (
     <div className="space-y-5">
@@ -428,7 +436,12 @@ export function PharmacyQueue({
               key={key}
               type="button"
               variant={subView === key ? "default" : "secondary"}
-              onClick={() => setSubView(key)}
+              onClick={() => {
+                setSubView(key);
+                if (key === "dispense") {
+                  void loadQueue();
+                }
+              }}
             >
               {label}
             </Button>
@@ -651,6 +664,23 @@ export function PharmacyQueue({
                               {!stockInfo.registered_in_inventory ? " (Not registered in inventory)" : ""}
                             </p>
                           )}
+                          {stockInfo && stockInfo.medicine_active === false && (
+                            <p className="text-xs text-red-700 font-medium">
+                              Medicine inactive or recalled in formulary — dispensing blocked.
+                            </p>
+                          )}
+                          {stockInfo &&
+                            stockInfo.registered_in_inventory &&
+                            Number(stockInfo.total_available_quantity) <= 0 &&
+                            ((stockInfo.expired_batch_count ?? 0) > 0 ||
+                              (stockInfo.quarantined_batch_count ?? 0) > 0 ||
+                              (stockInfo.blocked_batch_count ?? 0) > 0) && (
+                              <p className="text-xs text-amber-800">
+                                No eligible FEFO batches ({stockInfo.expired_batch_count ?? 0} expired,{" "}
+                                {stockInfo.quarantined_batch_count ?? 0} quarantined,{" "}
+                                {stockInfo.blocked_batch_count ?? 0} blocked/recalled excluded).
+                              </p>
+                            )}
                           {stockInfo &&
                             stockInfo.registered_in_inventory &&
                             stockInfo.has_billing_mapping === false && (

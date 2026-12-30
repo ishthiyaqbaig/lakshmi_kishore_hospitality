@@ -797,3 +797,87 @@ it("renders the Dispensing History tab with filters, billing/return links, and o
   fireEvent.click(await screen.findByRole("button", { name: "Open in Dispensing & Returns" }));
   expect(await screen.findByText("Authorized pharmacy worklist")).toBeInTheDocument();
 });
+
+it("displays expired/quarantined/blocked and discontinued formulary warnings and validates PharmacyReportsPanel date range", async () => {
+  vi.mocked(listPharmacyQueueApi).mockResolvedValue({
+    items: [prescription],
+    totalCount: 1,
+    page: 1,
+    pageSize: 20,
+    totalPages: 1,
+    hasNext: false,
+    hasPrevious: false,
+  });
+  vi.mocked(getPharmacyStockApi).mockResolvedValue({
+    store_configured: true,
+    store: { id: "s1", store_code: "PHM-STORE-1", name: "Pharmacy Store" },
+    as_of_date: "2026-12-30",
+    items: [
+      {
+        item_id: "inv-1",
+        item_code: "MED-1",
+        item_name: "Paracetamol",
+        unit_of_measure: "tablet",
+        reorder_level: "5.000",
+        is_low_stock: true,
+        registered_in_inventory: true,
+        medicine_active: false,
+        expired_batch_count: 1,
+        quarantined_batch_count: 2,
+        blocked_batch_count: 1,
+        has_billing_mapping: true,
+        billing_service_code: "SVC-MED-1",
+        total_available_quantity: "0.000",
+        batches: [],
+      },
+    ],
+    batches: [],
+    summary: {
+      total_batches: 4,
+      available_batches: 0,
+      near_expiry_batches: 0,
+      expired_batches: 1,
+      quarantined_batches: 2,
+      blocked_batches: 1,
+      low_stock_items: 1,
+    },
+  });
+
+  render(<PharmacyQueue language="en" onOpenPrescriptions={vi.fn()} />);
+  fireEvent.click(await screen.findByText("RX-DEMO-1"));
+
+  expect(
+    await screen.findByText(/Medicine inactive or recalled in formulary — dispensing blocked\./),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/No eligible FEFO batches \(1 expired, 2 quarantined, 1 blocked\/recalled excluded\)\./),
+  ).toBeInTheDocument();
+
+  // Switch to Stock & Batches then back to Dispensing & Returns -> refreshes queue
+  const queueCallsBeforeSwitch = vi.mocked(listPharmacyQueueApi).mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Stock & Batches" }));
+  fireEvent.click(screen.getByRole("button", { name: "Dispensing & Returns" }));
+  await waitFor(() =>
+    expect(vi.mocked(listPharmacyQueueApi).mock.calls.length).toBeGreaterThan(queueCallsBeforeSwitch),
+  );
+
+  // Switch to Pharmacy Reports and verify client-side date range guard
+  fireEvent.click(screen.getByRole("button", { name: "Pharmacy Reports" }));
+  expect(await screen.findByText("Pharmacy Prescribing & Stock Report")).toBeInTheDocument();
+
+  const reportCallsBeforeInvalid = vi.mocked(getPharmacyStockReportApi).mock.calls.length;
+  fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2026-12-29" } });
+  fireEvent.change(screen.getByLabelText("To date"), { target: { value: "2026-12-20" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply period" }));
+  expect(await screen.findByText("From date must be on or before To date.")).toBeInTheDocument();
+  expect(vi.mocked(getPharmacyStockReportApi).mock.calls.length).toBe(reportCallsBeforeInvalid);
+
+  fireEvent.change(screen.getByLabelText("From date"), { target: { value: "2026-12-01" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply period" }));
+  await waitFor(() =>
+    expect(vi.mocked(getPharmacyStockReportApi)).toHaveBeenLastCalledWith({
+      date_from: "2026-12-01",
+      date_to: "2026-12-20",
+    }),
+  );
+});
