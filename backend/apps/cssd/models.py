@@ -266,6 +266,8 @@ class CssdReceipt(DecoupledAuditableModel):
             raise ValidationError(
                 {"instrument_set": "Either an instrument set or individual instrument is required."}
             )
+        if self.expected_quantity <= 0:
+            raise ValidationError({"expected_quantity": "Expected quantity must be positive."})
         if self.received_quantity <= 0:
             raise ValidationError({"received_quantity": "Received quantity must be positive."})
 

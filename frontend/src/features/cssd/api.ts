@@ -12,6 +12,7 @@ import type {
   CssdPackage,
   CssdRecall,
   CssdReceipt,
+  CssdReturn,
   CssdTraceabilityRow,
 } from "./types";
 
@@ -60,6 +61,17 @@ export async function createCssdInstrument(payload: Record<string, unknown>): Pr
   return res.data;
 }
 
+export async function updateCssdInstrument(
+  id: string,
+  payload: Record<string, unknown>,
+): Promise<CssdInstrument> {
+  const res = await apiRequest<CssdInstrument>(`/cssd/instruments/${id}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function fetchCssdSets(): Promise<CssdInstrumentSet[]> {
   const res = await apiRequest<CssdInstrumentSet[]>("/cssd/instrument-sets/?page_size=100");
   return res.data;
@@ -73,6 +85,17 @@ export async function createCssdSet(payload: Record<string, unknown>): Promise<C
   return res.data;
 }
 
+export async function updateCssdSet(
+  id: string,
+  payload: Record<string, unknown>,
+): Promise<CssdInstrumentSet> {
+  const res = await apiRequest<CssdInstrumentSet>(`/cssd/instrument-sets/${id}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function fetchCssdEquipment(): Promise<CssdEquipment[]> {
   const res = await apiRequest<CssdEquipment[]>("/cssd/equipment/?page_size=100");
   return res.data;
@@ -81,6 +104,17 @@ export async function fetchCssdEquipment(): Promise<CssdEquipment[]> {
 export async function createCssdEquipment(payload: Record<string, unknown>): Promise<CssdEquipment> {
   const res = await apiRequest<CssdEquipment>("/cssd/equipment/", {
     method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function updateCssdEquipment(
+  id: string,
+  payload: Record<string, unknown>,
+): Promise<CssdEquipment> {
+  const res = await apiRequest<CssdEquipment>(`/cssd/equipment/${id}/`, {
+    method: "PATCH",
     body: JSON.stringify(payload),
   });
   return res.data;
@@ -124,6 +158,14 @@ export async function createCssdPackage(payload: Record<string, unknown>): Promi
   const res = await apiRequest<CssdPackage>("/cssd/packages/", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function expireCssdPackage(id: string): Promise<CssdPackage> {
+  const res = await apiRequest<CssdPackage>(`/cssd/packages/${id}/expire/`, {
+    method: "POST",
+    body: JSON.stringify({}),
   });
   return res.data;
 }
@@ -178,6 +220,30 @@ export async function createCssdDistribution(
   return res.data;
 }
 
+export async function acknowledgeCssdDistribution(
+  id: string,
+  payload: Record<string, unknown> = {},
+): Promise<CssdDistribution> {
+  const res = await apiRequest<CssdDistribution>(`/cssd/distributions/${id}/acknowledge/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function fetchCssdReturns(): Promise<CssdReturn[]> {
+  const res = await apiRequest<CssdReturn[]>("/cssd/returns/?page_size=50");
+  return res.data;
+}
+
+export async function createCssdReturn(payload: Record<string, unknown>): Promise<CssdReturn> {
+  const res = await apiRequest<CssdReturn>("/cssd/returns/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
 export async function fetchCssdRecalls(): Promise<CssdRecall[]> {
   const res = await apiRequest<CssdRecall[]>("/cssd/recalls/?page_size=50");
   return res.data;
@@ -185,6 +251,17 @@ export async function fetchCssdRecalls(): Promise<CssdRecall[]> {
 
 export async function createCssdRecall(payload: Record<string, unknown>): Promise<CssdRecall> {
   const res = await apiRequest<CssdRecall>("/cssd/recalls/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function advanceCssdRecall(
+  id: string,
+  payload: Record<string, unknown>,
+): Promise<CssdRecall> {
+  const res = await apiRequest<CssdRecall>(`/cssd/recalls/${id}/advance/`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
