@@ -558,9 +558,10 @@ describe("module dashboard access", () => {
 
   it("issues stock against a requisition only with both stock and approval grants", async () => {
     const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
-      data: path.startsWith("/inventory/requests/?page_size=50") ? [{ id: "request-uuid", request_number: "INV-001", status: "submitted", store_id: "store-uuid", inventory_item_id: "item-uuid", requested_quantity: "2.500" }]
+      data: path.startsWith("/inventory/requests/?page_size=50") ? [{ id: "request-uuid", request_number: "INV-001", status: "submitted", store_id: "store-uuid", requesting_department_id: "dept-uuid", inventory_item_id: "item-uuid", requested_quantity: "2.500", issued_quantity: "0" }]
         : path === "/inventory/stores/?page_size=100" ? [{ id: "store-uuid", store_code: "STORE-1", name: "Main Store" }]
           : path === "/inventory/items/?page_size=100" ? [{ id: "item-uuid", item_code: "ITEM-1", name: "Demo item" }]
+            : path.startsWith("/admin/departments/") ? [{ id: "dept-uuid", name: "Demo department" }]
             : { id: "movement-uuid" },
       meta: { request_id: null, timestamp: "2026-12-14T00:00:00Z", pagination: null },
       links: null,
@@ -583,10 +584,8 @@ describe("module dashboard access", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "Department requests" }));
     await screen.findByText("INV-001");
-    fireEvent.click(screen.getByRole("button", { name: "Issue requested stock" }));
-    await screen.findByRole("option", { name: /STORE-1/ });
-    await screen.findByRole("option", { name: /ITEM-1/ });
-    expect(screen.getByLabelText("Store ID *")).toHaveValue("store-uuid");
+    fireEvent.click(screen.getByRole("button", { name: "Issue stock" }));
+    expect(screen.getByRole("heading", { name: "Issue requested stock" })).toBeInTheDocument();
     expect(screen.getByLabelText("Quantity to issue *")).toHaveValue(2.5);
     fireEvent.change(screen.getByLabelText("Issue notes"), { target: { value: "Issued against approved request." } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm Issue requested stock" }));
