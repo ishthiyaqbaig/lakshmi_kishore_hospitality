@@ -18,7 +18,7 @@ const envelope = <T,>(data: T) => ({
 describe("ReceptionOverviewPanel TEL separation", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("keeps Telemedicine booking in its dedicated permission-gated route", async () => {
+  it("does not embed Telemedicine workspace or booking controls inside Reception Overview", async () => {
     vi.spyOn(apiClient, "apiRequest").mockImplementation(async (path) => {
       if (path.startsWith("/patients/")) return envelope([]) as never;
       if (path.startsWith("/appointments/")) return envelope([]) as never;
