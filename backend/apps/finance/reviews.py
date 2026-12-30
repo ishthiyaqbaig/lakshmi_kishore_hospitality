@@ -108,6 +108,7 @@ class PolicySerializer(serializers.ModelSerializer):
         if attrs.get("effective_until") and attrs["effective_until"] < attrs["effective_from"]:
             raise ValidationError("Effective dates are reversed.")
         expected = {
+            "binding": {"category", "revision", "digest"},
             "tax": {"jurisdiction", "category", "basis", "calculation_reference"},
             "approval": {"stage", "role_reference", "limit_reference", "delegation", "escalation"},
             "cash_flow": {"source_reference", "classification"},
@@ -123,7 +124,23 @@ class PolicySerializer(serializers.ModelSerializer):
             not isinstance(v, str) or not v.strip() or len(v) > 200 for v in terms.values()
         ):
             raise ValidationError({"terms": "Required fields: " + ", ".join(sorted(expected))})
+        if attrs["kind"] == "binding":
+            if terms["category"] not in ("billing", "limits", "tax_inputs", "settlements", "reporting", "routing", "corrections"):
+                raise ValidationError("Only operational configuration can be proposed.")
+            if attrs["name"] != terms["category"]:
+                raise ValidationError("Use the configuration category as its versioned name.")
         return attrs
+
+
+class ReleaseCatalog(FinanceScopedView):
+    required_permissions = [("FR-FIN", "finance_policy", "configure")]
+
+    def get(self, request):
+        from .configuration import available
+
+        return api_success([r for r in available(self.hospital_id(request))
+                            if r["name"] in ("billing", "limits", "tax_inputs", "settlements", "reporting", "routing", "corrections")],
+                           request=request)
 
 
 class PolicyView(FinanceScopedView):

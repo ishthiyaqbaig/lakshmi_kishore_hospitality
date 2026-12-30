@@ -1,10 +1,19 @@
 from django.urls import path
 
+from .episode import Episode
+from .controls import Controls
+from .daybook import Daybook
+from .clinical import ClinicalSources, DailyCharges
+from .tax_summary import ExceptionsReport
+from .entries import Entries, NoteDocument
+from .reviews import Reviews
+from .releases import AdvancePDF, Releases
 from .views import (
     BillingChargeListCreateView,
     BillingInvoiceCancelView,
     BillingInvoiceDetailView,
     BillingInvoiceFinalizeView,
+    BillingInvoiceFinanceHandoffView,
     BillingInvoiceHistoryView,
     BillingInvoiceItemListCreateView,
     BillingInvoiceListCreateView,
@@ -15,6 +24,20 @@ from .views import (
 )
 
 urlpatterns = [
+    path("invoices/<uuid:invoice_id>/episode/", Episode.as_view()),
+    path("controls/", Controls.as_view()),
+    path("invoices/<uuid:invoice_id>/daily-beds/", DailyCharges.as_view()),
+    path("daybook/", Daybook.as_view()),
+    path("tax-review/", ExceptionsReport.as_view()),
+    path("invoices/<uuid:invoice_id>/releases/", Releases.as_view()),
+    path("invoices/<uuid:invoice_id>/releases/<uuid:release_id>/decision/", Releases.as_view()),
+    path("invoices/<uuid:invoice_id>/releases/<uuid:release_id>/pdf/", AdvancePDF.as_view()),
+    path("invoices/<uuid:invoice_id>/entries/<uuid:entry_id>/pdf/", NoteDocument.as_view()),
+    path("invoices/<uuid:invoice_id>/reviews/", Reviews.as_view()),
+    path("invoices/<uuid:invoice_id>/reviews/<uuid:review_id>/decision/", Reviews.as_view()),
+    path("clinical-sources/", ClinicalSources.as_view()),
+    path("invoices/<uuid:invoice_id>/entries/", Entries.as_view()),
+    path("invoices/<uuid:invoice_id>/entries/<uuid:entry_id>/decision/", Entries.as_view()),
     path("encounters/<uuid:encounter_id>/payer-selection/", OutpatientPayerSelectionView.as_view(), name="billing-outpatient-payer-selection"),
     path("charges/", BillingChargeListCreateView.as_view(), name="billing-charges"),
     path(
@@ -32,6 +55,11 @@ urlpatterns = [
         "invoices/<uuid:invoice_id>/",
         BillingInvoiceDetailView.as_view(),
         name="billing-invoice-detail",
+    ),
+    path(
+        "invoices/<uuid:invoice_id>/finance-handoff/",
+        BillingInvoiceFinanceHandoffView.as_view(),
+        name="billing-invoice-finance-handoff",
     ),
     path(
         "invoices/<uuid:invoice_id>/items/",

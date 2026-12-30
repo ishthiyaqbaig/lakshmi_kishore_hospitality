@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    SettlementClearance,
     ClaimCollectionView,
     ClaimCopayCollectView,
     ClaimDetailView,
@@ -23,6 +24,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("settlements/<uuid:settlement_id>/clearance/", SettlementClearance.as_view()),
     path("insurers/", InsurerCollectionView.as_view(), name="ins-insurers"),
     path("tpas/", TpaCollectionView.as_view(), name="ins-tpas"),
     path("policies/", PatientPolicyCollectionView.as_view(), name="ins-policies"),

@@ -4,6 +4,8 @@
 
 Status describes implementation evidence. Test evidence is reported independently. No status is FULLY IMPLEMENTED without end-to-end evidence. FIN-022 is retained exactly as blocked pending Finance owner approval.
 
+FIN-022 now supports clarification requests and revocation through the existing decisions endpoint. Corrections use a new version. Approval and activation reject stale versions when a newer version is in review or released. Migration 0039 extends the append-only event guard. Review assignment, in-place draft editing, and full operational policy integration remain open.
+
 | ID | Requirement | Status | Backend | Frontend | Permissions | Tests | Evidence | Pending work |
 |---|---|---|---|---|---|---|---|---|
 | FIN-001 | Chart of accounts | PARTIALLY IMPLEMENTED | Scoped account model, serializer, hierarchy validation, list/detail CRUD | Accounting workspace account navigation/forms | FR-FIN account view/configure checks | Focused workspace tests cover UI; DB/API acceptance unavailable | `backend/apps/finance/models.py` FinanceAccount; `serializers.py`; `views.py` FinanceAccountListCreateView/DetailView; `FinanceAccountingWorkspace.tsx` | Approved hospital taxonomy/mappings, schema/API isolation tests and runtime acceptance |

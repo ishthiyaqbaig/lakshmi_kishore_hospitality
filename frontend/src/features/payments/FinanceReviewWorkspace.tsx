@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { apiRequest } from "@/lib/api/client";
+import { extractApiErrorMessage } from "@/features/administration/api";
+import { apiRequest, apiRequestLive } from "@/lib/api/client";
 import { Decisions, TaxPanel } from "./FinanceGovernance";
 
 const terms = {
+  binding: ["category", "revision", "digest"],
   tax: ["jurisdiction", "category", "basis", "calculation_reference"],
   approval: [
     "stage",
@@ -30,6 +32,15 @@ const paths = {
 };
 type Section = keyof typeof paths;
 type Row = Record<string, string | boolean | number | null>;
+type PolicyRevision = {
+  id: string;
+  name: string;
+  kind: keyof typeof terms;
+  owner_reference: string;
+  effective_from: string;
+  effective_until: string | null;
+  terms: Record<string, unknown>;
+};
 type Props = {
   section: string;
   allowed: (resource: string, action: string) => boolean;
@@ -38,7 +49,9 @@ type Props = {
 export function FinanceReviewWorkspace({ section, allowed }: Props) {
   const [rows, setRows] = useState<Row[]>([]);
   const [revision, reload] = useState(0);
+  const [catalog, setCatalog] = useState<Row[] | null>(null);
   const [kind, setKind] = useState<keyof typeof terms>("tax");
+  const [replacement, setReplacement] = useState<PolicyRevision | null>(null);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -49,6 +62,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
   const [dates, setDates] = useState("");
   const authority = section === "Expense Authorities";
   const policy = section === "Finance Policies";
+  const request = policy ? apiRequestLive : apiRequest;
   const tax = section === "Tax Reporting";
   const correction = section === "Year Reviews" ? "year_reopen" : section === "Bank Corrections" ? "bank_correction" : "";
   const accounts = section === "Account Reconciliation";
@@ -61,7 +75,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
     let current = true;
     setLoading(true);
     setError("");
-    apiRequest<Row[] | Row>(path)
+    request<Row[] | Row>(path)
       .then(({ data }) => {
         if (current) setRows(Array.isArray(data) ? data : [data]);
       })
@@ -77,7 +91,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
     return () => {
       current = false;
     };
-  }, [path, revision]);
+  }, [path, request, revision]);
 
   async function send(url: string, data: object, method = "POST") {
     if (busy) return;
@@ -85,14 +99,12 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
     setNotice("");
     setError("");
     try {
-      await apiRequest(url, { method, body: JSON.stringify(data) });
+      await request(url, { method, body: JSON.stringify(data) });
       setNotice("Saved. Review the updated history below.");
       setPage(0);
       reload((v) => v + 1);
-    } catch {
-      setError(
-        "Request failed. Check the details, your permissions and the current approval status.",
-      );
+    } catch (error) {
+      setError(extractApiErrorMessage(error));
     } finally {
       setBusy(false);
     }
@@ -113,6 +125,13 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
         name={key}
         type={type}
         required={required}
+        defaultValue={String(
+          replacement?.terms[key] ??
+          (key === "name" ? replacement?.name :
+            key === "effective_from" ? replacement?.effective_from :
+            key === "effective_until" ? replacement?.effective_until : undefined) ??
+          "",
+        )}
         className="block w-full rounded border p-2"
         step={type === "number" ? "0.01" : undefined}
         min={type === "number" ? "0.01" : undefined}
@@ -148,7 +167,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
       )}
       {correction && <p>{correction==="year_reopen"
         ? "Reopening a year leaves all periods closed. Each period needs a separate review."
-        : "Approval records a correction note. It preserves the original match and does not change the ledger."}</p>}
+        : "A note preserves the match. An approved release returns the line to unmatched for a new review. Neither action changes the ledger."}</p>}
       {correction && allowed(correction,"submit") && (
         <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{
           e.preventDefault();
@@ -157,6 +176,12 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
           <label>{correction==="year_reopen"?"Closed fiscal year UUID":"Reconciled statement line UUID"}
             <input name="id" className="block rounded border p-2" required />
           </label>
+          {correction==="bank_correction" && <label>Correction
+            <select name="operation" className="block rounded border p-2">
+              <option value="note">Record note only</option>
+              {allowed("bank_statement","approve") && <option value="release">Release match</option>}
+            </select>
+          </label>}
           {input("reason")}
           <button className={button} disabled={busy}>Request review</button>
         </form>
@@ -203,6 +228,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
       )}
       {policy && allowed("finance_policy", "configure") && (
         <form
+          key={replacement?.id ?? "new-policy"}
           className="grid gap-3 sm:grid-cols-2"
           onSubmit={(e) => {
             e.preventDefault();
@@ -237,8 +263,12 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
             <select
               className="block w-full rounded border p-2"
               value={kind}
-              onChange={(e) => setKind(e.target.value as keyof typeof terms)}
+              onChange={(e) => {
+                setReplacement(null);
+                setKind(e.target.value as keyof typeof terms);
+              }}
             >
+              <option value="binding">Configuration release</option>
               <option value="tax">Tax</option>
               <option value="approval">Approval</option>
               <option value="cash_flow">Cash flow</option>
@@ -246,7 +276,31 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
               <option value="numbering">Voucher numbering</option>
             </select>
           </label>
+          {kind === "binding" && <div className="col-span-full space-y-2">
+            <p>Use the category as the name and the external reference as the owner reference.
+              Copy the exact revision and digest from the approved deployment file.</p>
+            <button type="button" className={button} disabled={busy} onClick={async () => {
+              setCatalog(null);
+              setError("");
+              try {
+                const result = await apiRequestLive<Row[]>("/finance/release-catalog/");
+                setCatalog(result.data);
+              } catch (error) {
+                setError(extractApiErrorMessage(error));
+              }
+            }}>Load available revisions</button>
+            {catalog?.length === 0 && <p>No external revisions available.</p>}
+            {catalog?.map(item => <p key={String(item.id)} className="break-all">
+              Category {String(item.name)} · revision {String(item.revision)} · reference {String(item.reason)}
+              {" "}· {String(item.records)} records · digest <code>{String(item.digest)}</code>
+            </p>)}
+          </div>}
           {input("name")}
+          {replacement && (
+            <button type="button" onClick={() => setReplacement(null)}>
+              Start a blank proposal
+            </button>
+          )}
           {input("owner_reference")}
           {input("effective_from", "date")}
           {input("effective_until", "date", false)}
@@ -260,6 +314,9 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
                 className="block w-full rounded border p-2 font-mono"
                 name="rules"
                 rows={4}
+                defaultValue={replacement?.terms.rules
+                  ? JSON.stringify(replacement.terms.rules, null, 2)
+                  : ""}
               />
               <small>
                 Use inclusive or exclusive basis. Supply source (ap or ar),
@@ -389,14 +446,23 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
               <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{
                 e.preventDefault();
                 const action=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
-                if(action) void send(path,{action,id:row.id,reason:new FormData(e.currentTarget).get("reason")});
+                if(action) void send(path,{action,id:row.id,operation:row.operation,reason:new FormData(e.currentTarget).get("reason")});
               }}>
+                {row.operation==="release" && <strong>Release this bank match for rematching</strong>}
                 {input("reason")}
                 {["approve","reject"].map(action=>allowed(correction,action) &&
                   <button key={action} className={button} disabled={busy} value={action}>{action}</button>)}
               </form>
             )}
             {policy && (
+              <>
+              {allowed("finance_policy", "configure") && (
+                <button type="button" onClick={() => {
+                  const proposal = row as unknown as PolicyRevision;
+                  setKind(proposal.kind);
+                  setReplacement(proposal);
+                }}>Prepare replacement version</button>
+              )}
               <Decisions
                 item={row}
                 items={rows}
@@ -404,6 +470,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
                 busy={busy}
                 send={send}
               />
+              </>
             )}
             <p>
               {String(row.reason ?? row.owner_reference ?? row.approver ?? "")}

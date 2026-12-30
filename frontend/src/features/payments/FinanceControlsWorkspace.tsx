@@ -17,6 +17,10 @@ type Row = {
   payment_mode?: string;
   journal_entry?: string;
   movement_type?: string;
+  outstanding?: string | null;
+  advance_id?: string | null;
+  posted_offset?: string | null;
+  journal_entry_id?: string | null;
   amount?: string;
   description?: string;
   original_journal_id?: string;
@@ -214,7 +218,7 @@ export function FinanceControlsWorkspace({ allowed, accounts=[], periods=[], jou
     const values = Object.fromEntries(
       new FormData(event.currentTarget).entries(),
     );
-    for (const field of ["custodian_assignment_id", "counterpart_account_id"]) {
+    for (const field of ["custodian_assignment_id", "counterpart_account_id", "advance_id"]) {
       if (!values[field]) delete values[field];
     }
     await act("/finance/petty-cash-movements/", values);
@@ -413,6 +417,13 @@ export function FinanceControlsWorkspace({ allowed, accounts=[], periods=[], jou
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
+            {(kind === "return" || kind === "settlement") && (
+              <label className="text-sm">
+                {kind === "return" ? "Original advance ID" : "Advance ID (leave blank for direct cash expense)"}
+                <input name="advance_id" required={kind === "return"}
+                  className="mt-1 w-full rounded border p-2" />
+              </label>
+            )}
             {kind === "cash_count" && (
               <label className="text-sm">
                 Physical cash
@@ -465,8 +476,26 @@ export function FinanceControlsWorkspace({ allowed, accounts=[], periods=[], jou
             >
               <span>
                 {m.movement_type} · {m.amount} · {m.status} · {m.description}
+                {m.journal_entry_id && <span className="block break-all">Journal {m.journal_entry_id}</span>}
+                {m.posted_offset && <strong className="block break-all">Reversed by {m.posted_offset}</strong>}
+                {m.outstanding != null && <span className="block break-all">Advance {m.id} · outstanding {m.outstanding}</span>}
+                {m.advance_id && <span className="block break-all">Clears advance {m.advance_id}</span>}
               </span>
               <div className="flex flex-wrap gap-2">
+                {m.movement_type === "return" && m.status === "posted" && !m.advance_id &&
+                  !m.posted_offset && allowed("petty_cash_finance_approval","approve") && (
+                    <form onSubmit={event => {
+                      event.preventDefault();
+                      void act("/finance/petty-cash-movements/link-return/", {
+                        movement: m.id, advance: new FormData(event.currentTarget).get("advance"),
+                      });
+                    }}>
+                      <label className="block break-all">Historical return {m.id}
+                        <input name="advance" required placeholder="Original advance ID" className="block rounded border p-2" />
+                      </label>
+                      <Button disabled={busy} type="submit">Link reviewed return</Button>
+                    </form>
+                  )}
                 {m.status === "draft" &&
                   allowed("petty_cash_movement", "submit") && (
                     <Button

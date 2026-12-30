@@ -7,6 +7,7 @@ from apps.administration.models import HospitalProfile
 from apps.common.pdf import build_hospital_pdf_document, format_ist_datetime
 
 from .models import Invoice, InvoiceStatus
+from .settlement import invoice_settlement
 
 
 def _format_inr(amount: Decimal) -> str:
@@ -88,12 +89,14 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
     metadata_rows: list[tuple[str, str]] = [
         ("Invoice Number", escape(invoice.invoice_number)),
         ("Invoice Status", escape(invoice.status.upper())),
-        ("Invoice Date", escape(format_ist_datetime(invoice.created_at))),
+        ("Invoice Date", escape(invoice.billing_date.strftime("%d-%m-%Y"))),
         ("Patient Name", escape(patient_name)),
         ("Patient UHID", escape(uhid_label)),
     ]
     if invoice.encounter_id is not None:
         metadata_rows.append(("Encounter Ref", escape(str(invoice.encounter_id))))
+    if invoice.admission_id:
+        metadata_rows.append(("Admission Ref", str(invoice.admission_id)))
     if invoice.finalized_at is not None:
         metadata_rows.append(
             (
@@ -128,11 +131,21 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
     ]
     table_rows: list[list[str]] = []
     for item in items:
+        pricing = invoice.pricing_snapshot.get("lines", {}).get(str(item.id), {})
+        allocation = pricing.get("allocation")
+        description = item.description
+        if allocation:
+            description += " / " + " ".join(filter(None, (
+                allocation["kind"], allocation.get("package_id"), allocation.get("version"),
+                allocation["reference"],
+            )))
+        if pricing:
+            description += f" / {pricing['payer']} / {pricing['treatment']}"
         table_rows.append(
             [
                 str(item.line_number),
                 escape(item.service_code),
-                escape(item.description),
+                escape(description),
                 str(item.quantity),
                 str(item.unit_price.quantize(Decimal("0.01"))),
                 str(item.discount_amount.quantize(Decimal("0.01"))),
@@ -149,13 +162,36 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
         ("Balance Due", _format_inr(invoice.balance_due)),
     ]
 
+    for part in invoice.pricing_snapshot.get("breakdown", []):
+        label = f"{part['component']} {part['rate']}% ({part['treatment']})"
+        summary_rows.append((escape(label), _format_inr(Decimal(part["amount"]))))
+    for key, label in (("reverse_tax", "Reverse charge (separate)"), ("withheld", "Calculated withholding")):
+        value = Decimal(invoice.pricing_snapshot.get(key, "0"))
+        if value:
+            summary_rows.append((label, _format_inr(value)))
+    settlement = invoice_settlement(invoice)
+    if settlement:
+        for label, key in (("Advance applied", "advance"), ("Credit notes", "credit"),
+                           ("Debit notes", "debit"), ("Collected", "collected"), ("Completed refunds", "refunded"),
+                           ("Net paid", "paid"), ("Insurance and scheme credits", "payer_credit")):
+            summary_rows.append((label, _format_inr(Decimal(settlement[key]))))
+        summary_rows.extend([("Patient responsibility", settlement["patient_due"] or "Under review"),
+                             ("Approved payer receivable", settlement["payer_due"])])
+        if not settlement["reconciled"]:
+            summary_rows.append(("Reconciliation required", "Check balance before collection"))
+
     notes: list[str] = [
         f"Prepared by billing user: {escape(_actor_label(invoice.created_by))} • Currency: {escape(invoice.currency)}"
     ]
+    if settlement:
+        for claim in settlement["claims"]:
+            notes.append(escape(f'{claim["payer"]} / {claim["claim"]} / {claim["status"]} / settled {claim["settled"]}'))
+        for entry in invoice.balance_entries.filter(decision="approved").order_by("decided_at"):
+            notes.append(escape(f'{entry.kind} {entry.reference} / {entry.amount} / {entry.decided_at.date()}'))
     if invoice.status == InvoiceStatus.DRAFT:
         notes.append("Notice: This is an unfinalized draft invoice and does not represent a final bill.")
     elif invoice.status == InvoiceStatus.CANCELLED:
-        notes.append("Notice: This draft invoice was cancelled before finalization; linked charges were released.")
+        notes.append("Cancelled after finalization. Original amounts retained." if invoice.finalized_at else "Draft cancelled. Linked charges released.")
 
     return build_hospital_pdf_document(
         hospital_name=hospital_name,

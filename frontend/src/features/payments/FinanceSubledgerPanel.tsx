@@ -111,7 +111,46 @@ export function FinanceSubledgerPanel({
   const [invoiceId, setInvoiceId] = useState("");
   const [allocationAmount, setAllocationAmount] = useState("");
   const [error, setError] = useState("");
+  type BillingSource = {id: string; number: string; currency: string; amount: string; eligible: boolean};
+  const [billingSources, setBillingSources] = useState<BillingSource[]>();
+  const [offset, setOffset] = useState(0);
+  const [queueBusy, setQueueBusy] = useState(false);
+  type Change = {event: string; digest: string; kind: string; reference: string;
+    invoice: string; amount?: string; currency?: string; failure: string; receipt_state: string;
+    processed_at?: string; attempts: number; delivery: string; reason?: string; changed: boolean};
+  const [changes, setChanges] = useState<Change[]>();
+  const [changeOffset, setChangeOffset] = useState(0);
+  const [receiptState, setReceiptState] = useState("pending");
+  async function loadChanges(start: number, mode = receiptState) {
+    setQueueBusy(true);
+    try {
+      const res = await apiRequest<Change[]>("/finance/subledger/ar/invoices/?changes=1&offset=" + start +
+        (mode === "pending" ? "" : "&receipt_state=" + mode));
+      setReceiptState(mode);
+      setChanges(res.data);
+      setChangeOffset(start);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load Billing changes.");
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+  async function loadBillingSources(start: number) {
+    setQueueBusy(true);
+    try {
+      const result = await apiRequest<BillingSource[]>(
+        "/finance/subledger/ar/invoices/?billing_queue=1&offset=" + start,
+      );
+      setBillingSources(result.data);
+      setOffset(start);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load Billing invoices.");
+    } finally {
+      setQueueBusy(false);
+    }
+  }
   const [success, setSuccess] = useState("");
+  const [journalNotice, setJournalNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [reportMode, setReportMode] = useState("ageing");
   const [reportDate, setReportDate] = useState(
@@ -348,6 +387,73 @@ export function FinanceSubledgerPanel({
           labelled manual_demo; receipt and payment allocations require an
           existing posted Finance voucher.
         </p>
+        {side === "ar" && canViewInvoices && (
+          <section className="space-y-2 rounded border p-3">
+            <Button type="button" disabled={busy || queueBusy} onClick={() => void loadChanges(0)}>
+              Review Billing and Payments events
+            </Button>
+            <p className="text-sm">Recording receipt leaves journals and receivable balances unchanged.</p>
+            {canCreate && <form className="grid gap-2" onSubmit={async e => {
+              e.preventDefault();
+              const form = new FormData(e.currentTarget);
+              setBusy(true);
+              setError("");
+              try {
+                const result = await apiRequest<{entry_number:string; status:string}>("/finance/journal-entries/", {
+                  method:"POST", body: JSON.stringify(Object.fromEntries(form)),
+                });
+                setJournalNotice(result.data.entry_number + " / " + result.data.status);
+              } catch (err) {setError(err instanceof Error ? err.message : "Unable to prepare journal.");}
+              finally {setBusy(false);}
+            }}>
+              <strong>Prepare journal for acknowledged event</strong>
+              <input name="billing_event" required placeholder="Event UUID" aria-label="Acknowledged event UUID"/>
+              <input name="period_id" required placeholder="Open period UUID" aria-label="Open period UUID"/>
+              <input name="entry_number" required placeholder="Journal number" aria-label="Journal number"/>
+              <Button disabled={busy} type="submit">Prepare mapped draft</Button>
+              <p role="status">{journalNotice}</p>
+            </form>}
+            <div className="flex flex-wrap gap-2">
+              {["pending", "rejected", "processed"].map(mode =>
+                <Button key={mode} type="button" disabled={busy || queueBusy} aria-pressed={mode === receiptState}
+                  onClick={() => void loadChanges(0, mode)}>
+                  {mode === "pending" ? "Outstanding" : mode === "processed" ? "Acknowledged" : "Rejected / retry"}
+                </Button>)}
+            </div>
+            {changes?.length === 0 && <p>No matching events on this page.</p>}
+            {changes?.map(change => (
+              <article key={change.event} className="space-y-2 border-t py-2 text-sm">
+                <strong>{change.kind} / {change.reference} {change.currency} {change.amount}</strong>
+                <p className="break-all">Billing invoice {change.invoice}</p>
+                <p className="break-all">Event {change.event} / Digest {change.digest}</p>
+                <p>{change.receipt_state} · delivery {change.delivery} · attempts {change.attempts}
+                  {change.processed_at && " · " + change.processed_at}</p>
+                {change.reason && <p>Review reason · {change.reason}</p>}
+                {change.changed && <p role="alert">Source digest changed. Resolve with Billing before proceeding.</p>}
+                {change.failure && <p>Previous rejection / {change.failure}</p>}
+                {canApprove && !change.changed && change.receipt_state !== "processed" && <form className="flex flex-wrap gap-2" onSubmit={async e => {
+                  e.preventDefault();
+                  const form = new FormData(e.currentTarget);
+                  const saved = await mutate("ar/billing-changes", {
+                    event: change.event, digest: change.digest,
+                    decision: form.get("decision"), reason: form.get("reason"),
+                  });
+                  if (saved) await loadChanges(changeOffset);
+                }}>
+                  <select name="decision" required defaultValue="" aria-label="Finance receipt decision" className="rounded border bg-canvas p-2">
+                    <option value="">Choose decision</option>
+                    <option value="processed">Confirm receipt</option>
+                    <option value="rejected">Reject for reconciliation</option>
+                  </select>
+                  <input name="reason" aria-label="Finance review reason" placeholder="Review reason" maxLength={300} required className="rounded border bg-canvas p-2" />
+                  <Button disabled={busy || queueBusy} type="submit">Save decision</Button>
+                </form>}
+              </article>
+            ))}
+            {changeOffset > 0 && <Button type="button" disabled={busy || queueBusy} onClick={() => void loadChanges(changeOffset - 25)}>Previous corrections</Button>}
+            {changes?.length === 25 && <Button type="button" disabled={busy || queueBusy} onClick={() => void loadChanges(changeOffset + 25)}>Next corrections</Button>}
+          </section>
+        )}
         {side === "ar" && canCreate && canViewInvoices && (
           <form className="space-y-2 rounded border p-3" onSubmit={(event) => {
             event.preventDefault();
@@ -355,6 +461,19 @@ export function FinanceSubledgerPanel({
           }}>
             <h3 className="font-medium">Import a Billing invoice</h3>
             <p className="text-sm">Requires an approved debtor, amount and due date. The draft still requires review and posting.</p>
+            <Button type="button" disabled={busy || queueBusy} onClick={() => void loadBillingSources(0)}>Load pending Billing imports</Button>
+            {billingSources?.length === 0 && <p>No pending invoices on this page.</p>}
+            {billingSources?.map(source => (
+              <div key={source.id} className="flex flex-wrap items-center gap-2 border-t py-2">
+                <span>{source.number} / {source.currency} {source.amount}</span>
+                {source.eligible ? <Button type="button" disabled={busy || queueBusy} onClick={async () => {
+                  await mutate("ar/import-billing", {billing_id: source.id});
+                  await loadBillingSources(offset);
+                }}>Import or retry</Button> : <span>Requires settlement reconciliation</span>}
+              </div>
+            ))}
+            {offset > 0 && <Button type="button" disabled={busy || queueBusy} onClick={() => void loadBillingSources(offset - 25)}>Previous invoices</Button>}
+            {billingSources?.length === 25 && <Button type="button" disabled={busy || queueBusy} onClick={() => void loadBillingSources(offset + 25)}>Next invoices</Button>}
             <label>Billing invoice UUID <input className="rounded border p-2" name="billing_id" required /></label>
             <Button disabled={busy} type="submit">Import AR draft</Button>
           </form>

@@ -2,7 +2,7 @@
 from collections import Counter
 from uuid import UUID
 
-from django.conf import settings
+from .configuration import binding as released_values
 from django.db.models import F
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -15,8 +15,7 @@ from .models import DebtorAccount, JournalEntry, ReceivableInvoice
 
 def billing_terms(hospital, invoice_id):
     key = UUIDField().run_validation(invoice_id)
-    records = getattr(settings, "FINANCE_BILLING_RECEIVABLES", {})
-    hospital_records = records.get(str(hospital)) if isinstance(records,dict) else None
+    hospital_records = released_values(hospital, "billing")
     source = hospital_records.get(str(key)) if isinstance(hospital_records,dict) else None
     if (not isinstance(source, dict) or source.get("approved") is not True
             or not isinstance(source.get("contract"), str) or not source["contract"].strip()):
@@ -25,12 +24,18 @@ def billing_terms(hospital, invoice_id):
         hospital_id=hospital, is_active=True, pk=UUIDField().run_validation(source.get("debtor_id"))
     ).first()
     invoice = Invoice.objects.select_for_update().filter(
-        hospital_id=hospital, pk=key, status="final", finalized_at__isnull=False,
-        net_amount__gt=0, balance_due=F("net_amount")
+        hospital_id=hospital, pk=key, status__in=["final", "part_paid", "paid"], finalized_at__isnull=False,
+        net_amount__gt=0
     ).first()
     due = DateField().run_validation(source.get("due_date"))
     if not debtor or not invoice:
-        raise ValidationError("A final, wholly outstanding invoice and active hospital debtor are required.")
+        raise ValidationError("A finalized positive invoice and active hospital debtor are required.")
+    from apps.insurance.contracts import remaining_invoice_balance
+
+    if invoice.balance_due != remaining_invoice_balance(invoice=invoice):
+        raise ValidationError("Reconcile the patient and payer balance before import.")
+    if invoice.balance_due != invoice.net_amount and source.get("gross_with_separate_settlements") is not True:
+        raise ValidationError("Gross AR with separate settlement reconciliation requires explicit terms.")
     day = timezone.localdate(invoice.finalized_at)
     if (due < day or str(invoice.net_amount) != source.get("amount")
             or invoice.currency != source.get("currency") or invoice.invoice_number != source.get("number")):
@@ -129,3 +134,54 @@ def source_issues(row, side):
                 issues.append("Procurement amount, identity or acknowledgement mismatch")
         return issues
     return []
+
+
+def acknowledge_billing_import(row):
+    """Record AR intake only, inside the authorized Finance import transaction."""
+    import hashlib
+    import json
+    import uuid
+
+    from apps.billing.services import _persist_finance_invoice_outbox
+    from apps.integration.models import IntegrationInbox, IntegrationOutbox
+
+    invoice = Invoice.objects.select_for_update().get(
+        hospital_id=row.hospital_id, pk=row.source_reference,
+    )
+    events = IntegrationOutbox.objects.select_for_update().filter(
+        aggregate_type="billing_invoice", aggregate_id=invoice.pk,
+        event_type="billing.invoice.finalized.v1",
+    )
+    event = events.first()
+    if not event and not invoice.pricing_snapshot:
+        return  # Legacy invoices have no source event.
+    expected = uuid.uuid5(uuid.NAMESPACE_URL,
+                          f"nextcare:billing.invoice.finalized.v1:{invoice.hospital_id}:{invoice.pk}:1")
+    if (not event or event.event_id != expected or events.count() != 1
+            or event.schema_version != 1 or event.status == "processing"
+            or event.last_error_code == "CANCELLED_BEFORE_DELIVERY"):
+        raise ValidationError("Reconcile the finalized Billing event before importing.")
+    if not invoice.pricing_snapshot:
+        raise ValidationError("Historical event requires a verified pricing snapshot.")
+    items = list(invoice.items.filter(is_active=True).select_related("charge_request").order_by("line_number", "id"))
+    if not items or set(invoice.pricing_snapshot.get("lines", {})) != {str(i.pk) for i in items}:
+        raise ValidationError("Invoice snapshots no longer match.")
+    _persist_finance_invoice_outbox(invoice=invoice, items=items, correlation_id=event.correlation_id)
+    digest = hashlib.sha256(json.dumps(event.payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    receipt = {"hospital_id": str(row.hospital_id), "invoice_id": str(invoice.pk),
+               "receivable_id": str(row.pk)}
+    now = timezone.now()
+    ack, created = IntegrationInbox.objects.get_or_create(
+        consumer_name="finance.billing.receivable.v1", event_id=event.event_id,
+        defaults={"event_type": event.event_type, "idempotency_key": str(event.event_id),
+                  "payload_sha256": digest, "payload": receipt, "correlation_id": event.correlation_id,
+                  "status": "processed", "last_attempt_at": now, "processed_at": now},
+    )
+    if not created and (ack.payload_sha256 != digest or ack.payload != receipt or ack.status != "processed"):
+        raise ValidationError("Conflicting Finance acknowledgement.")
+    if event.status != "published":
+        event.status = "published"
+        event.published_at = now
+        event.attempt_count += 1
+        event.last_error_code = ""
+        event.save(update_fields=["status", "published_at", "attempt_count", "last_error_code"])

@@ -19,7 +19,7 @@ type Entry = {
   source_id: string;
   date: string;
   policy: string;
-  version: number;
+  version: number | null;
   currency: string;
   result: {
     gross: string;
@@ -32,6 +32,7 @@ type Entry = {
   gl: string;
 };
 type Report = {
+  billing_sources?: {number:string; date:string; invoice?:string; kind:string; currency:string; tax:string|null; state:string}[];
   technical: string;
   configured_policy: string;
   external_statutory: string;
@@ -42,13 +43,16 @@ type Report = {
 const actions: Record<string, string[]> = {
   DRAFT: ["submit", "withdraw"],
   SUBMITTED: ["review", "reject", "withdraw"],
-  UNDER_REVIEW: ["legal", "approve", "reject", "withdraw"],
+UNDER_REVIEW: ["legal", "approve", "clarify", "reject", "withdraw"],
+  ACTIVE: ["revoke"],
   APPROVED: ["activate", "withdraw"],
   EXPIRED: ["expire"],
 };
 const resources: Record<string, string> = {
   review: "policy_review",
   reject: "policy_review",
+  clarify: "policy_review",
+  revoke: "policy_activation",
   approve: "policy_owner",
   legal: "policy_legal",
   expire: "policy_activation",
@@ -74,8 +78,16 @@ export function Decisions({
       p.kind === row.kind && p.name === row.name && p.lifecycle === "ACTIVE",
   );
   const [reason, setReason] = useState("");
+  const [reviewerId, setReviewerId] = useState("");
   const legal =
-    row.kind === "tax" && !row.history?.some((e) => e.action === "legal");
+    (row.kind === "tax" || (row.kind === "binding" && row.terms.category === "tax_inputs")) && !row.history?.some((e) => e.action === "legal");
+  const lifecycleLabels: Record<string, string> = {
+    SUBMITTED: "Pending independent review",
+    UNDER_REVIEW: legal ? "Pending tax/legal approval" : "Pending Finance owner approval",
+    APPROVED: "Approved, pending activation",
+    CLARIFICATION_REQUESTED: "Clarification requested",
+  };
+  const lifecycleLabel = lifecycleLabels[row.lifecycle] ?? row.lifecycle;
   const available = (actions[row.lifecycle] ?? []).filter((a) => {
     if (
       (a === "legal" && !legal) ||
@@ -95,7 +107,7 @@ export function Decisions({
     <div className="space-y-2">
       {row.lifecycle && (
         <p>
-          Version {row.version} · {row.lifecycle} · {row.effective_from} –{" "}
+          Version {row.version} · {lifecycleLabel} · {row.effective_from} –{" "}
           {row.effective_until || "Open end"}
         </p>
       )}
@@ -126,7 +138,7 @@ export function Decisions({
           </div>
         </details>
       )}
-      {available.length > 0 && (
+      {(available.length > 0 || (row.lifecycle === "SUBMITTED" && allowed("finance_policy", "configure"))) && (
         <div className="flex flex-wrap gap-2">
           <input
             className="rounded border p-2"
@@ -136,6 +148,17 @@ export function Decisions({
             value={reason}
             onChange={(e) => setReason(e.target.value)}
           />
+          {row.lifecycle === "SUBMITTED" && allowed("finance_policy", "configure") && (
+            <>
+              <input className="rounded border p-2" aria-label="Reviewer user ID"
+                placeholder="Reviewer user ID" value={reviewerId}
+                onChange={(event) => setReviewerId(event.target.value)} />
+              <button className={button} disabled={busy || !reason.trim() || !reviewerId.trim()}
+                onClick={() => void send("/finance/policy-proposals/" + row.id + "/decisions/", {
+                  action: "assign_review", reviewer_id: reviewerId.trim(), reason,
+                })}>Assign reviewer</button>
+            </>
+          )}
           {available.map((a) => (
             <button
               className={button}
@@ -240,10 +263,17 @@ export function TaxPanel({
             </p>
           ))}
           <h4>Tax register</h4>
+          <details>
+            <summary>Billing invoices and signed note taxes</summary>
+            <p>Source reconciliation only. Imported AR may already appear in Finance totals.</p>
+            {report.billing_sources?.map(row => <p key={row.kind + row.number}>
+              {row.date} / {row.number} {row.invoice} / {row.kind} / {row.currency} {row.tax ?? "unresolved"} / {row.state}
+            </p>)}
+          </details>
           {report.register.map((r) => (
             <details key={r.id}>
               <summary>
-                {r.date} · {r.source} {r.source_id} · {r.policy} v{r.version} ·{" "}
+                {r.date} · {r.source} {r.source_id} · {r.policy}{r.version != null && " v" + r.version} ·{" "}
                 {r.currency} {r.result.gross} · {r.source_check} / {r.gl}
               </summary>
               <pre className="whitespace-pre-wrap">

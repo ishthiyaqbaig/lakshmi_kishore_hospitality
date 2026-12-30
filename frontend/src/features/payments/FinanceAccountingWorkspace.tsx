@@ -291,6 +291,8 @@ type StatementData = {
   complete: boolean;
   includes_opening_balances?: boolean;
   opening_balances_complete?: boolean;
+  completeness_reasons?: string[];
+  control_digest?: string;
   accounts: Array<{
     code: string;
     name: string;
@@ -308,6 +310,9 @@ type DepartmentReportData = {
   source: string;
   complete: boolean;
   completeness_reasons: string[];
+  missing_lines?: string[];
+  allocated_lines?: number;
+  control_digest?: string;
   totals: { revenue: string; expenses: string; net_result: string };
   attributed: { revenue: string; expenses: string };
   unattributed: { revenue: string; expenses: string };
@@ -1213,6 +1218,18 @@ export function FinanceAccountingWorkspace({
     });
   }
 
+  if (sections.length === 0) {
+    return (
+      <Card className="space-y-2">
+        <h2 className="font-semibold">Finance accounting</h2>
+        <p role="status" className="text-sm text-muted">
+          Your current workspace role has no Finance accounting permissions.
+          Switch to an authorized Finance role or sign in with a Finance account.
+        </p>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <Card className="space-y-3">
@@ -1606,9 +1623,9 @@ export function FinanceAccountingWorkspace({
             <Card className="space-y-3">
               <h3 className="font-semibold">{activeSection}</h3>
               <p role="status" className="text-sm text-amber-800">
-                {activeSection === "Cash Flow"
-                  ? "Partial bank-ledger movement report from posted journals. Cash accounts and opening balances are not included, so this is not a complete cash-flow statement."
-                  : "Provisional report from posted journal movements. Opening balances are not configured, so this is not a complete financial statement."}
+                {statement?.complete ? "Reconciled to the reviewed reporting scope." :
+                  statement?.completeness_reasons?.join(" ") || "Provisional until source reconciliation is confirmed."}
+                {statement?.control_digest && <span className="block break-all">Statement digest {statement.control_digest}</span>}
               </p>
               {statement && (
                 <>
@@ -1617,7 +1634,7 @@ export function FinanceAccountingWorkspace({
                       ? `Revenue ${statement.revenue} · Expenses ${statement.expenses} · Net result ${statement.net_result}`
                       : activeSection === "Balance Sheet"
                         ? `Assets ${statement.assets} · Liabilities ${statement.liabilities} · Equity ${statement.equity} · Difference ${statement.difference}`
-                        : `Net movement in configured bank accounts ${statement.net_movement} · Unclassified ${statement.unclassified_net_movement ?? "unknown"}`}
+                        : `Net movement in configured cash and bank accounts ${statement.net_movement} · Unclassified ${statement.unclassified_net_movement ?? "unknown"}`}
                   </p>
                   {activeSection === "Balance Sheet" && statement.cumulative_net_result !== undefined && (
                     <p>Cumulative revenue less expenses through cutoff {statement.cumulative_net_result} · Unexplained ledger difference {statement.ledger_difference}</p>
@@ -1629,7 +1646,7 @@ export function FinanceAccountingWorkspace({
                     <div className="grid gap-2 sm:grid-cols-2">
                       {Object.entries(statement.classified_movements).map(([name,amount]) =>
                         <div className="rounded border p-3 capitalize" key={name}>{name} · {amount}</div>)}
-                      <p>Bank ledger lines awaiting classification · {statement.unclassified_lines}</p>
+                      <p>Cash and bank lines awaiting classification · {statement.unclassified_lines}</p>
                     </div>
                   )}
                   {canExport && statement.accounts.length > 0 && <Button onClick={() =>
@@ -1769,10 +1786,15 @@ export function FinanceAccountingWorkspace({
             <Card className="space-y-3">
               <h3 className="font-semibold">Department revenue and expense</h3>
               <p role="status" className="text-sm text-amber-800">
-                Provisional posted movement. No unassigned journal amounts are
-                allocated to departments. Approved account classification and
-                department attribution policy is still required.
+                {departmentReport.complete ? "Reviewed department movement" :
+                  departmentReport.completeness_reasons?.join(" ") || "Provisional movement"}
               </p>
+              <p className="break-all">Reviewed allocations {departmentReport.allocated_lines ?? 0}
+                {" "}· Statement digest {departmentReport.control_digest ?? "Unavailable"}</p>
+              {!!departmentReport.missing_lines?.length && <details>
+                <summary>Unassigned journal lines (first 100)</summary>
+                {departmentReport.missing_lines.map(id => <p key={id}>{id}</p>)}
+              </details>}
               <p className="text-sm">
                 Revenue {departmentReport.totals.revenue} · Expenses{" "}
                 {departmentReport.totals.expenses} · Net result{" "}

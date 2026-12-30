@@ -174,6 +174,7 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             "patient_id",
             "encounter_id",
             "admission_id",
+            "billing_date",
             "invoice_type",
             "gross_amount",
             "discount_amount",
@@ -192,10 +193,47 @@ class InvoiceListSerializer(serializers.ModelSerializer):
 
 
 class InvoiceDetailSerializer(InvoiceListSerializer):
+    corrections = serializers.SerializerMethodField()
+
+    def get_corrections(self, invoice):
+        if not invoice.hospital_id:
+            return []
+        links = InvoiceItem.objects.filter(
+            invoice__hospital_id=invoice.hospital_id, invoice__patient_id=invoice.patient_id,
+            charge_request_id__in=invoice.items.filter(
+                charge_request_id__isnull=False
+            ).values("charge_request_id"),
+        ).exclude(invoice=invoice)
+        if invoice.status == "cancelled" and invoice.cancelled_at:
+            links = links.filter(invoice__created_at__gte=invoice.cancelled_at)
+        else:
+            links = links.filter(invoice__status="cancelled", invoice__cancelled_at__lte=invoice.created_at)
+        return [{"invoice_id": str(key), "number": number, "status": status}
+                for key, number, status in links.order_by("invoice_id").values_list(
+                    "invoice_id", "invoice__invoice_number", "invoice__status"
+                ).distinct()]
+
+    pricing = serializers.SerializerMethodField()
+    settlement = serializers.SerializerMethodField()
+
+    def get_pricing(self, invoice):
+        from .pricing import review
+
+        if invoice.status != "draft":
+            return invoice.pricing_snapshot or None
+        return review(invoice, list(invoice.items.filter(is_active=True).select_related(
+            "charge_request__tariff"
+        )))
+
+    def get_settlement(self, invoice):
+        from .settlement import invoice_settlement
+
+        return invoice_settlement(invoice)
+
     items = InvoiceItemSerializer(many=True, read_only=True)
 
     class Meta(InvoiceListSerializer.Meta):
-        fields = InvoiceListSerializer.Meta.fields + ("items",)
+        fields = InvoiceListSerializer.Meta.fields + ("items", "settlement", "pricing", "corrections")
 
 
 class InvoiceCreateSerializer(serializers.Serializer):
@@ -211,7 +249,7 @@ class InvoiceCreateSerializer(serializers.Serializer):
 
 
 class InvoiceFinalizeSerializer(serializers.Serializer):
-    """Empty payload placeholder for OpenAPI request schema clarity."""
+    pricing_revision = serializers.CharField(max_length=64, required=False)
 
 
 class InvoiceCancelSerializer(serializers.Serializer):

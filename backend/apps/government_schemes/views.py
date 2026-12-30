@@ -550,3 +550,10 @@ class GovSchemeUtilizationView(APIView):
     )
     def get(self, request):
         return api_success(list_scheme_utilization_report(request), request=request)
+
+
+class SettlementClearance(GovClaimSettleView):
+    def post(self, request, settlement_id):
+        from apps.insurance.reversals import authorize
+
+        return authorize(request, "FR-GOV", settlement_id)

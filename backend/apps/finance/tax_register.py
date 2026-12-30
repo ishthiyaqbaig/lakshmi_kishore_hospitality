@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from django.conf import settings
+from .configuration import binding as released_values
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
@@ -25,7 +25,7 @@ from .models import (
 )
 from .reviews import audit
 from .services import scoped_ap_handoffs
-from .tax_engine import calculate, credit_result, require
+from .tax_engine import ROUNDINGS, calculate, credit_result, number, require
 from .views import FinanceScopedView, _get_date_filters, api_success
 
 
@@ -80,8 +80,7 @@ def upstream(row, result):
 
 def approved_inputs(hospital, side, key):
     data = (
-        getattr(settings, "FINANCE_TAX_SOURCES", {})
-        .get(str(hospital), {})
+        released_values(hospital, "tax_inputs")
         .get(side, {})
         .get(str(key))
     )
@@ -104,6 +103,146 @@ def resolve(row, side, data):
         and data["invoice"] == row.invoice_number,
         "Source must be approved and match its contract.",
     )
+    require(data.get("withholding_scope") in (None, "per_line", "per_invoice", "cumulative"),
+            "Unsupported withholding scope.")
+    require(("cumulative" in data) == (data.get("withholding_scope") == "cumulative"),
+            "Cumulative evidence must match its approved scope.")
+    if "lines" in data:
+        require(data.get("withholding_scope") in (None, "per_line", "cumulative"),
+                "Multi-line inputs require explicit withholding scope.")
+        cumulative = data.get("withholding_scope") == "cumulative"
+        rules_by_line = {}
+        details = data["lines"]
+        require(isinstance(details, list) and 0 < len(details) <= 1000,
+                "Supply approved invoice line details.")
+        results = {}
+        for item in details:
+            require(isinstance(item, dict) and set(item) == {
+                "id", "jurisdiction", "category", "amount", "discount", "adjustment"
+            }, "Each tax line requires its own classification and consideration.")
+            line_id = item["id"]
+            require(isinstance(line_id, str) and line_id.strip() == line_id and 0 < len(line_id) <= 160
+                    and line_id not in results, "Invalid or duplicate source line.")
+            rule, values = line_calculation(row, side, {**item, "contract": data["contract"]})
+            if not results:
+                policy = rule
+            if values["withholding_kind"] is not None:
+                rules_by_line[line_id] = rule
+                require(cumulative or data.get("withholding_scope") == "per_line",
+                        "An explicit line withholding contract is required.")
+            results[line_id] = {**values, "policy": str(rule.pk), "version": rule.version,
+                "jurisdiction": item["jurisdiction"], "category": item["category"],
+                "basis": rule.terms["basis"], "calculation_reference": rule.terms["calculation_reference"]}
+        if cumulative:
+            spec = data["cumulative"]
+            require(isinstance(spec, dict) and rules_by_line
+                    and spec.get("line_order") == list(rules_by_line),
+                    "Supply the approved sequence of withholding-bearing lines.")
+            first = next(iter(rules_by_line.values()))
+            basis = withholding_basis(first)
+            require(all(withholding_basis(rule) == basis for rule in rules_by_line.values()),
+                    "Different withholding bases require separate approved calculations.")
+            prior = cumulative_history(row, side, first, data)
+            for key, rule in rules_by_line.items():
+                prior = cumulative_amount(rule, results[key], spec, *prior)
+        result = line_totals(results)
+    else:
+        policy, result = line_calculation(row, side, data)
+        if data.get("withholding_scope") == "cumulative":
+            cumulative_amount(policy, result, data["cumulative"],
+                              *cumulative_history(row, side, policy, data))
+    require(
+        Decimal(result["gross"]) == row.amount, "Calculated gross differs from source."
+    )
+    upstream(row, result)
+    if row.source_system in ("FR-PRO", "FR-BIL"):
+        # Prevent duplicate registration through a second AP/AR identity.
+        require(
+            str(UUID(row.source_reference)) == row.source_reference
+            and not FinanceTaxSnapshot.objects.filter(
+                hospital_id=row.hospital_id,
+                inputs__system=row.source_system,
+                inputs__reference=row.source_reference,
+            ).exists(),
+            "Noncanonical or previously registered upstream source.",
+        )
+    return policy, result
+
+
+def withholding_basis(policy):
+    rules = policy.terms["rules"]
+    return rules["withholding"], rules["rounding"]
+
+
+def cumulative_history(row, side, policy, data):
+    """Use only explicit reviewed period, party, threshold strategy and prior evidence."""
+    rules = policy.terms["rules"]
+    w = rules["withholding"]
+    spec = data["cumulative"]
+    require(w and isinstance(spec, dict) and spec["strategy"] in ("excess", "full_on_threshold"),
+            "A cumulative calculation requires approved withholding and threshold treatment.")
+    start, end = date.fromisoformat(spec["from"]), date.fromisoformat(spec["until"])
+    party = row.supplier_id if side == "ap" else row.debtor_id
+    require(party and spec["party"] == str(party) and start <= row.invoice_date <= end,
+            "Cumulative party or date mismatch.")
+    prior = FinanceTaxSnapshot.objects.filter(
+        hospital_id=row.hospital_id, source_type=side, inputs__currency=row.currency,
+        inputs__cumulative__party=str(party), inputs__contract=data["contract"],
+        source_date__range=(start, end),
+    ).prefetch_related("credits")
+    history_rules = {}
+    base = deducted = Decimal("0.00")
+    for snap in prior:
+        old = snap.inputs["cumulative"]
+        require(snap.source_date <= row.invoice_date
+                and all(old[key] == spec[key] for key in ("strategy", "from", "until")),
+                "Overlapping or changed cumulative contract requires reconciliation.")
+        for entry in [snap, *snap.credits.all()]:
+            require(entry.hospital_id == row.hospital_id and entry.source_date <= row.invoice_date,
+                    "Cumulative history has later or out-of-scope adjustments.")
+            if "lines" in entry.result:
+                parts = [(item["policy"], item) for item in entry.result["lines"].values()
+                         if item["withholding_kind"] is not None]
+            else:
+                parts = [(str(snap.proposal_id), entry.result)]
+            for policy_id, part in parts:
+                if policy_id not in history_rules:
+                    historic = FinancePolicyProposal.objects.filter(
+                        hospital_id=row.hospital_id, kind="tax", pk=policy_id).first()
+                    require(historic is not None, "Missing historical withholding policy.")
+                    history_rules[policy_id] = withholding_basis(historic)
+                require(history_rules[policy_id] == withholding_basis(policy),
+                        "Changed withholding treatment needs an approved reconciliation.")
+                base += Decimal(part[w["base"]])
+                deducted += Decimal(part["withheld"])
+    require(base == number(spec["previous_base"]) and deducted == number(spec["previous_withheld"]),
+            "Prior cumulative figures do not match the immutable register.")
+    return base, deducted
+
+
+def cumulative_amount(policy, result, spec, base, deducted):
+    from decimal import localcontext
+
+    rules = policy.terms["rules"]
+    w = rules["withholding"]
+    with localcontext() as context:
+        context.prec = 80
+        total = base + Decimal(result[w["base"]])
+        threshold = number(w["threshold"])
+        if spec["strategy"] == "excess":
+            subject = max(Decimal(0), total - threshold)
+        else:
+            subject = total if total >= threshold else Decimal(0)
+        due = (subject * number(w["rate"]) / 100).quantize(
+            Decimal("0.01"), rounding=ROUNDINGS[rules["rounding"]]
+        ) - deducted
+        gross = Decimal(result["gross"])
+        require(0 <= due <= gross, "Reconcile cumulative withholding before registration.")
+        result.update(withheld=str(due), payable=str(gross - due), cumulative_base=str(total))
+        return total, deducted + due
+
+
+def line_calculation(row, side, data):
     key = (data["jurisdiction"], data["category"], side, row.currency, data["contract"])
     matches = [
         p
@@ -121,22 +260,41 @@ def resolve(row, side, data):
     result = calculate(
         policy.terms, data["amount"], data["discount"], data["adjustment"]
     )
-    require(
-        Decimal(result["gross"]) == row.amount, "Calculated gross differs from source."
-    )
-    upstream(row, result)
-    if row.source_system in ("FR-PRO", "FR-BIL"):
-        # Prevent duplicate registration through a second AP/AR identity.
-        require(
-            str(UUID(row.source_reference)) == row.source_reference
-            and not FinanceTaxSnapshot.objects.filter(
-                hospital_id=row.hospital_id,
-                inputs__system=row.source_system,
-                inputs__reference=row.source_reference,
-            ).exists(),
-            "Noncanonical or previously registered upstream source.",
-        )
     return policy, result
+
+
+def line_totals(results):
+    totals = {}
+    for key in ("net", "gross", "gst", "withheld", "payable", "rounding_difference"):
+        totals[key] = str(sum(Decimal(item[key]) for item in results.values()))
+    components = {}
+    for item in results.values():
+        for name, amount in item["components"].items():
+            components[name] = str(Decimal(components.get(name, "0")) + Decimal(amount))
+    kinds = {item["withholding_kind"] for item in results.values() if item["withholding_kind"]}
+    require(len(kinds) <= 1, "Separate incompatible withholding types.")
+    return {**totals, "lines": results, "components": components,
+            "treatment": "line-specific", "withholding_kind": next(iter(kinds), None)}
+
+
+def register_credit(original, previous, data):
+    if "lines" not in original:
+        require("lines" not in data, "Credit granularity differs from the original.")
+        return credit_result(original, previous, data)
+    require("allocation" not in data, "Use only line allocations for this credit.")
+    parts = data.get("lines")
+    require(isinstance(parts, dict) and parts and set(parts) <= set(original["lines"]),
+            "Specify credit allocations by original source line.")
+    history = list(previous)
+    results = {}
+    for key, amount in parts.items():
+        require(isinstance(amount, dict), "Invalid credit line.")
+        earlier = [p["lines"][key] for p in history if key in p["lines"]]
+        results[key] = credit_result(original["lines"][key], earlier, amount)
+    result = line_totals(results)
+    require(-Decimal(result["gross"]) == number(data["amount"]),
+            "Credit lines do not match the approved amount.")
+    return result
 
 
 def component_check(lines, result, bindings):
@@ -230,6 +388,55 @@ def reconciliation(snapshot):
     return "MATCH", component_check(lines, snapshot.result, data.get("gl_components"))
 
 
+def billing_register(hospital, start, end):
+    """Separate source register. Never add Billing and imported AR for the same supply."""
+    from apps.billing.models import Invoice
+    from apps.integration.models import IntegrationOutbox
+    from apps.payments.models import InvoiceBalanceEntry
+
+    bills = Invoice.objects.filter(hospital_id=hospital, finalized_at__isnull=False)
+    notes = InvoiceBalanceEntry.objects.filter(hospital_id=hospital, invoice__hospital_id=hospital,
+        decision="approved", kind__in=["credit", "debit", "reversal"]).select_related("invoice", "original")
+    if start:
+        bills = bills.filter(billing_date__gte=start)
+        notes = notes.filter(decided_at__date__gte=start)
+    if end:
+        bills = bills.filter(billing_date__lte=end)
+        notes = notes.filter(decided_at__date__lte=end)
+    rows = []
+    for invoice in bills.order_by("billing_date", "pk"):
+        snapshot = invoice.pricing_snapshot
+        lines = snapshot.get("lines", {})
+        reconciled = (lines and sum(Decimal(v["tax"]) for v in lines.values()) == invoice.tax_amount
+                      and sum(Decimal(v["net"]) for v in lines.values()) == invoice.net_amount)
+        rows.append({"number": invoice.invoice_number, "date": invoice.billing_date,
+                     "kind": "invoice", "currency": invoice.currency, "tax": str(invoice.tax_amount),
+                     "state": "cancelled" if invoice.status == "cancelled" else "matched" if reconciled else "review",
+                     "components": snapshot.get("breakdown", [])})
+    for note in notes.order_by("decided_at", "pk"):
+        base = note.original if note.kind == "reversal" else note
+        if not base or base.kind == "advance":
+            continue
+        event = IntegrationOutbox.objects.filter(aggregate_id=note.pk, event_type="billing.balance.approved.v1",
+            payload__hospital_id=str(hospital), payload__invoice_id=str(note.invoice_id)).first()
+        spec = event.payload.get("tax_allocation") if event else None
+        line = note.invoice.pricing_snapshot.get("lines", {}).get(spec.get("line_id")) if spec else None
+        matched = line and line["policy_id"] == spec["policy_id"]
+        tax = None
+        if matched:
+            sign = (-1 if base.kind == "credit" else 1) * (-1 if note.original_id else 1)
+            tax = Decimal("0.00") if spec["reverse_charge"] else sum(
+                map(Decimal, spec["components"].values()), Decimal("0.00"))
+            matched = Decimal(spec["base"]) + tax == note.amount
+            tax = str(sign * tax)
+        rows.append({"number": note.reference, "date": note.decided_at.date(),
+                     "invoice": note.invoice.invoice_number, "kind": note.kind,
+                     "currency": note.invoice.currency, "tax": tax,
+                     "components": spec.get("components") if spec else None,
+                     "state": "matched" if matched else "review"})
+    return rows
+
+
 def report(request, hospital):
     start, end = _get_date_filters(request)
     where = {"hospital_id": hospital}
@@ -258,12 +465,12 @@ def report(request, hospital):
                 "date": snap.source_date,
                 "contract": snap.inputs["contract"],
                 "currency": currency,
-                "policy": snap.proposal.name,
-                "version": snap.proposal.version,
-                "jurisdiction": snap.proposal.terms["jurisdiction"],
-                "classification": snap.proposal.terms["category"],
-                "basis": snap.proposal.terms["basis"],
-                "calculation_reference": snap.proposal.terms["calculation_reference"],
+                "policy": snap.proposal.name if "lines" not in snap.result else "See line details",
+                "version": snap.proposal.version if "lines" not in snap.result else None,
+                "jurisdiction": snap.proposal.terms["jurisdiction"] if "lines" not in snap.result else "See line details",
+                "classification": snap.proposal.terms["category"] if "lines" not in snap.result else "See line details",
+                "basis": snap.proposal.terms["basis"] if "lines" not in snap.result else "See line details",
+                "calculation_reference": snap.proposal.terms["calculation_reference"] if "lines" not in snap.result else "See line details",
                 "result": snap.result,
                 "source_check": source,
                 "gl": gl,
@@ -276,6 +483,7 @@ def report(request, hospital):
         .values("source_type", "source_id", "source_date", "reason", "created_at")
     )
     return {
+        "billing_sources": billing_register(hospital, start, end),
         "register": rows,
         "exceptions": errors,
         "totals": {
@@ -348,7 +556,7 @@ class TaxRegister(FinanceScopedView):
                 require(not previous.filter(source_date__gt=when).exists(),
                         "Credit predates an existing credit for this transaction.")
                 policy = original.proposal
-                result = credit_result(original.result, previous.values_list("result",flat=True), data)
+                result = register_credit(original.result, previous.values_list("result",flat=True), data)
             else:
                 policy, result = resolve(row, side, data)
                 data = {**data, "currency": row.currency}

@@ -1394,12 +1394,24 @@ def build_financial_summary_report(
     net_collected = (gross_collected - refunded_completed).quantize(Decimal("0.01"))
 
     # Third-party claim settlements (distinct from patient Payments)
+    from apps.insurance.reversals import offsets
+
+    def removed_settlements(source):
+        return {
+            uuid.UUID(str(key)): decision
+            for key, decision in offsets(source, actor.hospital.pk).values_list(
+                "payload__settlement", "payload__decision"
+            )
+        }
+
+    removed_ins = removed_settlements("FR-INS")
+    removed_gov = removed_settlements("FR-GOV")
     ins_set_qs = InsuranceSettlement.objects.filter(
         hospital=actor.hospital,
         settlement_date__gte=start_date,
         settlement_date__lte=end_date,
     )
-    ins_set_agg = ins_set_qs.aggregate(
+    ins_set_agg = ins_set_qs.exclude(pk__in=list(removed_ins)).aggregate(
         cnt=Count("id"),
         settled=Coalesce(Sum("settled_amount"), ZERO_INR, output_field=out_field),
         tds=Coalesce(Sum("tds_deducted_amount"), ZERO_INR, output_field=out_field),
@@ -1416,7 +1428,7 @@ def build_financial_summary_report(
         settlement_date__gte=start_date,
         settlement_date__lte=end_date,
     )
-    gov_set_agg = gov_set_qs.aggregate(
+    gov_set_agg = gov_set_qs.exclude(pk__in=list(removed_gov)).aggregate(
         cnt=Count("id"),
         settled=Coalesce(Sum("settled_amount"), ZERO_INR, output_field=out_field),
         tds=Coalesce(Sum("tds_or_deduction_amount"), ZERO_INR, output_field=out_field),
@@ -1465,6 +1477,14 @@ def build_financial_summary_report(
             settled_tds = ZERO_INR
             if clm.status == ClaimStatus.SETTLED:
                 try:
+                    if clm.settlement.pk in removed_ins:
+                        if removed_ins[clm.settlement.pk] != "release_to_patient":
+                            # Unresolved payer exposure must not become patient debt.
+                            ins_covered_by_inv[clm.invoice_id] = (
+                                ins_covered_by_inv.get(clm.invoice_id, ZERO_INR)
+                                + clm.settlement.settled_amount + clm.settlement.tds_deducted_amount
+                            )
+                        continue
                     settled_tds = (
                         clm.settlement.settled_amount + clm.settlement.tds_deducted_amount
                     ).quantize(Decimal("0.01"))
@@ -1488,6 +1508,14 @@ def build_financial_summary_report(
             settled_tds = ZERO_INR
             if clm.status == GovClaimStatus.SETTLED:
                 try:
+                    if clm.settlement.pk in removed_gov:
+                        if removed_gov[clm.settlement.pk] != "release_to_patient":
+                            # Unresolved payer exposure must not become patient debt.
+                            gov_covered_by_inv[clm.invoice_id] = (
+                                gov_covered_by_inv.get(clm.invoice_id, ZERO_INR)
+                                + clm.settlement.settled_amount + clm.settlement.tds_or_deduction_amount
+                            )
+                        continue
                     settled_tds = (
                         clm.settlement.settled_amount + clm.settlement.tds_or_deduction_amount
                     ).quantize(Decimal("0.01"))
@@ -1543,6 +1571,10 @@ def build_financial_summary_report(
     data["scope_note"] = (
         "Invoice, payment, refund, and receivables totals are authoritative hospital-level financial ledgers; department_billed_line_breakdown summarizes active InvoiceItem amounts by service department without double counting multi-department invoices."
     )
+    if department is None:
+        from apps.reporting.recovery import recovery_summary
+
+        data["billing_recovery"] = recovery_summary(actor.hospital.pk, start_dt, end_dt)
     data["revenue"] = {
         "finalized_invoice_count": int(rev_agg["cnt"]),
         "gross_billed_inr": _q2(rev_agg["gross"]),

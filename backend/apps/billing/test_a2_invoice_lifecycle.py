@@ -1,11 +1,14 @@
 import base64
+import json
 import re
 import threading
 import uuid
 import zlib
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import patch
 
+import jsonschema
 import pytest
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
@@ -26,6 +29,7 @@ from apps.billing.models import (
     InvoiceStatus,
 )
 from apps.billing.tests import _login_client, _seed_dev_users
+from apps.integration.models import IntegrationOutbox, OutboxStatus
 
 
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
@@ -161,6 +165,49 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
     assert ws_kwargs["resource_id"] == inv_id
     assert ws_kwargs["status"] == InvoiceStatus.FINAL
 
+    finance_event = IntegrationOutbox.objects.get(
+        event_type="billing.invoice.finalized.v1",
+        aggregate_type="billing_invoice",
+        aggregate_id=uuid.UUID(inv_id),
+    )
+    assert finance_event.schema_version == 1
+    assert finance_event.status == OutboxStatus.PENDING
+    assert finance_event.payload["source_system"] == "FR-BIL"
+    assert finance_event.payload["source_record"]["finalized_by_user_id"]
+    assert finance_event.payload["totals"] == {
+        "gross_amount": "900.00",
+        "discount_amount": "0.00",
+        "tax_amount": "0.00",
+        "net_amount": "900.00",
+    }
+    assert finance_event.payload["lines"][0]["source_record_id"]
+    assert finance_event.payload["lines"][0]["currency"] == "INR"
+    assert finance_event.payload["reversal_of_event_id"] is None
+    contract_schema = json.loads(
+        (
+            Path(__file__).resolve().parents[3]
+            / "contracts"
+            / "events"
+            / "billing.invoice.finalized.v1.schema.json"
+        ).read_text(encoding="utf-8")
+    )
+    contract_validator = jsonschema.Draft202012Validator(
+        contract_schema, format_checker=jsonschema.FormatChecker()
+    )
+    contract_validator.validate(finance_event.payload)
+    assert IntegrationOutbox.objects.filter(
+        event_type="billing.invoice.finalized.v1",
+        aggregate_id=uuid.UUID(inv_id),
+    ).count() == 1
+    handoff_response = bil_client.get(
+        f"/api/v1/billing/invoices/{inv_id}/finance-handoff/"
+    )
+    assert handoff_response.status_code == 200, handoff_response.content
+    handoff = handoff_response.json()["data"]
+    assert handoff["finance_acknowledged"] is False
+    assert handoff["event"]["status"] == OutboxStatus.PENDING
+    assert "Approved Finance mappings" in handoff["message"]
+
     # Same-key replay succeeds cleanly without extra transitions or extra audit logs
     fin_replay = bil_client.post(
         f"/api/v1/billing/invoices/{inv_id}/finalize/",
@@ -170,6 +217,10 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
     )
     assert fin_replay.status_code == 200
     assert fin_replay.json()["data"]["invoice_number"] == orig_number
+    assert IntegrationOutbox.objects.filter(
+        event_type="billing.invoice.finalized.v1",
+        aggregate_id=uuid.UUID(inv_id),
+    ).count() == 1
 
     # Different-key repeat finalization fails cleanly with 409 INVOICE_INVALID_TRANSITION
     fin_dup = bil_client.post(

@@ -77,7 +77,13 @@ from .models import (
     SubledgerAllocation,
     SubledgerInvoiceLine,
 )
-from .policy_bindings import approval_limit, mapping_authorized, voucher_number
+from .policy_bindings import (
+    approval_evidence,
+    approval_limit,
+    enforce_released_stage,
+    mapping_authorized,
+    voucher_number,
+)
 
 
 def _petty_cash_transaction_snapshot(row):
@@ -774,6 +780,11 @@ def decide_finance_voucher(*, hospital_id, voucher_id, actor, request, approved,
         raise ValidationError({"approver": "The preparer or submitter cannot decide this voucher."})
     if not approved and not reason.strip():
         raise ValidationError({"reason": "A rejection reason is required."})
+    policy = {}
+    if approved and voucher.voucher_type == FinanceVoucherType.PAYMENT:
+        policy = enforce_released_stage(
+            hospital_id, actor.id, "payment_voucher", voucher.amount, voucher.voucher_date,
+        )
     now = timezone.now()
     voucher.status = FinanceVoucherStatus.APPROVED if approved else FinanceVoucherStatus.REJECTED
     voucher.approved_by_id = actor.id if approved else None
@@ -783,7 +794,7 @@ def decide_finance_voucher(*, hospital_id, voucher_id, actor, request, approved,
     voucher.rejection_reason = "" if approved else reason.strip()
     voucher.updated_by_id = actor.id
     voucher.save(update_fields=["status", "approved_by_id", "approved_at", "rejected_by_id", "rejected_at", "rejection_reason", "updated_by_id", "updated_at"])
-    record_audit_event(request=request, actor_user=actor, action="finance.voucher.approved" if approved else "finance.voucher.rejected", module_code="FR-FIN", resource_type="FinanceVoucher", resource_id=voucher.id, after_snapshot={"status": voucher.status, "reason": voucher.rejection_reason})
+    record_audit_event(request=request, actor_user=actor, action="finance.voucher.approved" if approved else "finance.voucher.rejected", module_code="FR-FIN", resource_type="FinanceVoucher", resource_id=voucher.id, after_snapshot={"status": voucher.status, "reason": voucher.rejection_reason, **policy})
     return voucher
 
 
@@ -798,8 +809,17 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
         return voucher
     if voucher.status != FinanceVoucherStatus.APPROVED:
         raise ValidationError({"status": "Only independently approved vouchers can be posted."})
+    from .billing_intake import payment_voucher_link
+
+    payment_voucher_link(voucher)
     if voucher.period.status != FinancialPeriodStatus.OPEN or not voucher.period.starts_on <= voucher.voucher_date <= voucher.period.ends_on:
         raise ValidationError({"period": "Voucher must be dated in an open Finance period."})
+    policy = {}
+    if voucher.voucher_type == FinanceVoucherType.PAYMENT:
+        policy = enforce_released_stage(
+            hospital_id, voucher.approved_by_id, "payment_voucher", voucher.amount,
+            voucher.voucher_date,
+        )
     entry = create_journal_entry(
         hospital_id=hospital_id, actor=actor, request=request,
         data={
@@ -829,7 +849,7 @@ def post_finance_voucher(*, hospital_id, voucher_id, actor, request):
     record_audit_event(
         request=request, actor_user=actor, action="finance.voucher.posted", module_code="FR-FIN",
         resource_type="FinanceVoucher", resource_id=voucher.id,
-        after_snapshot={"journal_entry_id": str(posted_entry.id), "status": voucher.status},
+        after_snapshot={"journal_entry_id": str(posted_entry.id), "status": voucher.status, **policy},
     )
     return voucher
 
@@ -977,8 +997,12 @@ def create_petty_cash_movement(*, hospital_id, actor, request, data):
             raise ValidationError({"counter": "Physical cash count must be performed by someone other than the custodian."})
     if kind == FinancePettyCashMovementType.OPENING and FinancePettyCashMovement.objects.filter(fund=fund, movement_type=kind, status=FinancePettyCashMovementStatus.POSTED).exists():
         raise ValidationError({"movement_type": "Opening balance is already posted for this fund."})
+    advance_id = data.get("advance_id")
+    if advance_id or kind == "return":
+        _advance_for_clearance(fund, assignment_id, advance_id, kind, data["transaction_date"],
+                               data.get("amount"), data.get("counterpart_account_id"))
     movement = FinancePettyCashMovement.objects.create(
-        hospital_id=hospital_id, fund=fund, movement_type=kind,
+        hospital_id=hospital_id, fund=fund, movement_type=kind, advance_id=advance_id,
         transaction_date=data["transaction_date"], period_id=data["period_id"],
         amount=Decimal("0.00") if kind == FinancePettyCashMovementType.COUNT else data["amount"], physical_cash=data.get("physical_cash"),
         counterpart_account_id=data.get("counterpart_account_id"),
@@ -1033,6 +1057,52 @@ def transition_petty_cash_movement(*, movement, actor, request, action, reason="
     return movement
 
 
+def _advance_for_clearance(fund, assignment, key, kind, day, amount, account, *, historical=False):
+    if kind not in ("settlement", "return") or not key or not assignment:
+        raise ValidationError("Select the original advance for a return or advance settlement.")
+    issue = FinancePettyCashMovement.objects.select_for_update().filter(
+        pk=key, fund=fund, hospital_id=fund.hospital_id, movement_type="issue",
+        custodian_assignment_id=assignment, status="posted", transaction_date__lte=day,
+        journal_entry__hospital_id=fund.hospital_id, journal_entry__status="posted",
+    ).first()
+    if not issue or JournalEntry.objects.filter(reversal_of_id=issue.journal_entry_id).exists():
+        raise ValidationError("An unreversed posted advance for this custodian is required.")
+    if not historical and FinancePettyCashMovement.objects.filter(
+        fund=fund, custodian_assignment_id=assignment, movement_type="return",
+        status="posted", advance__isnull=True, counterpart_account_id=issue.counterpart_account_id,
+    ).exclude(journal_entry__reversal_entry__status="posted").exists():
+        raise ValidationError("Reconcile unlinked historical cash returns before expense clearance.")
+    if not amount or amount <= 0 or amount > issue.outstanding_advance():
+        raise ValidationError("Amount exceeds the outstanding advance or is not positive.")
+    if kind == "return" and account != issue.counterpart_account_id:
+        raise ValidationError("Return must reference the original advance account.")
+    return issue
+
+
+def _fund_position(movement):
+    if movement.fund.movements.filter(journal_entry__reversal_entry__status="posted",
+            journal_entry__reversal_entry__entry_date__gt=movement.transaction_date).exists():
+        raise ValidationError("A later posted fund correction exists.")
+    rows = FinancePettyCashMovement.objects.filter(
+        fund_id=movement.fund_id, hospital_id=movement.hospital_id, status="posted",
+    ).exclude(journal_entry__reversal_entry__status="posted").order_by("transaction_date", "posted_at", "pk")
+    balance = Decimal("0.00")
+    for row in rows:
+        if row.transaction_date > movement.transaction_date:
+            raise ValidationError("A later posted movement exists. Review the cash history first.")
+        if movement.movement_type == "opening_balance":
+            raise ValidationError("An opening must be the first posted fund movement.")
+        if row.movement_type == "settlement" and row.advance_id:
+            continue
+        if row.movement_type == "cash_count":
+            balance += row.amount if row.variance_is_excess else -row.amount
+        elif row.movement_type in ("opening_balance", "return", "replenishment"):
+            balance += row.amount
+        else:
+            balance -= row.amount
+    return balance
+
+
 @transaction.atomic
 def post_petty_cash_movement(*, movement, actor, request):
     # The optional counterpart is an outer join and cannot be locked by PostgreSQL.
@@ -1050,27 +1120,36 @@ def post_petty_cash_movement(*, movement, actor, request):
                 pk=movement.custodian_assignment_id,hospital_id=movement.hospital_id,
                 fund=movement.fund,custodian_id=movement.created_by_id,is_active=True).exists():
             raise ValidationError("Custodian assignment expired after preparation.")
-    if movement.movement_type == FinancePettyCashMovementType.ISSUE:
-        approval_limit(movement.hospital_id,movement.created_by_id,"petty_cash_issue",
-                       movement.amount,movement.transaction_date)
     if movement.status != FinancePettyCashMovementStatus.APPROVED:
         raise ValidationError({"status": "Only Finance-approved movements can post."})
+    policy = {}
+    if movement.movement_type == FinancePettyCashMovementType.ISSUE:
+        mandate = approval_limit(
+            movement.hospital_id,
+            movement.finance_approved_by_id,
+            "petty_cash_issue",
+            movement.amount,
+            movement.transaction_date, maker=movement.created_by_id,
+        )
+        policy = approval_evidence(mandate)
     if actor.id in {movement.created_by_id, movement.department_approved_by_id, movement.finance_approved_by_id}:
         raise ValidationError({"poster": "Poster must be independent of preparer and approvers."})
     fund_account = movement.fund.ledger_account
     if not fund_account or not fund_account.is_active or not fund_account.is_postable:
         raise ValidationError({"fund": "Configure an active postable petty-cash asset account before posting."})
+    if fund_account.hospital_id != movement.hospital_id or fund_account.account_type != "asset":
+        raise ValidationError("Cash ledger must be an asset in this hospital.")
+    if movement.counterpart_account_id == fund_account.pk:
+        raise ValidationError("Cash ledger and counterpart must be different accounts.")
+    balance = _fund_position(movement)
+    issue = None
+    if movement.advance_id or movement.movement_type == "return":
+        issue = _advance_for_clearance(movement.fund, movement.custodian_assignment_id,
+            movement.advance_id, movement.movement_type, movement.transaction_date,
+            movement.amount, movement.counterpart_account_id)
+    if not issue and movement.movement_type in ("issue", "settlement") and movement.amount > balance:
+        raise ValidationError("Insufficient posted cash for this movement.")
     if movement.movement_type == FinancePettyCashMovementType.COUNT:
-        balance = Decimal("0.00")
-        for row in FinancePettyCashMovement.objects.filter(fund=movement.fund,
-                hospital_id=movement.hospital_id,transaction_date__lte=movement.transaction_date,
-                status=FinancePettyCashMovementStatus.POSTED):
-            if row.movement_type == FinancePettyCashMovementType.COUNT:
-                balance += row.amount if row.variance_is_excess else -row.amount if row.variance_is_excess is False else Decimal("0.00")
-            elif row.movement_type in {FinancePettyCashMovementType.OPENING, FinancePettyCashMovementType.RETURN, FinancePettyCashMovementType.REPLENISHMENT}:
-                balance += row.amount
-            else:
-                balance -= row.amount
         variance = movement.physical_cash - balance
         if variance == 0:
             movement.amount = Decimal("0.00")
@@ -1101,6 +1180,19 @@ def post_petty_cash_movement(*, movement, actor, request):
     debit_id, credit_id = fund_account.id, account.id
     if movement.movement_type in {FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT} or movement.movement_type in {FinancePettyCashMovementType.VARIANCE, FinancePettyCashMovementType.COUNT} and not movement.variance_is_excess:
         debit_id, credit_id = account.id, fund_account.id
+    if issue and movement.movement_type == "settlement":
+        from .policy_bindings import release, valid_accounts
+
+        advance_account = issue.counterpart_account
+        mandate = release(movement.hospital_id, "mapping", movement.transaction_date,
+                          source_system="FR-FIN-PETTY", component="advance_settlement")
+        if (not advance_account or advance_account.hospital_id != movement.hospital_id
+                or not mandate or not valid_accounts(movement.hospital_id, mandate.terms)
+                or mandate.terms["debit_code"] != account.code
+                or mandate.terms["credit_code"] != advance_account.code):
+            raise ValidationError("An approved advance settlement mapping is required.")
+        credit_id = advance_account.pk
+        policy = {**policy, "mapping": str(mandate.pk), "advance": str(issue.pk)}
     preparer = User.objects.get(id=movement.created_by_id)
     finance_approver = User.objects.get(id=movement.finance_approved_by_id)
     entry = create_journal_entry(hospital_id=movement.hospital_id, actor=preparer, request=request, data={
@@ -1121,7 +1213,7 @@ def post_petty_cash_movement(*, movement, actor, request):
     movement.posted_at = timezone.now()
     movement.updated_by_id = actor.id
     movement.save()
-    record_audit_event(request=request, actor_user=actor, action="finance.petty_cash_movement.posted", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, after_snapshot={"journal_entry_id": str(entry.id), "status": movement.status})
+    record_audit_event(request=request, actor_user=actor, action="finance.petty_cash_movement.posted", module_code="FR-FIN", resource_type="FinancePettyCashMovement", resource_id=movement.id, after_snapshot={"journal_entry_id": str(entry.id), "status": movement.status, **policy})
     return movement
 
 
@@ -2022,6 +2114,8 @@ def update_draft_journal_entry(*, hospital_id, entry_id, actor, request, data):
         raise NotFound("Journal entry was not found.")
     if entry.status != JournalEntryStatus.DRAFT:
         raise ValidationError({"status": "Only draft journal entries can be edited."})
+    if entry.source_system == "FR-FIN-BILLING":
+        raise ValidationError("Imported journal lines are bound to the approved event.")
     if entry.reversal_of_id:
         raise ValidationError("Reversal lines and source identity must remain unchanged.")
     period_id = data.get("period_id", entry.period_id)
@@ -2185,8 +2279,11 @@ def approve_journal_entry(*, hospital_id, entry_id, actor, request):
             }
         )
     mandate = None
+    policy = {}
     if entry.source_system=="FR-FIN-ADJUSTMENT":
-        mandate = approval_limit(hospital_id,actor.id,"financial_adjustment",entry.total_debit,entry.entry_date)
+        mandate = approval_limit(hospital_id, actor.id, "financial_adjustment", entry.total_debit,
+                                 entry.entry_date, submitted=entry.submitted_at, maker=entry.created_by_id)
+        policy = approval_evidence(mandate)
     entry.status = JournalEntryStatus.APPROVED
     entry.approved_by_id = actor.id
     entry.approved_at = timezone.now()
@@ -2210,7 +2307,7 @@ def approve_journal_entry(*, hospital_id, entry_id, actor, request):
         after_snapshot={
             "status": entry.status,
             "submitted_by_id": str(entry.submitted_by_id),
-            "approval_policy": str(mandate.pk) if mandate else None,
+            **policy,
         },
     )
     return entry
@@ -2275,14 +2372,20 @@ def reverse_journal_entry(
     )
     if original is None:
         raise NotFound("Journal entry was not found.")
-    if ReceivableInvoice.objects.filter(journal_entry_id=original.id).exists() or PayableInvoice.objects.filter(journal_entry_id=original.id).exists():
-        raise ValidationError(
-            {"journal": "Invoice journals must use the credit or cancellation workflow."}
-        )
+    from apps.insurance.reversals import check_reversal
+
+    check_reversal(original, actor)
+    if PayableInvoice.objects.filter(journal_entry_id=original.id).exists():
+        raise ValidationError({"journal": "Invoice journals must use the credit or cancellation workflow."})
+    linked_ar = ReceivableInvoice.objects.select_for_update().filter(journal_entry_id=original.id).first()
+    if linked_ar:
+        from apps.billing.corrections import reversal_clearance
+
+        if linked_ar.hospital_id != hospital_id:
+            raise ValidationError("Receivable hospital mismatch.")
+        reversal_clearance(linked_ar, actor)
     if original.reversal_of_id:
         raise ValidationError("A reversal cannot itself be reversed. Use a reviewed adjustment.")
-    if hasattr(original,"expense_payout"):
-        raise ValidationError("Resolve the linked provider settlement before reversing this payment.")
     if SubledgerAllocation.objects.filter(
         voucher__journal_entry_id=original.id, reversed_at__isnull=True
     ).exists():
@@ -2322,6 +2425,9 @@ def reverse_journal_entry(
             or sum(line.credit for line in original_lines)!=original.total_credit
             or original.total_debit!=original.total_credit):
         raise ValidationError("Original journal totals do not match the posted lines.")
+    from .source_reversals import clearance, reserve
+
+    instruction = clearance(original, request, reversal_date, reason.strip())
     reversal = JournalEntry.objects.create(
         hospital_id=hospital_id,
         period=period,
@@ -2337,6 +2443,7 @@ def reverse_journal_entry(
         created_by_id=actor.id,
         updated_by_id=actor.id,
     )
+    reserve(reversal, instruction)
     for line in original_lines:
         JournalLine.objects.create(
             entry=reversal,
@@ -2403,8 +2510,18 @@ def post_journal_entry(
         raise ValidationError(
             {"status": "Only approved journal entries can be posted."}
         )
+    approval_policy = {}
+    if entry.source_system == "FR-FIN-BILLING":
+        from .billing_intake import validate_journal
+
+        validate_journal(entry)
     if entry.source_system == "FR-FIN-ADJUSTMENT":
-        approval_limit(hospital_id,entry.approved_by_id,"financial_adjustment",entry.total_debit,entry.entry_date)
+        mandate = approval_limit(
+            hospital_id, entry.approved_by_id, "financial_adjustment",
+            entry.total_debit, entry.entry_date, submitted=entry.submitted_at,
+            decision_at=entry.approved_at, maker=entry.created_by_id,
+        )
+        approval_policy = approval_evidence(mandate)
     if entry.source_system == "FR-FIN-ADJUSTMENT" and actor.id in {
         entry.created_by_id,
         entry.submitted_by_id,
@@ -2445,6 +2562,9 @@ def post_journal_entry(
                 != Counter(source.lines.values_list("account_id","cost_centre_id","debit","credit"))
                 or SubledgerAllocation.objects.filter(voucher__journal_entry=source,reversed_at__isnull=True).exists()):
             raise ValidationError("Reversal does not exactly offset the original unallocated journal.")
+        from .source_reversals import clearance
+
+        clearance(source, request, entry.entry_date, entry.reversal_reason, entry)
     account_ids = {line.account_id for line in lines}
     accounts = {
         account.id: account
@@ -2501,6 +2621,22 @@ def post_journal_entry(
             "updated_at",
         ]
     )
+    if entry.reversal_of_id:
+        from .billing_intake import journal_sync
+        from .models import ReceivableInvoice as BillingReceivable
+        from apps.insurance.reversals import check_reversal
+
+        check_reversal(entry.reversal_of, actor, entry, request)
+
+        linked = BillingReceivable.objects.select_for_update().filter(
+            hospital_id=hospital_id, journal_entry_id=entry.reversal_of_id, source_system="FR-BIL",
+        ).first()
+        if linked:
+            from apps.billing.corrections import cancel_final, reversal_clearance
+
+            bill, review = reversal_clearance(linked, actor)
+            journal_sync(linked, entry, actor, request, reversal=True)
+            cancel_final(bill, review)
     record_audit_event(
         request=request,
         actor_user=actor,
@@ -2513,6 +2649,7 @@ def post_journal_entry(
             "status": entry.status,
             "total_debit": str(debit),
             "total_credit": str(credit),
+            **approval_policy,
         },
     )
     return entry
@@ -2760,6 +2897,9 @@ def close_fiscal_year(*, hospital_id, fiscal_year_id, actor, request):
         raise ValidationError({"fiscal_year_id": "Fiscal year was not found."})
     if fiscal_year.status == FiscalYearStatus.CLOSED:
         return fiscal_year
+    policy = enforce_released_stage(
+        hospital_id, actor.id, "fiscal_year_close", Decimal("0"), timezone.localdate(),
+    )
     from .close_controls import year_issues
 
     issues = year_issues(fiscal_year)
@@ -2814,7 +2954,7 @@ def close_fiscal_year(*, hospital_id, fiscal_year_id, actor, request):
         resource_type="FiscalYear",
         resource_id=fiscal_year.id,
         before_snapshot=before,
-        after_snapshot={"status": fiscal_year.status},
+        after_snapshot={"status": fiscal_year.status, **policy},
     )
     return fiscal_year
 
@@ -2830,6 +2970,9 @@ def close_financial_period(*, hospital_id, period_id, actor, request):
         raise ValidationError({"period_id": "Financial period was not found."})
     if period.status == FinancialPeriodStatus.CLOSED:
         return period
+    policy = enforce_released_stage(
+        hospital_id, actor.id, "period_close", Decimal("0"), timezone.localdate(),
+    )
     from .close_controls import assert_period_ready
 
     assert_period_ready(period)
@@ -2867,7 +3010,7 @@ def close_financial_period(*, hospital_id, period_id, actor, request):
         resource_type="FinancialPeriod",
         resource_id=period.id,
         before_snapshot=before,
-        after_snapshot={"status": period.status},
+        after_snapshot={"status": period.status, **policy},
     )
     return period
 
@@ -2892,6 +3035,9 @@ def reopen_financial_period(*, hospital_id, period_id, actor, request, reason, r
         closed_at=period.closed_at,
     ).exclude(created_by_id=actor.id).exists():
         raise ValidationError("Independent approval for this closure is required.")
+    policy = enforce_released_stage(
+        hospital_id, actor.id, "period_reopen", Decimal("0"), timezone.localdate(),
+    )
     _lock_and_validate_period_fiscal_year(period)
     # Legacy periods may have no explicit year. Serialize with close_fiscal_year.
     overlapping = FiscalYear.objects.select_for_update().filter(
@@ -2908,7 +3054,7 @@ def reopen_financial_period(*, hospital_id, period_id, actor, request, reason, r
     record_audit_event(
         request=request, actor_user=actor, action="finance.period.reopened",
         module_code="FR-FIN", resource_type="FinancialPeriod", resource_id=period.id,
-        before_snapshot=before, after_snapshot={"status": period.status}, reason=reason,
+        before_snapshot=before, after_snapshot={"status": period.status, **policy}, reason=reason,
     )
     return period
 

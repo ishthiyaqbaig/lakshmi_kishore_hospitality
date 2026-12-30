@@ -148,3 +148,38 @@ def cash_categories(hospital,lines):
             unresolved+=1
         totals[group]+=line["debit"]-line["credit"]
     return {k:str(v) for k,v in totals.items()},unresolved
+
+
+def statement_controls(hospital, report, scope, accounts, lines, problems, opening=False):
+    """Match a reviewed statement to its exact filters, line set and account totals."""
+    import hashlib
+    from .configuration import binding, fingerprint
+
+    digest = hashlib.sha256()
+    entries = JournalEntry.objects.filter(hospital_id=hospital, pk__in=lines.values("entry_id"))
+    if invalid_headers(entries).exists():
+        problems.append("Posted entry totals do not reconcile to journal lines.")
+    for values in lines.order_by("pk").values_list(
+        "pk", "entry_id", "entry__entry_date", "account_id", "account__account_type",
+        "cost_centre_id", "debit", "credit"
+    ).iterator():
+        digest.update(fingerprint(list(map(str, values))).encode())
+    key = fingerprint({
+        "hospital": str(hospital), "report": report, "scope": scope,
+        "lines": digest.hexdigest(),
+        "totals": sorted(fingerprint({k: str(v) for k,v in row.items()}) for row in accounts),
+    })
+    config = binding(hospital, "reporting")
+    controls = config.get("statements", {})
+    expected = controls.get(key) if isinstance(controls, dict) else None
+    if not isinstance(expected, dict):
+        expected = {}
+    if expected.get("reconciled") is not True or not expected.get("reference"):
+        problems.append("No reviewed source reconciliation matches this statement.")
+    if expected.get("classification_verified") is not True:
+        problems.append("Account classifications await confirmation.")
+    if opening and expected.get("opening_verified") is not True:
+        problems.append("Opening balances await reconciliation.")
+    return {"complete": not problems, "completeness_reasons": problems,
+            "control_digest": key, "control_reference": expected.get("reference"),
+            "opening_balances_complete": opening and expected.get("opening_verified") is True}

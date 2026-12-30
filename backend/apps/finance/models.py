@@ -1870,6 +1870,23 @@ class FinancePettyCashMovementStatus(models.TextChoices):
 class FinancePettyCashMovement(DecoupledAuditableModel):
     """Controlled, auditable petty-cash activity. No movement is implicit."""
 
+    advance = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT,
+                                related_name="clearances")
+
+    @property
+    def posted_offset(self):
+        if not self.journal_entry_id:
+            return None
+        offset = getattr(self.journal_entry, "reversal_entry", None)
+        if offset and offset.hospital_id == self.hospital_id and offset.status == "posted":
+            return offset.pk
+        return None
+
+    def outstanding_advance(self):
+        used = self.clearances.filter(hospital_id=self.hospital_id, fund_id=self.fund_id,
+            status="posted").exclude(journal_entry__reversal_entry__status="posted").aggregate(total=models.Sum("amount"))["total"]
+        return self.amount - (used or Decimal("0.00"))
+
     hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT, related_name="finance_petty_cash_movements")
     fund = models.ForeignKey(FinancePettyCashFund, on_delete=models.PROTECT, related_name="movements")
     movement_type = models.CharField(max_length=20, choices=FinancePettyCashMovementType.choices)
@@ -2447,6 +2464,7 @@ class FinanceCorrectionEvent(DecoupledAuditableModel):
     statement = models.ForeignKey(FinanceBankStatementLine, null=True, on_delete=models.PROTECT)
     original = models.OneToOneField("self", null=True, on_delete=models.PROTECT, related_name="outcome")
     recorded_at = models.DateTimeField()
+    match_evidence = models.JSONField(default=dict, blank=True)
     action = models.CharField(max_length=16)
     reason = models.CharField(max_length=1000)
     authority = models.CharField(max_length=200, blank=True)
@@ -2485,7 +2503,7 @@ class FinancePolicyProposal(DecoupledAuditableModel):
     hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT)
     kind = models.CharField(max_length=20, choices=[("tax", "Tax"), ("approval", "Approval"),
                                                    ("cash_flow", "Cash flow"), ("mapping", "Account mapping"),
-                                                   ("numbering", "Voucher numbering")])
+                                                   ("numbering", "Voucher numbering"), ("binding", "Configuration release")])
     name = models.CharField(max_length=120)
     version = models.PositiveIntegerField()
     effective_from = models.DateField()
@@ -2598,3 +2616,19 @@ class FinancePettyCashCustodianAssignment(DecoupledAuditableModel):
 
     def delete(self, *args, **kwargs):
         raise PermissionError("Petty cash custodian assignment history cannot be deleted.")
+
+
+class FinanceReversalEvidence(models.Model):
+    """Immutable reviewed instruction bound to the compensating journal."""
+    reversal = models.OneToOneField(JournalEntry, primary_key=True, on_delete=models.PROTECT)
+    hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT)
+    digest = models.CharField(max_length=64)
+    reference = models.CharField(max_length=200)
+    provider_return = models.CharField(max_length=200, null=True)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["hospital", "provider_return"],
+                                    name="fin_unique_provider_return"),
+        ]

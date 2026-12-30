@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import corrections, governance, payable_support, payouts, reviews, tax_register
+from . import source_reversals, corrections, governance, payable_support, payouts, reviews, tax_register
 from .views import (
     BalanceSheetView,
     CashFlowMovementView,
@@ -103,6 +103,7 @@ urlpatterns = [
     path("payables/<uuid:pk>/documents/", payable_support.DocumentsView.as_view()),
     path("payables/<uuid:pk>/documents/<uuid:document_id>/download/", payable_support.DownloadView.as_view()),
     path("payables/<uuid:pk>/documents/<uuid:document_id>/rescan/", payable_support.RescanView.as_view()),
+    path("release-catalog/", reviews.ReleaseCatalog.as_view()),
     path("policy-proposals/", reviews.PolicyView.as_view()),
     path("policy-proposals/<uuid:pk>/decisions/", governance.PolicyDecision.as_view()),
     path("reports/tax/", reviews.TaxReadiness.as_view()),
@@ -171,6 +172,7 @@ urlpatterns = [
         FinancePettyCashCustodianRevokeView.as_view(),
         name="fin-petty-cash-custodian-revoke",
     ),
+    path("petty-cash-movements/link-return/", source_reversals.HistoricalReturn.as_view()),
     path("petty-cash-movements/", FinancePettyCashMovementListCreateView.as_view(), name="fin-petty-cash-movements"),
     path("petty-cash-movements/<uuid:movement_id>/submit/", FinancePettyCashMovementSubmitView.as_view(), name="fin-petty-cash-movement-submit"),
     path("petty-cash-movements/<uuid:movement_id>/department-approve/", FinancePettyCashMovementDepartmentApproveView.as_view(), name="fin-petty-cash-movement-department-approve"),

@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from django.conf import settings
+from .configuration import binding as released_values
 from django.db import connection, transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -37,10 +37,10 @@ def permission(request, resource, action):
 
 
 def authority(hospital, actor, role, kind):
-    grants = getattr(settings, "FINANCE_POLICY_AUTHORITIES", {})
+    grants = released_values(hospital, "appointments")
     today = timezone.localdate()
     try:
-        entry = grants[str(hospital)][str(actor)][kind][role]
+        entry = grants[str(actor)][kind][role]
         reference = entry["reference"]
         if (
             isinstance(reference, str)
@@ -100,6 +100,8 @@ def record(request, row, action, status, reason, reference):
 ROLES = {
     "review": "policy_review",
     "reject": "policy_review",
+    "clarify": "policy_review",
+    "revoke": "policy_activation",
     "legal": "policy_legal",
     "approve": "policy_owner",
     "activate": "policy_activation",
@@ -107,6 +109,7 @@ ROLES = {
 }
 STEPS = {
     "submit": (("DRAFT",), "SUBMITTED"),
+    "assign_review": (("SUBMITTED",), "SUBMITTED"),
     "review": (("SUBMITTED",), "UNDER_REVIEW"),
     "withdraw": (("DRAFT", "SUBMITTED", "UNDER_REVIEW", "APPROVED"), "WITHDRAWN"),
     "reject": (("SUBMITTED", "UNDER_REVIEW"), "REJECTED"),
@@ -114,6 +117,8 @@ STEPS = {
     "approve": (("UNDER_REVIEW",), "APPROVED"),
     "activate": (("APPROVED",), "ACTIVE"),
     "expire": (("EXPIRED",), "EXPIRED"),
+    "clarify": (("UNDER_REVIEW",), "CLARIFICATION_REQUESTED"),
+    "revoke": (("ACTIVE",), "REVOKED"),
 }
 
 
@@ -150,9 +155,33 @@ class PolicyDecision(FinanceScopedView):
         prior = {e.action: e for e in row.events.all()}
         before, after = STEPS[action]
         require(
-            state(row) in before and action not in prior,
+            state(row) in before and (action == "assign_review" or action not in prior),
             "Invalid or repeated transition.",
         )
+        if action == "assign_review":
+            reviewer = serializers.UUIDField().run_validation(request.data.get("reviewer_id"))
+            require(reviewer != actor, "The maker cannot be assigned to review.")
+            authority(hospital, reviewer, "policy_review", row.kind)
+            reference = str(reviewer)
+        if action in ("review", "reject") and state(row) == "SUBMITTED":
+            assignment = prior.get("assign_review")
+            if assignment and assignment.authority != str(actor):
+                raise PermissionDenied("This proposal is assigned to another reviewer.")
+        if action in ("approve", "activate"):
+            newer = FinancePolicyProposal.objects.filter(
+                hospital_id=hospital, kind=row.kind, name=row.name, version__gt=row.version
+            ).prefetch_related("events")
+            require(
+                not any(state(candidate) in {"SUBMITTED", "UNDER_REVIEW", "APPROVED", "ACTIVE"} for candidate in newer),
+                "A newer version is already in review or released.",
+            )
+        legal_required = row.kind == "tax" or (
+            row.kind == "binding" and row.terms.get("category") == "tax_inputs"
+        )
+        if row.kind == "binding" and action in ("submit", "review", "legal", "approve", "activate"):
+            from .configuration import validate_binding
+
+            validate_binding(hospital, row)
         if action == "submit" and row.kind == "tax":
             validate_rules(row.terms.get("rules"))
             require(
@@ -180,14 +209,14 @@ class PolicyDecision(FinanceScopedView):
                     and int(spec["first"])<10**int(spec["width"]),
                     "Specify a voucher type, prefix, first sequence number and valid digit width.")
         if action == "legal":
-            require(row.kind == "tax", "Tax proposals only.")
+            require(legal_required, "Tax proposals only.")
         if action in ("approve", "legal") and actor in [
             e.created_by_id for e in prior.values()
         ]:
             raise PermissionDenied(
                 "Use an independent reviewer, legal signatory and owner."
             )
-        if action == "approve" and row.kind == "tax":
+        if action == "approve" and legal_required:
             require("legal" in prior, "Independent tax/legal approval required.")
         if action == "activate":
             today = timezone.localdate()
@@ -195,7 +224,7 @@ class PolicyDecision(FinanceScopedView):
             if actor == prior["approve"].created_by_id:
                 raise PermissionDenied("Owner may not release their approval.")
             for step in ["review", "approve"] + (
-                ["legal"] if row.kind == "tax" else []
+                ["legal"] if legal_required else []
             ):
                 e = prior[step]
                 require(

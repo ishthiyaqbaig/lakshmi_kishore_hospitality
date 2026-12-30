@@ -829,10 +829,11 @@ class FinancePettyCashFundSerializer(serializers.ModelSerializer):
 
         from .models import FinancePettyCashMovementType
 
-        rows = obj.movements.filter(status=FinancePettyCashMovementStatus.POSTED)
+        rows = obj.movements.filter(status=FinancePettyCashMovementStatus.POSTED).exclude(
+            journal_entry__reversal_entry__status="posted")
         plus = rows.filter(movement_type__in=[FinancePettyCashMovementType.OPENING, FinancePettyCashMovementType.RETURN, FinancePettyCashMovementType.REPLENISHMENT]).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         plus += rows.filter(movement_type=FinancePettyCashMovementType.COUNT, variance_is_excess=True).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        minus = rows.filter(movement_type__in=[FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT]).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        minus = rows.filter(advance__isnull=True, movement_type__in=[FinancePettyCashMovementType.ISSUE, FinancePettyCashMovementType.SETTLEMENT]).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         minus += rows.filter(movement_type=FinancePettyCashMovementType.COUNT, variance_is_excess=False).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         return str(plus - minus)
 
@@ -1027,6 +1028,15 @@ class JournalLineInputSerializer(serializers.Serializer):
 
 
 class FinancePettyCashMovementSerializer(serializers.ModelSerializer):
+    advance_id = serializers.UUIDField(required=False, allow_null=True)
+    posted_offset = serializers.UUIDField(read_only=True, allow_null=True)
+    outstanding = serializers.SerializerMethodField()
+
+    def get_outstanding(self, obj):
+        if obj.movement_type == "issue" and obj.status == "posted" and not obj.posted_offset:
+            return str(obj.outstanding_advance())
+        return None
+
     fund_id = serializers.UUIDField()
     period_id = serializers.UUIDField()
     amount = serializers.DecimalField(
@@ -1040,7 +1050,7 @@ class FinancePettyCashMovementSerializer(serializers.ModelSerializer):
     class Meta:
         model = FinancePettyCashMovement
         fields = [
-            "id", "fund_id", "movement_type", "transaction_date", "period_id",
+            "id", "fund_id", "advance_id", "outstanding", "posted_offset", "movement_type", "transaction_date", "period_id",
             "amount", "physical_cash", "counterpart_account_id", "variance_is_excess",
             "custodian_assignment_id", "description", "source_reference", "status",
             "department_approved_by_id", "finance_approved_by_id", "rejection_reason",

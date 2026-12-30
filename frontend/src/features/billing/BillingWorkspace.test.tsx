@@ -12,6 +12,7 @@ const mockApi = vi.hoisted(() => ({
   replayRejectedInbox: vi.fn(),
   listBillingInvoicesPage: vi.fn(),
   getBillingInvoiceDetail: vi.fn(),
+  getBillingFinanceHandoff: vi.fn(),
   createDraftBillingInvoice: vi.fn(),
   finalizeBillingInvoice: vi.fn(),
   cancelBillingInvoice: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("./api", async () => {
     replayRejectedInbox: mockApi.replayRejectedInbox,
     listBillingInvoicesPage: mockApi.listBillingInvoicesPage,
     getBillingInvoiceDetail: mockApi.getBillingInvoiceDetail,
+    getBillingFinanceHandoff: mockApi.getBillingFinanceHandoff,
     createDraftBillingInvoice: mockApi.createDraftBillingInvoice,
     finalizeBillingInvoice: mockApi.finalizeBillingInvoice,
     cancelBillingInvoice: mockApi.cancelBillingInvoice,
@@ -140,6 +142,22 @@ describe("BillingWorkspace (Portal 14)", () => {
     mockApi.listBillingInvoicesPage.mockResolvedValue({
       items: [],
       totalCount: 0,
+    });
+    mockApi.getBillingFinanceHandoff.mockResolvedValue({
+      invoice_id: "inv-1",
+      state: "pending",
+      finance_acknowledged: false,
+      message: "Finance has not acknowledged or posted this event.",
+      event: {
+        event_id: "event-1",
+        event_type: "billing.invoice.finalized.v1",
+        schema_version: 1,
+        source_invoice_version: 1,
+        status: "pending",
+        last_error_code: null,
+        occurred_at: "2026-12-05T10:00:00Z",
+        published_at: null,
+      },
     });
     mockApi.listServiceCatalog.mockResolvedValue([
       {
@@ -665,6 +683,9 @@ describe("BillingWorkspace (Portal 14)", () => {
     expect(
       await screen.findByText(/Invoice INV-2026-001050 finalized \(Net INR 500\.00\)\./i),
     ).toBeInTheDocument();
+    expect(await screen.findByText("Finance GL handoff")).toBeInTheDocument();
+    expect(await screen.findByText("pending", { exact: true })).toBeInTheDocument();
+    expect(mockApi.getBillingFinanceHandoff).toHaveBeenCalledWith("inv-a2-1");
     expect(screen.queryByRole("button", { name: "Finalize Invoice" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel Draft" })).not.toBeInTheDocument();
   });

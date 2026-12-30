@@ -192,6 +192,124 @@ def ledger():
     )
 
 
+
+def _synthetic_policy_release(hospital, kind, terms):
+    """Seed immutable evidence for tests of consumers, not of the governance API."""
+    from .governance import append_evidence
+    from .models import FinancePolicyEvent, FinancePolicyProposal
+
+    users = [
+        User.objects.create_user(
+            f"test-policy-{uuid.uuid4().hex}",
+            identity_type=IdentityType.STAFF,
+            account_state=AccountState.ACTIVE,
+            is_active=True,
+        )
+        for _ in range(4)
+    ]
+    with transaction.atomic():
+        proposal = FinancePolicyProposal.objects.create(
+            hospital=hospital, kind=kind, name=f"Synthetic {uuid.uuid4()}",
+            terms=terms, version=1, effective_from=date(2026, 1, 1),
+            owner_reference="TEST ONLY", created_by_id=users[0].pk,
+        )
+        for index, (action, state) in enumerate((
+            ("submit", "SUBMITTED"), ("review", "UNDER_REVIEW"),
+            ("approve", "APPROVED"), ("activate", "ACTIVE"),
+        )):
+            append_evidence(FinancePolicyEvent(
+                proposal=proposal, sequence=index + 1, action=action, state=state,
+                reason="Synthetic consumer test", authority="TEST ONLY",
+                created_by_id=users[index].pk,
+            ))
+    return proposal
+
+
+def _synthetic_posting_mapping(**fields):
+    mapping = FinancePostingMapping.objects.create(**fields)
+    _synthetic_policy_release(mapping.hospital, "mapping", {
+        "source_system": mapping.source_system, "component": mapping.component,
+        "debit_code": mapping.debit_account.code, "credit_code": mapping.credit_account.code,
+    })
+    return mapping
+
+
+def _synthetic_approval_limit(settings, hospital, user, stage):
+    terms = {
+        "stage": stage, "role_reference": "TEST", "limit_reference": "TEST",
+        "delegation": "none", "escalation": "none",
+    }
+    policy = _synthetic_policy_release(hospital, "approval", terms)
+    today = timezone.localdate().isoformat()
+    settings.FINANCE_LIMIT_AUTHORITIES = {
+        str(hospital.pk): {str(user.pk): {str(policy.pk): {
+            "approved": True, "terms": terms, "from": today, "until": today,
+            "maximum": "1000.00",
+        }}},
+    }
+    return policy
+
+
+@pytest.mark.django_db
+def test_released_period_close_policy_requires_current_mandate(ledger, settings):
+    from rest_framework.exceptions import PermissionDenied
+
+    from .services import close_financial_period
+
+    policy = _synthetic_approval_limit(settings, ledger.hospital, ledger.reviewer, "period_close")
+    args = {"hospital_id": ledger.hospital.pk, "period_id": ledger.period.pk, "request": None}
+    with pytest.raises(PermissionDenied):
+        close_financial_period(actor=ledger.actor, **args)
+    ledger.period.refresh_from_db()
+    assert ledger.period.status == "open"
+    assert close_financial_period(actor=ledger.reviewer, **args).status == "closed"
+    event = AuditEvent.objects.get(action="finance.period.closed", resource_id=ledger.period.pk)
+    assert event.after_snapshot["approval_policy_id"] == str(policy.pk)
+
+
+@pytest.mark.django_db
+def test_released_fiscal_year_close_policy_requires_current_mandate(ledger, settings):
+    from rest_framework.exceptions import PermissionDenied
+
+    from .services import close_financial_period
+
+    policy = _synthetic_approval_limit(
+        settings, ledger.hospital, ledger.reviewer, "fiscal_year_close"
+    )
+    year = create_fiscal_year(
+        hospital_id=ledger.hospital.pk,
+        actor=ledger.actor,
+        request=None,
+        data={
+            "name": "Synthetic policy close",
+            "starts_on": ledger.period.starts_on,
+            "ends_on": ledger.period.ends_on,
+        },
+    )
+    ledger.period.fiscal_year = year
+    ledger.period.save(update_fields=["fiscal_year"])
+    close_financial_period(
+        hospital_id=ledger.hospital.pk,
+        period_id=ledger.period.pk,
+        actor=ledger.actor,
+        request=None,
+    )
+    args = {
+        "hospital_id": ledger.hospital.pk,
+        "fiscal_year_id": year.pk,
+        "request": None,
+    }
+    with pytest.raises(PermissionDenied):
+        close_fiscal_year(actor=ledger.actor, **args)
+    year.refresh_from_db()
+    assert year.status == "open"
+    assert close_fiscal_year(actor=ledger.reviewer, **args).status == "closed"
+    event = AuditEvent.objects.get(
+        action="finance.fiscal_year.closed", resource_id=year.pk
+    )
+    assert event.after_snapshot["approval_policy_id"] == str(policy.pk)
+
+
 def _finance_dashboard_api_client(
     *, user, hospital, grant_report_permission=True, extra_permissions=()
 ):
@@ -337,6 +455,10 @@ def _approve_and_post_entry(ledger, entry, *, hospital_id=None):
         actor=ledger.actor,
         request=None,
     )
+
+
+def _finance_receipt_fixture(ledger, **fields):
+    return _approve_and_post_voucher(ledger, FinanceVoucher.objects.create(**fields))
 
 
 def _approve_and_post_voucher(ledger, voucher):
@@ -1244,7 +1366,7 @@ def test_fiscal_year_rejects_overlap_and_closes_only_after_periods(ledger):
         )
     ledger.period.fiscal_year = year
     ledger.period.save(update_fields=["fiscal_year"])
-    with pytest.raises(ValidationError, match="periods.*must be closed"):
+    with pytest.raises(ValidationError, match="Open period Explicit test period"):
         close_fiscal_year(
             hospital_id=ledger.hospital.id,
             fiscal_year_id=year.id,
@@ -1492,7 +1614,7 @@ def test_payroll_batch_uses_hospital_configured_mapping_and_replay_is_single_pos
         account_type=AccountType.LIABILITY,
     )
     for component in ("gross_expense", "salary_payable"):
-        FinancePostingMapping.objects.create(
+        _synthetic_posting_mapping(
             hospital=ledger.hospital,
             source_system="FR-PRL",
             component=component,
@@ -1554,7 +1676,7 @@ def test_settlement_outbox_uses_explicit_mapping_and_replay_posts_once(ledger):
         name="Configured receivable credit",
         account_type=AccountType.ASSET,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-INS",
         component="settled_amount",
@@ -2391,7 +2513,8 @@ def test_department_revenue_expense_report_is_hospital_scoped_and_permissioned(
 
 
 @pytest.mark.django_db
-def test_financial_adjustment_requires_distinct_preparer_approver_and_poster(ledger):
+def test_financial_adjustment_requires_distinct_preparer_approver_and_poster(ledger, settings):
+    _synthetic_approval_limit(settings, ledger.hospital, ledger.reviewer, "financial_adjustment")
     entry = create_journal_entry(
         hospital_id=ledger.hospital.id,
         actor=ledger.actor,
@@ -5722,11 +5845,12 @@ def test_period_reopen_requires_second_actor_and_current_closure(ledger):
     args = dict(hospital_id=ledger.hospital.id, actor=ledger.actor, request=None)
     year = create_fiscal_year(**args, data={"name": "Legacy coverage",
         "starts_on": ledger.period.starts_on, "ends_on": ledger.period.ends_on})
-    close_fiscal_year(**args, fiscal_year_id=year.id)
-    assert reviewer.post(queue+pending+"/approve/", body, format="json").status_code == 400
+    with pytest.raises(ValidationError, match="Period reopening awaits review"):
+        close_fiscal_year(**args, fiscal_year_id=year.id)
+    assert reviewer.post(queue+pending+"/approve/", body, format="json").status_code == 200
     ledger.period.refresh_from_db()
-    assert ledger.period.status == "closed"
-    assert reviewer.get(queue).data["data"][0]["decision"] == "pending"
+    assert ledger.period.status == "open"
+    assert reviewer.get(queue).data["data"][0]["decision"] == "approved"
 
 
 @pytest.mark.django_db
@@ -7265,7 +7389,7 @@ def test_procurement_handoff_scope_amount_replay_and_schedule(ledger, finance_ap
     from apps.administration.models import SystemConfiguration
 
     liability = FinanceAccount.objects.create(hospital=hospital, code="TEST-PRO", name="AP", account_type="liability")
-    FinancePostingMapping.objects.create(hospital=hospital, source_system="FR-FIN", component="ap_invoice",
+    _synthetic_posting_mapping(hospital=hospital, source_system="FR-FIN", component="ap_invoice",
                                         debit_account=ledger.cash, credit_account=liability)
     payload = {"invoice_id": str(payable.pk)}
     assert finance_api_client.post(base+"submit/",payload,format="json").status_code == 200
@@ -7583,7 +7707,7 @@ def test_ar_posting_allocation_and_reversal_preserve_journal_and_balances(
         name="Synthetic AR control",
         account_type=AccountType.ASSET,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-FIN",
         component="ar_invoice",
@@ -7742,7 +7866,7 @@ def test_ap_posting_and_payment_allocation_preserve_accounting_and_balances(
         name="Synthetic expense",
         account_type=AccountType.EXPENSE,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-FIN",
         component="ap_invoice",
@@ -7889,14 +8013,14 @@ def test_ar_ap_reconciliation_accounts_for_unallocated_advances_and_reversals(
         name="Synthetic reconciliation expense",
         account_type=AccountType.EXPENSE,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-FIN",
         component="ar_invoice",
         debit_account=ar_control,
         credit_account=ledger.revenue,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-FIN",
         component="ap_invoice",
@@ -8093,7 +8217,7 @@ def test_concurrent_allocations_cannot_overdraw_posted_receipt(
         name="Synthetic race AR control",
         account_type=AccountType.ASSET,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-FIN",
         component="ar_invoice",
@@ -8116,7 +8240,7 @@ def test_concurrent_allocations_cannot_overdraw_posted_receipt(
         )
         for index in (1, 2)
     ]
-    voucher = FinanceVoucher.objects.create(
+    voucher = _finance_receipt_fixture(ledger,
         hospital=ledger.hospital,
         voucher_number="RACE-RCPT-1",
         voucher_type="receipt",
@@ -8126,7 +8250,6 @@ def test_concurrent_allocations_cannot_overdraw_posted_receipt(
         amount=Decimal("150.00"),
         debit_account=ledger.cash,
         credit_account=control,
-        status=FinanceVoucherStatus.POSTED,
     )
     session = UserSession.objects.get(user=ledger.actor)
     barrier = Barrier(2)
@@ -8577,7 +8700,7 @@ def test_allocation_idempotency_key_reuse_with_different_payload_is_rejected(
         name="Synthetic idempotency AR control",
         account_type=AccountType.ASSET,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-FIN",
         component="ar_invoice",
@@ -8599,7 +8722,7 @@ def test_allocation_idempotency_key_reuse_with_different_payload_is_rejected(
         amount=Decimal("100.00"),
         status=SubledgerStatus.POSTED,
     )
-    voucher = FinanceVoucher.objects.create(
+    voucher = _finance_receipt_fixture(ledger,
         hospital=ledger.hospital,
         voucher_number="IDEMP-RCPT-1",
         voucher_type="receipt",
@@ -8609,7 +8732,6 @@ def test_allocation_idempotency_key_reuse_with_different_payload_is_rejected(
         amount=Decimal("100.00"),
         debit_account=ledger.cash,
         credit_account=control,
-        status=FinanceVoucherStatus.POSTED,
     )
     payload = {
         "voucher_id": str(voucher.id),
@@ -8654,7 +8776,7 @@ def test_allocation_cannot_exceed_invoice_outstanding_across_vouchers(
         name="Synthetic outstanding AR control",
         account_type=AccountType.ASSET,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-FIN",
         component="ar_invoice",
@@ -8677,7 +8799,7 @@ def test_allocation_cannot_exceed_invoice_outstanding_across_vouchers(
         status=SubledgerStatus.POSTED,
     )
     vouchers = [
-        FinanceVoucher.objects.create(
+        _finance_receipt_fixture(ledger,
             hospital=ledger.hospital,
             voucher_number=f"OUTSTANDING-RCPT-{number}",
             voucher_type="receipt",
@@ -8687,7 +8809,6 @@ def test_allocation_cannot_exceed_invoice_outstanding_across_vouchers(
             amount=amount,
             debit_account=ledger.cash,
             credit_account=control,
-            status=FinanceVoucherStatus.POSTED,
         )
         for number, amount in ((2, Decimal("30.00")), (3, Decimal("50.00")))
     ]
@@ -8738,7 +8859,7 @@ def test_voucher_cannot_be_allocated_across_parties_by_api_or_demo_seed(
         name="Synthetic party-bound AR control",
         account_type=AccountType.ASSET,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=ledger.hospital,
         source_system="FR-FIN",
         component="ar_invoice",
@@ -8764,7 +8885,7 @@ def test_voucher_cannot_be_allocated_across_parties_by_api_or_demo_seed(
         )
         for index, debtor in ((1, first_debtor), (2, second_debtor))
     ]
-    voucher = FinanceVoucher.objects.create(
+    voucher = _finance_receipt_fixture(ledger,
         hospital=ledger.hospital,
         voucher_number="PARTY-RCPT-1",
         voucher_type="receipt",
@@ -8775,7 +8896,6 @@ def test_voucher_cannot_be_allocated_across_parties_by_api_or_demo_seed(
         amount=Decimal("50.00"),
         debit_account=ledger.cash,
         credit_account=control,
-        status=FinanceVoucherStatus.POSTED,
     )
     first = finance_api_client.post(
         "/api/v1/finance/subledger/ar/allocate/",
@@ -8900,7 +9020,8 @@ def test_adjustment_omitted_line_sides_are_decimal_zero():
 
 
 @pytest.mark.django_db
-def test_financial_adjustment_uses_independent_approver_and_poster(ledger):
+def test_financial_adjustment_uses_independent_approver_and_poster(ledger, settings):
+    _synthetic_approval_limit(settings, ledger.hospital, ledger.reviewer, "financial_adjustment")
     original = _posted_invoice_test_journal(
         ledger, entry_number="ADJ-ORIGINAL", amount=Decimal("100.00")
     )
@@ -8957,7 +9078,10 @@ def test_financial_adjustment_uses_independent_approver_and_poster(ledger):
 
 
 @pytest.mark.django_db
-def test_petty_cash_issue_requires_department_finance_and_separate_poster(ledger):
+def test_petty_cash_issue_requires_department_finance_and_separate_poster(ledger, settings):
+    policy = _synthetic_approval_limit(
+        settings, ledger.hospital, ledger.actor, "petty_cash_issue"
+    )
     cost_centre = FinanceCostCentre.objects.create(
         hospital=ledger.hospital, code="PC-CC", name="Petty cost centre",
         department=ledger.department,
@@ -9011,10 +9135,32 @@ def test_petty_cash_issue_requires_department_finance_and_separate_poster(ledger
     )
     with pytest.raises(ValidationError, match="independent"):
         post_petty_cash_movement(movement=movement, actor=finance_approver, request=None)
+    from rest_framework.exceptions import PermissionDenied
+
+    with pytest.raises(PermissionDenied, match="released authority"):
+        post_petty_cash_movement(movement=movement, actor=poster, request=None)
+    assert not JournalEntry.objects.filter(
+        source_system="FR-FIN-PETTY", source_reference=str(movement.pk)
+    ).exists()
+    settings.FINANCE_LIMIT_AUTHORITIES[str(ledger.hospital.pk)][
+        str(finance_approver.pk)
+    ] = {
+        str(policy.pk): {
+            "approved": True,
+            "terms": policy.terms,
+            "from": timezone.localdate().isoformat(),
+            "until": timezone.localdate().isoformat(),
+            "maximum": "1000.00",
+        }
+    }
     posted = post_petty_cash_movement(movement=movement, actor=poster, request=None)
     assert posted.status == "posted"
     assert posted.journal_entry.status == JournalEntryStatus.POSTED
     assert FinancePettyCashMovement.objects.filter(fund=fund, status="posted").count() == 1
+    event = AuditEvent.objects.get(
+        action="finance.petty_cash_movement.posted", resource_id=movement.pk
+    )
+    assert event.after_snapshot["approval_policy_id"] == str(policy.pk)
 
 
 @pytest.mark.django_db

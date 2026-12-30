@@ -15,6 +15,7 @@ SOURCES = {
     "tax_inputs": "FINANCE_TAX_SOURCES",
     "reporting": "FINANCE_REPORT_SCOPE",
     "routing": "FINANCE_APPROVAL_ROUTES",
+    "corrections": "FINANCE_SOURCE_CORRECTIONS",
 }
 
 
@@ -27,6 +28,10 @@ def unique_pairs(pairs):
     return data
 
 
+def reject_constant(_value):
+    raise ValueError("Non-finite configuration number")
+
+
 def catalog(hospital):
     location = getattr(settings, "FINANCE_RELEASE_FILE", "")
     if not location:
@@ -35,7 +40,7 @@ def catalog(hospital):
         path = Path(location)
         if not path.is_absolute() or path.stat().st_size > 16 * 1024 * 1024:
             raise ValueError
-        root = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_pairs)
+        root = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_pairs, parse_constant=reject_constant)
         data = root.get(str(hospital), {})
         if not isinstance(data, dict) or set(data)-set(SOURCES):
             raise ValueError
@@ -61,6 +66,8 @@ def binding(hospital, category):
 
     legacy = getattr(settings, SOURCES[category], {})
     values = legacy.get(str(hospital), {}) if isinstance(legacy, dict) else {}
+    if not isinstance(values, dict):
+        raise ValidationError("Invalid hospital configuration.")
     if category=="appointments":
         # Bootstrap and owner appointments must never be self-administered.
         root = catalog(hospital)
@@ -94,7 +101,7 @@ def fingerprint(item):
 
 def validate_binding(hospital, row):
     category = row.terms["category"]
-    if category not in SOURCES or category=="appointments":
+    if category not in SOURCES or category=="appointments" or row.name != category:
         raise ValidationError("Unsupported configuration category.")
     item = version(hospital, category, row.terms["revision"])
     if item["reference"]!=row.owner_reference or fingerprint(item)!=row.terms["digest"]:

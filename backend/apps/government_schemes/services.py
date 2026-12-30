@@ -14,6 +14,7 @@ from django.utils.dateparse import parse_date
 from redis.exceptions import RedisError
 from rest_framework.exceptions import PermissionDenied
 
+from apps.payments.balance import collectible
 from apps.administration.models import HospitalProfile, ServiceCatalog
 from apps.administration.services import allocate_sequence_number
 from apps.audit.models import AuditOutcome
@@ -2292,6 +2293,12 @@ def settle_gov_claim(
         )
 
         invoice = Invoice.objects.select_for_update(of=("self",)).get(id=locked.invoice_id)
+        from apps.insurance.contracts import payer_note_balance
+
+        adjusted = payer_note_balance(invoice, locked)
+        if adjusted is None or settled_amt + tds_amt > adjusted:
+            raise NextCareApiError(code="PAYER_ADJUSTMENT_REVIEW", status_code=409,
+                                   message="Reconcile approved payer notes before settlement.")
         if invoice.status not in (InvoiceStatus.FINAL, InvoiceStatus.PART_PAID):
             raise NextCareApiError(
                 code="INVOICE_NOT_ELIGIBLE_FOR_SETTLEMENT",
@@ -2501,7 +2508,7 @@ def reconcile_gov_claim_against_invoice(request, claim_id_raw: str) -> dict[str,
     credited = settled_invoice_credit(invoice_id=invoice.id)
     residual_balance = max(
         Decimal("0.00"),
-        (invoice.net_amount - net_patient_paid - credited).quantize(Decimal("0.01")),
+        (collectible(invoice) - net_patient_paid - credited).quantize(Decimal("0.01")),
     )
 
     if claim.status == GovClaimStatus.SETTLED and contrib_pending == Decimal("0.00"):

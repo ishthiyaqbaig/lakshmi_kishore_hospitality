@@ -21,7 +21,7 @@ from .models import (
     PayableInvoice,
 )
 from .tax_engine import calculate
-from .tests import _finance_dashboard_api_client, ledger  # noqa: F401
+from .tests import _finance_dashboard_api_client, _synthetic_policy_release, ledger  # noqa: F401
 
 BASE = "/api/v1/finance/"
 POL = BASE + "policy-proposals/"
@@ -234,6 +234,90 @@ def test_lifecycle(setup, settings):
     for rows in (history, FinancePolicyProposal.objects.filter(hospital=h)):
         with pytest.raises(DatabaseError), transaction.atomic():
             rows.update(is_active=False)
+
+
+@pytest.mark.django_db
+def test_clarification_and_revocation_preserve_policy_history(setup):
+    clients, policy, _, hospital = setup
+    decide = draft(clients, policy)
+    decide(0, "submit")
+    decide(1, "review")
+    decide(0, "clarify", 403)
+    decide(1, "clarify")
+    decide(3, "approve", 400)
+    activate(clients, policy)
+    proposal = FinancePolicyProposal.objects.filter(hospital=hospital).latest("version")
+    path = BASE + f"policy-proposals/{proposal.pk}/decisions/"
+    payload = {"action": "revoke", "reason": "Synthetic policy withdrawal"}
+    assert clients[0].post(path, payload, format="json").status_code == 403
+    assert clients[1].post(path, payload, format="json").status_code == 200
+    assert proposal.events.get(action="revoke").state == "REVOKED"
+    assert proposal.events.filter(action="approve").exists()
+
+
+@pytest.mark.django_db
+def test_stale_policy_cannot_be_approved(setup):
+    clients, policy, _, _ = setup
+    older = draft(clients, policy)
+    older(0, "submit")
+    older(1, "review")
+    older(2, "legal")
+    draft(clients, policy)(0, "submit")
+    older(3, "approve", 400)
+
+
+@pytest.mark.django_db
+def test_policy_review_assignment(setup):
+    clients, policy, _, hospital = setup
+    decide = draft(clients, policy)
+    decide(0, "submit")
+    proposal = FinancePolicyProposal.objects.get(hospital=hospital)
+    path = POL + f"{proposal.pk}/decisions/"
+    payload = {"action": "assign_review", "reason": "Synthetic assignment"}
+    unauthorized = User.objects.get(username="synthetic0")
+    reviewer = User.objects.get(username="finance-reviewer")
+    assert clients[0].post(path, {**payload, "reviewer_id": str(unauthorized.pk)}, format="json").status_code == 403
+    assert clients[0].post(path, {**payload, "reviewer_id": str(reviewer.pk)}, format="json").status_code == 200
+    assert proposal.events.get(action="assign_review").authority == str(reviewer.pk)
+    decide(1, "review")
+    assert clients[0].post(path, {**payload, "reviewer_id": str(reviewer.pk)}, format="json").status_code == 400
+
+
+@pytest.mark.django_db
+def test_delegation_is_limited_by_the_released_principal_authority(ledger, settings):  # noqa: F811
+    from rest_framework.exceptions import PermissionDenied
+
+    from .policy_bindings import approval_evidence, approval_limit
+
+    hospital, principal, delegate = ledger.hospital, ledger.actor, ledger.reviewer
+    today = timezone.localdate()
+    terms = {
+        "stage": "financial_adjustment", "role_reference": "TEST",
+        "limit_reference": "TEST", "delegation": str(delegate.pk),
+        "escalation": "none",
+    }
+    policy = _synthetic_policy_release(hospital, "approval", terms)
+    key = str(policy.pk)
+    base = {"approved": True, "terms": terms, "from": today.isoformat(), "until": today.isoformat()}
+    parent = {**base, "maximum": "50.00"}
+    settings.FINANCE_LIMIT_AUTHORITIES = {str(hospital.pk): {
+        str(principal.pk): {key: parent},
+        str(delegate.pk): {key: {**base, "maximum": "100.00", "delegated_by": str(principal.pk)}},
+    }}
+    args = (hospital.pk, delegate.pk, "financial_adjustment")
+    approved = approval_limit(*args, Decimal("50.00"), today)
+    assert approved == policy
+    assert approval_evidence(approved) == {
+        "approval_policy_id": str(policy.pk),
+        "approval_policy_version": policy.version,
+        "approval_authority_user_id": str(delegate.pk),
+        "approval_delegated_by_user_id": str(principal.pk),
+    }
+    with pytest.raises(PermissionDenied):
+        approval_limit(*args, Decimal("50.01"), today)
+    parent["approved"] = False
+    with pytest.raises(PermissionDenied):
+        approval_limit(*args, Decimal("10.00"), today)
 
 
 @pytest.mark.django_db
@@ -482,7 +566,7 @@ def test_procurement_tax_and_acknowledged_gl(setup, settings):
         config_value={"contract_approved": True},
         effective_from=timezone.now(),
     )
-    FinancePostingMapping.objects.create(
+    mapping = FinancePostingMapping.objects.create(
         hospital=h,
         source_system="FR-FIN",
         component="ap_invoice",
@@ -496,8 +580,29 @@ def test_procurement_tax_and_acknowledged_gl(setup, settings):
         hospital=h,
         extra_permissions=[("ap_invoice", "release"), ("ap_invoice", "view")],
     )
+    endpoint = BASE + "subledger/ap/post/"
+    posting_payload = {"invoice_id": str(ap.pk)}
+    denied = poster.post(endpoint, posting_payload, format="json")
+    assert denied.status_code == 400
+    assert "mapping" in denied.data["error"]["field_errors"]
+    for grants in settings.FINANCE_POLICY_AUTHORITIES[str(h.pk)].values():
+        grants["mapping"] = dict(grants["tax"])
+    decide = draft(c, {
+        "kind": "mapping",
+        "name": "Synthetic procurement AP mapping",
+        "effective_from": ap.invoice_date.isoformat(),
+        "owner_reference": "TEST",
+        "terms": {
+            "source_system": mapping.source_system,
+            "component": mapping.component,
+            "debit_code": mapping.debit_account.code,
+            "credit_code": mapping.credit_account.code,
+        },
+    })
+    for actor, action in [(0, "submit"), (1, "review"), (3, "approve"), (1, "activate")]:
+        decide(actor, action)
     posted = poster.post(
-        BASE + "subledger/ap/post/", {"invoice_id": str(ap.pk)}, format="json"
+        endpoint, posting_payload, format="json"
     )
     assert posted.status_code == 200, posted.data
     handoff.refresh_from_db()

@@ -728,3 +728,10 @@ class InsuranceSchemaMetaView(APIView):
     @extend_schema(exclude=True, responses={200: InsuranceEnumSchemaCoverageSerializer})
     def get(self, request):
         return api_success({}, request=request)
+
+
+class SettlementClearance(ClaimSettleView):
+    def post(self, request, settlement_id):
+        from apps.insurance.reversals import authorize
+
+        return authorize(request, "FR-INS", settlement_id)

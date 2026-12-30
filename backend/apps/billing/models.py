@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 from apps.common.models import BaseUUIDModel
 
@@ -41,6 +42,7 @@ class InvoiceStatus(models.TextChoices):
 
 
 class BillingChargeRequest(BaseUUIDModel):
+    tariff_snapshot = models.JSONField(default=dict, editable=False, blank=True)
     """Atomic billable charge request owned by FR-BIL (decoupled from clinical FKs)."""
 
     patient_id = models.UUIDField(db_index=True)
@@ -165,6 +167,8 @@ class Invoice(BaseUUIDModel):
     )
     encounter_id = models.UUIDField(null=True, blank=True, db_index=True)
     admission_id = models.UUIDField(null=True, blank=True, db_index=True)
+    pricing_snapshot = models.JSONField(default=dict, editable=False, blank=True)
+    billing_date = models.DateField(default=timezone.localdate, db_index=True)
     invoice_type = models.CharField(
         max_length=16, choices=InvoiceType.choices, default=InvoiceType.OPD
     )
@@ -313,4 +317,56 @@ class OutpatientPayerSelection(BaseUUIDModel):
         db_table = "billing_outpatient_payer_selections"
         constraints = [
             models.CheckConstraint(condition=(Q(insurance_policy__isnull=True, payer_category="SELF_PAY") | Q(insurance_policy__isnull=False, payer_category__gt="")), name="ck_billing_outpatient_payer_source"),
+        ]
+
+
+class BillingReview(BaseUUIDModel):
+    invoice = models.ForeignKey("billing.Invoice", on_delete=models.PROTECT, related_name="billing_reviews")
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT)
+    kind = models.CharField(max_length=24)
+    reference = models.CharField(max_length=120)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    reason = models.CharField(max_length=300)
+    details = models.JSONField(default=dict)
+    maker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
+    decision = models.CharField(max_length=16, default="pending")
+    decision_reason = models.CharField(max_length=300, blank=True)
+    decided_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["hospital", "reference"], name="bil_review_ref"),
+            models.UniqueConstraint(fields=["invoice"], condition=Q(kind="cancel", decision__in=["pending", "approved"]), name="bil_cancel_once"),
+            models.CheckConstraint(condition=Q(amount__gte=0), name="bil_review_amount"),
+            models.CheckConstraint(condition=~Q(maker=models.F("reviewer")), name="bil_review_separation"),
+            models.CheckConstraint(condition=Q(decision="pending", reviewer__isnull=True, decided_at__isnull=True) | Q(decision__in=["approved", "rejected"], reviewer__isnull=False, decided_at__isnull=False), name="bil_review_decision"),
+        ]
+
+
+class PackageUse(BaseUUIDModel):
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT)
+    invoice = models.ForeignKey("billing.Invoice", on_delete=models.PROTECT, related_name="package_uses")
+    entitlement = models.CharField(max_length=120)
+    released_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["hospital", "entitlement"], condition=Q(released_at__isnull=True), name="bil_package_use_once")]
+
+
+class BillingRelease(BaseUUIDModel):
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT)
+    kind = models.CharField(max_length=20)
+    reference = models.CharField(max_length=120)
+    payload = models.JSONField()
+    maker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
+    decision = models.CharField(max_length=16, default="pending")
+    reason = models.CharField(max_length=300, blank=True)
+    decided_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["hospital", "kind", "reference"], name="bil_release_unique"),
+            models.CheckConstraint(condition=~Q(maker=models.F("reviewer")), name="bil_release_independent"),
         ]

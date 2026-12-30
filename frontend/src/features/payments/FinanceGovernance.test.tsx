@@ -42,6 +42,22 @@ it("does not offer activation to readers", () => {
   );
   expect(screen.queryByText("Activate policy")).toBeNull();
 });
+it("sends a revocation only when release permission is available", () => {
+  const send = vi.fn();
+  const props = { item: { ...row, lifecycle: "ACTIVE" }, items: [], busy: false, send };
+  const { rerender } = render(<Decisions {...props} allowed={() => false} />);
+  expect(screen.queryByRole("button", { name: /revoke/i })).toBeNull();
+  rerender(<Decisions {...props} allowed={(resource, action) =>
+    resource === "policy_activation" && action === "release"} />);
+  fireEvent.change(screen.getByLabelText("Decision reason"), {
+    target: { value: "Synthetic revocation" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /revoke/i }));
+  expect(send).toHaveBeenCalledWith("/finance/policy-proposals/test/decisions/", {
+    action: "revoke",
+    reason: "Synthetic revocation",
+  });
+});
 it("filters the register by date without offering a calculation to readers", () => {
   const filter = vi.fn();
   render(

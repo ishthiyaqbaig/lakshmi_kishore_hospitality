@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
+from apps.payments.balance import adjusted_net, collectible
 from apps.common.exceptions import NextCareApiError
 from apps.ipd.contracts import sync_ipd_admission_preauth as sync_ipd_admission_preauth
 
@@ -45,7 +46,11 @@ def settled_invoice_credit(*, invoice_id: uuid.UUID) -> Decimal:
         (InsuranceSettlement, "tds_deducted_amount"),
         (GovSchemeSettlement, "tds_or_deduction_amount"),
     ):
-        amounts = model.objects.filter(invoice_id=invoice_id).aggregate(
+        from .reversals import offsets
+
+        source = "FR-INS" if model is InsuranceSettlement else "FR-GOV"
+        removed = offsets(source).filter(payload__invoice=str(invoice_id)).values_list("payload__settlement", flat=True)
+        amounts = model.objects.filter(invoice_id=invoice_id).exclude(pk__in=list(removed)).aggregate(
             settled=Sum("settled_amount"), withheld=Sum(deduction)
         )
         total += (amounts["settled"] or 0) + (amounts["withheld"] or 0)
@@ -67,7 +72,7 @@ def remaining_invoice_balance(*, invoice) -> Decimal:
             invoice=invoice, status=RefundStatus.COMPLETED
         ).order_by("id").values_list("amount", flat=True)
     )
-    return invoice.net_amount - paid + refunded - settled_invoice_credit(invoice_id=invoice.id)
+    return collectible(invoice) - paid + refunded - settled_invoice_credit(invoice_id=invoice.id)
 
 
 def reconcile_invoice_settlement_balance(*, invoice) -> Decimal:
@@ -84,7 +89,7 @@ def reconcile_invoice_settlement_balance(*, invoice) -> Decimal:
     invoice.balance_due = balance
     if balance == Decimal("0.00"):
         invoice.status = InvoiceStatus.PAID
-    elif balance < invoice.net_amount:
+    elif balance < adjusted_net(invoice):
         invoice.status = InvoiceStatus.PART_PAID
     else:
         invoice.status = InvoiceStatus.FINAL
@@ -124,3 +129,71 @@ def build_finance_receivable_event_payload(
         "occurred_at": occurred_at_iso,
         "correlation_id": str(correlation_id),
     }
+
+
+def invoice_liability(invoice, outstanding):
+    """Open claims stay outstanding. Never infer patient liability from a disputed claim."""
+    from apps.government_schemes.models import GovSchemeClaim
+    from .models import InsuranceClaim
+
+    payer = Decimal("0.00")
+    pending = False
+    for model in (InsuranceClaim, GovSchemeClaim):
+        for row in model.objects.filter(invoice_id=invoice.pk):
+            if row.hospital_id != invoice.hospital_id or row.patient_id != invoice.patient_id:
+                pending = True
+            elif row.status == "settled":
+                from .reversals import separated
+
+                offset = separated("FR-INS" if model is InsuranceClaim else "FR-GOV", row)
+                if offset and offset.payload["decision"] != "release_to_patient":
+                    pending = True
+            elif row.status == "approved":
+                corrected = payer_note_balance(invoice,row)
+                if corrected is None or corrected < 0:
+                    pending = True
+                else:
+                    payer += corrected
+            elif row.status not in ("settled", "draft"):
+                from apps.billing.policy import terms
+
+                evidence = terms(invoice.hospital_id, "claim_resolutions", row.pk)
+                if not (row.status == "rejected" and evidence.get("decision") == "release_to_patient"
+                        and evidence.get("claim") == row.claim_number and evidence.get("version") == row.version
+                        and evidence.get("invoice") == str(invoice.pk) and evidence.get("reason")
+                        and evidence.get("currency") == invoice.currency
+                        and evidence.get("amount") == str(row.claimed_amount)):
+                    pending = True
+    unresolved = pending or payer < 0 or payer > outstanding
+    return {"payer_due": str(payer), "patient_due": None if unresolved else str(outstanding - payer),
+            "allocation_review": unresolved}
+
+
+def patient_capacity(invoice):
+    if invoice.billing_reviews.filter(kind="cancel", decision="approved").exists():
+        from rest_framework.exceptions import ValidationError
+
+        raise ValidationError("Approved cancellation awaits Finance reversal.")
+    split = invoice_liability(invoice, invoice.balance_due)
+    if split["allocation_review"]:
+        from rest_framework.exceptions import ValidationError
+
+        raise ValidationError("Resolve the open or disputed payer allocation before patient collection.")
+    return Decimal(split["patient_due"])
+
+
+def payer_note_balance(invoice, claim):
+    from apps.integration.models import IntegrationOutbox
+
+    balance = claim.receivable_amount
+    events = IntegrationOutbox.objects.filter(event_type="billing.balance.approved.v1",
+        payload__hospital_id=str(invoice.hospital_id), payload__invoice_id=str(invoice.pk),
+        payload__tax_allocation__payer__claim=str(claim.pk))
+    for event in events:
+        payload = event.payload
+        target = payload["tax_allocation"]["payer"]
+        if target["version"] != claim.version:
+            return None
+        sign = 1 if target["kind"] == "debit" else -1
+        balance += Decimal(payload["amount"]) * sign * (-1 if payload["kind"] == "reversal" else 1)
+    return balance

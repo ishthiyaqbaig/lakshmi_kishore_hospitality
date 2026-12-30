@@ -1,5 +1,7 @@
 """Import provider evidence only. This endpoint cannot initiate a transfer."""
+from .configuration import binding as released_values
 from django.conf import settings
+from django.utils.module_loading import import_string
 from django.db import connection, transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -23,6 +25,28 @@ def advance(row, state, actor):
         cursor.execute("SELECT set_config('nextcare.finance.expense_payout_transition', '', true)")
 
 
+def provider_evidence(hospital, key, binding):
+    if not isinstance(binding, dict) or "lookup" not in binding:
+        return binding
+    lookup = binding["lookup"]
+    adapter = getattr(settings, "FINANCE_PAYOUT_READER", "")
+    if not adapter or not isinstance(lookup, str) or not lookup.strip() or not binding.get("contract"):
+        raise ValidationError("A configured provider reader and released lookup are required.")
+    try:
+        reader = import_string(adapter)()
+        result = reader.fetch_verified(hospital_id=str(hospital), expense_id=str(key),
+            contract=binding["contract"], lookup=lookup, timeout=5)
+    except Exception as exc:
+        raise ValidationError("Provider evidence unavailable. Retry the same lookup.") from exc
+    if (not isinstance(result, dict) or result.get("hospital_id") != str(hospital)
+            or result.get("expense_id") != str(key) or result.get("lookup") != lookup
+            or result.get("contract") != binding["contract"]
+            or result.get("provider_reference") != binding.get("provider_reference")
+            or result.get("journal_id") != binding.get("journal_id")):
+        raise ValidationError("Provider response does not match the released instruction.")
+    return result
+
+
 class ExpenseSettlementEvidence(FinanceScopedView):
     required_permissions = [("FR-FIN","expense_payout","view")]
 
@@ -31,9 +55,17 @@ class ExpenseSettlementEvidence(FinanceScopedView):
         permission(request,"expense_draft","view")
         rows = FinanceExpensePayout.objects.filter(
             hospital_id=hospital,expense__hospital_id=hospital
-        ).select_related("expense")
+        ).select_related("expense", "payment_journal__reversal_entry")
+        def offset(payout):
+            entry = getattr(payout.payment_journal, "reversal_entry", None)
+            if entry and entry.hospital_id == payout.hospital_id and entry.status == "posted":
+                return str(entry.pk)
+            return None
+
         return api_success([{"id":str(p.pk),"name":p.expense.reference_number,
-            "expense_id":str(p.expense_id),"status":p.status,"reason":p.failure_reason or p.provider_reference,
+            "journal":str(p.payment_journal_id) if p.payment_journal_id else None,
+            "posted_offset":offset(p), "original_status":p.status,
+            "expense_id":str(p.expense_id),"status":"reversed" if offset(p) else p.status,"reason":p.failure_reason or p.provider_reference,
             "amount":str(p.amount),"attempt":p.attempt_number,"paid_at":p.paid_at,
             "reconciled_at":p.reconciled_at} for p in rows],request=request)
 
@@ -44,13 +76,18 @@ class ExpenseSettlementEvidence(FinanceScopedView):
         permission(request,"expense_payout","release")
         hospital = self.hospital_id(request)
         actor = request.user.pk
-        HospitalProfile.objects.select_for_update().get(pk=hospital)
         key = serializers.UUIDField().run_validation(request.data.get("expense_id"))
+        if not FinanceExpenseDraft.objects.filter(pk=key, hospital_id=hospital, status="approved").exists():
+            raise NotFound()
+        instruction = released_values(hospital, "settlements").get(str(key))
+        binding = provider_evidence(hospital, key, instruction)
+        HospitalProfile.objects.select_for_update().get(pk=hospital)
+        if instruction != released_values(hospital, "settlements").get(str(key)):
+            raise ValidationError("Settlement instruction changed. Reload before retrying.")
         expense = FinanceExpenseDraft.objects.select_for_update().filter(
             pk=key,hospital_id=hospital,status="approved").first()
         if not expense:
             raise NotFound()
-        binding = getattr(settings,"FINANCE_PAYOUT_EVIDENCE",{}).get(str(hospital),{}).get(str(key))
         if not isinstance(binding,dict) or binding.get("verified") is not True:
             raise ValidationError("Verified provider evidence is unavailable.")
         reference = serializers.CharField(max_length=160).run_validation(binding.get("provider_reference"))

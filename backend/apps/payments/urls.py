@@ -1,5 +1,6 @@
 from django.urls import path
 
+from .counters import Counters
 from .views import (
     CollectionsSummaryView,
     PaymentDetailView,
@@ -13,7 +14,14 @@ from .views import (
     RefundRejectView,
 )
 
+from .refund_dispatch import Callback
+from .advances import CashAdvance, CashPayout
+
 urlpatterns = [
+    path("provider/<uuid:hospital_id>/refund-callback/", Callback.as_view()),
+    path("advances/<uuid:invoice_id>/", CashAdvance.as_view()),
+    path("advances/<uuid:invoice_id>/payout/", CashPayout.as_view()),
+    path("counters/", Counters.as_view()),
     path("", PaymentListCreateView.as_view(), name="payments-list-create"),
     path(
         "collections/summary/",

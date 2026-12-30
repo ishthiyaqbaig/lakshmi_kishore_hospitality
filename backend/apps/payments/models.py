@@ -1,3 +1,4 @@
+import uuid
 from decimal import Decimal
 
 from django.conf import settings
@@ -6,7 +7,6 @@ from django.db import models
 from django.db.models import F, Q
 
 from apps.common.models import BaseUUIDModel
-
 
 class PaymentDeleteGuardQuerySet(models.QuerySet):
     """Block bulk physical deletion of immutable financial payment records."""
@@ -39,6 +39,7 @@ class PaymentStatus(models.TextChoices):
 
 
 IMMUTABLE_PAYMENT_FIELDS = (
+    "counter_session_id",
     "payment_number",
     "receipt_number",
     "invoice_id",
@@ -56,6 +57,7 @@ IMMUTABLE_PAYMENT_FIELDS = (
 
 
 class Payment(BaseUUIDModel):
+    counter_session = models.ForeignKey("payments.CounterSession", null=True, on_delete=models.PROTECT, related_name="+")
     """Immutable manual payment collection and receipt snapshot owned by FR-PAY."""
 
     objects = NonDeletablePaymentManager()
@@ -192,6 +194,7 @@ IMMUTABLE_REFUND_FIELDS = (
 
 
 class Refund(BaseUUIDModel):
+    counter_session = models.ForeignKey("payments.CounterSession", null=True, on_delete=models.PROTECT, related_name="+")
     """Immutable-history refund lifecycle referencing an authoritative Payment & Invoice."""
 
     objects = NonDeletablePaymentManager()
@@ -344,3 +347,66 @@ class Refund(BaseUUIDModel):
 
     def __str__(self) -> str:
         return f"{self.refund_number} ({self.status}) INR {self.amount}"
+
+
+class InvoiceBalanceEntry(BaseUUIDModel):
+    invoice = models.ForeignKey("billing.Invoice", on_delete=models.PROTECT, related_name="balance_entries")
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT)
+    kind = models.CharField(max_length=16)
+    reference = models.CharField(max_length=120)
+    receipt = models.CharField(max_length=120, blank=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    reason = models.CharField(max_length=300)
+    original = models.ForeignKey("self", null=True, on_delete=models.PROTECT)
+    maker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
+    decision = models.CharField(max_length=16, default="pending")
+    decision_reason = models.CharField(max_length=300, blank=True)
+    decided_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["hospital", "reference"], name="pay_balance_reference"),
+            models.UniqueConstraint(fields=["original"], condition=Q(decision__in=["pending", "approved"]), name="pay_balance_reverse_once"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="pay_balance_positive"),
+            models.CheckConstraint(condition=~Q(maker=F("reviewer")), name="pay_balance_separation"),
+            models.CheckConstraint(condition=Q(kind__in=["advance", "credit", "debit", "reversal"]), name="pay_balance_kind"),
+            models.CheckConstraint(condition=Q(decision="pending", reviewer__isnull=True, decided_at__isnull=True) | Q(decision__in=["approved", "rejected"], reviewer__isnull=False, decided_at__isnull=False), name="pay_balance_decision"),
+        ]
+
+
+class CounterSession(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT)
+    cashier = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    counter = models.CharField(max_length=64)
+    currency = models.CharField(max_length=3)
+    opening = models.DecimalField(max_digits=16, decimal_places=2)
+    opened = models.DateTimeField(auto_now_add=True)
+    closed = models.DateTimeField(null=True)
+    actual = models.JSONField(default=dict)
+    reason = models.CharField(max_length=300, blank=True)
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
+    reviewed = models.DateTimeField(null=True)
+    review_note = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["hospital", "cashier"], condition=models.Q(closed__isnull=True), name="pay_one_open_cashier"),
+            models.UniqueConstraint(fields=["hospital", "counter"], condition=models.Q(closed__isnull=True), name="pay_one_open_counter"),
+        ]
+
+
+class AdvanceCashMovement(models.Model):
+    method = models.CharField(max_length=20, default="cash")
+    confirmation = models.CharField(max_length=180, blank=True, default="")
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    session = models.ForeignKey("payments.CounterSession", on_delete=models.PROTECT)
+    invoice = models.ForeignKey("billing.Invoice", on_delete=models.PROTECT)
+    reference = models.CharField(max_length=120)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    refund = models.OneToOneField("billing.BillingReview", null=True, on_delete=models.PROTECT)
+    posted = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["invoice", "reference"], name="pay_cash_invoice_ref")]
