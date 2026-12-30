@@ -1,6 +1,7 @@
 import "./inventoryDashboard.css";
 import { TransfersReturnsWorkspace } from "./TransfersReturnsWorkspace";
 import { StockVerificationWorkspace } from "./StockVerificationWorkspace";
+import { StockAlertsWorkspace } from "./StockAlertsWorkspace";
 import { Boxes, CircleAlert, Clock3, Filter, RotateCcw, RefreshCw, Wallet, PackageOpen, ClipboardList, Plus } from "lucide-react";
 import { useInventoryOverviewText } from "./inventoryOverviewText";
 import { DashboardMetric } from "@/components/shared/DashboardMetric";
@@ -102,7 +103,6 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
   const [requestAction, setRequestAction] = useState<{ label: string; id?: string; sequence: number } | null>(null);
   const [recordPage, setRecordPage] = useState(1);
   const [recordPages, setRecordPages] = useState(1);
-  const [alertType, setAlertType] = useState("");
   const [detail, setDetail] = useState("");
   const [recentError, setRecentError] = useState("");
   const [recentLoading, setRecentLoading] = useState(false);
@@ -143,7 +143,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
   useEffect(() => {
     const controller = new AbortController();
     setError("");
-    if (tab === "Transfers & Returns" || tab === "Stock Verification") { setLoading(false); return () => controller.abort(); }
+    if (tab === "Transfers & Returns" || tab === "Stock Verification" || tab === "Stock Alerts") { setLoading(false); return () => controller.abort(); }
     setLoading(true);
     const run = async () => {
       try {
@@ -168,14 +168,8 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
           const endpoint = endpointFor(tab);
           if (endpoint) {
             const params = new URLSearchParams(recordFilter);
-            if (tab === "Stock Alerts") {
-              if (alertType) params.set("alert_type", alertType);
-              if (store !== "all") params.set("store_id", store);
-              if (category !== "all") params.set("category", category);
-            } else {
-              params.set("page", String(recordPage));
-              if (tab === "Stock register" && store !== "all") params.set("store_id", store);
-            }
+            params.set("page", String(recordPage));
+            if (tab === "Stock register" && store !== "all") params.set("store_id", store);
             const envelope = await apiRequestLive<unknown>(`${endpoint}${endpoint.includes("?") ? "&" : "?"}${params}`, { signal: controller.signal });
             const response = envelope.data;
             if (!controller.signal.aborted) setRecordPages(Number(envelope.meta.pagination?.total_pages || 1));
@@ -193,7 +187,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
     };
     void run();
     return () => controller.abort();
-  }, [tab, query, refresh, recordFilter, store, category, recordPage, alertType]);
+  }, [tab, query, refresh, recordFilter, store, category, recordPage]);
 
   const drill = (next: Tab, filter = "") => {
     setRequestAction(null);
@@ -257,7 +251,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
   ];
 
   return (
-    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : tab === "Stock Requests" || tab === "Stock register" || tab === "Transfers & Returns" || tab === "Stock Verification" ? "inv-request-screen" : ""}`} aria-label="Inventory management">
+    <section className={`inv-workspace ${tab === "Overview" ? "inv-overview" : tab === "Stock Requests" || tab === "Stock register" || tab === "Transfers & Returns" || tab === "Stock Verification" || tab === "Stock Alerts" ? "inv-request-screen" : ""}`} aria-label="Inventory management">
       <nav aria-label="Inventory sections" className="inv-navigation flex flex-wrap gap-2">
         {NAV_TABS.map((item) => {
           const active = tab === item;
@@ -530,6 +524,8 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
 
       {activeTab === "Purchase orders" ? (
         <PurchaseOrdersPanel />
+      ) : tab === "Stock Alerts" ? (
+        <StockAlertsWorkspace permissions={permissions} />
       ) : tab === "Stock Verification" ? (
         <StockVerificationWorkspace permissions={permissions} currentUserId={currentUserId} />
       ) : tab === "Transfers & Returns" ? (
@@ -583,12 +579,6 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
                 <option value="all">All authorized stores</option>
                 {stores.map(s => <option key={s.id} value={s.id}>{s.store_code} — {s.name}</option>)}
               </select></label></div>}
-            {tab === "Stock Alerts" && <label className="grid gap-1 text-sm">Alert type
-              <select value={alertType} onChange={(e) => setAlertType(e.target.value)}>
-                <option value="">All alerts</option><option value="low_stock">Low stock</option><option value="maximum">Maximum level</option>
-                <option value="expired">Expired</option><option value="expiring">Expiring</option><option value="quarantined">Quarantined</option>
-              </select>
-            </label>}
             {tab === "Reports" ? (
               <ReportsPanel />
             ) : loading ? (
@@ -606,7 +596,7 @@ export function InventoryWorkspace({ activeTab = "Overview", permissions = [], s
                     canReject={can("issue_request", "reject") && can("stock", "update")}
                     canCancel={can("issue_request", "cancel") || can("issue_request", "update") || can("stock", "update")}
                     onAction={openRequestAction} onSuccess={() => setRefresh(x => x + 1)} />
-                : tab === "Stock register" ? <StockRegisterPanel rows={Array.isArray(records) ? records as StockRegisterRow[] : []} /> : <Data value={records} />}{tab !== "Stock Alerts" && recordPages > 1 && <div className="flex items-center gap-3">
+                : tab === "Stock register" ? <StockRegisterPanel rows={Array.isArray(records) ? records as StockRegisterRow[] : []} /> : <Data value={records} />}{recordPages > 1 && <div className="flex items-center gap-3">
                 <button className="inv-secondary" disabled={recordPage <= 1} onClick={() => setRecordPage(recordPage - 1)}>Previous</button>
                 <span>Page {recordPage} of {recordPages}</span>
                 <button className="inv-secondary" disabled={recordPage >= recordPages} onClick={() => setRecordPage(recordPage + 1)}>Next</button>
