@@ -108,6 +108,33 @@ def hospital_services(hospital):
     ).distinct()
 
 
+def public_landing_mode() -> str:
+    """Preserve the original LKSH landing page until website customization is published."""
+    from django.db import connection
+    from .models import WebsitePresentation
+
+    hospital = resolve_hospital(required_status=404)
+    if hospital.hospital_code != "LKSH":
+        return "dynamic"
+    with connection.cursor() as cursor:
+        tables = set(connection.introspection.table_names(cursor))
+        if WebsitePresentation._meta.db_table not in tables:
+            # The original website predates the CMS schema and used the existing landing page.
+            return "legacy_schema"
+        columns = {col.name for col in connection.introspection.get_table_description(
+            cursor, WebsiteSettings._meta.db_table)}
+        if "draft_changes" not in columns:
+            return "legacy_schema"
+    published = WebsiteContentStatus.PUBLISHED
+    has_published = (
+        WebsiteSettings.objects.filter(hospital=hospital, status=published).exists()
+        or WebsitePage.objects.filter(hospital=hospital, status=published).exists()
+        or WebsiteServiceHighlight.objects.filter(hospital=hospital, status=published).exists()
+        or WebsitePresentation.objects.filter(hospital=hospital, published__isnull=False, archived=False).exists()
+    )
+    return "dynamic" if has_published else "defaults"
+
+
 def get_public_overview() -> dict[str, Any]:
     hospital = resolve_hospital(required_status=404)
     settings_obj = WebsiteSettings.objects.filter(

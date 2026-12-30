@@ -44,6 +44,7 @@ from .services import (
     get_or_init_website_settings,
     get_public_doctor_availability,
     get_public_overview,
+    public_landing_mode,
     get_published_page_by_slug,
     list_admin_appointment_requests,
     list_admin_enquiries,
@@ -82,8 +83,13 @@ class PublicWebsiteOverviewView(BasePublicWebsiteView):
         tags=["Public Website"],
     )
     def get(self, request):
-        overview = get_public_overview()
-        return api_success(PublicOverviewSerializer(overview).data, request=request)
+        mode = public_landing_mode()
+        if mode == "legacy_schema":
+            return api_success({"legacy_defaults": True}, request=request)
+        overview = PublicOverviewSerializer(get_public_overview()).data
+        if mode == "defaults":
+            overview["legacy_defaults"] = True
+        return api_success(overview, request=request)
 
 
 class PublicWebsitePageListView(BasePublicWebsiteView):

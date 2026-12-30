@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiRequestLive } from "@/lib/api/client";
 import { usePreferences } from "./usePreferences";
+import { LegacyPublicCare } from "./PublicCareDefaults";
 import "./public-care.css";
 
 function copyFor<T extends object>(value:T, lang:number):T {
@@ -34,7 +35,7 @@ type Notice = Translation & {id:string; title:string; body:string; priority:stri
 type Page = {translations?:Record<string,Record<string,unknown>>;slug:string; title_en:string; title_te?:string; summary_en?:string; summary_te?:string};
 type Detail = Page & {hero_image_url?:string; hero_title_en?:string; hero_subtitle_en?:string; body_sections?:{heading?:string;body?:string}[];
   meta_title?:string; meta_description?:string};
-type Overview = {hospital:Hospital; settings:{public_enquiries_enabled:boolean;public_appointment_requests_enabled:boolean;
+type Overview = {legacy_defaults?:boolean;hospital:Hospital; settings:{public_enquiries_enabled:boolean;public_appointment_requests_enabled:boolean;
   directions_url?:string; consultation_hours_en?:string; emergency_banner_en?:string;
   hero_primary_cta_label_en?:string;hero_primary_cta_label_te?:string;
   hero_secondary_cta_label_en?:string;hero_secondary_cta_label_te?:string}|null;
@@ -156,12 +157,13 @@ export function PublicCare() {
   },[slug,directory,attempt]);
   useEffect(()=>{
     const copy=detail?copyFor(detail,lang):null;
-    document.title=copy?.meta_title||copy?.title_en||data?.hospital.hospital_name||"NextCare";
+    document.title=copy?.meta_title||copy?.title_en||data?.hospital?.hospital_name||"NextCare";
     const tag=document.querySelector('meta[name="description"]')??document.createElement("meta");
     tag.setAttribute("name","description");tag.setAttribute("content",copy?.meta_description??"");
     if(!tag.parentNode)document.head.appendChild(tag);
     return ()=>{tag.remove();};
   },[detail,data,lang]);
+  if(state==="ready" && data?.legacy_defaults) return <LegacyPublicCare/>;
   const displayDetail=detail?copyFor(detail,lang):null;
   const site=data?.presentation.site?localized(data.presentation.site,lang):null, hospital=data?.hospital;
   const jump=(id:string)=>{if(slug){setParams({});setTimeout(()=>document.getElementById(id)?.scrollIntoView(),100);}

@@ -312,3 +312,20 @@ def test_canonical_branding_logo_requires_explicit_publication():
     assert anon.get(BASE + f"public/branding-logo/{private.id}/").status_code == 404
     assert post(admin, f"admin/presentations/{key}/transition/", {"action": "unpublish"}).status_code == 200
     assert anon.get(BASE + f"public/branding-logo/{brand.id}/").status_code == 404
+
+
+@pytest.mark.django_db
+def test_lksh_landing_defaults_until_content_is_published():
+    env = _setup_web_env()
+    anon, admin = env["anon_client"], env["admin_client"]
+    initial = _data(anon.get(BASE + "public/overview/"))
+    assert initial["legacy_defaults"] is True
+    saved = post(admin, "admin/presentations/", {"kind": "site", "key": "site",
+        "content": {"hero_title": "Published customization"}})
+    assert saved.status_code == 200
+    assert _data(anon.get(BASE + "public/overview/"))["legacy_defaults"] is True
+    key = _data(saved)["id"]
+    assert post(admin, f"admin/presentations/{key}/transition/", {"action": "publish"}).status_code == 200
+    current = _data(anon.get(BASE + "public/overview/"))
+    assert not current.get("legacy_defaults", False)
+    assert current["presentation"]["site"]["hero_title"] == "Published customization"

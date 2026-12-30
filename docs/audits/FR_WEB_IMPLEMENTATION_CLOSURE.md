@@ -40,3 +40,8 @@ The isolated PostgreSQL suite ran apps/website/tests.py and apps/website/test_dy
 The migration path was exercised on an isolated PostgreSQL database, including incremental application of the new migrations. A representative pre-existing-data upgrade rehearsal was not completed. Formal browser acceptance, production migration execution and deployment remain NOT RUN.
 
 The implementation is not 16/16 complete. Canonical hospital master changes follow ADM controls and do not have independent public snapshots. Configuration audit detail and permission granularity retain limitations described in WEB-14 and WEB-16. These are tracked separately from owner-controlled IAM provisioning and deployment configuration.
+
+
+## Legacy landing page compatibility
+
+The original LKSH public landing page is retained while the website schema predates the CMS, and on the current schema when no website content has been published. Published CMS content takes precedence on the current schema. This compatibility path does not migrate or write to an older database. It preserves the original landing copy and links; live directory and administration operations still require their corresponding schema migrations. A database outage continues to display an error.

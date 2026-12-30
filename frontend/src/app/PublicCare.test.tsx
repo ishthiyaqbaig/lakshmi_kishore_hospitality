@@ -23,6 +23,11 @@ describe("public website integration",()=>{
     render(<MemoryRouter><PublicCare/></MemoryRouter>);
     expect(await screen.findByRole("heading",{name:"Updated heading"})).toBeTruthy();
   });
+  it("shows the original landing page when the API selects the legacy default",async()=>{
+    vi.mocked(apiRequestLive).mockResolvedValue({data:{legacy_defaults:true},meta:{request_id:null,timestamp:"",pagination:null},links:null});
+    render(<MemoryRouter><PublicCare/></MemoryRouter>);
+    expect(await screen.findByRole("heading",{name:/Exceptional care/})).toBeTruthy();
+  });
   it("shows an error without fabricated content when the API fails",async()=>{
     vi.mocked(apiRequestLive).mockRejectedValue(new Error("offline"));
     render(<MemoryRouter><PublicCare/></MemoryRouter>);
