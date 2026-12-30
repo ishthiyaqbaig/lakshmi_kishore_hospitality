@@ -1,4 +1,3 @@
-import { PublicContentPreview } from "@/app/PublicCare";
 import { useEffect, useState, type FormEvent } from "react";
 import { ExternalLink, Globe, Image, RefreshCw } from "lucide-react";
 import { apiRequestLive } from "@/lib/api/client";
@@ -12,8 +11,16 @@ type Media = { id: string; label: string; published: boolean; usage?:{kind:strin
 type Target = { id: string; name: string; department?: string; specializations?:{id:string;name:string}[] };
 type Targets = { departments: Target[]; doctors: Target[]; branding?:Target[] };
 type Section = "Overview" | "Website" | "Hospital info" | "Homepage" | "Navigation" | "Intake routing" | "Departments" | "Doctors" | "Services" | "Pages" | "Announcements" | "Media" | "Settings" | "Enquiries" | "Requests" | "History";
-const sections: Section[] = ["Overview", "Website", "Hospital info", "Homepage", "Navigation", "Intake routing", "Departments", "Doctors", "Services", "Pages", "Announcements", "Media", "Settings", "Enquiries", "Requests", "History"];
+const navigationGroups: {label:string; sections:Section[]}[] = [
+  {label:"Overview",sections:["Overview"]},
+  {label:"Website",sections:["Website","Homepage","Hospital info","Navigation","Settings"]},
+  {label:"Directory",sections:["Departments","Doctors","Services"]},
+  {label:"Content",sections:["Pages","Announcements","Media"]},
+  {label:"Requests & history",sections:["Intake routing","Enquiries","Requests","History"]},
+];
 const translated: Record<string,string[]> = {
+  "Directory":["డైరెక్టరీ","निर्देशिका","فہرست"], "Content":["కంటెంట్","सामग्री","مواد"],
+  "Requests & history":["అభ్యర్థనలు మరియు చరిత్ర","अनुरोध और इतिहास","درخواستیں اور تاریخ"],
   "Overview":["అవలోకనం","सारांश","جائزہ"], "Website":["వెబ్‌సైట్","वेबसाइट","ویب سائٹ"],
   "Hospital info":["ఆసుపత్రి సమాచారం","अस्पताल जानकारी","ہسپتال کی معلومات"],
   "Homepage":["హోమ్‌పేజీ","मुखपृष्ठ","مرکزی صفحہ"], "Navigation":["నావిగేషన్","नेविगेशन","رہنمائی"],
@@ -121,6 +128,44 @@ function normalized(kind: string, content: Content): Content {
   if(kind==="site" && !result.cta) delete result.cta;
   return result;
 }
+function LiveWebsitePreview({kind,section,content,media,canPreviewMedia}:{kind:string;section:Section;content:Content;media:Media[];canPreviewMedia:boolean}) {
+  const value=(key:string)=>text(content[key]);
+  const links=Array.isArray(content.navigation)?content.navigation as Content[]:[];
+  const imageId=value(section==="Homepage"?"banner_id":kind==="site"?"logo_id":"image_id")||value("hero_image_id");
+  const image=media.find(m=>m.id===imageId);
+  const imageUrl=image && (image.published?"/api/v1/website/public/media/"+image.id+"/":canPreviewMedia?"/api/v1/website/admin/media/"+image.id+"/preview/":"");
+  const title=kind==="site" ? value("hero_title") : value("title_en")||value("display_name")||value("title");
+  const description=kind==="site" ? value("hero_description") : value("description_en")||value("description")||value("biography")||value("body")||value("summary_en");
+  if(kind==="settings") return <div className="space-y-3 rounded-lg border border-line bg-canvas p-4">
+    <p className="text-xs font-semibold uppercase tracking-wide text-muted">Contact section</p>
+    <h4 className="font-semibold">Consultation hours</h4>
+    <p className="whitespace-pre-wrap break-words text-sm">{value("consultation_hours_en")||"Hours will appear here."}</p>
+    {value("emergency_banner_en")&&<p className="text-sm">{value("emergency_banner_en")}</p>}
+    {value("directions_note_en")&&<p className="text-sm">{value("directions_note_en")}</p>}
+  </div>;
+  if(section==="Navigation") return <div className="space-y-3 rounded-lg border border-line bg-canvas p-4">
+    <p className="text-xs font-semibold uppercase text-muted">Website navigation</p>
+    {links.length?links.map((link,i)=><p className="break-words text-sm" key={i}>{text(link.label)||"Untitled link"}</p>):<p className="text-sm text-muted">Default navigation</p>}
+    {(["footer_links","social_links"] as const).map(field=>Array.isArray(content[field]) && (content[field] as Content[]).length>0 &&
+      <div key={field} className="border-t border-line pt-2"><p className="text-xs font-semibold text-muted">{field==="footer_links"?"Footer":"Social links"}</p>
+        {(content[field] as Content[]).map((link,i)=><p key={i} className="break-words text-sm">{text(link.label)}</p>)}</div>)}
+  </div>;
+  const heading=section==="Hospital info"?"Hospital information":title;
+  const body=section==="Hospital info"?value("about"):section==="Website"?value("description"):description;
+  return <div className="space-y-3 overflow-hidden rounded-lg border border-line bg-canvas p-4">
+    {imageUrl && <img src={imageUrl} alt={image?.label??""} className="max-h-40 w-full rounded-md object-contain"/>}
+    <p className="text-xs font-semibold uppercase tracking-wide text-muted">{section}</p>
+    {kind==="site"&&value("tagline")&&<p className="text-xs font-semibold text-primary">{value("tagline")}</p>}
+    {heading&&<h4 className="break-words text-xl font-bold">{heading}</h4>}
+    {!heading&&!body&&<p className="text-sm text-muted">Enter content in the editor to see it here.</p>}
+    {body&&<p className="whitespace-pre-wrap break-words text-sm">{body}</p>}
+    {section==="Homepage"&&<div className="flex flex-wrap gap-2">
+      {value("hero_primary_cta_label")&&<span className="rounded-md bg-primary px-3 py-2 text-xs font-semibold text-white">{value("hero_primary_cta_label")}</span>}
+      {value("hero_secondary_cta_label")&&<span className="rounded-md border border-line px-3 py-2 text-xs">{value("hero_secondary_cta_label")}</span>}
+    </div>}
+  </div>;
+}
+
 export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>void}) {
   const {user} = useAuth();
   const {lang} = usePreferences();
@@ -142,7 +187,8 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
   const [content,setContent] = useState<Content>({});
   const [key,setKey] = useState("");
   const [dirty,setDirty] = useState(false);
-  const [preview,setPreview] = useState(false);
+  const [showLivePreview,setShowLivePreview] = useState(true);
+  const [previewLanguage,setPreviewLanguage] = useState<"en"|"te"|"hi"|"ur">("en");
   const [locale,setLocale] = useState<"te"|"hi"|"ur">("te");
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
@@ -181,7 +227,7 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
   },[dirty]);
   function changeSection(next:Section) {
     if(dirty && !window.confirm("Discard unsaved changes?")) return;
-    setSection(next);setSelected("");setKey("");setContent({});setDirty(false);setPreview(false);setError("");setNotice("");setSearch("");setHistory([]);
+    setSection(next);setSelected("");setKey("");setContent({});setDirty(false);setError("");setNotice("");setSearch("");setHistory([]);
     if(next==="Settings") setContent(settings);
     if(siteSections.includes(next)) {const r=rows.find(x=>x.kind==="site");setKey("site");setSelected(r?.id??"");setContent(r?.draft??{});}
     if(next==="Enquiries" || next==="Requests") {
@@ -193,9 +239,9 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
     if(dirty && !window.confirm("Discard unsaved changes?")) return;
     const row=rows.find(x=>x.id===id);
     const item=(kind==="page"?pages:services).find(x=>x.id===id);
-    setSelected(id);setKey(row?.key??text(item?.slug));setContent(row?.draft??item??{});setDirty(false);setPreview(false);setHistory([]);
+    setSelected(id);setKey(row?.key??text(item?.slug));setContent(row?.draft??item??{});setDirty(false);setHistory([]);
   }
-  function edit(field:string,value:unknown) {setContent(c=>({...c,[field]:value}));setDirty(true);}
+  function edit(field:string,value:unknown) {setContent(c=>({...c,[field]:value}));setDirty(true);setPreviewLanguage(field==="translations"?locale:"en");}
   async function run(action:()=>Promise<void>) {
     setBusy(true);setError("");setNotice("");
     try {await action();} catch(e) {setError(message(e));} finally {setBusy(false);}
@@ -259,7 +305,23 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
       <div className="flex items-center gap-3"><Globe className="text-primary"/><div><p className="text-xs font-semibold uppercase tracking-widest text-muted">Public content</p><h2 className="text-xl font-bold">{t("Website management")}</h2></div></div>
       <p className="mt-2 text-sm text-muted">Manage drafts and publish approved hospital information to the public website.</p>
     </header>
-    <nav aria-label="Website management" className="flex flex-wrap gap-2 rounded-xl border border-line bg-surface p-3">{sections.map(s=><button key={s} type="button" aria-current={section===s?"page":undefined} className={section===s?primary:buttonClass} onClick={()=>changeSection(s)}>{t(s)}</button>)}</nav>
+    <div className="space-y-3 rounded-xl border border-line bg-surface p-4 shadow-sm">
+      <nav aria-label="Website areas" className="flex flex-wrap gap-2">
+        {navigationGroups.map(group=>{
+          const active=group.sections.includes(section);
+          return <button key={group.label} type="button" aria-pressed={active}
+            className={active?primary:buttonClass} onClick={()=>{if(!active)changeSection(group.sections[0]);}}>
+            {t(group.label)}</button>;
+        })}
+      </nav>
+      {navigationGroups.find(group=>group.sections.includes(section))!.sections.length>1 &&
+        <nav aria-label="Website sections" className="flex flex-wrap gap-1 border-t border-line pt-3">
+          {navigationGroups.find(group=>group.sections.includes(section))!.sections.map(s=>
+            <button key={s} type="button" aria-current={section===s?"page":undefined}
+              className={section===s?"rounded-lg bg-primary/10 px-3 py-2 text-sm font-semibold text-primary":"rounded-lg px-3 py-2 text-sm text-muted hover:bg-canvas hover:text-ink"}
+              onClick={()=>{if(section!==s)changeSection(s);}}>{s==="Settings"?"Contact & settings":s==="Website"?"Site identity":t(s)}</button>)}
+        </nav>}
+    </div>
     {error && <p role="alert" className="rounded-lg border border-red-400 p-3 text-sm text-red-600">{error}</p>}
     {notice && <p role="status" className="rounded-lg border border-primary p-3 text-sm">{notice}</p>}
     {busy && <p role="status">Loading…</p>}
@@ -270,15 +332,16 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
     {(isPresentation && kind!=="site" || kind==="page" || kind==="service") && <section className="space-y-3 rounded-xl border border-line bg-surface p-5">
       <div className="flex flex-wrap justify-between gap-3"><h3 className="font-semibold">{section}</h3><input aria-label="Search content" placeholder="Search" className={inputClass+" max-w-xs"} value={search} onChange={e=>setSearch(e.target.value)}/></div>
       {(kind==="page"?pages.filter(p=>JSON.stringify(p).toLowerCase().includes(search.toLowerCase())):kind==="service"?services.filter(p=>JSON.stringify(p).toLowerCase().includes(search.toLowerCase())):matching).map(r=><button type="button" key={r.id} className={buttonClass+" mr-2 mb-2"} onClick={()=>selectRow(r.id)}>{text((r as Page).title_en)||text((r as Row).draft?.display_name)||text((r as Row).draft?.title)||text((r as Row).draft?.description)||text((r as Row).key)}</button>)}
-      {kind!=="department" && kind!=="doctor" && <button className={primary} type="button" onClick={()=>{if(dirty&&!window.confirm("Discard unsaved changes?"))return;setSelected("");setKey("");setContent({});setDirty(false);setPreview(false);}}>New {kind}</button>}
+      {kind!=="department" && kind!=="doctor" && <button className={primary} type="button" onClick={()=>{if(dirty&&!window.confirm("Discard unsaved changes?"))return;setSelected("");setKey("");setContent({});setDirty(false);}}>New {kind}</button>}
     </section>}
-    {canEdit && <form onSubmit={e=>void save(e)} className="space-y-5 rounded-xl border border-line bg-surface p-5 shadow-sm">
+    {canEdit && <div className={"grid items-start gap-4 "+((editable||can("preview","view"))&&showLivePreview?"xl:grid-cols-[minmax(0,1fr)_minmax(250px,34%)]":"")}>
+      <form onSubmit={e=>void save(e)} className="order-2 min-w-0 space-y-5 rounded-xl border border-line bg-surface p-5 shadow-sm xl:order-1">
       {section==="Website" && <label className="block text-sm font-medium">Canonical branding logo
         <select className={inputClass} value={text(content.branding_version_id)} onChange={e=>edit("branding_version_id",e.target.value||null)}>
           <option value="">Use public image or default mark</option>{targets.branding?.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}
         </select></label>}
       {section==="Hospital info" && onHospitalProfile && <button type="button" className={buttonClass} onClick={()=>{if(!dirty||window.confirm("Discard unsaved changes?"))onHospitalProfile();}}>Edit canonical hospital profile</button>}
-      <div><h3 className="text-lg font-semibold">{t(section)} editor</h3><p className="text-sm text-muted">{current?.archived?"Archived":current?.published || item?.status==="published"?"Published · edits remain private until published":"Draft"}</p></div>
+      <div><h3 className="text-lg font-semibold">{section==="Settings"?"Contact & settings":t(section)} editor</h3><p className="text-sm text-muted">{current?.archived?"Archived":current?.published || item?.status==="published"?"Published · edits remain private until published":"Draft"}</p></div>
       {(kind==="department"||kind==="doctor") && <label className="block text-sm font-medium">Canonical {kind}
         <select required className={inputClass} value={key} onChange={e=>{setKey(e.target.value);setSelected(rows.find(r=>r.kind===kind&&r.key===e.target.value)?.id??"");setContent(rows.find(r=>r.kind===kind&&r.key===e.target.value)?.draft??(kind==="doctor"?{display_name:(targets.doctors.find(d=>d.id===e.target.value)?.name??""),visible:true}: {description:"",visible:true}));setDirty(false);}}>
           <option value="">Select a record</option>{(kind==="department"?targets.departments:targets.doctors).map(t=><option value={t.id} key={t.id}>{t.name}{t.department?" · "+t.department:""}</option>)}
@@ -326,11 +389,7 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
           const translations=(content.translations??{}) as Content, copy=(translations[locale]??{}) as Content;
           return <FieldControl key={f.key} field={f} value={copy[f.key]} media={media} update={v=>edit("translations",{...translations,[locale]:{...copy,[f.key]:v}})}/>;
         })}</div></details>}
-      {preview && <section className="space-y-2 rounded-xl border border-line bg-canvas p-4">
-        <h4 className="font-semibold">Draft preview</h4><PublicContentPreview kind={kind} content={content}/>
-      </section>}
       <div className="flex flex-wrap gap-2">{editable && <button disabled={busy || ((kind==="department"||kind==="doctor")&&!key)} className={primary} type="submit">{t("Save draft")}</button>}
-        {can("preview","view") && <button type="button" className={buttonClass} onClick={()=>setPreview(!preview)}>{preview?"Close preview":t("Preview")}</button>}
         {publishable && (selected||kind==="settings") && ["publish","unpublish",...(kind==="settings"?[]:["archive"])].map(a=><button type="button" key={a} disabled={busy || (a==="unpublish"&&!can("publication","cancel")) || (a==="archive"&&!can("publication","reverse"))} className={buttonClass} onClick={()=>void transition(a)}>{t(a[0].toUpperCase()+a.slice(1))}</button>)}
         {selected && (kind==="page"||kind==="service") && can("history","view") && <button type="button" className={buttonClass} onClick={()=>void run(async()=>{
           setHistory(await read<Content[]>("admin/versions/"+kind+"/"+selected+"/"));setHistoryRow(kind);
@@ -341,7 +400,23 @@ export function WebsiteManagement({onHospitalProfile}:{onHospitalProfile?:()=>vo
           const restored=await send<Page>("admin/versions/"+kind+"/"+selected+"/","POST",{version:Number(h.version)});
           setContent(restored);setDirty(false);setNotice("Version restored to draft.");await refresh();
         });}else void transition("restore",Number(h.version));}}>Restore to draft</button></div>)}
-    </form>}
+      </form>
+      {(editable||can("preview","view")) && <aside className={"order-1 min-w-0 rounded-xl border border-line bg-surface shadow-sm xl:order-2 "+(showLivePreview?"xl:sticky xl:top-4":"")}>
+        <div className="flex items-center justify-between gap-2 border-b border-line p-4">
+          <div><h3 className="font-semibold">Live preview</h3><p className="text-xs text-muted">Changes appear as you type.</p></div>
+          <button type="button" className={buttonClass} aria-expanded={showLivePreview} onClick={()=>setShowLivePreview(v=>!v)}>{showLivePreview?"Hide":"Show"}</button>
+        </div>
+        {showLivePreview && <div className="max-h-64 space-y-3 overflow-auto p-4 xl:max-h-[70vh]">
+          {(isPresentation||kind==="page"||kind==="service") && <label className="block text-xs font-semibold text-muted">Preview language
+            <select className={inputClass} value={previewLanguage} onChange={e=>setPreviewLanguage(e.target.value as typeof previewLanguage)}>
+              <option value="en">English</option><option value="te">Telugu</option><option value="hi">Hindi</option><option value="ur">Urdu</option>
+            </select></label>}
+          <LiveWebsitePreview kind={kind} section={section} media={media} canPreviewMedia={can("preview","view")}
+            content={{...content,...(previewLanguage==="en"?{}:((content.translations as Content|undefined)?.[previewLanguage] as Content|undefined)??{})}}/>
+        </div>}
+        <p className="border-t border-line px-4 py-3 text-xs text-muted">Preview only. Save a draft and publish to update the public website.</p>
+      </aside>}
+    </div>}
     {section==="History" && <section className="space-y-3 rounded-xl border border-line bg-surface p-5">
       <h3 className="font-semibold">Publication history</h3>
       <label className="block text-sm">Content<select className={inputClass} value={historyRow} onChange={e=>{setHistoryRow(e.target.value);setHistory([]);if(e.target.value)void run(async()=>setHistory(await read<Content[]>("admin/presentations/"+e.target.value+"/history/")));}}>
