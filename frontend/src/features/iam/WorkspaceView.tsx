@@ -27,6 +27,7 @@ import { IcuWorkspace } from "@/features/icu/IcuWorkspace";
 import { PatientDirectoryPanel } from "@/features/patients/PatientDirectoryPanel";
 import { PatientPortalWorkspace } from "@/features/patients/PatientPortalWorkspace";
 import { PatientRegistrationForm } from "@/features/patients/PatientRegistrationForm";
+import { FirstVisitVerifierQueuePanel } from "@/features/patients/FirstVisitVerifierQueuePanel";
 import { ReceptionOverviewPanel } from "@/features/patients/ReceptionOverviewPanel";
 import { ReceptionEmergencyHandoff } from "@/features/patients/ReceptionEmergencyHandoff";
 import type { PreferredLanguage } from "@/features/patients/types";
@@ -34,8 +35,8 @@ import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import { QueueWorkspace } from "@/features/queue/QueueWorkspace";
-import { QualityOverview } from "@/features/quality/QualityOverview";
-import { QualityOperationalPanels } from "@/features/quality/QualityOperationalPanels";
+import { qualityTabs, qualityTabSearch } from "@/features/quality/qualityFilters";
+import { QualityWorkspace } from "@/features/quality/QualityWorkspace";
 import { PharmacyQueue } from "@/features/pharmacy/PharmacyQueue";
 import { PharmacyBillingHandoff } from "@/features/pharmacy/PharmacyBillingHandoff";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
@@ -50,7 +51,6 @@ import { PreferencesContext } from "@/app/preferencesContext";
 import type { DashboardLanguage } from "@/lib/i18n/translations";
 import { PublicCare } from "@/app/PublicCare";
 import { ModuleDashboard, ModuleDirectory } from "@/features/modules/ModuleDashboards";
-import { OperationalModuleWorkspace } from "@/features/modules/OperationalModuleWorkspace";
 import { MODULE_BY_CODE, moduleRouteIsAuthorized } from "@/features/modules/moduleRegistry";
 import {
   getCoreText,
@@ -106,8 +106,9 @@ export function WorkspaceView({
   const isModuleRoute = Boolean(moduleId);
   const isModuleDirectory = !moduleId && location.pathname.endsWith("/modules");
 
-  const authorizedGrant = portal?.requiresGrant
-    ? grants.find((g) => g.workspace_slug === portal.slug)
+  const portalSlug = portal?.slug;
+  const authorizedGrant = portal?.requiresGrant && portalSlug
+    ? grants.find((g) => g.workspace_slug === portalSlug)
     : undefined;
   const authorizedGrantId = authorizedGrant?.grant_id;
   const hasPermission = (moduleCode: string, resourceCode: string, action: string) =>
@@ -173,6 +174,9 @@ export function WorkspaceView({
     return <main className="mx-auto w-full max-w-4xl p-6"><LoadingState message={getCoreText(language, "verifyingSession")} /></main>;
   }
 
+  if (portal.slug === "quality") {
+    portal = { ...portal, tabs: qualityTabs.map((tab) => tab.label) };
+  }
   const query = new URLSearchParams(location.search);
   const emergencyRouteTab =
     portal.slug === "reception"
@@ -186,7 +190,12 @@ export function WorkspaceView({
         : null;
   const routeTab = isModuleRoute || isModuleDirectory
     ? "Overview"
-    : emergencyRouteTab ?? activeTab;
+    : emergencyRouteTab ??
+      (portal.slug === "doctor" && encounterId
+        ? "Consultations"
+        : portal.slug === "quality"
+          ? (query.get("tab") ?? "Overview")
+          : activeTab);
   const availableTabs = [...portal.tabs, ...additionalTabs];
   const safeActiveTab = availableTabs.includes(routeTab) ? routeTab : "Overview";
 
@@ -213,6 +222,14 @@ export function WorkspaceView({
       navigate("/portal/doctor/emergency-access");
       return;
     }
+    if (portal.slug === "quality") {
+      navigate(`/portal/${portal.slug}?${qualityTabSearch(location.search, tab)}`);
+      return;
+    }
+    if (portal.slug === "doctor" && isModuleRoute && selectedModule?.code === "TEL") {
+      navigate(`/portal/${portal.slug}`);
+      return;
+    }
     navigate(`/portal/${portal.slug}?tab=${encodeURIComponent(tab)}`);
   };
 
@@ -226,6 +243,7 @@ export function WorkspaceView({
       departmentId={authorizedGrant.department_id}
       language={language}
       onNavigatePath={(targetPath) => navigate(targetPath)}
+      activeModuleCode={isModuleRoute ? selectedModule?.code : undefined}
       activeTab={safeActiveTab}
       onSelectTab={handleSelectTab}
       additionalTabs={additionalTabs}
@@ -253,6 +271,18 @@ export function WorkspaceView({
           activeTab={safeActiveTab}
           language={language}
           onNavigateTab={handleNavigateTab}
+          canReviewFirstVisitIdentity={
+            authorizedGrant?.role_code === "R-01" &&
+            hasPermission("FR-PAT", "identity-verification", "view")
+          }
+          firstVisitVerifierPanel={
+            <FirstVisitVerifierQueuePanel
+              canDecide={
+                authorizedGrant?.role_code === "R-01" &&
+                hasPermission("FR-PAT", "identity-verification", "decide")
+              }
+            />
+          }
         />
       ) : portal.slug === "management" ? (
         <ManagementWorkspace
@@ -319,9 +349,12 @@ export function WorkspaceView({
           language={language}
           defaultMode={safeActiveTab === "Overview" ? "worklist" : "all"}
           portal={portal}
-          onOpenOrders={() => setActiveTab("Orders")}
+          onOpenOrders={() => handleSelectTab("Orders")}
           consultationId={encounterId}
-          onOpenConsultation={(id) => navigate(`/portal/doctor/consultation/${id}`)}
+          onOpenConsultation={(id) => {
+            setActiveTab("Consultations");
+            navigate(`/portal/doctor/consultation/${id}`);
+          }}
         />
       ) : portal.slug === "blood-bank" && safeActiveTab === "Overview" ? (
         <BloodBankOverview language={dashboardLanguage} onNavigateTab={setActiveTab} />
@@ -358,7 +391,7 @@ export function WorkspaceView({
       ) : portal.slug === "medical-records" ? (
         <MockWorkspace portal={portal} activeTab={safeActiveTab} />
       ) : portal.slug === "quality" ? (
-        safeActiveTab === "Overview" ? <><QualityOverview /><QualityOperationalPanels /></> : <OperationalModuleWorkspace moduleCode="QLT" effectivePermissions={user.effective_permissions ?? []} />
+        <QualityWorkspace />
       ) : portal.slug === "emergency" ? (
         <ModuleDashboard
           module={MODULE_BY_CODE.get("ER")!}
