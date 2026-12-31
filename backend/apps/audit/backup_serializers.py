@@ -20,7 +20,7 @@ class SystemBackupRunSerializer(serializers.ModelSerializer):
     class Meta:
         model = SystemBackupRun
         fields = (
-            "id", "trigger", "status", "source_database", "storage_alias", "object_name",
+            "id", "trigger", "status", "source_database", "storage_alias",
             "byte_size", "sha256", "document_count", "file_storage_status", "retention_expires_at",
             "last_verified_at", "verification_status", "started_at", "completed_at",
             "failure_code", "created_at",
