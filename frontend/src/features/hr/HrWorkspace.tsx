@@ -11,6 +11,7 @@ import type { PreferredLanguage } from "@/features/patients/types";
 import {
   createDesignation,
   createEmploymentType,
+  downloadHrEmployeesCsv,
   extractHrError,
   fetchAdminDepartments,
   fetchDesignations,
@@ -22,6 +23,7 @@ import {
 } from "./api";
 import { EmployeeProfilePanel } from "./EmployeeProfilePanel";
 import { RecruitmentOnboardingPanel } from "./RecruitmentOnboardingPanel";
+import { AttendanceWorkspace } from "@/features/attendance/AttendanceWorkspace";
 import { PayrollWorkspace } from "@/features/payroll/PayrollWorkspace";
 import {
   HR_INPUT_CLASS,
@@ -38,6 +40,7 @@ type EmployeesSubView = "directory" | "recruitment" | "masters";
 export function HrWorkspace({
   portal,
   activeTab,
+  language = "en",
   onNavigateTab,
 }: {
   portal: V4PortalMeta;
@@ -206,21 +209,7 @@ export function HrWorkspace({
   };
 
   if (activeTab === "Attendance") {
-    return (
-      <Card className="space-y-2">
-        <h2 className="text-lg font-semibold text-ink">Attendance &amp; Shift (FR-ATT)</h2>
-        <p className="text-sm text-muted">
-          Shift rosters, geofenced check-in/out, and leave approval workflows belong to the
-          upcoming FR-ATT module. To record HR leave history for an employee, open their
-          profile under Employees.
-        </p>
-        <div>
-          <Button type="button" variant="secondary" onClick={() => onNavigateTab("Employees")}>
-            Go to Employees
-          </Button>
-        </div>
-      </Card>
-    );
+    return <AttendanceWorkspace roleCode="R-12" language={language} />;
   }
 
   if (activeTab === "Payroll") {
@@ -388,10 +377,31 @@ export function HrWorkspace({
           </Button>
         </div>
         {subView === "directory" && (
-          <Button type="button" onClick={() => setShowRegisterForm((v) => !v)}>
-            <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            {showRegisterForm ? "Close Registration" : "Register Employee"}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={async () => {
+                try {
+                  const blob = await downloadHrEmployeesCsv();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "hr-employees.csv";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err) {
+                  setError(extractHrError(err));
+                }
+              }}
+            >
+              Export CSV
+            </Button>
+            <Button type="button" onClick={() => setShowRegisterForm((v) => !v)}>
+              <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              {showRegisterForm ? "Close Registration" : "Register Employee"}
+            </Button>
+          </div>
         )}
       </div>
 

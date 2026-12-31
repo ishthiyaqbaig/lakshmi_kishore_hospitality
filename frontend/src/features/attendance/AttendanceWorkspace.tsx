@@ -20,14 +20,18 @@ import type { ApiSuccessEnvelope } from "@/lib/api/client";
 
 import {
   cancelShiftAssignment,
+  checkInAttendance,
+  checkOutAttendance,
   createAttendanceRecord,
   createAttendanceShift,
+  createHoliday,
   createShiftAssignment,
   fetchAttendanceCorrections,
   fetchAttendanceOverview,
   fetchAttendanceRecords,
   fetchAttendanceReport,
   fetchAttendanceShifts,
+  fetchHolidays,
   fetchShiftAssignments,
   requestAttendanceCorrection,
   reviewAttendanceCorrection,
@@ -180,6 +184,10 @@ export function AttendanceWorkspace({
   const [correctionReason, setCorrectionReason] = useState("");
   const [correctionCheckIn, setCorrectionCheckIn] = useState("");
   const [correctionCheckOut, setCorrectionCheckOut] = useState("");
+  const [holidays, setHolidays] = useState<Array<Record<string, unknown>>>([]);
+  const [holidayDate, setHolidayDate] = useState(localDate());
+  const [holidayName, setHolidayName] = useState("");
+  const [holidayType, setHolidayType] = useState("public");
 
   const canManage = roleCode === "R-12";
 
@@ -196,6 +204,7 @@ export function AttendanceWorkspace({
         reportResponse,
         employeeRows,
         departmentResponse,
+        holidaysResponse,
       ] = await Promise.all([
         fetchAttendanceOverview(),
         fetchAttendanceRecords(appliedFilters),
@@ -211,7 +220,13 @@ export function AttendanceWorkspace({
         }),
         fetchAllEmployees(),
         fetchAdminDepartments(),
+        typeof fetchHolidays === "function"
+          ? Promise.resolve(fetchHolidays()).catch(() => ({
+              data: [] as Array<Record<string, unknown>>,
+            }))
+          : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
       ]);
+      setHolidays(Array.isArray(holidaysResponse.data) ? holidaysResponse.data : []);
       setOverview(overviewResponse.data);
       setRecords(recordsResponse.data);
       setRecordsPage(pagination(recordsResponse));
@@ -468,13 +483,29 @@ export function AttendanceWorkspace({
       key: "actions",
       header: "Actions",
       render: (row) => (
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => setCorrectionRecord(row)}
-        >
-          Request correction
-        </Button>
+        <div className="flex flex-wrap gap-1.5">
+          {row.check_in_at && !row.check_out_at && (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() =>
+                void runMutation(
+                  () => checkOutAttendance(row.id),
+                  "Checked out and calculated worked/overtime minutes.",
+                )
+              }
+            >
+              Check out
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setCorrectionRecord(row)}
+          >
+            Request correction
+          </Button>
+        </div>
       ),
     },
   ];
@@ -773,9 +804,26 @@ export function AttendanceWorkspace({
                     maxLength={1000}
                   />
                 </label>
-                <div className="md:col-span-2 xl:col-span-3">
+                <div className="md:col-span-2 xl:col-span-3 flex flex-wrap gap-2">
                   <Button type="submit" disabled={saving}>
                     Save attendance
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={saving || !recordEmployee}
+                    onClick={() =>
+                      void runMutation(
+                        () =>
+                          checkInAttendance({
+                            employee: recordEmployee,
+                            notes: recordRemarks.trim() || undefined,
+                          }),
+                        "Checked in employee.",
+                      )
+                    }
+                  >
+                    Quick check-in now
                   </Button>
                 </div>
               </form>
@@ -1348,6 +1396,69 @@ export function AttendanceWorkspace({
                   </Button>
                 </div>
               </div>
+            )}
+          </Card>
+
+          <Card className="space-y-3">
+            <h2 className="text-lg font-semibold">Hospital holiday calendar</h2>
+            {canManage && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runMutation(
+                    () =>
+                      createHoliday({
+                        holiday_date: holidayDate,
+                        name: holidayName.trim(),
+                        holiday_type: holidayType,
+                      }),
+                    "Holiday added.",
+                  );
+                  setHolidayName("");
+                }}
+                className="grid gap-2 md:grid-cols-4"
+              >
+                <input
+                  className={INPUT_CLASS}
+                  type="date"
+                  value={holidayDate}
+                  onChange={(e) => setHolidayDate(e.target.value)}
+                  required
+                />
+                <input
+                  className={INPUT_CLASS}
+                  placeholder="Holiday name"
+                  value={holidayName}
+                  onChange={(e) => setHolidayName(e.target.value)}
+                  required
+                />
+                <select
+                  className={INPUT_CLASS}
+                  value={holidayType}
+                  onChange={(e) => setHolidayType(e.target.value)}
+                >
+                  <option value="public">Public</option>
+                  <option value="restricted">Restricted</option>
+                  <option value="hospital">Hospital</option>
+                </select>
+                <Button type="submit" disabled={saving}>
+                  Add holiday
+                </Button>
+              </form>
+            )}
+            {holidays.length === 0 ? (
+              <EmptyState title="No holidays configured" description="Add hospital holidays above." />
+            ) : (
+              <ul className="divide-y divide-border text-sm">
+                {holidays.map((h) => (
+                  <li key={String(h.id ?? h.holiday_date)} className="flex items-center justify-between py-2">
+                    <span>
+                      <strong>{String(h.holiday_date)}</strong> · {String(h.name)}
+                    </span>
+                    <StatusBadge label={String(h.holiday_type || "public")} />
+                  </li>
+                ))}
+              </ul>
             )}
           </Card>
         </div>

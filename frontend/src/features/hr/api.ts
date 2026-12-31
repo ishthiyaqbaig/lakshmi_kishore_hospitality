@@ -389,3 +389,29 @@ export async function updateOnboardingRecord(
   });
   return res.data;
 }
+
+export async function approveLeaveRecord(id: string): Promise<HrLeaveRecord> {
+  const res = await apiRequest<HrLeaveRecord>(`/hr/leave-records/${id}/approve/`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  return res.data;
+}
+
+export async function rejectLeaveRecord(id: string, reason: string): Promise<HrLeaveRecord> {
+  const res = await apiRequest<HrLeaveRecord>(`/hr/leave-records/${id}/reject/`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+  return res.data;
+}
+
+export async function downloadHrEmployeesCsv(): Promise<Blob> {
+  const base = import.meta.env.VITE_API_BASE_URL || "/api/v1";
+  const res = await fetch(`${base}/hr/employees/export.csv`, {
+    method: "GET",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.blob();
+}

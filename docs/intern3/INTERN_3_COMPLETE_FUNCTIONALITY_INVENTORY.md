@@ -56,19 +56,19 @@
 - **Blocked — External Dependency (1):** `PAY-016` Online Payment Gateway Integration.
 - **Detailed Audit:** [PAY_COMPLETE_AUDIT.md](PAY_COMPLETE_AUDIT.md)
 
-## 7. HR — Human Resources (15 Requirements | Strict: 0.0% | Source-Complete: 66.7%)
-- **Source-Complete / Verification Pending (10):** `HR-001` Employee Master, `HR-002` Onboarding & Checklist, `HR-003` Documents & Versioning, `HR-004` Dept & Designation Master, `HR-005` Employment Types & Lifecycle, `HR-006` Transfers & Separation, `HR-008` Qualifications & Credentials, `HR-009` Training & Performance, `HR-010` Emergency Contacts, `HR-012` Confidential Field Access.
-- **Partially Implemented (5):** `HR-007` Leave Records & Approval (no approve/reject endpoint), `HR-011` Recruitment & Hiring (`HrWorkspace.tsx` has Attendance placeholder), `HR-013` IAM User & Doctor Linking (raw UUID input), `HR-014` HR-to-ATT/PRL Integration, `HR-015` HR Reporting & Overview.
+## 7. HR — Human Resources (15 Requirements | Strict: 0.0% | Source-Complete: 100.0%)
+- **Source-Complete / Verification Pending (15):** `HR-001`..`HR-015` (including `HR-007` leave approve/reject maker-checker + UI, `HR-011` live `AttendanceWorkspace` in HR, `HR-013` `DoctorProfile` picker + UUID, `HR-014` HR→ATT/PRL approved-leave contract, `HR-015` HR CSV export).
+- **Partially Implemented (0):** None.
 - **Detailed Audit:** [HR_COMPLETE_AUDIT.md](HR_COMPLETE_AUDIT.md)
 
-## 8. ATT — Attendance (14 Requirements | Strict: 0.0% | Source-Complete: 50.0%)
-- **Source-Complete / Verification Pending (7):** `ATT-001` Attendance Capture & History, `ATT-004` Shift Definitions, `ATT-005` Shift Assignments, `ATT-007` Corrections & Maker-Checker, `ATT-010` Overtime Calculation, `ATT-011` HR Leave Integration, `ATT-013` Monthly Reports & CSV.
-- **Partially Implemented (6):** `ATT-002` Check-In/Check-Out (no UI), `ATT-003` Geofenced Self Check-In (`R-12` blocks self-service, no UI), `ATT-006` Holiday Calendar (no `hospital` FK, no UI), `ATT-008` Late/Early Tracking (manual only), `ATT-009` Absence/Week-Off Tracking (manual only), `ATT-014` ATT-to-PRL Integration (`HrWorkspace` placeholder).
+## 8. ATT — Attendance (14 Requirements | Strict: 0.0% | Source-Complete: 92.9%)
+- **Source-Complete / Verification Pending (13):** `ATT-001`..`ATT-011`, `ATT-013`, `ATT-014` (including `ATT-002` Check-In/Check-Out UI, `ATT-003` `staff_self_service` geofenced check-in/out, `ATT-006` hospital-scoped `HolidayCalendar` + UI, `ATT-014` live `AttendanceWorkspace`).
+- **Partially Implemented (0):** None.
 - **Blocked — External Dependency (1):** `ATT-012` Biometric Device Integration.
 - **Detailed Audit:** [ATT_COMPLETE_AUDIT.md](ATT_COMPLETE_AUDIT.md)
 
-## 9. PRL — Payroll (14 Requirements | Strict: 0.0% | Source-Complete: 57.1%)
-- **Source-Complete / Verification Pending (8):** `PRL-001` Salary Components, `PRL-002` Salary Structures, `PRL-004` Period & Run Calculation, `PRL-005` Earnings & Proration, `PRL-007` Overtime & Night Shift Allowance, `PRL-010` Payslip PDF & Self-Service (hospital-scoped on `54b9d0e`), `PRL-011` Salary Disbursement (hospital-scoped on `54b9d0e`), `PRL-013` Payroll Register CSV (hospital-scoped on `54b9d0e`).
-- **Partially Implemented (8):** `PRL-003` Payroll Profiles (`is_payroll_eligible: false` hardcoded, no PATCH), `PRL-006` ATT/Leave Snapshot (missing `hospital_id` scoping on PRL views), `PRL-009` Maker-Checker Approval/Rejection (UI lacks Reject button), `PRL-010` Payslip PDF & Self-Service (missing `hospital_id` scoping), `PRL-011` Salary Disbursement (missing `hospital_id` scoping), `PRL-012` Adjustments & Advances (no create UI), `PRL-013` Payroll Register CSV (missing `hospital_id` scoping), `PRL-014` Payroll-to-FIN Batch (no UI post trigger, FIN mapping policy-gated).
-- **Blocked — Policy / Authority Approval (1):** `PRL-008` Statutory Deductions PF/ESI/PT/TDS (legal rates unapproved; UI lacks create form).
+## 9. PRL — Payroll (14 Requirements | Strict: 0.0% | Source-Complete: 92.9%)
+- **Source-Complete / Verification Pending (13):** `PRL-001`..`PRL-007`, `PRL-009`..`PRL-014` (including `PRL-003` `PATCH /profiles/<id>/` + Enable/Disable UI, `PRL-006` `hospital_id` scoping, `PRL-009` Reject UI button, `PRL-012` Advance/Deduction & Adjustment-Run UI, `PRL-014` `Post to Finance` batch trigger).
+- **Partially Implemented (0):** None.
+- **Blocked — Policy / Authority Approval (1):** `PRL-008` Statutory Deductions PF/ESI/PT/TDS (legal rates unapproved).
 - **Detailed Audit:** [PRL_COMPLETE_AUDIT.md](PRL_COMPLETE_AUDIT.md)

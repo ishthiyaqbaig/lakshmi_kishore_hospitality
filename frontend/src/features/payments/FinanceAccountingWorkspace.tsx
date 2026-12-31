@@ -35,7 +35,6 @@ import { FinanceSubledgerPanel } from "./FinanceSubledgerPanel";
 import { InventoryEventReview } from "./InventoryEventReview";
 import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
 import { FinanceOpeningBalanceWorkspace } from "./FinanceOpeningBalanceWorkspace";
-import { FinanceSubledgerPanel } from "./FinanceSubledgerPanel";
 
 type Permission = {
   module_code: string;
@@ -675,14 +674,14 @@ export function FinanceAccountingWorkspace({
       setCostCentres(c);
       setBankAccounts(b);
       setBankStatementLines(sl);
-      setPostingMappings(postingMappingsResult.status === "fulfilled" ? postingMappingsResult.value : []);
+      setPostingMappings(pm);
       if (!ledgerAccount && a.length) setLedgerAccount(a[0].id);
       if (!selectedBankAccount && b.length) setSelectedBankAccount(b[0].id);
       if ([accountsResult, yearsResult, periodsResult, journalsResult].some(
         (result) => result.status === "rejected",
       )) {
         setError("Some core finance records could not be loaded. Check this account’s Finance view access and retry.");
-      } else if ([costCentresResult, bankAccountsResult, statementLinesResult, postingMappingsResult].some(
+      } else if ([costCentresResult, bankAccountsResult, statementLinesResult, mappingsResult].some(
         (result) => result.status === "rejected",
       )) {
         setNotice("Core finance records loaded. Some cost centre, bank or posting mapping sections are unavailable for this account.");

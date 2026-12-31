@@ -28,9 +28,9 @@ Strict Completion Formula: `Completion % = (FULLY IMPLEMENTED ÷ Total Requireme
 | **RPT** | Reports and Analytics | 47 | 0 | 45 | 2 | 0 | 0 | 0 | **0.0% (0/47)** | 95.7% (45/47) |
 | **BIL** | Billing | 25 | 0 | 20 | 4 | 0 | 1 | 0 | **0.0% (0/25)** | 80.0% (20/25) |
 | **PAY** | Payments | 17 | 0 | 12 | 4 | 0 | 0 | 1 | **0.0% (0/17)** | 70.6% (12/17) |
-| **HR** | Human Resources | 15 | 0 | 10 | 5 | 0 | 0 | 0 | **0.0% (0/15)** | 66.7% (10/15) |
-| **ATT** | Attendance | 14 | 0 | 7 | 6 | 0 | 0 | 1 | **0.0% (0/14)** | 50.0% (7/14) |
-| **PRL** | Payroll | 14 | 0 | 9 | 4 | 0 | 1 | 0 | **0.0% (0/14)** | 64.3% (9/14) |
-| **Total** | **All Intern 3 Modules** | **212** | **0** | **164** | **38** | **0** | **5** | **5** | **0.0% (0/212)** | **77.4% (164/212)** |
+| **HR** | Human Resources | 15 | 0 | 15 | 0 | 0 | 0 | 0 | **0.0% (0/15)** | 100.0% (15/15) |
+| **ATT** | Attendance | 14 | 0 | 13 | 0 | 0 | 0 | 1 | **0.0% (0/14)** | 92.9% (13/14) |
+| **PRL** | Payroll | 14 | 0 | 13 | 0 | 0 | 1 | 0 | **0.0% (0/14)** | 92.9% (13/14) |
+| **Total** | **All Intern 3 Modules** | **212** | **0** | **179** | **23** | **0** | **5** | **5** | **0.0% (0/212)** | **84.4% (179/212)** |
 
 > **Note on `origin/feature/finance-hrms-integration` (`ac71863`):** Strict Completion is also **0.0% (0/212)** in this audit environment (no isolated PostgreSQL/Vitest executed), though `FIN` (`FIN-003`, `FIN-018`, `FIN-021`, `FIN-022`) and `BIL` (`BIL-002`, `BIL-018`, `BIL-019`) have substantially higher source coverage on that branch. Reconciling `feature/finance-hrms-integration` with `integration/full-stack-44-modules` is the top P1 integration priority.

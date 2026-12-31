@@ -1171,3 +1171,132 @@ class EmployeeEmergencyContactListCreateView(APIView):
             request=request,
             status=status.HTTP_201_CREATED,
         )
+
+
+class EmployeeLeaveApproveView(APIView):
+    """Maker-checker approval for employee leave records (HR-007)."""
+
+    permission_classes = [PortalPermission]
+    allowed_workspaces = HR_WORKSPACES
+    audit_module_code = "FR-HR"
+    audit_resource_type = "EmployeeLeaveRecord"
+    permission_map = {"POST": [("FR-HR", "leave_record", PermissionAction.UPDATE)]}
+
+    def post(self, request, pk):
+        from .models import LeaveRecordStatus
+
+        leave = _get_or_404(request, EmployeeLeaveRecord, pk, resource_name="EmployeeLeaveRecord")
+        if leave.status != LeaveRecordStatus.RECORDED:
+            raise NextCareApiError(
+                code="VALIDATION_ERROR",
+                message=f"Leave record in status '{leave.status}' cannot be approved.",
+                status_code=409,
+            )
+        if leave.recorded_by_id and str(leave.recorded_by_id) == str(request.user.id):
+            raise NextCareApiError(
+                code="MAKER_CHECKER_VIOLATION",
+                message="Maker-checker separation prevents approving your own recorded leave.",
+                status_code=403,
+            )
+        if leave.employee.user_id and str(leave.employee.user_id) == str(request.user.id):
+            raise NextCareApiError(
+                code="MAKER_CHECKER_VIOLATION",
+                message="Employee cannot approve their own leave record.",
+                status_code=403,
+            )
+        updated = update_leave_record(
+            request=request,
+            leave=leave,
+            validated_data={"status": LeaveRecordStatus.APPROVED},
+        )
+        return api_success(EmployeeLeaveRecordSerializer(updated).data, request=request)
+
+
+class EmployeeLeaveRejectView(APIView):
+    """Maker-checker rejection for employee leave records (HR-007)."""
+
+    permission_classes = [PortalPermission]
+    allowed_workspaces = HR_WORKSPACES
+    audit_module_code = "FR-HR"
+    audit_resource_type = "EmployeeLeaveRecord"
+    permission_map = {"POST": [("FR-HR", "leave_record", PermissionAction.UPDATE)]}
+
+    def post(self, request, pk):
+        from .models import LeaveRecordStatus
+
+        leave = _get_or_404(request, EmployeeLeaveRecord, pk, resource_name="EmployeeLeaveRecord")
+        if leave.status != LeaveRecordStatus.RECORDED:
+            raise NextCareApiError(
+                code="VALIDATION_ERROR",
+                message=f"Leave record in status '{leave.status}' cannot be rejected.",
+                status_code=409,
+            )
+        reason = (request.data.get("reason") or "").strip()
+        if not reason:
+            raise NextCareApiError(
+                code="VALIDATION_ERROR",
+                message="A rejection reason is required.",
+                status_code=400,
+            )
+        updated = update_leave_record(
+            request=request,
+            leave=leave,
+            validated_data={
+                "status": LeaveRecordStatus.REJECTED,
+                "notes": f"{leave.notes}\nRejection reason: {reason}".strip(),
+            },
+        )
+        return api_success(EmployeeLeaveRecordSerializer(updated).data, request=request)
+
+
+class EmployeeExportCsvView(APIView):
+    """Hospital-scoped, formula-neutralized CSV export of employee directory (HR-015)."""
+
+    permission_classes = [PortalPermission]
+    allowed_workspaces = HR_WORKSPACES
+    audit_module_code = "FR-HR"
+    audit_resource_type = "Employee"
+    permission_map = {"GET": [("FR-HR", "employee", PermissionAction.VIEW)]}
+
+    def get(self, request):
+        import csv
+        from io import StringIO
+
+        from django.http import HttpResponse
+
+        from apps.audit.models import AuditOutcome
+        from apps.common.audit import record_audit_event
+        from apps.reporting.exports import sanitize_spreadsheet_cell
+
+        qs = _scope_queryset(
+            request,
+            Employee.objects.select_related("department", "designation", "employment_type").order_by("employee_code"),
+        )
+        buf = StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["Employee Code", "Full Name", "Department", "Designation", "Employment Type", "Status", "Joining Date"])
+        rows = list(qs)
+        for e in rows:
+            writer.writerow([
+                sanitize_spreadsheet_cell(e.employee_code),
+                sanitize_spreadsheet_cell(f"{e.first_name} {e.last_name}".strip()),
+                sanitize_spreadsheet_cell(e.department.name if e.department_id else ""),
+                sanitize_spreadsheet_cell(e.designation.title if e.designation_id else ""),
+                sanitize_spreadsheet_cell(e.employment_type.name if e.employment_type_id else ""),
+                sanitize_spreadsheet_cell(e.employment_status),
+                sanitize_spreadsheet_cell(e.joining_date.isoformat() if e.joining_date else ""),
+            ])
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            action="hr.employees.exported_csv",
+            module_code="FR-HR",
+            resource_type="Employee",
+            resource_id=request.user.id,
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={"row_count": len(rows)},
+        )
+        resp = HttpResponse(buf.getvalue(), content_type="text/csv; charset=utf-8")
+        resp["Content-Disposition"] = 'attachment; filename="hr-employees.csv"'
+        resp["Cache-Control"] = "no-store"
+        return resp

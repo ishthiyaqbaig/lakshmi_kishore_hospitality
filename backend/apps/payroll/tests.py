@@ -668,8 +668,8 @@ def test_prl_blocks_unapproved_leave_and_enforces_self_payslip_isolation():
 @pytest.mark.django_db
 def test_payroll_records_payslip_payments_and_register_are_hospital_scoped():
     """PRL-006/010/011/013: Payroll records, payslips, payments & register must enforce hospital isolation."""
-    ctx = _setup_payroll_context()
-    maker_client = _login_client("prl_maker", "StrongPass123!", "hrms")
+    _create_prl_context()
+    maker_client = _login_client("prl_maker", "hrms")
     period = PayrollPeriod.objects.create(
         code=f"2026-05-{uuid.uuid4().hex[:4]}",
         name="May 2026",

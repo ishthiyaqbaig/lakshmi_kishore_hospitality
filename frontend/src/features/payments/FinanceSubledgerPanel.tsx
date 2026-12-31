@@ -30,8 +30,6 @@ type Party = {
 type Props = {
   support?: {documents:boolean; upload:boolean; plans:boolean; edit:boolean};
   canTax?: boolean;
-  canViewInvoices?: boolean;
-  canViewParties?: boolean;
   side: "ar" | "ap";
   canCreate: boolean;
   canCreateParty?: boolean;
@@ -67,8 +65,6 @@ type ProcurementHandoff = {
 export function FinanceSubledgerPanel({
   support,
   canTax = false,
-  canViewInvoices = true,
-  canViewParties = true,
   side,
   canCreate,
   canCreateParty = canCreate,
