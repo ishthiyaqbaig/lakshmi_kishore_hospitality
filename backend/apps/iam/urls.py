@@ -1,5 +1,10 @@
 from django.urls import path
 
+from .password_change import PasswordChangeView
+from .role_policy import RolePolicyView, RoleDashboardCatalogView
+from .contact_views import RecoveryContactView, RecoveryContactVerifyView
+from .mfa_views import MfaLoginView, MfaDeviceView, MfaVerifyEnrollmentView, MfaRecoveryCodesView
+
 from .views import (
     CsrfBootstrapView,
     DemoPatientRegistrationView,
@@ -16,6 +21,15 @@ from .views import (
 )
 
 urlpatterns = [
+    path("password/change/", PasswordChangeView.as_view(), name="auth-password-change"),
+    path("role-dashboards/", RoleDashboardCatalogView.as_view(), name="iam-role-dashboards"),
+    path("role-policy/", RolePolicyView.as_view(), name="iam-role-policy"),
+    path("recovery/contact/", RecoveryContactView.as_view(), name="recovery-contact"),
+    path("recovery/contact/verify/", RecoveryContactVerifyView.as_view(), name="recovery-contact-verify"),
+    path("mfa/login/", MfaLoginView.as_view(), name="mfa-login"),
+    path("mfa/device/", MfaDeviceView.as_view(), name="mfa-device"),
+    path("mfa/enrollment/verify/", MfaVerifyEnrollmentView.as_view(), name="mfa-verify"),
+    path("mfa/recovery-codes/", MfaRecoveryCodesView.as_view(), name="mfa-recovery-codes"),
     path("csrf/", CsrfBootstrapView.as_view(), name="auth-csrf"),
     path("portals/", PublicPortalCatalogView.as_view(), name="auth-portals"),
     path("login/", LoginView.as_view(), name="auth-login"),

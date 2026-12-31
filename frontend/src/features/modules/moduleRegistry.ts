@@ -5,6 +5,7 @@ export interface FunctionalModule {
   name: string;
   description: string;
   portalSlug: string;
+  allowedPortalSlugs?: readonly string[];
   screens: readonly string[];
   integration: ModuleIntegration;
   sourceNote: string;
@@ -379,6 +380,7 @@ export const FUNCTIONAL_MODULES: readonly FunctionalModule[] = [
     name: "Telemedicine Management",
     description: "Teleconsultation schedule and visit requests",
     portalSlug: "doctor",
+    allowedPortalSlugs: ["doctor", "reception"],
     screens: ["Teleconsultation schedule", "Visit requests"],
     integration: "partial",
     sourceNote: "Availability, consent, booking, session and history use canonical APIs with consent capture, booking requests and permission-gated booking approval; provider session remains fail-closed and is not simulated",
@@ -388,10 +390,9 @@ export const FUNCTIONAL_MODULES: readonly FunctionalModule[] = [
     name: "Communication & Notifications",
     description: "Notification templates and delivery log",
     portalSlug: "administration",
-    screens: ["Notification templates", "Delivery log"],
-    integration: "partial",
-    sourceNote:
-      "Notification delivery API; template administration is not available",
+    screens: ["Overview", "Inbox", "Templates", "Announcements", "Deliveries", "Preferences", "Providers"],
+    integration: "api",
+    sourceNote: "Canonical notification and communication APIs",
   },
   {
     code: "RUR",
@@ -454,9 +455,13 @@ export const FUNCTIONAL_MODULES: readonly FunctionalModule[] = [
 export const MODULE_BY_CODE = new Map(
   FUNCTIONAL_MODULES.map((module) => [module.code, module]),
 );
+function moduleSupportsPortal(module: FunctionalModule, portalSlug: string): boolean {
+  return module.portalSlug === portalSlug || Boolean(module.allowedPortalSlugs?.includes(portalSlug));
+}
+
 export const modulesForPortal = (portalSlug: string) =>
   FUNCTIONAL_MODULES.filter(
-    (module) => module.portalSlug === portalSlug && module.integration !== "backend-only",
+    (module) => module.code !== "COM" && moduleSupportsPortal(module, portalSlug) && module.integration !== "backend-only",
   );
 
 export function moduleRouteIsAuthorized(
@@ -469,7 +474,7 @@ export function moduleRouteIsAuthorized(
   const authorized = Boolean(
     module &&
     module.integration !== "backend-only" &&
-    module.portalSlug === workspaceSlug &&
+    moduleSupportsPortal(module, workspaceSlug) &&
     grantedWorkspaceSlugs.includes(workspaceSlug),
   );
   if (!authorized) return false;

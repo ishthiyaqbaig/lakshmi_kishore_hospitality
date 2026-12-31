@@ -13,6 +13,7 @@ from .views import (
     ClaimSubmitView,
     EligibilityCollectionView,
     EligibilityExternalVerifyView,
+    InsuranceClaimsReportView,
     InsurerCollectionView,
     InsurerReceivablesView,
     PatientPolicyCollectionView,
@@ -91,5 +92,10 @@ urlpatterns = [
         "receivables/",
         InsurerReceivablesView.as_view(),
         name="ins-receivables",
+    ),
+    path(
+        "reports/claims/",
+        InsuranceClaimsReportView.as_view(),
+        name="ins-reports-claims",
     ),
 ]

@@ -17,8 +17,12 @@ def _format_inr(amount: Decimal) -> str:
 
 def render_payment_receipt_pdf(payment: Payment) -> bytes:
     """Render an immutable A4 ReportLab payment receipt using historical transaction snapshots."""
-    hospital_name, hospital_lines = _resolve_hospital_header()
-    patient_name, uhid_label = _resolve_patient_summary(payment.patient_id)
+    from apps.administration.presentation import resolve_presentation
+    from django.utils import timezone
+    hospital = payment.invoice.hospital
+    hospital_name, hospital_lines = _resolve_hospital_header(hospital)
+    presentation = resolve_presentation(hospital, "branding", at=payment.paid_at or timezone.now())
+    patient_name, uhid_label = _resolve_patient_summary(payment.patient_id, hospital.id)
 
     watermark_text: str | None = None
     doc_title = "PAYMENT RECEIPT"
@@ -91,13 +95,18 @@ def render_payment_receipt_pdf(payment: Payment) -> bytes:
         summary_rows=summary_rows,
         notes=notes,
         watermark_text=watermark_text,
+        presentation=presentation,
     )
 
 
 def render_refund_acknowledgement_pdf(refund: Refund) -> bytes:
     """Render an authorized A4 ReportLab refund acknowledgement record."""
-    hospital_name, hospital_lines = _resolve_hospital_header()
-    patient_name, uhid_label = _resolve_patient_summary(refund.patient_id)
+    from apps.administration.presentation import resolve_presentation
+    from django.utils import timezone
+    hospital = refund.invoice.hospital
+    hospital_name, hospital_lines = _resolve_hospital_header(hospital)
+    presentation = resolve_presentation(hospital, "branding", at=refund.approved_at or refund.requested_at or timezone.now())
+    patient_name, uhid_label = _resolve_patient_summary(refund.patient_id, hospital.id)
 
     watermark_text: str | None = None
     doc_title = "REFUND ACKNOWLEDGEMENT"
@@ -179,4 +188,5 @@ def render_refund_acknowledgement_pdf(refund: Refund) -> bytes:
         summary_rows=summary_rows,
         notes=notes,
         watermark_text=watermark_text,
+        presentation=presentation,
     )

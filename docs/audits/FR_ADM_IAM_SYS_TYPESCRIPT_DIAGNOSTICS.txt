@@ -1,0 +1,161 @@
+src/features/insurance/api.test.ts(4,3): error TS2305: Module '"./api"' has no exported member 'createInsuranceEligibility'.
+src/features/insurance/api.test.ts(5,3): error TS2305: Module '"./api"' has no exported member 'createInsurancePolicy'.
+src/features/insurance/api.test.ts(6,3): error TS2305: Module '"./api"' has no exported member 'createInsurer'.
+src/features/insurance/api.test.ts(7,3): error TS2305: Module '"./api"' has no exported member 'createTpa'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(5,15): error TS2305: Module '"./types"' has no exported member 'InsurerMaster'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(23,28): error TS2345: Argument of type '"listInsurers"' is not assignable to parameter of type '"listInsuranceClaims" | "getInsuranceClaim" | "listInsurancePreAuthorizations" | "runInsuranceAction"'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(23,62): error TS2345: Argument of type 'never[]' is not assignable to parameter of type 'never'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(41,43): error TS2345: Argument of type '"createInsurer"' is not assignable to parameter of type '"listInsuranceClaims" | "getInsuranceClaim" | "listInsurancePreAuthorizations" | "runInsuranceAction"'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(45,30): error TS2345: Argument of type 'InsurerMaster' is not assignable to parameter of type 'never'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(46,30): error TS2345: Argument of type 'InsurerMaster' is not assignable to parameter of type 'never'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(55,43): error TS2493: Tuple type '[]' of length '0' has no element at index '1'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(57,33): error TS2493: Tuple type '[]' of length '0' has no element at index '1'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(62,45): error TS2493: Tuple type '[]' of length '0' has no element at index '1'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(68,33): error TS2493: Tuple type '[]' of length '0' has no element at index '1'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(73,43): error TS2345: Argument of type '"createInsurer"' is not assignable to parameter of type '"listInsuranceClaims" | "getInsuranceClaim" | "listInsurancePreAuthorizations" | "runInsuranceAction"'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(75,9): error TS2322: Type 'Promise<unknown>' is not assignable to type 'never'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(92,28): error TS2345: Argument of type '"listInsurers"' is not assignable to parameter of type '"listInsuranceClaims" | "getInsuranceClaim" | "listInsurancePreAuthorizations" | "runInsuranceAction"'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(92,62): error TS2345: Argument of type 'InsurerMaster[]' is not assignable to parameter of type 'never'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(94,28): error TS2345: Argument of type '"createInsurer"' is not assignable to parameter of type '"listInsuranceClaims" | "getInsuranceClaim" | "listInsurancePreAuthorizations" | "runInsuranceAction"'.
+src/features/insurance/InsuranceSetupWorkspace.test.tsx(95,26): error TS2345: Argument of type 'InsurerMaster' is not assignable to parameter of type 'never'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(18,3): error TS2305: Module '"./api"' has no exported member 'createInsuranceEligibility'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(19,3): error TS2305: Module '"./api"' has no exported member 'createInsurancePolicy'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(20,3): error TS2305: Module '"./api"' has no exported member 'createInsurer'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(21,3): error TS2305: Module '"./api"' has no exported member 'createTpa'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(22,3): error TS2305: Module '"./api"' has no exported member 'listInsuranceEligibility'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(23,3): error TS2724: '"./api"' has no exported member named 'listInsurancePolicies'. Did you mean 'listInsuranceClaims'?
+src/features/insurance/InsuranceSetupWorkspace.tsx(24,3): error TS2305: Module '"./api"' has no exported member 'listInsuranceReceivables'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(25,3): error TS2305: Module '"./api"' has no exported member 'listInsurers'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(26,3): error TS2305: Module '"./api"' has no exported member 'listTpas'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(29,3): error TS2305: Module '"./types"' has no exported member 'InsuranceEligibility'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(30,3): error TS2305: Module '"./types"' has no exported member 'InsuranceReceivableSummary'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(31,3): error TS2305: Module '"./types"' has no exported member 'InsurerMaster'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(32,3): error TS2305: Module '"./types"' has no exported member 'PatientInsurancePolicy'.
+src/features/insurance/InsuranceSetupWorkspace.tsx(33,3): error TS2305: Module '"./types"' has no exported member 'TpaMaster'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(7,33): error TS2305: Module '"./types"' has no exported member 'OpdReferralTargets'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(29,22): error TS2345: Argument of type '"getOpdReferralTargetsApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(29,68): error TS2345: Argument of type 'OpdReferralTargets' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(30,22): error TS2345: Argument of type '"listOpdEncounterReferralsApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(30,72): error TS2345: Argument of type 'never[]' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(31,22): error TS2345: Argument of type '"listOpdDoctorReferralsApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(31,69): error TS2345: Argument of type 'never[]' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(32,22): error TS2345: Argument of type '"listOpdAdmissionRecommendationsApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(32,78): error TS2345: Argument of type 'never[]' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(33,22): error TS2345: Argument of type '"listOpdCertificatesApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(33,66): error TS2345: Argument of type 'never[]' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(34,22): error TS2345: Argument of type '"getOpdFollowUpPlanApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(34,65): error TS2345: Argument of type 'null' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(45,19): error TS2551: Property 'listOpdEncounterReferralsApi' does not exist on type 'typeof import("C:/Users/Syedh/Downloads/Research/technext/nextcare-integration-reconcile/private_data/latest-finance-integration/frontend/src/features/opd/api")'. Did you mean 'listOpdEncountersApi'?
+src/features/opd/DoctorOpdActionsPanel.test.tsx(46,19): error TS2339: Property 'listOpdAdmissionRecommendationsApi' does not exist on type 'typeof import("C:/Users/Syedh/Downloads/Research/technext/nextcare-integration-reconcile/private_data/latest-finance-integration/frontend/src/features/opd/api")'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(47,19): error TS2339: Property 'listOpdCertificatesApi' does not exist on type 'typeof import("C:/Users/Syedh/Downloads/Research/technext/nextcare-integration-reconcile/private_data/latest-finance-integration/frontend/src/features/opd/api")'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(69,37): error TS2345: Argument of type '"createOpdReferralApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(84,35): error TS2345: Argument of type '"saveOpdFollowUpPlanApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(84,79): error TS2345: Argument of type '{ id: string; encounter_id: string; patient_id: string; doctor_id: string; department_id: string; follow_up_date: string; follow_up_department_id: string; follow_up_department_name: string; ... 4 more ...; updated_at: string; }' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(101,22): error TS2345: Argument of type '"listOpdEncounterReferralsApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(107,22): error TS2345: Argument of type '"listOpdDoctorReferralsApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(107,69): error TS2345: Argument of type '{ id: string; referral_number: string; encounter_id: string; encounter_number: string; patient_id: string; uhid: string; patient_name: string; referring_doctor_id: string; referring_doctor_name: string; ... 18 more ...; updated_at: string; }[]' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(116,42): error TS2345: Argument of type '"acknowledgeOpdReferralApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(135,22): error TS2345: Argument of type '"listOpdAdmissionRecommendationsApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(136,30): error TS2345: Argument of type 'never[]' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(137,30): error TS2345: Argument of type '{ readonly id: "adm-rec-1"; readonly recommendation_number: "ADMREC-000001"; readonly encounter_id: string; readonly encounter_number: string; readonly patient_id: string; readonly uhid: string; ... 17 more ...; readonly updated_at: ""; }[]' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(138,37): error TS2345: Argument of type '"createOpdAdmissionRecommendationApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(138,94): error TS2345: Argument of type '{ readonly id: "adm-rec-1"; readonly recommendation_number: "ADMREC-000001"; readonly encounter_id: string; readonly encounter_number: string; readonly patient_id: string; readonly uhid: string; ... 17 more ...; readonly updated_at: ""; }' is not assignable to parameter of type 'never'.
+src/features/opd/DoctorOpdActionsPanel.test.tsx(155,37): error TS2345: Argument of type '"createOpdCertificateApi"' is not assignable to parameter of type '"listOpdEncountersApi" | "listOpdWorklistApi" | "getOpdEncounterDetailApi" | "updateOpdEncounterApi" | "startOpdEncounterApi" | "completeOpdEncounterApi"'.
+src/features/opd/DoctorOpdActionsPanel.tsx(13,3): error TS2305: Module '"./api"' has no exported member 'acknowledgeOpdReferralApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(14,3): error TS2305: Module '"./api"' has no exported member 'cancelOpdAdmissionRecommendationApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(15,3): error TS2305: Module '"./api"' has no exported member 'cancelOpdCertificateApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(16,3): error TS2305: Module '"./api"' has no exported member 'cancelOpdReferralApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(17,3): error TS2305: Module '"./api"' has no exported member 'createOpdAdmissionRecommendationApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(18,3): error TS2305: Module '"./api"' has no exported member 'createOpdCertificateApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(19,3): error TS2305: Module '"./api"' has no exported member 'createOpdReferralApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(20,3): error TS2305: Module '"./api"' has no exported member 'downloadOpdCertificatePdfApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(21,3): error TS2305: Module '"./api"' has no exported member 'downloadOpdConsultationSummaryApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(22,3): error TS2305: Module '"./api"' has no exported member 'getOpdFollowUpPlanApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(23,3): error TS2305: Module '"./api"' has no exported member 'getOpdReferralTargetsApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(24,3): error TS2305: Module '"./api"' has no exported member 'listOpdDoctorReferralsApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(25,3): error TS2724: '"./api"' has no exported member named 'listOpdEncounterReferralsApi'. Did you mean 'listOpdEncountersApi'?
+src/features/opd/DoctorOpdActionsPanel.tsx(26,3): error TS2305: Module '"./api"' has no exported member 'listOpdAdmissionRecommendationsApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(27,3): error TS2305: Module '"./api"' has no exported member 'listOpdCertificatesApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(28,3): error TS2305: Module '"./api"' has no exported member 'saveOpdFollowUpPlanApi'.
+src/features/opd/DoctorOpdActionsPanel.tsx(31,3): error TS2305: Module '"./types"' has no exported member 'OpdAdmissionRecommendation'.
+src/features/opd/DoctorOpdActionsPanel.tsx(33,3): error TS2305: Module '"./types"' has no exported member 'OpdFollowUpPlan'.
+src/features/opd/DoctorOpdActionsPanel.tsx(34,3): error TS2305: Module '"./types"' has no exported member 'OpdMedicalCertificate'.
+src/features/opd/DoctorOpdActionsPanel.tsx(35,3): error TS2305: Module '"./types"' has no exported member 'OpdReferral'.
+src/features/opd/DoctorOpdActionsPanel.tsx(36,3): error TS2305: Module '"./types"' has no exported member 'OpdReferralTargets'.
+src/features/opd/DoctorOpdActionsPanel.tsx(313,87): error TS7006: Parameter 'department' implicitly has an 'any' type.
+src/features/opd/DoctorOpdActionsPanel.tsx(430,51): error TS7006: Parameter 'doctor' implicitly has an 'any' type.
+src/features/opd/DoctorOpdActionsPanel.tsx(467,210): error TS7006: Parameter 'department' implicitly has an 'any' type.
+src/features/opd/DoctorOpdActionsPanel.tsx(468,185): error TS7006: Parameter 'doctor' implicitly has an 'any' type.
+src/features/opd/DoctorOpdActionsPanel.tsx(499,268): error TS7006: Parameter 'd' implicitly has an 'any' type.
+src/features/opd/DoctorOpdActionsPanel.tsx(499,313): error TS7006: Parameter 'd' implicitly has an 'any' type.
+src/features/opd/DoctorOpdActionsPanel.tsx(514,253): error TS7006: Parameter 'd' implicitly has an 'any' type.
+src/features/opd/DoctorOpdActionsPanel.tsx(514,298): error TS7006: Parameter 'd' implicitly has an 'any' type.
+src/features/payments/FinanceContraVoucherDraftWorkspace.tsx(26,3): error TS2300: Duplicate identifier 'workflow_status'.
+src/features/payments/FinanceContraVoucherDraftWorkspace.tsx(28,3): error TS2300: Duplicate identifier 'workflow_status'.
+src/features/payments/FinanceContraVoucherDraftWorkspace.tsx(28,3): error TS2717: Subsequent property declarations must have the same type.  Property 'workflow_status' must be of type 'string | null | undefined', but here has type 'string | undefined'.
+src/features/payments/FinanceContraVoucherDraftWorkspace.tsx(631,20): error TS2304: Cannot find name 'SpecializedVoucherSubmit'.
+src/features/payments/FinanceContraVoucherDraftWorkspace.tsx(634,31): error TS7006: Parameter 'resource' implicitly has an 'any' type.
+src/features/payments/FinanceContraVoucherDraftWorkspace.tsx(634,41): error TS7006: Parameter 'action' implicitly has an 'any' type.
+src/features/payments/FinancePaymentVoucherDraftWorkspace.tsx(27,3): error TS2300: Duplicate identifier 'workflow_status'.
+src/features/payments/FinancePaymentVoucherDraftWorkspace.tsx(29,3): error TS2300: Duplicate identifier 'workflow_status'.
+src/features/payments/FinancePaymentVoucherDraftWorkspace.tsx(29,3): error TS2717: Subsequent property declarations must have the same type.  Property 'workflow_status' must be of type 'string | null | undefined', but here has type 'string | undefined'.
+src/features/payments/FinancePaymentVoucherDraftWorkspace.tsx(550,20): error TS2304: Cannot find name 'SpecializedVoucherSubmit'.
+src/features/payments/FinancePaymentVoucherDraftWorkspace.tsx(553,31): error TS7006: Parameter 'resource' implicitly has an 'any' type.
+src/features/payments/FinancePaymentVoucherDraftWorkspace.tsx(553,41): error TS7006: Parameter 'action' implicitly has an 'any' type.
+src/features/payments/FinancePettyCashFundWorkspace.test.tsx(20,3): error TS1117: An object literal cannot have multiple properties with the same name.
+src/features/payments/FinancePettyCashFundWorkspace.test.tsx(21,3): error TS1117: An object literal cannot have multiple properties with the same name.
+src/features/payments/FinancePettyCashFundWorkspace.test.tsx(162,32): error TS2304: Cannot find name 'success'.
+src/features/payments/FinancePettyCashFundWorkspace.test.tsx(165,11): error TS2304: Cannot find name 'success'.
+src/features/payments/FinancePettyCashFundWorkspace.test.tsx(173,32): error TS2304: Cannot find name 'success'.
+src/features/payments/FinancePettyCashFundWorkspace.test.tsx(174,30): error TS2304: Cannot find name 'success'.
+src/features/payments/FinancePettyCashFundWorkspace.test.tsx(180,9): error TS2322: Type '{ canView: true; canConfigure: true; canViewCustodians: true; canAssignCustodians: true; canRevokeCustodians: true; }' is not assignable to type 'IntrinsicAttributes & { canView: boolean; canConfigure: boolean; canViewCustodian: boolean; canConfigureCustodian: boolean; canViewTransactions?: boolean | undefined; ... 8 more ...; canRejectReconciliations?: boolean | undefined; }'.
+  Property 'canViewCustodians' does not exist on type 'IntrinsicAttributes & { canView: boolean; canConfigure: boolean; canViewCustodian: boolean; canConfigureCustodian: boolean; canViewTransactions?: boolean | undefined; ... 8 more ...; canRejectReconciliations?: boolean | undefined; }'. Did you mean 'canViewCustodian'?
+src/features/payments/FinancePettyCashFundWorkspace.tsx(17,6): error TS6196: 'Custodian' is declared but never used.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(110,38): error TS2304: Cannot find name 'PettyCashFund'.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(122,42): error TS2304: Cannot find name 'PettyCashFund'.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(151,9): error TS2304: Cannot find name 'PettyCashFund'.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(151,32): error TS2304: Cannot find name 'PettyCashFund'.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(273,24): error TS2304: Cannot find name 'PettyCashFund'.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(455,9): error TS6133: 'postableAssets' is declared but its value is never read.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(660,19): error TS2552: Cannot find name 'custodians'. Did you mean 'custodianId'?
+src/features/payments/FinancePettyCashFundWorkspace.tsx(660,51): error TS7006: Parameter 'assignment' implicitly has an 'any' type.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(673,46): error TS2552: Cannot find name 'canRevokeCustodians'. Did you mean 'revokeCustodian'?
+src/features/payments/FinancePettyCashFundWorkspace.tsx(678,34): error TS2304: Cannot find name 'revokeReasons'.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(680,29): error TS2304: Cannot find name 'setRevokeReasons'.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(680,47): error TS7006: Parameter 'old' implicitly has an 'any' type.
+src/features/payments/FinancePettyCashFundWorkspace.tsx(690,69): error TS2554: Expected 1 arguments, but got 2.
+src/features/payments/FinanceReceiptVoucherDraftWorkspace.tsx(475,25): error TS2339: Property 'workflow_voucher_id' does not exist on type 'ReceiptVoucherDraft'.
+src/features/payments/FinanceReceiptVoucherDraftWorkspace.tsx(477,47): error TS2339: Property 'workflow_voucher_id' does not exist on type 'ReceiptVoucherDraft'.
+src/features/payments/FinanceReceiptVoucherDraftWorkspace.tsx(483,20): error TS2304: Cannot find name 'SpecializedVoucherSubmit'.
+src/features/payments/FinanceReceiptVoucherDraftWorkspace.tsx(486,31): error TS7006: Parameter 'resource' implicitly has an 'any' type.
+src/features/payments/FinanceReceiptVoucherDraftWorkspace.tsx(486,41): error TS7006: Parameter 'action' implicitly has an 'any' type.
+src/features/pharmacy/PharmacyMedicineMasterPanel.tsx(49,9): error TS2353: Object literal may only specify known properties, and 'page' does not exist in type '{ search?: string | undefined; dosage_form?: string | undefined; route?: string | undefined; include_inactive?: boolean | undefined; page_size?: string | undefined; }'.
+src/features/pharmacy/PharmacyMedicineMasterPanel.tsx(54,25): error TS2339: Property 'totalPages' does not exist on type '{ items: MedicineRecord[]; totalCount: number; }'.
+src/features/pharmacy/PharmacyMedicineMasterPanel.tsx(55,30): error TS2339: Property 'hasNext' does not exist on type '{ items: MedicineRecord[]; totalCount: number; }'.
+src/features/pharmacy/PharmacyMedicineMasterPanel.tsx(56,34): error TS2339: Property 'hasPrevious' does not exist on type '{ items: MedicineRecord[]; totalCount: number; }'.
+src/features/pharmacy/PharmacyReportsPanel.tsx(9,3): error TS2305: Module '"@/features/prescriptions/api"' has no exported member 'getPharmacyStockReportApi'.
+src/features/pharmacy/PharmacyReportsPanel.tsx(10,8): error TS2305: Module '"@/features/prescriptions/api"' has no exported member 'PharmacyStockReport'.
+src/features/pharmacy/PharmacyReportsPanel.tsx(125,79): error TS7006: Parameter 'src' implicitly has an 'any' type.
+src/features/pharmacy/PharmacyReportsPanel.tsx(150,80): error TS7006: Parameter 'row' implicitly has an 'any' type.
+src/features/pharmacy/PharmacyStockPanel.tsx(9,3): error TS2305: Module '"@/features/prescriptions/api"' has no exported member 'getPharmacyStockApi'.
+src/features/pharmacy/PharmacyStockPanel.tsx(10,8): error TS2305: Module '"@/features/prescriptions/api"' has no exported member 'PharmacyStockResponse'.
+src/features/pharmacy/PharmacyStockPanel.tsx(172,39): error TS7006: Parameter 'item' implicitly has an 'any' type.
+src/features/pharmacy/PharmacyStockPanel.tsx(218,41): error TS7006: Parameter 'b' implicitly has an 'any' type.
+src/features/queue/PublicQueueDisplay.test.tsx(15,49): error TS2345: Argument of type '"getPublicQueueDisplayApi"' is not assignable to parameter of type '"listQueueTokensApi" | "createQueueTokenApi" | "callQueueTokenApi" | "recallQueueTokenApi" | "skipQueueTokenApi" | "ensureWalkInEncounterApi" | "getQueueDisplayApi" | "createQueueIdempotencyKey"'.
+src/features/queue/PublicQueueDisplay.test.tsx(15,95): error TS2345: Argument of type '{ data: { department_id: string; department_code: string; department_name: string; queue_date: string; timezone: string; departments: { id: string; code: string; name: string; }[]; now_serving: { display_token: string; status: string; counter_label: string; }[]; waiting_next: never[]; summary: { ...; }; tokens: neve...' is not assignable to parameter of type 'never'.
+src/features/queue/PublicQueueDisplay.test.tsx(54,44): error TS2345: Argument of type '{ data: { department_id: string; department_code: string; department_name: string; queue_date: string; timezone: string; departments: { id: string; code: string; name: string; }[]; now_serving: { display_token: string; status: string; counter_label: string; }[]; waiting_next: never[]; summary: { ...; }; tokens: neve...' is not assignable to parameter of type 'never'.
+src/features/queue/PublicQueueDisplay.test.tsx(81,44): error TS2345: Argument of type '{ data: { department_id: string; department_code: string; department_name: string; queue_date: string; timezone: string; departments: { id: string; code: string; name: string; }[]; now_serving: { display_token: string; status: string; counter_label: string; }[]; waiting_next: never[]; summary: { ...; }; tokens: neve...' is not assignable to parameter of type 'never'.
+src/features/queue/PublicQueueDisplay.test.tsx(105,24): error TS2345: Argument of type '"getPublicQueueDisplayApi"' is not assignable to parameter of type '"listQueueTokensApi" | "createQueueTokenApi" | "callQueueTokenApi" | "recallQueueTokenApi" | "skipQueueTokenApi" | "ensureWalkInEncounterApi" | "getQueueDisplayApi" | "createQueueIdempotencyKey"'.
+src/features/queue/PublicQueueDisplay.test.tsx(105,70): error TS2345: Argument of type '{ data: { department_id: string; department_code: string; department_name: string; queue_date: string; timezone: string; departments: { id: string; code: string; name: string; }[]; now_serving: never[]; waiting_next: never[]; summary: { ...; }; tokens: never[]; }; meta: { ...; }; links: null; }' is not assignable to parameter of type 'never'.
+src/features/queue/PublicQueueDisplay.test.tsx(132,24): error TS2345: Argument of type '"getPublicQueueDisplayApi"' is not assignable to parameter of type '"listQueueTokensApi" | "createQueueTokenApi" | "callQueueTokenApi" | "recallQueueTokenApi" | "skipQueueTokenApi" | "ensureWalkInEncounterApi" | "getQueueDisplayApi" | "createQueueIdempotencyKey"'.
+src/features/queue/PublicQueueDisplay.test.tsx(142,49): error TS2345: Argument of type '"getPublicQueueDisplayApi"' is not assignable to parameter of type '"listQueueTokensApi" | "createQueueTokenApi" | "callQueueTokenApi" | "recallQueueTokenApi" | "skipQueueTokenApi" | "ensureWalkInEncounterApi" | "getQueueDisplayApi" | "createQueueIdempotencyKey"'.
+src/features/queue/PublicQueueDisplay.test.tsx(142,95): error TS2345: Argument of type '{ data: { department_id: string; department_code: string; department_name: string; queue_date: string; timezone: string; departments: { id: string; code: string; name: string; }[]; now_serving: never[]; waiting_next: never[]; summary: { ...; }; tokens: never[]; }; meta: { ...; }; links: null; }' is not assignable to parameter of type 'never'.
+src/features/queue/PublicQueueDisplay.test.tsx(172,44): error TS2345: Argument of type '{ data: { department_id: string; department_code: string; department_name: string; queue_date: string; timezone: string; departments: { id: string; code: string; name: string; }[]; now_serving: { display_token: string; status: string; counter_label: string; }[]; waiting_next: never[]; summary: { ...; }; tokens: neve...' is not assignable to parameter of type 'never'.
+src/features/queue/PublicQueueDisplay.tsx(8,10): error TS2724: '"./api"' has no exported member named 'getPublicQueueDisplayApi'. Did you mean 'getQueueDisplayApi'?
+src/features/queue/PublicQueueDisplay.tsx(9,15): error TS2724: '"./types"' has no exported member named 'PublicQueueDisplayBoard'. Did you mean 'QueueDisplayBoard'?
+src/features/queue/PublicQueueDisplay.tsx(9,40): error TS2724: '"./types"' has no exported member named 'PublicQueueDisplayTokenItem'. Did you mean 'QueueDisplayTokenItem'?
+src/features/queue/PublicQueueDisplay.tsx(82,16): error TS7006: Parameter 'token' implicitly has an 'any' type.
+src/features/queue/PublicQueueDisplay.tsx(83,13): error TS7006: Parameter 'token' implicitly has an 'any' type.
+src/features/queue/PublicQueueDisplay.tsx(133,41): error TS7006: Parameter 'department' implicitly has an 'any' type.
+src/features/queue/PublicQueueDisplay.tsx(179,45): error TS7006: Parameter 'token' implicitly has an 'any' type.
+src/features/queue/PublicQueueDisplay.tsx(194,46): error TS7006: Parameter 'token' implicitly has an 'any' type.

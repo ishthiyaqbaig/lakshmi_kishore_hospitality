@@ -56,6 +56,8 @@ from .attachment_services import (
     upload_journal_attachment,
 )
 from .models import (
+    FinancePettyCashFund,
+    FinancePettyCashMovement,
     AccountType,
     DebtorAccount,
     FinanceAccount,
@@ -9214,3 +9216,279 @@ def test_specialized_receipt_links_to_controlled_voucher_without_posting(ledger)
     workflow.refresh_from_db()
     assert workflow.journal_entry_id is None
     assert FinanceVoucher.objects.filter(hospital=ledger.hospital).count() == 1
+
+
+@pytest.mark.django_db
+def test_approved_expense_accounting_and_payout_use_balanced_mapped_journals(
+    ledger, tmp_path, monkeypatch
+):
+    case = _expense_workflow_case(ledger)
+    monkeypatch.setattr("apps.finance.services.timezone.localdate", lambda *args, **kwargs: case.expense.expense_date)
+    _expense_workflow_policy(case)
+    _expense_workflow_evidence(case, tmp_path, scan_clean=True)
+    _expense_workflow_authorities(
+        case, department_approver=ledger.reviewer, finance_approver=ledger.reviewer
+    )
+    assert _submit_workflow_expense(ledger, case).status_code == 200
+    assert (
+        _decide_workflow_expense_api(ledger, case, user=ledger.reviewer).status_code
+        == 200
+    )
+    assert (
+        _decide_workflow_expense_api(
+            ledger, case, user=ledger.reviewer, stage="finance"
+        ).status_code
+        == 200
+    )
+
+    expense_account = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-ACCRUAL-TEST",
+        name="Synthetic expense accrual",
+        account_type=AccountType.EXPENSE,
+    )
+    liability = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-PAYABLE-TEST",
+        name="Synthetic expense payable",
+        account_type=AccountType.LIABILITY,
+    )
+    FinancePostingMapping.objects.create(
+        hospital=ledger.hospital,
+        source_system="FR-FIN-EXPENSE",
+        component="expense_accrual",
+        debit_account=expense_account,
+        credit_account=liability,
+    )
+    accrual = create_expense_accounting_entry(
+        hospital_id=ledger.hospital.id,
+        expense_id=case.expense.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert accrual.total_debit == accrual.total_credit == case.expense.amount
+    assert list(accrual.lines.values_list("cost_centre_id", flat=True)) == [
+        case.cost_centre.id,
+        case.cost_centre.id,
+    ]
+    accrual = submit_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    accrual = approve_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.reviewer,
+        request=None,
+    )
+    accrual = post_journal_entry(
+        hospital_id=ledger.hospital.id,
+        entry_id=accrual.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert accrual.status == JournalEntryStatus.POSTED
+
+    payout_asset = FinanceAccount.objects.create(
+        hospital=ledger.hospital,
+        code="EXPENSE-PAYOUT-ASSET",
+        name="Synthetic payout bank",
+        account_type=AccountType.ASSET,
+    )
+    FinancePostingMapping.objects.create(
+        hospital=ledger.hospital,
+        source_system="FR-FIN-EXPENSE",
+        component="expense_payout",
+        debit_account=liability,
+        credit_account=payout_asset,
+    )
+    payout = request_expense_payout(
+        hospital_id=ledger.hospital.id,
+        expense_id=case.expense.id,
+        actor=ledger.actor,
+        request=None,
+    )
+    assert payout.status == "queued"
+    assert request_expense_payout(
+        hospital_id=ledger.hospital.id, expense_id=case.expense.id, actor=ledger.actor, request=None,
+    ).pk == payout.pk
+    assert IntegrationOutbox.objects.filter(
+        event_type="finance.expense.payout.requested.v1",
+        aggregate_id=payout.id,
+    ).count() == 1
+    payout = update_expense_payout(
+        hospital_id=ledger.hospital.id,
+        payout_id=payout.id,
+        actor=ledger.actor,
+        status="submitted",
+        provider_reference="SYN-PAYOUT-001",
+        request=None,
+    )
+    payout = update_expense_payout(
+        hospital_id=ledger.hospital.id,
+        payout_id=payout.id,
+        actor=ledger.actor,
+        status="paid",
+        provider_reference="SYN-PAYOUT-001",
+        request=None,
+    )
+    payout.payment_journal.refresh_from_db()
+    assert payout.status == "paid"
+    assert payout.payment_journal.total_debit == payout.payment_journal.total_credit
+    assert payout.payment_journal.total_debit == payout.amount
+
+
+@pytest.mark.django_db
+def test_expense_payout_rejects_draft_and_wrong_hospital(ledger):
+    from uuid import uuid4
+
+    case = _expense_workflow_case(ledger)
+    params = dict(expense_id=case.expense.pk, actor=ledger.actor, request=None)
+    with pytest.raises(NotFound):
+        request_expense_payout(hospital_id=uuid4(), **params)
+    with pytest.raises(ValidationError, match="Finance-approved"):
+        request_expense_payout(hospital_id=ledger.hospital.pk, **params)
+    assert not case.expense.payout_attempts.exists()
+
+
+@pytest.mark.django_db
+def test_procurement_handoff_scope_amount_replay_and_acknowledgement(ledger, finance_api_client, finance_approver_client):
+    from apps.procurement.models import (
+        AccountsPayableHandoff,
+        ApHandoffStatus,
+        PurchaseOrder,
+        SupplierInvoice,
+        SupplierInvoiceMatchStatus,
+    )
+
+    hospital = ledger.hospital
+    other = HospitalProfile.objects.create(hospital_code="PRO-AP-OTHER", hospital_name="Other")
+    supplier = Supplier.objects.create(hospital=hospital, supplier_code="PRO-AP", name="Synthetic")
+    order = PurchaseOrder.objects.create(supplier=supplier, created_by=ledger.actor)
+    invoice = SupplierInvoice.objects.create(
+        hospital=other, supplier=supplier, purchase_order=order, invoice_number="SYN-PRO-AP",
+        invoice_date=date(2026, 5, 1), submitted_amount=Decimal("75.00"),
+        ap_handoff_status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION,
+        match_status=SupplierInvoiceMatchStatus.EXACT_MATCH, recorded_by=ledger.actor,
+    )
+    handoff = AccountsPayableHandoff.objects.create(
+        hospital=hospital, handoff_number="PRO-AP", supplier_invoice=invoice,
+        supplier=supplier, purchase_order=order, gross_invoice_amount=Decimal("75.00"),
+        return_credit_amount=Decimal("5.00"), net_payable_amount=Decimal("75.00"),
+        status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION, initiated_by=ledger.actor,
+    )
+    base = "/api/v1/finance/subledger/ap/"
+
+    def attempt():
+        return finance_api_client.post(
+            base + "import-procurement/",
+            {"handoff_id": str(handoff.pk), "due_date": "2026-05-31"}, format="json",
+        )
+
+    assert finance_api_client.get(base + "procurement-handoffs/").data["data"] == []
+    assert attempt().status_code == 404
+    SupplierInvoice.objects.filter(pk=invoice.pk).update(hospital=hospital)
+    assert attempt().status_code == 400
+    assert not PayableInvoice.objects.filter(source_reference=str(handoff.pk)).exists()
+    AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(net_payable_amount=Decimal("70.00"))
+    assert attempt().status_code == 201
+    payable = PayableInvoice.objects.get(hospital=hospital, source_reference=str(handoff.pk))
+    assert payable.amount == Decimal("70.00") and payable.journal_entry_id is None
+    assert attempt().status_code == 201
+    assert PayableInvoice.objects.filter(source_reference=str(handoff.pk)).count() == 1
+    from apps.administration.models import SystemConfiguration
+
+    liability = FinanceAccount.objects.create(hospital=hospital, code="TEST-PRO", name="AP", account_type="liability")
+    FinancePostingMapping.objects.create(hospital=hospital, source_system="FR-FIN", component="ap_invoice",
+                                        debit_account=ledger.cash, credit_account=liability)
+    payload = {"invoice_id": str(payable.pk)}
+    assert finance_api_client.post(base+"submit/",payload,format="json").status_code == 200
+    assert finance_approver_client.post(base+"approve/",{**payload,"reason":"Synthetic"},format="json").status_code == 200
+
+    def post():
+        return finance_approver_client.post(base+"post/",payload,format="json")
+
+    AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(net_payable_amount=Decimal("69.00"))
+    assert post().status_code == 400
+    AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(net_payable_amount=Decimal("70.00"))
+    cfg = SystemConfiguration.objects.create(config_key="procurement.approved_finance_contract",
+        config_value={"contract_approved":"false"},effective_from=timezone.now())
+    assert post().status_code == 424
+    assert not JournalEntry.objects.filter(source_reference=str(payable.pk)).exists()
+    cfg.config_value = {"contract_approved":True}
+    cfg.save()
+    from unittest.mock import patch
+
+    with patch("apps.procurement.contracts.acknowledge_ap_posting_contract", return_value={}):
+        assert post().status_code == 400
+    payable.refresh_from_db()
+    assert payable.status == SubledgerStatus.APPROVED and payable.journal_entry_id is None
+    assert not JournalEntry.objects.filter(source_reference=str(payable.pk)).exists()
+    assert post().status_code == 200
+    handoff.refresh_from_db()
+    invoice.refresh_from_db()
+    assert handoff.status == invoice.ap_handoff_status == ApHandoffStatus.POSTED
+    assert post().status_code == 200
+    assert finance_approver_client.post(
+        base + "reject/", {**payload, "reason": "Invalid late rejection"}, format="json"
+    ).status_code == 400
+    assert JournalEntry.objects.filter(source_reference=str(payable.pk)).count() == 1
+    AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(hospital=other, status=ApHandoffStatus.POSTED)
+    assert attempt().status_code == 404
+
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind,component", [("consumption","stock_consumed"), ("disposal","stock_disposed")])
+def test_inventory_review_is_scoped_and_never_approves_posting(ledger, finance_api_client, kind, component):
+    from apps.inventory.models import InventoryItem, StockBatch, StockMovement, Store
+
+    now = timezone.now().replace(year=2026, month=7, day=5)
+    store = Store.objects.create(hospital=ledger.hospital, store_code="INV-TEST", name="Synthetic", store_type="general")
+    item = InventoryItem.objects.create(item_code="ITEM", item_name="Synthetic", category="Test", unit_of_measure="unit", reorder_level=0)
+    batch = StockBatch.objects.create(store=store, inventory_item=item, unit_cost=5, received_at=now, quantity_on_hand=0)
+    movement = StockMovement.objects.create(
+        store=store, hospital=ledger.hospital, stock_batch=batch, inventory_item=item,
+        movement_number="TEST-MOVE", movement_type=kind, quantity_delta=-2,
+        quantity_on_hand_after=0, reserved_quantity_after=0, unit_cost=5, total_value=-10,
+        correlation_id=uuid.uuid4(), occurred_at=now, performed_by=ledger.actor,
+    )
+    event = IntegrationOutbox.objects.create(
+        event_type=f"inventory.{component}.v1", aggregate_type="StockMovement", aggregate_id=movement.pk,
+        occurred_at=now, available_at=now, correlation_id=movement.correlation_id, payload={},
+    )
+    url = "/api/v1/finance/inventory-review/"
+
+    def review():
+        return finance_api_client.get(url).data["data"]["rows"][0]["review"]
+
+    assert review() == "INCOMPLETE_SOURCE"
+    other = HospitalProfile.objects.create(hospital_code="OUTSIDE", hospital_name="Other")
+    other_client = _finance_dashboard_api_client(user=ledger.reviewer, hospital=other)
+    assert other_client.get(url).data["data"]["rows"] == []
+    event.payload = {
+        "event_id": str(event.event_id), "hospital_id": str(ledger.hospital.pk), "store_id": str(store.pk),
+        "correlation_id": str(event.correlation_id), "total_value_inr": "10.00",
+        "default_gl_policy": {"stock_asset_account":"A","consumption_expense_account":"B",
+                              "debit_account":"C","credit_account":"D"},
+        "movement_id": str(movement.pk), "movement_ids": [str(movement.pk)],
+        "quantity": "2", "quantity_disposed": "2",
+    }
+    event.save(update_fields=["payload"])
+    assert review() == "FINANCE_CONFIGURATION_REQUIRED"
+    data = {"source_system":"FR-INV","component":component,"debit_account":str(ledger.cash.pk),
+            "credit_account":str(ledger.revenue.pk),"is_active":True}
+    path = "/api/v1/finance/posting-mappings/"
+    assert finance_api_client.put(path,data,format="json").status_code == 400
+    assert finance_api_client.put(path,{**data,"is_active":False},format="json").status_code == 200
+    assert review() == "FINANCE_CONFIGURATION_REQUIRED"
+    FinancePostingMapping.objects.filter(hospital=ledger.hospital,source_system="FR-INV").update(is_active=True)
+    assert review() == "POLICY_AND_JOURNAL_REVIEW_REQUIRED"
+    event.payload["total_value_inr"] = "11"
+    event.save(update_fields=["payload"])
+    assert review() == "VALUE_MISMATCH"
+    event.refresh_from_db()
+    assert event.status == "pending" and event.attempt_count == 0
+    assert not JournalEntry.objects.filter(source_system="FR-INV").exists()

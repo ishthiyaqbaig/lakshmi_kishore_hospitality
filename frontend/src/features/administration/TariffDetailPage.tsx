@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { GovernanceCard as Card } from "./GovernanceCard";
 import { FormField } from "@/components/shared/FormControls";
 import { ErrorState, LoadingState } from "@/components/shared/StateViews";
 import { createTariffRevision, extractApiErrorMessage, listTariffHistory, listTariffs, patchTariff, type AdminTariff } from "./api";

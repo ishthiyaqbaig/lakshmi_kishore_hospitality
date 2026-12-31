@@ -283,7 +283,29 @@ class BedDetailView(APIView):
         return api_success(BedSerializer(bed).data, request=request)
 
 
-class BedReserveView(APIView):
+class BedScopedActionView(APIView):
+    """Resolve the target bed's department before evaluating department grants."""
+    def get_permission_department_id(self, request):
+        import uuid
+        from apps.iam.services import active_grants_for_user
+        from .models import Bed
+        session = getattr(request, "auth", None)
+        if not session or not getattr(request.user, "is_authenticated", False):
+            return None
+        try:
+            bed_id = uuid.UUID(str(self.kwargs.get("bed_id")))
+        except (TypeError, ValueError):
+            return None
+        grant = active_grants_for_user(request.user).filter(id=session.active_grant_id).first()
+        department = getattr(getattr(grant, "user_role", None), "department", None)
+        if department is None:
+            return None
+        return Bed.objects.filter(id=bed_id, hospital_id=department.hospital_id).values_list(
+            "ward__department_id", flat=True
+        ).first()
+
+
+class BedReserveView(BedScopedActionView):
     """Reserve an available clean bed for an upcoming patient."""
 
     permission_classes = [BedPortalPermission]
@@ -318,7 +340,7 @@ class BedReserveView(APIView):
         return api_success(body, request=request, status=code)
 
 
-class BedAllocateView(APIView):
+class BedAllocateView(BedScopedActionView):
     """Allocate a clean available bed (or confirm matching reservation) exclusively to one patient."""
 
     permission_classes = [BedPortalPermission]
@@ -353,7 +375,7 @@ class BedAllocateView(APIView):
         return api_success(body, request=request, status=code)
 
 
-class BedCancelReservationView(APIView):
+class BedCancelReservationView(BedScopedActionView):
     """Cancel an active bed reservation and return bed to available."""
 
     permission_classes = [BedPortalPermission]
@@ -387,7 +409,7 @@ class BedCancelReservationView(APIView):
         return api_success(body, request=request, status=code)
 
 
-class BedTransferView(APIView):
+class BedTransferView(BedScopedActionView):
     """Atomically transfer an occupied bed allocation to another clean available bed."""
 
     permission_classes = [BedPortalPermission]
@@ -421,7 +443,7 @@ class BedTransferView(APIView):
         return api_success(body, request=request, status=code)
 
 
-class BedReleaseView(APIView):
+class BedReleaseView(BedScopedActionView):
     """Release occupied bed into cleaning_required (unclean) state."""
 
     permission_classes = [BedPortalPermission]
@@ -455,7 +477,7 @@ class BedReleaseView(APIView):
         return api_success(body, request=request, status=code)
 
 
-class BedStatusTransitionView(APIView):
+class BedStatusTransitionView(BedScopedActionView):
     """Controlled cleaning, isolation, and maintenance status transitions."""
 
     permission_classes = [BedPortalPermission]

@@ -27,7 +27,11 @@ from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission, check_portal_permission
 from apps.integration.models import IntegrationInbox, IntegrationOutbox
 
-from .access import rejected_inbox_for_hospital, request_hospital_id
+from .access import (
+    billing_permission_department,
+    rejected_inbox_for_hospital,
+    request_hospital_id,
+)
 from .models import (
     BillingChargeRequest,
     BillingChargeStatus,
@@ -398,6 +402,9 @@ class BillingReconciliationReplayView(APIView):
 
 
 class BillingInvoiceListCreateView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     permission_map = {
         "GET": [("FR-BIL", "invoice", PermissionAction.VIEW)],
@@ -519,6 +526,7 @@ class BillingInvoiceListCreateView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "invoice", PermissionAction.CREATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",
@@ -841,6 +849,9 @@ class BillingInvoiceHistoryView(APIView):
 
 
 class BillingInvoiceItemListCreateView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     permission_map = {
         "GET": [("FR-BIL", "invoice", PermissionAction.VIEW)],
@@ -908,6 +919,7 @@ class BillingInvoiceItemListCreateView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "invoice", PermissionAction.UPDATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",
@@ -951,6 +963,9 @@ class BillingInvoiceItemListCreateView(APIView):
 
 
 class BillingInvoiceFinalizeView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     required_permissions = [("FR-BIL", "invoice", PermissionAction.UPDATE)]
     allowed_workspaces = ("billing",)
@@ -988,6 +1003,7 @@ class BillingInvoiceFinalizeView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "invoice", PermissionAction.UPDATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",
@@ -1018,6 +1034,9 @@ class BillingInvoiceFinalizeView(APIView):
 
 
 class BillingInvoiceCancelView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     required_permissions = [("FR-BIL", "invoice", PermissionAction.UPDATE)]
     allowed_workspaces = ("billing",)
@@ -1054,6 +1073,7 @@ class BillingInvoiceCancelView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "invoice", PermissionAction.UPDATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",
@@ -1126,7 +1146,7 @@ class BillingInvoicePdfView(APIView):
                 request, resource_type="Invoice", resource_id=invoice_id
             )
 
-        pdf_bytes = render_invoice_pdf(invoice)
+        pdf_bytes = render_invoice_pdf(invoice, language=request.query_params.get("language", "en"))
         record_audit_event(
             request=request,
             actor_user=request.user,
@@ -1151,3 +1171,152 @@ class BillingInvoicePdfView(APIView):
         response["Content-Disposition"] = f'{disposition}; filename="{invoice.invoice_number}.pdf"'
         response["Cache-Control"] = "no-store"
         return response
+
+
+class BillingPackageListCreateView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {
+        "GET": [("FR-BIL", "invoice", PermissionAction.VIEW)],
+        "POST": [("FR-BIL", "invoice", PermissionAction.CREATE)],
+    }
+    allowed_workspaces_map = {"GET": ("billing", "finance", "management"), "POST": ("billing", "administration")}
+    allowed_role_codes_map = {"GET": ("R-10", "R-11", "R-15"), "POST": ("R-10", "R-01")}
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "BillingPackage"
+
+    def get(self, request):
+        from .models import BillingPackage
+        from .serializers import BillingPackageSerializer
+
+        hospital_id = request_hospital_id(request)
+        qs = BillingPackage.objects.filter(hospital_id=hospital_id).order_by("code")
+        return api_success(BillingPackageSerializer(qs, many=True).data, request=request)
+
+    def post(self, request):
+        from .models import BillingPackage
+        from .serializers import BillingPackageSerializer
+
+        hospital_id = request_hospital_id(request)
+        serializer = BillingPackageSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        v = serializer.validated_data
+        pkg = BillingPackage.objects.create(
+            hospital_id=hospital_id,
+            code=v["code"].strip(),
+            name=v["name"].strip(),
+            department_id=request.data.get("department_id"),
+            package_price=v["package_price"],
+            tax_code=v.get("tax_code", ""),
+            effective_from=v["effective_from"],
+            effective_to=v.get("effective_to"),
+            is_active=v.get("is_active", True),
+            is_hospital_approved=False,
+        )
+        return api_success(BillingPackageSerializer(pkg).data, request=request, status=201)
+
+
+class BillingPackageApproveView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-BIL", "invoice", PermissionAction.UPDATE)]}
+    allowed_workspaces = ("billing", "administration")
+    allowed_role_codes = ("R-01", "R-10")
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "BillingPackage"
+
+    def post(self, request, package_id):
+        from .serializers import BillingPackageSerializer
+        from .services import approve_billing_package
+
+        pkg = approve_billing_package(
+            hospital_id=request_hospital_id(request),
+            package_id=package_id,
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(BillingPackageSerializer(pkg).data, request=request)
+
+
+class BillingInvoiceApplyPackageView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-BIL", "invoice", PermissionAction.UPDATE)]}
+    allowed_workspaces = ("billing",)
+    allowed_role_codes = ("R-10",)
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "Invoice"
+
+    def post(self, request, invoice_id):
+        from .services import apply_billing_package_to_invoice
+
+        package_id = request.data.get("package_id")
+        if not package_id:
+            raise NextCareApiError(code="VALIDATION_ERROR", message="package_id is required.", status_code=400)
+        inv = apply_billing_package_to_invoice(
+            hospital_id=request_hospital_id(request),
+            invoice_id=invoice_id,
+            package_id=package_id,
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(InvoiceDetailSerializer(inv).data, request=request)
+
+
+class BillingAdjustmentNoteListCreateView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {
+        "GET": [("FR-BIL", "invoice", PermissionAction.VIEW)],
+        "POST": [("FR-BIL", "invoice", PermissionAction.UPDATE)],
+    }
+    allowed_workspaces_map = {"GET": ("billing", "finance", "management"), "POST": ("billing",)}
+    allowed_role_codes_map = {"GET": ("R-10", "R-11", "R-15"), "POST": ("R-10",)}
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "BillingAdjustmentNote"
+
+    def get(self, request, invoice_id):
+        from .models import BillingAdjustmentNote
+        from .serializers import BillingAdjustmentNoteSerializer
+
+        qs = BillingAdjustmentNote.objects.filter(
+            hospital_id=request_hospital_id(request), invoice_id=invoice_id
+        ).order_by("-created_at")
+        return api_success(BillingAdjustmentNoteSerializer(qs, many=True).data, request=request)
+
+    def post(self, request, invoice_id):
+        from .serializers import (
+            BillingAdjustmentNoteCreateSerializer,
+            BillingAdjustmentNoteSerializer,
+        )
+        from .services import create_adjustment_note
+
+        serializer = BillingAdjustmentNoteCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        note = create_adjustment_note(
+            hospital_id=request_hospital_id(request),
+            invoice_id=invoice_id,
+            note_type=serializer.validated_data["note_type"],
+            amount=serializer.validated_data["amount"],
+            reason=serializer.validated_data["reason"],
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(BillingAdjustmentNoteSerializer(note).data, request=request, status=201)
+
+
+class BillingAdjustmentNoteApproveView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-BIL", "invoice", PermissionAction.UPDATE)]}
+    allowed_workspaces = ("billing", "finance")
+    allowed_role_codes = ("R-10", "R-11")
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "BillingAdjustmentNote"
+
+    def post(self, request, note_id):
+        from .serializers import BillingAdjustmentNoteSerializer
+        from .services import approve_adjustment_note
+
+        note = approve_adjustment_note(
+            hospital_id=request_hospital_id(request),
+            note_id=note_id,
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(BillingAdjustmentNoteSerializer(note).data, request=request)

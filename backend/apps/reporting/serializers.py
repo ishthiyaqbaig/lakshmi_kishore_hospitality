@@ -6,11 +6,15 @@ from .models import ReportExportRecord, ReportFormat, ReportKey
 
 
 class ReportExportCreateSerializer(serializers.Serializer):
+    language = serializers.ChoiceField(choices=("en", "te", "hi", "ur"), default="en")
     report_key = serializers.ChoiceField(choices=ReportKey.choices)
     export_format = serializers.ChoiceField(choices=ReportFormat.choices)
     date_from = serializers.DateField(required=False)
     date_to = serializers.DateField(required=False)
     department_id = serializers.UUIDField(required=False, allow_null=True)
+    doctor_id = serializers.UUIDField(required=False, allow_null=True)
+    status = serializers.CharField(required=False, allow_blank=True, max_length=60)
+    ordering = serializers.CharField(required=False, allow_blank=True, max_length=60)
     search = serializers.CharField(required=False, allow_blank=True, max_length=120)
 
 

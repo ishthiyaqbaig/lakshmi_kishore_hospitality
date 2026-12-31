@@ -502,6 +502,9 @@ def request_restore(*, backup, actor_user, target_key, idempotency_key):
     _, _, document_sources, _ = _backup_prerequisites()
     _validate_restore_storage_separation(target, backup.storage_alias, document_sources)
     with transaction.atomic():
+        backup = SystemBackupRun.objects.select_for_update().get(id=backup.id)
+        if backup.status != SystemBackupStatus.SUCCEEDED or backup.verification_status != "verified":
+            raise NextCareApiError(code="FR_SYS_BACKUP_VERIFICATION_REQUIRED", message="Backup is no longer available.", status_code=409)
         request, created = SystemRestoreRequest.objects.get_or_create(
             idempotency_key=key,
             defaults={"backup": backup, "target_key": target_key, "requested_by": actor_user},
@@ -684,7 +687,7 @@ def run_backup(run_id):
 
 def run_restore(restore_request_id):
     with transaction.atomic():
-        request = SystemRestoreRequest.objects.select_for_update().select_related("backup", "approved_by").get(id=restore_request_id)
+        request = SystemRestoreRequest.objects.select_for_update(of=("self",)).select_related("backup", "approved_by").get(id=restore_request_id)
         if request.status != SystemRestoreStatus.APPROVED:
             return request
         request.status = SystemRestoreStatus.RUNNING

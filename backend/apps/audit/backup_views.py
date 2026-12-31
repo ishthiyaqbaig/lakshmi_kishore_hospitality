@@ -63,7 +63,7 @@ class SystemBackupVerifyView(_SystemPermissionView):
     @extend_schema(tags=["FR-SYS Backup"], summary="Queue checksum, authentication and archive verification", responses={202: dict, 403: dict, 404: dict})
     def post(self, request, backup_id):
         run = get_object_or_404(SystemBackupRun, id=backup_id)
-        if run.status != "succeeded":
+        if run.status != "succeeded" or run.verification_status in ("retiring", "retired", "retirement_failed"):
             raise NextCareApiError(code="FR_SYS_BACKUP_NOT_READY", message="Only a completed backup can be verified.", status_code=409)
         from .tasks import verify_system_backup
 
@@ -156,3 +156,30 @@ class SystemRestoreRejectView(SystemRestoreDecisionView):
     @extend_schema(tags=["FR-SYS Backup"], summary="Reject a pending restore request", request=SystemRestoreDecisionSerializer, responses={200: SystemRestoreRequestSerializer, 403: dict, 404: dict, 409: dict})
     def post(self, request, restore_id):
         return self._decide(request, restore_id, False)
+
+
+
+class SystemBackupRetryView(_SystemPermissionView):
+    required_permissions = [("FR-SYS", "backup", PermissionAction.CREATE)]
+    serializer_class = SystemBackupRunSerializer
+
+    @extend_schema(tags=["FR-SYS Backup"], summary="Retry a failed database and file-storage backup", responses={202: SystemBackupRunSerializer, 403: dict, 404: dict, 409: dict, 424: dict})
+    def post(self, request, backup_id):
+        import uuid as _uuid
+
+        failed_run = get_object_or_404(SystemBackupRun, id=backup_id)
+        if failed_run.status != "failed":
+            raise NextCareApiError(
+                code="FR_SYS_BACKUP_NOT_FAILED",
+                message="Only a failed backup run can be retried.",
+                status_code=409,
+            )
+        new_run, _ = create_backup_request(
+            actor_user=request.user,
+            idempotency_key=f"retry-{failed_run.id}-{_uuid.uuid4()}",
+        )
+        return api_success(
+            SystemBackupRunSerializer(new_run).data,
+            request=request,
+            status=status.HTTP_202_ACCEPTED,
+        )

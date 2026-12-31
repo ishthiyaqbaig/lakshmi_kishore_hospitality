@@ -161,6 +161,11 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
           { key: "effective_to", label: "Effective to", type: "date" }, { key: "is_active", label: "Active", type: "checkbox", submitFalse: true },
         ],
       },
+      rowActions: [
+        { label: "Activate scheme", endpointSuffix: "activate/", permissionResource: "scheme_rule", permissionAction: "configure", confirmation: "Activate this hospital-local scheme configuration?", fields: [{ key: "reason", label: "Activation reason" }] },
+        { label: "Suspend scheme", endpointSuffix: "suspend/", permissionResource: "scheme_rule", permissionAction: "configure", confirmation: "Suspend this hospital-local scheme configuration?", fields: [{ key: "reason", label: "Suspension reason" }] },
+        { label: "Retire scheme", endpointSuffix: "retire/", permissionResource: "scheme_rule", permissionAction: "configure", confirmation: "Retire this hospital-local scheme configuration?", fields: [{ key: "reason", label: "Retirement reason" }] },
+      ],
     },
     {
       title: "Treatment packages", pagination: true, permissionResource: "package", endpoint: "/government-schemes/packages/?page_size=50",
@@ -188,6 +193,16 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
           { key: "is_active", label: "Active", type: "checkbox", submitFalse: true },
         ],
       },
+      rowActions: [{
+        label: "Edit package", endpointSuffix: "", method: "PATCH", permissionResource: "package", permissionAction: "configure",
+        confirmation: "Update this hospital-configured treatment package?",
+        fields: [
+          { key: "package_name_en", label: "Package name" },
+          { key: "approved_package_rate", label: "Approved package rate", type: "number" },
+          { key: "default_copay_amount", label: "Default contribution amount", type: "number" },
+          { key: "is_active", label: "Active", type: "checkbox", submitFalse: true },
+        ],
+      }],
     },
     {
       title: "Beneficiary registrations and local evidence review", pagination: true, permissionResource: "beneficiary",
@@ -214,17 +229,31 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
           { key: "external_reference", label: "Observed external reference (if present)" }, { key: "remarks", label: "Evidence notes", type: "textarea" },
         ],
       },
-      rowActions: [{
-        label: "Record local eligibility evidence review", endpointSuffix: "review/", idempotencyHeader: "Idempotency-Key",
-        permissionResource: "beneficiary", permissionAction: "approve",
-        confirmation: "Record a hospital reviewer’s evidence assessment. This cannot confirm government eligibility; external verification remains unavailable.",
-        fields: [
-          { key: "verification_status", label: "Local evidence status", type: "select", required: true, options: [
-            { value: "documented_unverified", label: "Documented, unverified" }, { value: "manual_card_sighted", label: "Physical card/document sighted locally" }, { value: "rejected", label: "Rejected by local review" },
-          ] },
-          { key: "review_notes", label: "Reviewer notes", type: "textarea", required: true },
-        ],
-      }],
+      rowActions: [
+        {
+          label: "Correct beneficiary details", endpointSuffix: "", method: "PATCH",
+          permissionResource: "beneficiary", permissionAction: "update",
+          confirmation: "Update documented beneficiary fields? This creates an audit record and does not verify government eligibility.",
+          fields: [
+            { key: "family_card_number", label: "Family card number" },
+            { key: "household_head_name", label: "Household head name" },
+            { key: "valid_from", label: "Validity start", type: "date" },
+            { key: "valid_to", label: "Validity end", type: "date" },
+            { key: "remarks", label: "Correction notes", type: "textarea" },
+          ],
+        },
+        {
+          label: "Record local eligibility evidence review", endpointSuffix: "review/", idempotencyHeader: "Idempotency-Key",
+          permissionResource: "beneficiary", permissionAction: "approve",
+          confirmation: "Record a hospital reviewer’s evidence assessment. This cannot confirm government eligibility; external verification remains unavailable.",
+          fields: [
+            { key: "verification_status", label: "Local evidence status", type: "select", required: true, options: [
+              { value: "documented_unverified", label: "Documented, unverified" }, { value: "manual_card_sighted", label: "Physical card/document sighted locally" }, { value: "rejected", label: "Rejected by local review" },
+            ] },
+            { key: "review_notes", label: "Reviewer notes", type: "textarea", required: true },
+          ],
+        },
+      ],
     },
     {
       title: "Authorization requests and local decisions", pagination: true, permissionResource: "authorization",
@@ -258,6 +287,10 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
           { key: "approved_amount", label: "Amount supported by approved package", type: "number" },
           { key: "govt_auth_reference", label: "Observed external reference (optional; not verified by this system)" },
           { key: "decision_notes", label: "Decision notes", type: "textarea" },
+        ] },
+        { label: "Correct and resubmit", endpointSuffix: "resubmit/", permissionResource: "authorization", permissionAction: "update", confirmation: "Correct and resubmit this local authorization request?", fields: [
+          { key: "requested_amount", label: "Updated requested amount", type: "number" },
+          { key: "clinical_justification", label: "Updated clinical justification", type: "textarea", required: true },
         ] },
       ],
     },
@@ -325,6 +358,44 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
         { key: "total_approved_amount", label: "Locally recorded approved" }, { key: "total_settled_amount", label: "Settlement advice recorded" },
         { key: "total_receivable_outstanding", label: "Recorded receivable" }, { key: "total_patient_contribution_assessed", label: "Contribution assessed" },
         { key: "total_patient_contribution_collected", label: "Contribution collected" }, { key: "settlement_amount_semantics", label: "Settlement meaning" },
+      ],
+    },
+    {
+      title: "External portal request log (GOV-023)", pagination: true, permissionResource: "beneficiary",
+      endpoint: "/government-schemes/external-requests/?page_size=50",
+      queryFields: [{ key: "status", label: "Status filter", type: "select", options: [
+        { value: "pending_interface", label: "Pending interface" },
+        { value: "failed_unavailable", label: "Failed (portal unavailable)" },
+        { value: "reconciled", label: "Locally reconciled" },
+      ] }],
+      queryActionLabel: "Filter external requests",
+      columns: [
+        { key: "patient_uhid", label: "Patient UHID" }, { key: "request_type", label: "Request type" },
+        { key: "status", label: "Status" }, { key: "attempt_count", label: "Attempts" },
+        { key: "last_error_code", label: "Last error" }, { key: "external_reference_id", label: "External reference" },
+      ],
+      rowActions: [{
+        label: "Reconcile locally", endpointSuffix: "reconcile/", permissionResource: "beneficiary", permissionAction: "approve",
+        confirmation: "Record local reconciliation notes for this external attempt. This does not confirm external government eligibility.",
+        fields: [
+          { key: "external_reference_id", label: "Observed external reference" },
+          { key: "reconciliation_notes", label: "Reconciliation notes", type: "textarea", required: true },
+        ],
+      }],
+    },
+    {
+      title: "Scheme financial transactions & settlements (GOV-025)", permissionResource: "claim",
+      endpoint: "/government-schemes/financial-transactions/",
+      queryFields: [{ key: "scheme_info_id", label: "Scheme ID filter (UUID)" }, { key: "status", label: "Claim status filter" }],
+      queryActionLabel: "Load scheme financial transactions",
+      columns: [
+        { key: "claim_number", label: "Claim" }, { key: "scheme_code", label: "Scheme" },
+        { key: "patient_uhid", label: "Patient UHID" }, { key: "invoice_number", label: "Invoice" },
+        { key: "claim_status", label: "Claim status" }, { key: "claimed_amount", label: "Claimed" },
+        { key: "approved_amount", label: "Approved" }, { key: "patient_contribution_collected", label: "Contribution collected" },
+        { key: "settled_amount", label: "Settled" }, { key: "outstanding_receivable", label: "Outstanding receivable" },
+        { key: "settlement_reference", label: "Settlement ref" }, { key: "finance_posting_status", label: "Finance posting" },
+        { key: "reconciliation_exception", label: "Exception / status" },
       ],
     },
   ],
@@ -518,16 +589,16 @@ export function OperationalModuleWorkspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
-  const [erStatus, setErStatus] = useState("");
-  const [erTriage, setErTriage] = useState("");
+  const [erStatus] = useState("");
+  const [erTriage] = useState("");
   const [erPage, setErPage] = useState(1);
   const [erPages, setErPages] = useState(1);
   const [resourcePage, setResourcePage] = useState(1);
   const [resourcePages, setResourcePages] = useState(1);
-  const [selectedErVisitId, setSelectedErVisitId] = useState<string | null>(null);
-  const [selectedErVisit, setSelectedErVisit] = useState<JsonRecord | null>(null);
-  const [erDetailLoading, setErDetailLoading] = useState(false);
-  const [erDetailError, setErDetailError] = useState("");
+  const [selectedErVisitId] = useState<string | null>(null);
+  const [, setSelectedErVisit] = useState<JsonRecord | null>(null);
+  const [, setErDetailLoading] = useState(false);
+  const [, setErDetailError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [createValues, setCreateValues] = useState<Record<string, string | boolean>>({});
   const [creating, setCreating] = useState(false);
@@ -541,6 +612,7 @@ export function OperationalModuleWorkspace({
   const [rowActionError, setRowActionError] = useState("");
   const [rowActionValues, setRowActionValues] = useState<Record<string, string | boolean>>({});
   const activeResource = visibleResources.find((resource) => resource.title === activeTitle) ?? visibleResources[0];
+  const isEmergencyVisitList = moduleCode === "ER" && activeResource?.title === "Emergency visits";
   const createConfigs = activeResource ? [activeResource.create, ...(activeResource.additionalCreates ?? [])].filter((config): config is CreateConfig => Boolean(config)) : [];
   const availableRowActions = (activeResource?.rowActions ?? []).filter((action) => hasResourcePermission(effectivePermissions, moduleCode, action.permissionResource, action.permissionAction) && (action.requiredPermissions ?? []).every(({ resource, action: permissionAction }) => hasResourcePermission(effectivePermissions, moduleCode, resource, permissionAction)));
 
@@ -728,7 +800,7 @@ export function OperationalModuleWorkspace({
       </div>
       <nav className="flex flex-wrap gap-2" aria-label={`${moduleCode} live resources`}>
         {visibleResources.map((resource) => (
-          <button key={resource.title} type="button" className={`rounded-full border px-3 py-1.5 text-sm ${activeResource?.title === resource.title ? "border-teal bg-teal text-white" : "border-line text-ink"}`} onClick={() => { setActiveTitle(resource.title); setFilter(""); setQueryReady(false); setResourcePage(1); }}>
+          <button key={resource.title} type="button" className={`rounded-full border px-3 py-1.5 text-sm ${activeResource?.title === resource.title ? "border-primary bg-primary text-primary-foreground" : "border-line text-ink"}`} onClick={() => { setActiveTitle(resource.title); setFilter(""); setQueryReady(false); setResourcePage(1); }}>
             {resource.title}
           </button>
         ))}
@@ -800,7 +872,7 @@ export function OperationalModuleWorkspace({
           </div>
           {createError[createConfig.endpoint] ? <p role="alert" className="text-sm text-red-700">{createError[createConfig.endpoint]}</p> : null}
           {createSuccess[createConfig.endpoint] ? <p role="status" className="text-sm text-emerald-700">{createSuccess[createConfig.endpoint]}</p> : null}
-          <button className="rounded-lg bg-teal px-4 py-2 text-sm font-semibold text-white disabled:opacity-60" type="submit" disabled={creating}>{creating ? "Saving…" : "Submit to live API"}</button>
+          <button className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-60" type="submit" disabled={creating}>{creating ? "Saving…" : "Submit to live API"}</button>
         </form>
       ) : createConfig ? (
         <p key={createConfig.endpoint} className="rounded-lg border border-line p-3 text-sm text-muted">{createConfig.title} requires the backend “{action}” permission for {createConfig.permissionResource}; no action is available for this account.</p>

@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 
 import { AppointmentsWorkspace } from "@/features/appointments/AppointmentsWorkspace";
 import { PublicCare } from "@/app/PublicCare";
 import { AmbulanceWorkspace } from "@/features/ambulance/AmbulanceWorkspace";
 import { AdministrationWorkspace } from "@/features/administration/AdministrationWorkspace";
-import { SystemBackupPanel } from "@/features/administration/SystemBackupPanel";
+import { SystemOperationsPanel } from "@/features/administration/SystemOperationsPanel";
 import { AssetWorkspace } from "@/features/assets/AssetWorkspace";
 import { AttendanceWorkspace } from "@/features/attendance/AttendanceWorkspace";
 import { BillingWorkspace } from "@/features/billing/BillingWorkspace";
@@ -20,6 +20,7 @@ import type { V4PortalMeta } from "@/features/iam/portals";
 import { PatientPortalWorkspace } from "@/features/patients/PatientPortalWorkspace";
 import { PatientDirectoryPanel } from "@/features/patients/PatientDirectoryPanel";
 import { PatientRegistrationForm } from "@/features/patients/PatientRegistrationForm";
+import type { PatientRegistrationResult, PreferredLanguage } from "@/features/patients/types";
 import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
 import { FinanceJournalPanel } from "@/features/payments/FinanceJournalPanel";
 import { PharmacyQueue } from "@/features/pharmacy/PharmacyQueue";
@@ -33,10 +34,10 @@ import { InsuranceWorkspace } from "@/features/insurance/InsuranceWorkspace";
 import { ReportingDashboard } from "@/features/reporting/ReportingDashboard";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
 import { PayrollWorkspace } from "@/features/payroll/PayrollWorkspace";
-import { NotificationBell } from "@/features/notifications/NotificationBell";
+import { InventoryWorkspace } from "@/features/inventory/InventoryWorkspace";
 import { TelemedicineWorkspace } from "@/features/telemedicine/TelemedicineWorkspace";
+import { RuralAssistedTelemedicinePanel } from "@/features/telemedicine/RuralAssistedTelemedicinePanel";
 import { Card } from "@/components/ui/card";
-import type { PreferredLanguage } from "@/features/patients/types";
 import {
   moduleRouteIsAuthorized,
   modulesForPortal,
@@ -78,7 +79,7 @@ export function ModuleDirectory({
           return (
             <Card className="flex h-full flex-col gap-3" key={module.code}>
               <div className="flex items-start justify-between gap-3">
-                <span className="rounded-lg bg-teal/10 px-2 py-1 text-xs font-bold text-teal">
+                <span className="rounded-lg bg-primary/10 px-2 py-1 text-xs font-bold text-primary">
                   {module.code}
                 </span>
                 <span
@@ -131,12 +132,13 @@ export function ModuleDashboard({
   module,
   portal,
   roleCode,
-  departmentId,
   language,
   grants,
   effectivePermissions,
   onNavigatePath,
+  currentUserId,
 }: {
+  currentUserId?: string;
   module: FunctionalModule;
   portal: V4PortalMeta;
   roleCode: string;
@@ -148,6 +150,13 @@ export function ModuleDashboard({
 }) {
   const [patientRevision, setPatientRevision] = useState(0);
   const [selectedPatient, setSelectedPatient] = useState<string | null>(null);
+  const [registeredForTel, setRegisteredForTel] = useState<PatientRegistrationResult | null>(null);
+  const searchParams =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search)
+      : new URLSearchParams();
+  const returnToTelemedicine = searchParams.get("returnTo") === "telemedicine";
+  const telPatientId = searchParams.get("patient_id") ?? "";
   if (!moduleRouteIsAuthorized(module.code, portal.slug, [portal.slug], effectivePermissions)) {
     return (
       <Card className="space-y-2">
@@ -191,9 +200,43 @@ export function ModuleDashboard({
     case "PAT":
       content = (
         <div className="space-y-5">
+          {returnToTelemedicine && portal.slug === "reception" && (
+            <Card className="flex flex-wrap items-center justify-between gap-3 border-primary/40 bg-primary/10">
+              <div className="text-sm text-ink">
+                {registeredForTel
+                  ? `Patient ${registeredForTel.full_name} (${registeredForTel.uhid}) registered. Return to Reception Telemedicine to select consent and book.`
+                  : "Register the walk-in patient below, then continue the Reception Telemedicine booking workflow."}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {registeredForTel && (
+                  <button
+                    type="button"
+                    className="rounded-lg bg-primary px-3 py-1.5 text-sm font-semibold text-primary-foreground hover:opacity-90"
+                    onClick={() =>
+                      onNavigatePath(
+                        `/portal/reception/modules/TEL?patient_id=${encodeURIComponent(registeredForTel.id)}`,
+                      )
+                    }
+                  >
+                    Continue Telemedicine for {registeredForTel.uhid}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="rounded-lg border border-line bg-surface px-3 py-1.5 text-sm font-medium text-ink"
+                  onClick={() => onNavigatePath("/portal/reception/modules/TEL")}
+                >
+                  Return to Telemedicine
+                </button>
+              </div>
+            </Card>
+          )}
           <PatientRegistrationForm
             language={language}
-            onRegistered={() => setPatientRevision((value) => value + 1)}
+            onRegistered={(patient) => {
+              setPatientRevision((value) => value + 1);
+              if (returnToTelemedicine) setRegisteredForTel(patient);
+            }}
             onOpenPatient={setSelectedPatient}
           />
           <PatientDirectoryPanel
@@ -357,23 +400,7 @@ export function ModuleDashboard({
       content = <ReportingDashboard language={language} />;
       break;
     case "COM":
-      content = (
-        <div className="space-y-4">
-          <Card className="space-y-2">
-            <h2 className="font-semibold">Notification delivery</h2>
-            <p className="text-sm text-muted">
-              The connected notification feed is available to this workspace.
-              Template editing is not backed by the current API.
-            </p>
-          </Card>
-          <NotificationBell
-            workspaceSlug={portal.slug}
-            departmentId={departmentId}
-            onNavigatePath={onNavigatePath}
-            language={language === "te" ? "te" : "en"}
-          />
-        </div>
-      );
+      content = <Navigate to="/portal/administration?tab=Communications" replace />;
       break;
     case "SYS":
       content = (
@@ -383,26 +410,72 @@ export function ModuleDashboard({
             activeTab="Audit"
             language={language}
           />
-          <SystemBackupPanel />
+          <SystemOperationsPanel />
         </div>
       );
       break;
     case "WEB":
       content = <PublicCare />;
       break;
-    case "TEL":
+    case "TEL": {
+      const isAuthorizedDoctorTel =
+        portal.slug === "doctor" &&
+        roleCode === "R-03" &&
+        moduleRouteIsAuthorized("TEL", portal.slug, [portal.slug], effectivePermissions);
+      const isAuthorizedReceptionTel =
+        portal.slug === "reception" &&
+        roleCode === "R-05" &&
+        moduleRouteIsAuthorized("TEL", portal.slug, [portal.slug], effectivePermissions);
       content =
-        portal.slug === "doctor" && roleCode === "R-03" ? (
+        isAuthorizedDoctorTel || isAuthorizedReceptionTel ? (
           <TelemedicineWorkspace
             roleCode={roleCode}
             language={language}
             effectivePermissions={effectivePermissions}
+            initialPatientId={isAuthorizedReceptionTel ? telPatientId : ""}
+            onRegisterPatient={
+              isAuthorizedReceptionTel
+                ? (query) =>
+                    onNavigatePath(
+                      `/portal/reception/modules/PAT?returnTo=telemedicine${query ? `&search=${encodeURIComponent(query)}` : ""}`,
+                    )
+                : undefined
+            }
           />
         ) : (
           <Card>
-            <p>Doctor Telemedicine access is restricted.</p>
+            <p>
+              {portal.slug === "reception"
+                ? "Reception Telemedicine access is restricted."
+                : "Doctor Telemedicine access is restricted."}
+            </p>
           </Card>
         );
+      break;
+    }
+    case "RUR":
+      content = (
+        <div className="space-y-5">
+          <OperationalModuleWorkspace
+            moduleCode="RUR"
+            effectivePermissions={effectivePermissions}
+          />
+          <RuralAssistedTelemedicinePanel effectivePermissions={effectivePermissions} />
+        </div>
+      );
+      break;
+    case "INV":
+      content = <InventoryWorkspace
+        activeTab={searchParams.get("inventory_view") ? "Stock" : "Overview"}
+        section={searchParams.get("inventory_view")}
+        permissions={effectivePermissions}
+        currentUserId={currentUserId}
+        onNavigateSection={section => {
+          const params = new URLSearchParams();
+          if (section !== "Overview") params.set("inventory_view", section);
+          onNavigatePath(`/portal/${portal.slug}/modules/INV${params.size ? `?${params}` : ""}`);
+        }}
+      />;
       break;
     case "ER":
     case "IPD":
@@ -411,13 +484,11 @@ export function ModuleDashboard({
     case "MAT":
     case "GOV":
     case "PRO":
-    case "INV":
-    case "RUR":
     case "MRD":
     case "QLT":
       content = (
         <OperationalModuleWorkspace
-          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "MAT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
+          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "MAT" | "GOV" | "PRO" | "TEL" | "RUR" | "MRD" | "QLT"}
           effectivePermissions={effectivePermissions}
         />
       );
@@ -428,6 +499,10 @@ export function ModuleDashboard({
           <p>No dashboard component is registered for {module.code}.</p>
         </Card>
       );
+  }
+
+  if (module.code === "TEL") {
+    return <div className="space-y-4">{content}</div>;
   }
 
   return (

@@ -2632,3 +2632,103 @@ class FinanceReversalEvidence(models.Model):
             models.UniqueConstraint(fields=["hospital", "provider_return"],
                                     name="fin_unique_provider_return"),
         ]
+
+
+class FinanceTaxCategory(models.TextChoices):
+    GST = "gst", "GST"
+    TDS = "tds", "TDS"
+    EXEMPT = "exempt", "Exempt"
+    OTHER = "other", "Other Statutory Tax"
+
+
+class FinanceTaxDirection(models.TextChoices):
+    OUTPUT = "output", "Output Tax (Collected)"
+    INPUT = "input", "Input Tax (Paid)"
+
+
+class FinanceTaxConfiguration(DecoupledAuditableModel):
+    """Hospital-scoped, policy-gated tax configuration (FIN-018)."""
+
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="finance_tax_configs"
+    )
+    tax_code = models.CharField(max_length=40)
+    tax_name = models.CharField(max_length=160)
+    tax_category = models.CharField(
+        max_length=16, choices=FinanceTaxCategory.choices, default=FinanceTaxCategory.GST
+    )
+    rate_percent = models.DecimalField(max_digits=7, decimal_places=4)
+    effective_from = models.DateField()
+    effective_to = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    is_hospital_approved = models.BooleanField(default=False)
+    approved_by_id = models.UUIDField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    output_tax_account = models.ForeignKey(
+        FinanceAccount,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="output_tax_configs",
+    )
+    input_tax_account = models.ForeignKey(
+        FinanceAccount,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="input_tax_configs",
+    )
+
+    class Meta:
+        db_table = "fin_tax_configurations"
+        ordering = ["tax_code", "-effective_from"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "tax_code", "effective_from"],
+                name="uq_fin_tax_cfg_hospital_code_from",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(rate_percent__gte=0) & models.Q(rate_percent__lte=100),
+                name="ck_fin_tax_rate_0_100",
+            ),
+        ]
+
+
+class FinanceTaxTransaction(DecoupledAuditableModel):
+    """Statutory tax register entry linked to source transactions and optional GL journal (FIN-018)."""
+
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="finance_tax_transactions"
+    )
+    tax_config = models.ForeignKey(
+        FinanceTaxConfiguration, on_delete=models.PROTECT, related_name="transactions"
+    )
+    direction = models.CharField(
+        max_length=12, choices=FinanceTaxDirection.choices, default=FinanceTaxDirection.OUTPUT
+    )
+    source_module = models.CharField(max_length=40)
+    source_reference = models.CharField(max_length=160)
+    transaction_date = models.DateField()
+    taxable_amount = models.DecimalField(max_digits=18, decimal_places=2)
+    tax_amount = models.DecimalField(max_digits=18, decimal_places=2)
+    journal_entry = models.ForeignKey(
+        JournalEntry,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="tax_transactions",
+    )
+
+    class Meta:
+        db_table = "fin_tax_transactions"
+        ordering = ["-transaction_date", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "tax_config", "source_module", "source_reference"],
+                name="uq_fin_tax_tx_source_idempotent",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(taxable_amount__gte=0) & models.Q(tax_amount__gte=0),
+                name="ck_fin_tax_tx_non_negative",
+            ),
+        ]

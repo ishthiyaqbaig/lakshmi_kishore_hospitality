@@ -252,4 +252,65 @@ describe("NotificationBell (Shared V4 Notifications UI)", () => {
     await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
     expect(screen.queryByText("Invoice INV-2026-001003 finalized")).not.toBeInTheDocument();
   });
+
+  it("shows dismissible popup toast for unread Emergency and Telemedicine alerts with quick navigation", async () => {
+    const erAlert: NotificationItem = {
+      ...unreadNotification,
+      id: "notif-er-1",
+      event_type: "er.registered",
+      module_code: "FR-ER",
+      workspace_slug: "emergency",
+      title: "ER Arrival ER-2026-001005",
+      message: "Emergency visit registered.",
+      priority: "high",
+      action_path: "/portal/emergency",
+      deep_link_allowed: true,
+    };
+    const telAlert: NotificationItem = {
+      ...unreadNotification,
+      id: "notif-tel-1",
+      event_type: "tel.session_ready",
+      module_code: "FR-TEL",
+      workspace_slug: "doctor",
+      title: "Teleconsultation Confirmed TEL-2026-001001",
+      message: "Teleconsultation awaits review.",
+      priority: "normal",
+      action_path: "/portal/doctor",
+      deep_link_allowed: true,
+    };
+    vi.spyOn(notifApi, "getNotificationUnreadCountApi").mockResolvedValue({
+      data: { unread_count: 2, workspace_slug: "doctor" },
+      meta: { request_id: "1", timestamp: "", pagination: null },
+      links: null,
+    });
+    vi.spyOn(notifApi, "listAlertPopupsApi").mockResolvedValue([erAlert, telAlert]);
+    vi.spyOn(notifApi, "markNotificationReadApi").mockResolvedValue({
+      data: { ...erAlert, is_read: true },
+      meta: { request_id: "2", timestamp: "", pagination: null },
+      links: null,
+    });
+    const navigateSpy = vi.fn();
+
+    render(
+      <NotificationBell
+        workspaceSlug="doctor"
+        onNavigatePath={navigateSpy}
+        language="en"
+      />,
+    );
+
+    const popups = await screen.findAllByTestId("live-alert-popup");
+    expect(popups).toHaveLength(2);
+    expect(screen.getByText("ER Arrival ER-2026-001005")).toBeInTheDocument();
+    expect(screen.getByText("Teleconsultation Confirmed TEL-2026-001001")).toBeInTheDocument();
+
+    // Clicking Open on TEL popup normalizes /portal/doctor -> /portal/doctor/modules/TEL
+    const openButtons = screen.getAllByRole("button", { name: "Open" });
+    fireEvent.click(openButtons[1]);
+    expect(navigateSpy).toHaveBeenCalledWith("/portal/doctor/modules/TEL");
+    expect(screen.queryByText("Teleconsultation Confirmed TEL-2026-001001")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(navigateSpy).toHaveBeenCalledWith("/portal/emergency");
+  });
 });

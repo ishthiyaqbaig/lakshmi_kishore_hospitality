@@ -1,0 +1,119 @@
+outcome,test,module,observed_failure_class,evidence
+FAILED,apps/administration/tests.py::test_fr_adm_and_fr_iam_17_endpoints_rbac_and_audit,administration,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200; assert 403 == 409
+FAILED,apps/appointments/test_fr_apt_extended.py::test_patient_request_pending_until_reception_approval_or_rejection_and_history,appointments,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/appointments/test_queue_checkin.py::test_queue_lifecycle_skip_recall_opd_delegation_counter_allowlist_and_display,appointments,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/appointments/test_queue_checkin.py::test_queue_cancel_priority_ordering_departments_search_and_public_display,appointments,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/audit/test_system_backup.py::SystemBackupWorkflowTests::test_backup_request_is_idempotent_and_audited,audit,Permission/scope denial observed; fixture versus policy requires review,AssertionError:
+FAILED,apps/audit/test_system_backup.py::SystemBackupWorkflowTests::test_configurable_schedule_records_retention_without_deletion_policy,audit,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/audit/test_system_backup.py::SystemBackupWorkflowTests::test_restore_requires_separate_approval_and_records_evidence,audit,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/audit/tests.py::TestAuditEventViewerAPI::test_authorized_admin_and_auditor_list_and_redact_sensitive_fields,audit,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/audit/tests.py::TestAuditEventViewerAPI::test_unauthorized_roles_and_unauthenticated_denied,audit,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/beds/tests.py::test_housekeeping_integration_inbox_and_opd_admission_handoff,beds,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/billing/test_invoice_items_api.py::test_invoice_item_list_and_create_authorization_and_totals,billing,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/billing/test_invoice_items_api.py::test_invoice_item_preserves_charge_event_traceability,billing,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/billing/test_invoice_items_api.py::test_invoice_history_returns_redacted_lifecycle_and_item_events,billing,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/billing/test_invoice_items_api.py::test_invoice_list_outstanding_only_filters_to_payable_positive_balances,billing,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/billing/test_invoice_items_api.py::test_invoice_item_rejects_charge_linked_to_another_encounter_or_admission,billing,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/billing/test_invoice_items_api.py::test_invoice_item_rejects_cross_patient_final_invoice_and_missing_tariff,billing,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/billing/test_invoice_items_api.py::test_invoice_item_mutation_rolls_back_if_audit_recording_fails,billing,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/billing/test_invoice_items_api.py::test_billing_records_and_mutations_are_isolated_by_hospital_and_audited,billing,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/blood_bank/test_requests.py::test_blood_bank_queue_authorization_filtering_and_hospital_isolation,blood_bank,Permission/scope denial observed; fixture versus policy requires review,assert 401 == 403; assert 403 == 409
+FAILED,apps/emergency/tests.py::test_er_temp_identity_billing_exception_stat_orders_and_reconciliation_merge,emergency,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/emergency/tests.py::test_er_promote_new_permanent_ipd_admission_disposition_and_rollback,emergency,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/emergency/tests.py::test_er_rbac_department_isolation_referral_discharge_and_search,emergency,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/emr/test_emr_extended.py::test_emr_discharge_summary_clinical_record_pdfs_and_opd_timeline_integration,emr,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/emr/test_emr_extended.py::test_emr_patient_workspace_finalized_only_isolation_and_pdfs,emr,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/finance/tests.py::test_expense_evidence_upload_is_quarantined_append_only_and_permissioned,finance,Assertion mismatch,assert 500 == 201
+FAILED,apps/finance/tests.py::test_expense_approval_api_rejects_missing_or_invalid_hospital_grant,finance,Assertion mismatch,assert 401 == 403
+FAILED,apps/finance/tests.py::test_expense_decision_requires_assigned_authority_and_current_limit,finance,Permission/scope denial observed; fixture versus policy requires review,django.db.utils.ProgrammingError:; assert 403 == 200
+FAILED,apps/finance/tests.py::test_rejected_expense_can_be_edited_and_resubmitted_with_history_preserved,finance,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/iam/test_security_integration.py::test_unified_login_does_not_enumerate_valid_identifier_without_workspace,iam,Database constraint failure observed,AssertionError: assert False; django.db.utils.IntegrityError:
+FAILED,apps/iam/tests.py::PatientEnrollmentChallengeModelTests::test_only_one_active_challenge_per_identifier_and_purpose,iam,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/iam/tests.py::PatientEnrollmentChallengeModelTests::test_otp_is_stored_as_hash_field_and_purpose_is_explicit,iam,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/iam/tests.py::PatientEnrollmentChallengeModelTests::test_service_hashes_and_verifies_generated_otp,iam,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/iam/tests.py::PatientEnrollmentChallengeModelTests::test_wrong_otp_increments_attempts,iam,Assertion mismatch,AssertionError:
+FAILED,apps/icu/tests.py::test_icu_admission_from_ipd_and_er_bed_occupancy_and_constraints,icu,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 409
+FAILED,apps/icu/tests.py::test_icu_flowsheets_configured_escalation_device_policy_nursing_and_emr,icu,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/icu/tests.py::test_icu_bed_transfer_step_down_and_direct_discharge,icu,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/icu/tests.py::test_icu_rbac_department_isolation_idempotency_filters_and_realtime_resilience,icu,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/insurance/tests.py::test_ins_rbac_patient_isolation_expired_policy_and_patient_mismatch,insurance,Assertion mismatch,AssertionError:; assert 404 == 400
+FAILED,apps/inventory/test_completion.py::InventoryCompletionTests::test_full_transfer_receipt_completes_transfer_and_exports_work,inventory,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/inventory/test_completion.py::InventoryCompletionTests::test_issue_request_approve_then_issue_and_cancel,inventory,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/inventory/tests.py::test_inventory_manager_can_create_and_list_store_and_item,inventory,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/inventory/tests.py::test_inventory_manager_can_view_batches_but_cannot_mutate_stock_batch,inventory,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/inventory/tests.py::test_inventory_rejects_empty_master_data_patches,inventory,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 400; AssertionError:; assert 403 == 200
+FAILED,apps/ipd/tests.py::test_ipd_recommendation_inbox_is_scoped_and_ack_is_separate_from_admission,ipd,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/ipd/tests.py::test_ipd_recommendation_inbox_and_ack_reject_unauthorized_and_cross_hospital_access,ipd,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/ipd/tests.py::test_opd_recommendation_to_admission_bed_enforcement_and_rbac,ipd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 409
+FAILED,apps/ipd/tests.py::test_atomic_ipd_bed_transfer_progress_notes_orders_and_emr_sync,ipd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/ipd/tests.py::test_daily_bed_charges_idempotency_and_billing_consumer_integration,ipd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/ipd/tests.py::test_authorized_discharge_pdf_emr_bridge_and_bed_cleaning_cycle,ipd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/ipd/tests.py::test_specialty_contracts_insurance_inbox_and_zero_phi_realtime,ipd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/maternity/tests.py::test_maternity_models_constraints_serializers_and_realtime_contract,maternity,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/maternity/tests.py::test_maternal_admission_labour_emr_ipd_postnatal_and_discharge_flow,maternity,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 409
+FAILED,apps/maternity/tests.py::test_atomic_newborn_uhid_multiple_births_lineage_and_rollback,maternity,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/maternity/tests.py::test_separate_maternal_and_newborn_rbac_department_isolation_and_audit,maternity,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/maternity/tests.py::test_blood_bank_intake_and_fail_closed_fulfillment_plus_idempotency_and_realtime_resilience,maternity,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/maternity/tests.py::test_maternity_multi_hospital_fail_closed_and_cross_hospital_isolation,maternity,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/maternity/tests.py::test_maternity_clinical_state_and_cross_hospital_doctor_guards,maternity,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 409
+FAILED,apps/maternity/tests.py::test_maternity_collection_dashboard_and_read_endpoints,maternity,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/notifications/tests.py::test_notif_auth_session_grant_revocation_and_user_isolation,notifications,Assertion mismatch,assert 401 == 403
+FAILED,apps/nursing/test_inpatient_nursing.py::test_inpatient_assessments_care_plans_tasks_and_department_isolation,nursing,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/nursing/test_inpatient_nursing.py::test_mar_prescription_validity_allergy_safety_high_alert_and_escalation,nursing,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 409
+FAILED,apps/nursing/test_inpatient_nursing.py::test_intake_output_balance_shift_handover_and_contracts,nursing,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/nursing/tests.py::test_nursing_worklist_rbac_isolation_and_context_validation,nursing,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200; assert 403 == 400
+FAILED,apps/nursing/tests.py::test_nursing_draft_vitals_nulls_validation_completion_immutability_and_handoff,nursing,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/opd/test_opd_consultation.py::test_fr_opd_referral_workflow_validation_idempotency_rbac_and_acknowledge,opd,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/opd/test_opd_consultation.py::test_admission_recommendation_persists_department_and_outbox_contract,opd,Assertion mismatch,assert 403 == 404
+FAILED,apps/opd/test_opd_consultation.py::test_ipd_acknowledgment_updates_same_opd_recommendation_status,opd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/opd/test_opd_consultation.py::test_fr_opd_medical_certificate_pdf_watermark_and_rbac,opd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 400
+FAILED,apps/opd/test_opd_consultation.py::test_fr_opd_structured_follow_up_and_summary_pdf_integration,opd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 400
+FAILED,apps/opd/tests.py::test_b4_cd01_assigned_doctor_service_and_queue_authorization_matrix,opd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200; AssertionError: assert False
+FAILED,apps/opd/tests.py::test_b4_cd01_operational_queue_department_scope_call_recall_skip_vs_clinical,opd,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/opd/tests.py::test_b4_cd02_worklist_and_encounter_read_patch_scoping_and_immutability,opd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/opd/tests.py::test_b4_cd02_strict_authorization_and_permission_action_denials,opd,Assertion mismatch,assert 401 == 403
+FAILED,apps/opd/tests.py::test_b4_cd02_canonical_start_complete_sync_and_int02_service_variants,opd,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/opd/tests.py::test_b4_cd02_openapi_schema_and_walkin_queue_regression,opd,See isolated regression output for diagnosis,drf_spectacular.management.commands.spectacular.SchemaGenerationError:
+FAILED,apps/operation_theatre/tests.py::test_ot_room_scheduling_conflicts_reschedule_and_cancellation,operation_theatre,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/operation_theatre/tests.py::test_ot_safety_gates_cssd_fail_closed_consent_preop_and_who_checklist,operation_theatre,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 201
+FAILED,apps/operation_theatre/tests.py::test_ot_intraop_consumables_billing_emr_recovery_and_deferred_icu,operation_theatre,Permission/scope denial observed; fixture versus policy requires review,KeyError:; assert 403 == 201
+FAILED,apps/operation_theatre/tests.py::test_ot_rbac_department_isolation_idempotency_filters_and_realtime_resilience,operation_theatre,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/operation_theatre/tests.py::test_ot_hospital_isolation_and_team_member_validation,operation_theatre,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/operation_theatre/tests.py::test_ot_utilization_reporting_and_reassignment_lifecycle,operation_theatre,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/patients/test_a_cp01_integration.py::test_a_cp01_idempotent_replay_conflict_and_auth_revocation_guard,patients,Assertion mismatch,assert 401 == 403
+FAILED,apps/patients/tests.py::test_api_auth_permissions_header_validation_and_shared_dep_gate,patients,Assertion mismatch,assert 401 == 403
+FAILED,apps/payroll/tests.py::test_payroll_approval_creates_one_accounting_batch_per_hospital,payroll,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200
+FAILED,apps/prescriptions/tests.py::test_rx_medicine_master_rbac_assigned_doctor_isolation_and_context_guards,prescriptions,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/procurement/tests.py::test_goods_receipt_routes_are_department_scoped,procurement,Assertion mismatch,AssertionError:; assert 400 == 201
+FAILED,apps/quality/tests.py::test_qlt_grievance_portal_feedback_assignment_resolution_and_closure,quality,Scoped lookup or lifecycle conflict observed,AssertionError:; assert 409 == 200
+FAILED,apps/quality/tests.py::test_qlt_incidents_med_safety_severity_investigation_capa_and_closure,quality,Scoped lookup or lifecycle conflict observed,assert 404 == 409
+FAILED,apps/quality/tests.py::test_qlt_infection_control_checklists_and_indicator_reports,quality,Scoped lookup or lifecycle conflict observed,assert 409 == 200
+FAILED,apps/quality/tests.py::test_qlt_seed_demo_idempotency,quality,Assertion mismatch,assert 26 == 22
+FAILED,apps/appointments/test_queue_checkin.py::test_pat_registration_to_apt_queue_opd_live_api_integration,appointments,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 200
+FAILED,apps/common/test_im02_shared_registration.py::test_im02_shared_registrations_seed_idempotency_and_e2e_clinical_flow,common,Permission/scope denial observed; fixture versus policy requires review,assert 403 == 200; assert 403 == 201
+FAILED,apps/emergency/tests.py::test_er_registration_triage_configurable_priority_nursing_emr_and_obs_bed,emergency,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/icu/tests.py::test_icu_concurrent_admission_prevention_and_seed_demo_idempotency,icu,Assertion mismatch,assert 0 == 1
+FAILED,apps/inventory/tests.py::test_inv_idempotency_rollback_concurrency_and_seed_demo,inventory,Assertion mismatch,AssertionError:; assert 0 == 2
+FAILED,apps/ipd/tests.py::test_concurrent_admission_and_daily_charge_concurrency_safety,ipd,Permission/scope denial observed; fixture versus policy requires review,assert 0 == 1; AssertionError:
+FAILED,apps/maternity/tests.py::test_concurrent_newborn_birth_order_and_maternal_admission_plus_seed_demo_idempotency,maternity,See isolated regression output for diagnosis,Assertion or exception
+FAILED,apps/medical_records/tests.py::test_mrd_transaction_rollback_concurrency_and_seed_demo_idempotency,medical_records,Assertion mismatch,assert 1 == 0
+FAILED,apps/nursing/test_inpatient_nursing.py::test_concurrent_mar_administration_prevents_double_dosing,nursing,Assertion mismatch,assert 0 == 1
+FAILED,apps/opd/test_opd_consultation.py::test_fr_opd_admission_recommendation_concurrency_and_handoff,opd,Assertion mismatch,AssertionError: assert False
+FAILED,apps/opd/tests.py::test_b4_cd01_denial_audit_persists_with_rolled_back_real_pg_tx,opd,Assertion mismatch,AssertionError: assert 0
+FAILED,apps/opd/tests.py::test_b4_cd02_concurrent_opd_vs_queue_completion_single_winner,opd,Assertion mismatch,KeyError:
+FAILED,apps/opd/tests.py::test_b4_cd03_reception_walkin_ensure_encounter_auth_concurrency_and_rollback,opd,See isolated regression output for diagnosis,Assertion or exception
+ERROR,apps/integration/test_clinical_handoffs.py::test_bed_release_cannot_orphan_active_admission,integration,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+ERROR,apps/integration/test_clinical_handoffs.py::test_ipd_discharge_emits_valid_bed_cleaning_request,integration,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+ERROR,apps/integration/test_clinical_handoffs.py::test_ward_lists_follow_admission[admissions],integration,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+ERROR,apps/integration/test_clinical_handoffs.py::test_ward_lists_follow_admission[assessments],integration,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+ERROR,apps/integration/test_clinical_handoffs.py::test_ward_assessment_replay_rejects_changed_vitals,integration,Permission/scope denial observed; fixture versus policy requires review,AssertionError:; assert 403 == 201
+FAILED,apps/operation_theatre/tests.py::test_ot_concurrent_room_booking_and_seed_demo_idempotency,operation_theatre,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/operation_theatre/tests.py::test_ot_anaesthetist_team_conflicts_concurrent_reschedule_and_idempotency,operation_theatre,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/operation_theatre/tests.py::test_ot_room_status_history_lifecycle_concurrency_and_duration_math,operation_theatre,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/payments/test_a4_refunds.py::ConcurrentRefundAndRealtimePGTests::test_ref_t25_realtime_refund_status_changed_zero_phi_and_scoped,payments,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/prescriptions/test_pharmacy_queue.py::test_phm_end_to_end_queue_fefo_dispense_history_returns_and_isolation,prescriptions,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/prescriptions/test_pharmacy_queue.py::test_phm_concurrent_dispenses_across_prescriptions_never_oversell_or_crash,prescriptions,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/prescriptions/test_pharmacy_queue.py::test_phm_stock_expired_blocked_disposed_zero_stock_and_billing_isolation_guards,prescriptions,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/rural_healthcare/tests.py::test_rur_transaction_rollback_concurrency_and_seed_demo_idempotency,rural_healthcare,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/telemedicine/tests.py::test_tel_transaction_rollback_concurrency_and_seed_demo_idempotency,telemedicine,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption
+FAILED,apps/website/tests.py::test_web_transaction_rollback_and_concurrency_safety,website,Failure observed in isolated run; detailed cause requires focused diagnosis,Verbose test result before migration-test interruption

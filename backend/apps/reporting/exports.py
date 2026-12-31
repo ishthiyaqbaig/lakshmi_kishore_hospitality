@@ -20,8 +20,6 @@ from rest_framework.renderers import BaseRenderer
 
 from apps.common.pdf import (
     BORDER_LINE,
-    BRAND_NAVY,
-    BRAND_TEAL,
     SURFACE_MUTED,
     format_ist_datetime,
 )
@@ -94,8 +92,16 @@ def build_reporting_pdf(
     sections: list[dict[str, Any]],
     unavailable_notes: list[str] | None = None,
     privacy_notice: str,
+    presentation: dict | None = None,
 ) -> bytes:
     """Render an A4 branded management/operational ReportLab PDF with exact values."""
+    if presentation and presentation.get("language", "en") != "en":
+        from apps.common.regional_pdf import render_regional_pdf
+        return render_regional_pdf(hospital_name=hospital_name, hospital_lines=hospital_lines,
+            title=report_title, reference=export_reference, metadata=metadata_rows,
+            sections=[(s["title"], s["headers"], s["rows"], None) for s in sections],
+            summary=[], notes=[privacy_notice, *(unavailable_notes or [])], watermark=None,
+            presentation=presentation)
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
@@ -106,30 +112,35 @@ def build_reporting_pdf(
         bottomMargin=19 * mm,
         title=f"{report_title} ({export_reference})",
     )
+    presentation = presentation or {}
+    font = presentation.get("font", "Helvetica")
+    bold = "Helvetica-Bold" if font == "Helvetica" else font
+    navy = colors.HexColor(presentation.get("primary_color", "#102D43"))
+    teal = colors.HexColor(presentation.get("accent_color", "#087F80"))
     styles = getSampleStyleSheet()
     style_title = ParagraphStyle(
         "RptTitle",
         parent=styles["Heading1"],
-        fontName="Helvetica-Bold",
+        fontName=bold,
         fontSize=14,
         leading=17,
-        textColor=BRAND_NAVY,
+        textColor=navy,
         spaceAfter=2,
     )
     style_section = ParagraphStyle(
         "RptSection",
         parent=styles["Heading2"],
-        fontName="Helvetica-Bold",
+        fontName=bold,
         fontSize=10.5,
         leading=13,
-        textColor=BRAND_TEAL,
+        textColor=teal,
         spaceBefore=6,
         spaceAfter=3,
     )
     style_body = ParagraphStyle(
         "RptBody",
         parent=styles["Normal"],
-        fontName="Helvetica",
+        fontName=font,
         fontSize=8.5,
         leading=11,
         textColor=colors.HexColor("#1E293B"),
@@ -137,7 +148,7 @@ def build_reporting_pdf(
     style_cell = ParagraphStyle(
         "RptCell",
         parent=styles["Normal"],
-        fontName="Helvetica",
+        fontName=font,
         fontSize=8,
         leading=10,
         textColor=colors.HexColor("#0F172A"),
@@ -145,15 +156,20 @@ def build_reporting_pdf(
     style_header_cell = ParagraphStyle(
         "RptHeaderCell",
         parent=styles["Normal"],
-        fontName="Helvetica-Bold",
+        fontName=bold,
         fontSize=8,
         leading=10,
         textColor=colors.white,
     )
 
     elements: list[Any] = []
-    elements.append(Paragraph(escape(hospital_name), style_title))
-    for line in hospital_lines:
+    if presentation.get("logo_png"):
+        from reportlab.platypus import Image
+        logo = Image(BytesIO(presentation["logo_png"]))
+        logo._restrictSize(45 * mm, 20 * mm)
+        elements.append(logo)
+    elements.append(Paragraph(escape(presentation.get("display_name") or hospital_name), style_title))
+    for line in [*hospital_lines, presentation.get("contact_line"), presentation.get("header")]:
         if line:
             elements.append(Paragraph(escape(line), style_body))
     elements.append(Spacer(1, 3 * mm))
@@ -212,7 +228,7 @@ def build_reporting_pdf(
         tbl.setStyle(
             TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
+                    ("BACKGROUND", (0, 0), (-1, 0), navy),
                     ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, SURFACE_MUTED]),
                     ("GRID", (0, 0), (-1, -1), 0.4, BORDER_LINE),
                     ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -231,7 +247,7 @@ def build_reporting_pdf(
         for note in unavailable_notes:
             elements.append(Paragraph(f"• {escape(note)}", style_body))
 
-    footer_label = f"{hospital_name} • {report_title} • Ref {export_reference}"
+    footer_label = presentation.get("footer") or f"{hospital_name} • {report_title} • Ref {export_reference}"
     doc.build(
         elements,
         onFirstPage=lambda c, d: _draw_rpt_footer(c, d, footer_label=footer_label),
@@ -249,21 +265,35 @@ def build_reporting_xlsx(
     sections: list[dict[str, Any]],
     unavailable_notes: list[str] | None = None,
     privacy_notice: str,
+    presentation: dict | None = None,
 ) -> bytes:
     """Render an Excel XLSX workbook with formula-injection neutralization."""
+    presentation = presentation or {}
+    primary = presentation.get("primary_color", "#102D43").lstrip("#")
     wb = Workbook()
     wb.properties.creator = "NextCare FR-RPT"
     wb.properties.title = sanitize_spreadsheet_cell(report_title)
 
-    header_fill = PatternFill(start_color="102D43", end_color="102D43", fill_type="solid")
+    header_fill = PatternFill(start_color=primary, end_color=primary, fill_type="solid")
     sub_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True, size=10)
-    title_font = Font(color="102D43", bold=True, size=12)
+    title_font = Font(color=primary, bold=True, size=12)
     bold_font = Font(bold=True, size=10)
 
     ws_meta = wb.active
     ws_meta.title = "Overview"
-    ws_meta.append([sanitize_spreadsheet_cell(hospital_name)])
+    # Excel print headers use ampersand control sequences. Escape configured text.
+    if presentation.get("header"):
+        ws_meta.oddHeader.center.text = presentation["header"].replace("&", "&&")
+    if presentation.get("footer"):
+        ws_meta.oddFooter.center.text = presentation["footer"].replace("&", "&&")
+    if presentation.get("logo_png"):
+        from openpyxl.drawing.image import Image as WorkbookImage
+        logo = WorkbookImage(BytesIO(presentation["logo_png"]))
+        scale = min(1, 100 / logo.width, 50 / logo.height)
+        logo.width, logo.height = logo.width * scale, logo.height * scale
+        ws_meta.add_image(logo, "D1")
+    ws_meta.append([sanitize_spreadsheet_cell(presentation.get("display_name") or hospital_name)])
     ws_meta["A1"].font = title_font
     ws_meta.append([sanitize_spreadsheet_cell(f"{report_title} ({export_reference})")])
     ws_meta["A2"].font = bold_font
@@ -282,6 +312,10 @@ def build_reporting_xlsx(
         ws_meta[ws_meta.max_row][0].font = bold_font
         for note in unavailable_notes:
             ws_meta.append([sanitize_spreadsheet_cell(note)])
+
+    for key in ("contact_line", "header", "footer"):
+        if presentation.get(key):
+            ws_meta.append([sanitize_spreadsheet_cell(presentation[key])])
 
     ws_meta.column_dimensions["A"].width = 34
     ws_meta.column_dimensions["B"].width = 68

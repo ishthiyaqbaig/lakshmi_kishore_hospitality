@@ -29,6 +29,8 @@ class BillingChargeStatus(models.TextChoices):
 
 class InvoiceType(models.TextChoices):
     OPD = "OPD", "OPD"
+    IPD = "IPD", "IPD"
+    ER = "ER", "Emergency"
     OTHER = "OTHER", "Other"
 
 
@@ -369,4 +371,125 @@ class BillingRelease(BaseUUIDModel):
         constraints = [
             models.UniqueConstraint(fields=["hospital", "kind", "reference"], name="bil_release_unique"),
             models.CheckConstraint(condition=~Q(maker=models.F("reviewer")), name="bil_release_independent"),
+        ]
+
+
+class BillingPackage(BaseUUIDModel):
+    """Hospital-scoped, approval-gated clinical/surgical billing package (BIL-014)."""
+
+    hospital = models.ForeignKey(
+        "administration.HospitalProfile",
+        on_delete=models.PROTECT,
+        related_name="billing_packages",
+    )
+    code = models.CharField(max_length=40)
+    name = models.CharField(max_length=160)
+    department = models.ForeignKey(
+        "administration.Department",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="billing_packages",
+    )
+    package_price = models.DecimalField(max_digits=14, decimal_places=2)
+    tax_code = models.CharField(max_length=40, blank=True, default="")
+    effective_from = models.DateField()
+    effective_to = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    is_hospital_approved = models.BooleanField(default=False)
+    approved_by_id = models.UUIDField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "billing_packages"
+        ordering = ["code"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "code"], name="uq_billing_package_hospital_code"
+            ),
+            models.CheckConstraint(
+                condition=Q(package_price__gt=Decimal("0.00")),
+                name="ck_billing_package_price_gt_0",
+            ),
+        ]
+
+
+class BillingPackageComponent(BaseUUIDModel):
+    """Service line included in a BillingPackage (BIL-014)."""
+
+    package = models.ForeignKey(
+        BillingPackage, on_delete=models.CASCADE, related_name="components"
+    )
+    service = models.ForeignKey(
+        "administration.ServiceCatalog",
+        on_delete=models.PROTECT,
+        related_name="billing_package_components",
+    )
+    included_quantity = models.DecimalField(
+        max_digits=10, decimal_places=3, default=Decimal("1.000")
+    )
+
+    class Meta:
+        db_table = "billing_package_components"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["package", "service"], name="uq_billing_pkg_component_service"
+            ),
+            models.CheckConstraint(
+                condition=Q(included_quantity__gt=Decimal("0.000")),
+                name="ck_billing_pkg_component_qty_gt_0",
+            ),
+        ]
+
+
+class BillingAdjustmentNoteType(models.TextChoices):
+    CREDIT = "credit", "Credit Note"
+    DEBIT = "debit", "Debit Note"
+
+
+class BillingAdjustmentNoteStatus(models.TextChoices):
+    DRAFT = "draft", "Draft"
+    APPROVED = "approved", "Approved"
+    REJECTED = "rejected", "Rejected"
+
+
+class BillingAdjustmentNote(BaseUUIDModel):
+    """Credit/debit adjustment note for finalized/paid invoices with maker-checker (BIL-019)."""
+
+    hospital = models.ForeignKey(
+        "administration.HospitalProfile",
+        on_delete=models.PROTECT,
+        related_name="billing_adjustment_notes",
+    )
+    invoice = models.ForeignKey(
+        Invoice, on_delete=models.PROTECT, related_name="adjustment_notes"
+    )
+    note_number = models.CharField(max_length=60)
+    note_type = models.CharField(
+        max_length=12, choices=BillingAdjustmentNoteType.choices
+    )
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    status = models.CharField(
+        max_length=16,
+        choices=BillingAdjustmentNoteStatus.choices,
+        default=BillingAdjustmentNoteStatus.DRAFT,
+    )
+    created_by_id = models.UUIDField(db_index=True)
+    approved_by_id = models.UUIDField(null=True, blank=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    rejection_reason = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        db_table = "billing_adjustment_notes"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "note_number"],
+                name="uq_billing_adj_note_hospital_num",
+            ),
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="ck_billing_adj_note_amount_gt_0",
+            ),
         ]

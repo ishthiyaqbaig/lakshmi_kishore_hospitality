@@ -25,6 +25,8 @@ import {
   downloadLabSampleLabel,
   getLabDashboard,
   getLabProcessingWorklistPage,
+  getLabTurnaround,
+  getLabWorkload,
   listCriticalLabResultsPage,
   listLabBillingServices,
   listLabCategories,
@@ -41,6 +43,7 @@ import {
   rejectLabSample,
   releaseLabReport,
   startLabProcessing,
+  updateLabResult,
   updateLabTest,
   verifyLabResult,
 } from "./api";
@@ -58,6 +61,8 @@ import type {
   LabTest,
   LabTestCategory,
   LabTestPackage,
+  LabTurnaroundRow,
+  LabWorkloadRow,
 } from "./types";
 const COPY = {
   en: {
@@ -72,7 +77,8 @@ const COPY = {
     packageHeading: "Test packages", packageCode: "Package code", packageName: "Package name", packageTests: "Tests included", createPackage: "Create package", package: "Package",
     categoryHeading: "Test category", categoryCode: "Category code", categoryName: "Category name", createCategory: "Create category", selectBillingService: "Select billing service", selectCategory: "Select category", format: "Format", active: "Active", inactive: "Inactive", assignedTechnician: "Assigned technician", unassigned: "Unassigned", version: "Version", history: "History", sampleHistory: "Sample tracking history", resultHistory: "Result history", close: "Close", noTrackingEvents: "No tracking events.", revisions: "Revisions", verificationDecisions: "Verification and approval decisions", noRevisions: "No revisions recorded.", noVerificationDecisions: "No verification or approval decisions recorded.", dashboardNote: "Dashboard indicators are calculated from current laboratory orders, samples, results and report records.", clinicianAcknowledgement: "Treating clinician acknowledgement",
     sample: "Sample", status: "Status", action: "Action", collect: "Collect", receive: "Receive", accept: "Accept", reject: "Reject", recollect: "Recollect", label: "Label", startProcessing: "Start processing", reason: "Reason (required for rejection)",
-    orderItemId: "Order item ID", sampleId: "Sample ID", resultValue: "Result value", numericValue: "Numeric value (optional)", notes: "Processing notes", enterResult: "Submit result", verify: "Verify", rejectResult: "Return for correction", report: "Report", approve: "Approve", release: "Release", download: "Download PDF", correct: "Create corrected version", correctionReason: "Correction reason", acknowledge: "Acknowledge", noCritical: "No critical results are awaiting attention.", noPermission: "This operation is not available to the current role.", saved: "Saved successfully.", orderCreated: "Laboratory order created.",
+    orderItemId: "Order item ID", sampleId: "Sample ID", resultValue: "Result value", numericValue: "Numeric value (optional)", notes: "Processing notes", enterResult: "Submit result", editResult: "Edit result", saveEditedResult: "Save & resubmit result", amendResultTitle: "Amend released result", resultRecorded: "Result recorded", verify: "Verify", rejectResult: "Return for correction", report: "Report", approve: "Approve", release: "Release", download: "Download PDF", correct: "Create corrected version", correctionReason: "Correction reason", acknowledge: "Acknowledge", noCritical: "No critical results are awaiting attention.", noPermission: "This operation is not available to the current role.", saved: "Saved successfully.", orderCreated: "Laboratory order created.",
+    allStatuses: "All statuses", turnaroundHeading: "Turnaround & Workload Reporting", workloadHeading: "Technician Workload", tatFrom: "Released from", tatTo: "Released to", tatMinutesHeader: "Turnaround (min)", releasedAtHeader: "Released at", awaitingAck: "Awaiting clinician acknowledgement", acknowledgedLabel: "Acknowledged", collectionNotes: "Collection notes (optional)", confirmCollect: "Confirm collection", confirmSubmit: "Confirm",
   },
   te: {
     heading: "ప్రయోగశాల సమాచార వ్యవస్థ", subtitle: "పరీక్షల ఆర్డర్లు, నమూనాలు, ఫలితాలు మరియు నివేదికల విడుదలను నిర్వహించండి.",
@@ -84,7 +90,8 @@ const COPY = {
     packageHeading: "పరీక్షల ప్యాకేజీలు", packageCode: "ప్యాకేజీ కోడ్", packageName: "ప్యాకేజీ పేరు", packageTests: "చేర్చిన పరీక్షలు", createPackage: "ప్యాకేజీ సృష్టించండి", package: "ప్యాకేజీ",
     categoryHeading: "పరీక్షల వర్గం", categoryCode: "వర్గం కోడ్", categoryName: "వర్గం పేరు", createCategory: "వర్గం సృష్టించండి", selectBillingService: "బిల్లింగ్ సేవను ఎంచుకోండి", selectCategory: "వర్గాన్ని ఎంచుకోండి", format: "ఫలిత ఫార్మాట్", active: "క్రియాశీలం", inactive: "నిష్క్రియం", assignedTechnician: "కేటాయించిన టెక్నీషియన్", unassigned: "కేటాయించలేదు", version: "సంచిక", history: "చరిత్ర", sampleHistory: "నమూనా ట్రాకింగ్ చరిత్ర", resultHistory: "ఫలిత చరిత్ర", close: "మూసివేయండి", noTrackingEvents: "ట్రాకింగ్ ఈవెంట్లు లేవు.", revisions: "సవరణలు", verificationDecisions: "ధృవీకరణ మరియు ఆమోద నిర్ణయాలు", noRevisions: "సవరణలు నమోదు కాలేదు.", noVerificationDecisions: "ధృవీకరణ లేదా ఆమోద నిర్ణయాలు నమోదు కాలేదు.", dashboardNote: "డాష్‌బోర్డ్ గణాంకాలు ప్రస్తుత ల్యాబ్ ఆర్డర్లు, నమూనాలు, ఫలితాలు మరియు నివేదికల ఆధారంగా లెక్కించబడతాయి.", clinicianAcknowledgement: "చికిత్స వైద్యుని గుర్తింపు",
     sample: "నమూనా", status: "స్థితి", action: "చర్య", collect: "సేకరించండి", receive: "స్వీకరించండి", accept: "ఆమోదించండి", reject: "తిరస్కరించండి", recollect: "మళ్లీ సేకరించండి", label: "లేబుల్", startProcessing: "ప్రాసెసింగ్ ప్రారంభించండి", reason: "కారణం (తిరస్కరణకు తప్పనిసరి)",
-    orderItemId: "ఆర్డర్ ఐటమ్ ID", sampleId: "నమూనా ID", resultValue: "ఫలితం", numericValue: "సంఖ్యా ఫలితం (ఐచ్ఛికం)", notes: "ప్రాసెసింగ్ గమనికలు", enterResult: "ఫలితం సమర్పించండి", verify: "ధృవీకరించండి", rejectResult: "సవరణకు తిరిగి పంపండి", report: "నివేదిక", approve: "ఆమోదించండి", release: "విడుదల చేయండి", download: "PDF డౌన్‌లోడ్", correct: "సరిచేసిన సంచిక", correctionReason: "సవరణ కారణం", acknowledge: "గుర్తించండి", noCritical: "శ్రద్ధ అవసరమైన క్రిటికల్ ఫలితాలు లేవు.", noPermission: "ఈ చర్యకు ప్రస్తుత పాత్రకు అనుమతి లేదు.", saved: "విజయవంతంగా సేవ్ చేయబడింది.", orderCreated: "ప్రయోగశాల ఆర్డర్ సృష్టించబడింది.",
+    orderItemId: "ఆర్డర్ ఐటమ్ ID", sampleId: "నమూనా ID", resultValue: "ఫలితం", numericValue: "సంఖ్యా ఫలితం (ఐచ్ఛికం)", notes: "ప్రాసెసింగ్ గమనికలు", enterResult: "ఫలితం సమర్పించండి", editResult: "ఫలితాన్ని సవరించండి", saveEditedResult: "సేవ్ చేసి మళ్లీ సమర్పించండి", amendResultTitle: "విడుదలైన ఫలితాన్ని సవరించండి", resultRecorded: "ఫలితం నమోదు చేయబడింది", verify: "ధృవీకరించండి", rejectResult: "సవరణకు తిరిగి పంపండి", report: "నివేదిక", approve: "ఆమోదించండి", release: "విడుదల చేయండి", download: "PDF డౌన్‌లోడ్", correct: "సరిచేసిన సంచిక", correctionReason: "సవరణ కారణం", acknowledge: "గుర్తించండి", noCritical: "శ్రద్ధ అవసరమైన క్రిటికల్ ఫలితాలు లేవు.", noPermission: "ఈ చర్యకు ప్రస్తుత పాత్రకు అనుమతి లేదు.", saved: "విజయవంతంగా సేవ్ చేయబడింది.", orderCreated: "ప్రయోగశాల ఆర్డర్ సృష్టించబడింది.",
+    allStatuses: "అన్ని స్థితులు", turnaroundHeading: "టర్న్‌అరౌండ్ & పనిభారం నివేదికలు", workloadHeading: "టెక్నీషియన్ పనిభారం", tatFrom: "నుండి", tatTo: "వరకు", tatMinutesHeader: "టర్న్‌అరౌండ్ (నిమి)", releasedAtHeader: "విడుదల సమయం", awaitingAck: "వైద్యుని గుర్తింపు పెండింగ్‌లో ఉంది", acknowledgedLabel: "గుర్తించబడింది", collectionNotes: "సేకరణ గమనికలు (ఐచ్ఛికం)", confirmCollect: "సేకరణ నిర్ధారించండి", confirmSubmit: "నిర్ధారించండి",
   },
 } as const;
 
@@ -137,6 +144,7 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const [dashboard, setDashboard] = useState<LabDashboardSummary | null>(null);
   const [tests, setTests] = useState<LabTest[]>([]);
   const [packages, setPackages] = useState<LabTestPackage[]>([]);
@@ -153,12 +161,42 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
   const [resultHistory, setResultHistory] = useState<LabResultHistory | null>(null);
   const [historyResultId, setHistoryResultId] = useState("");
   const [reports, setReports] = useState<LabReport[]>([]);
+  const [turnaroundRows, setTurnaroundRows] = useState<LabTurnaroundRow[]>([]);
+  const [workloadRows, setWorkloadRows] = useState<LabWorkloadRow[]>([]);
+  const [tatDateFrom, setTatDateFrom] = useState("");
+  const [tatDateTo, setTatDateTo] = useState("");
+  const [metricsDenied, setMetricsDenied] = useState(false);
   const [criticalResults, setCriticalResults] = useState<LabResult[]>([]);
   const emptyTestForm = { test_code: "", test_name: "", category: "", service: "", sample_type: "", unit: "", description: "", container_requirement: "", preparation_instructions: "", processing_instructions: "", turnaround_minutes: "", samples_required: "1", reference_range: "", is_critical_capable: false, result_type: "numeric" as "numeric" | "text" | "qualitative", result_options: "" };
   const [testForm, setTestForm] = useState(emptyTestForm);
   const [categoryForm, setCategoryForm] = useState({ code: "", name: "", description: "" });
   const [resultForm, setResultForm] = useState({ order_item_id: "", sample_id: "", result_value: "", numeric_value: "", unit: "", processing_notes: "", result_type: "numeric" as "numeric" | "text" | "qualitative", result_options: [] as string[] });
   const [resultEntrySampleId, setResultEntrySampleId] = useState("");
+  const [editingResult, setEditingResult] = useState<{
+    id: string;
+    test_name: string;
+    mode: "update" | "amend";
+    result_value: string;
+    numeric_value: string;
+    unit: string;
+    processing_notes: string;
+    correction_reason: string;
+    result_type: "numeric" | "text" | "qualitative";
+    result_options: string[];
+  } | null>(null);
+  const [collectModal, setCollectModal] = useState<{
+    sampleId: string;
+    uhid: string;
+    orderNumber: string;
+    notes: string;
+  } | null>(null);
+  const [reasonModal, setReasonModal] = useState<{
+    kind: "reject_sample" | "reject_result" | "correct_report";
+    targetId: string;
+    title: string;
+    label: string;
+    reason: string;
+  } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -171,23 +209,41 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
         const [testPage, categoryRows, serviceRows, packageRows] = await Promise.all([listLabTestsPage(search, page), listLabCategories(), listLabBillingServices(), listLabTestPackages()]);
         setTests(testPage.items); setPagination(testPage.pagination); setCategories(categoryRows); setBillingServices(serviceRows); setPackages(packageRows);
       }
-      else if (activeTab === "Orders") { const resultPage = await listLabOrdersPage(search, page); setOrders(resultPage.items); setPagination(resultPage.pagination); }
-      else if (activeTab === "Samples") { const resultPage = await listLabSamplesPage(search, "", page); setSamples(resultPage.items); setPagination(resultPage.pagination); }
+      else if (activeTab === "Orders") { const resultPage = await listLabOrdersPage(search, page, statusFilter); setOrders(resultPage.items); setPagination(resultPage.pagination); }
+      else if (activeTab === "Samples") { const resultPage = await listLabSamplesPage(search, statusFilter, page); setSamples(resultPage.items); setPagination(resultPage.pagination); }
       else if (activeTab === "Processing") { const resultPage = await getLabProcessingWorklistPage(page); setSamples(resultPage.items); setPagination(resultPage.pagination); }
       else if (["Results", "Verification", "Result Approval"].includes(activeTab)) {
         const status = activeTab === "Verification" ? "verification_queue" : activeTab === "Result Approval" ? "approval_queue" : "";
         const resultPage = await listLabResultsPage(status, page, search); setResults(resultPage.items); setPagination(resultPage.pagination);
       }
-      else if (activeTab === "Reports") { const resultPage = await listLabReportsPage(search, page); setReports(resultPage.items); setPagination(resultPage.pagination); }
+      else if (activeTab === "Reports") {
+        const resultPage = await listLabReportsPage(search, page);
+        setReports(resultPage.items);
+        setPagination(resultPage.pagination);
+        if (roleCode === "R-08") {
+          const [tatRes, workRes] = await Promise.allSettled([
+            getLabTurnaround(tatDateFrom, tatDateTo),
+            getLabWorkload(),
+          ]);
+          if (tatRes.status === "fulfilled" && workRes.status === "fulfilled") {
+            setTurnaroundRows(tatRes.value);
+            setWorkloadRows(workRes.value);
+            setMetricsDenied(false);
+          } else {
+            setMetricsDenied(true);
+          }
+        }
+      }
       else if (activeTab === "Critical Results") { const resultPage = await listCriticalLabResultsPage(page); setCriticalResults(resultPage.items); setPagination(resultPage.pagination); }
     } catch (loadError) {
       setError(errorText(loadError));
     } finally {
       setLoading(false);
     }
-  }, [activeTab, page, search]);
+  }, [activeTab, page, roleCode, search, statusFilter, tatDateFrom, tatDateTo]);
 
-  useEffect(() => { setPage(1); }, [activeTab, search]);
+  useEffect(() => { setStatusFilter(""); setPage(1); }, [activeTab]);
+  useEffect(() => { setPage(1); }, [search, statusFilter]);
   useEffect(() => { void load(); }, [load]);
 
   const perform = useCallback(async (action: () => Promise<unknown>, message = t.saved) => {
@@ -243,7 +299,7 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
     { key: "tests", header: t.tests, render: (row: LabOrder) => row.items.map((item) => item.test_name_snapshot).join(", ") },
     { key: "priority", header: t.priority, render: (row: LabOrder) => <StatusBadge label={row.priority.toUpperCase()} tone={row.priority === "stat" ? "error" : row.priority === "urgent" ? "warn" : "neutral"} /> },
     { key: "status", header: t.status, render: (row: LabOrder) => <StatusBadge label={labStatusLabel(row.status, language)} tone={tone(row.status)} /> },
-  ], [t]);
+  ], [language, t]);
 
   const sampleColumns = useMemo(() => [
     { key: "sample", header: t.sample, render: (row: LabSample) => <div><div className="font-semibold">{row.sample_number}</div><div className="text-xs text-muted">{row.barcode}</div></div> },
@@ -252,22 +308,22 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
     { key: "test", header: t.testName, render: (row: LabSample) => row.test_name },
     { key: "technician", header: t.assignedTechnician, render: (row: LabSample) => <div>{row.assigned_technician_name || t.unassigned}<div className="text-xs text-muted">{row.processing_started_at ? new Date(row.processing_started_at).toLocaleString() : ""}</div></div> },
     { key: "status", header: t.status, render: (row: LabSample) => <StatusBadge label={labStatusLabel(row.status, language)} tone={tone(row.status)} /> },
-    { key: "actions", header: t.action, render: (row: LabSample) => <div className="flex flex-wrap gap-1">{isTechnician && row.status === "pending_collection" && <Button type="button" onClick={() => { const uhid = window.prompt(t.verifyPatientUHID, row.patient_uhid); if (!uhid?.trim()) return; const orderNumber = window.prompt(t.verifyOrderNumber, row.order_number); if (orderNumber?.trim()) void perform(() => collectLabSample(row.id, uhid.trim(), orderNumber.trim()), t.saved); }}>{t.collect}</Button>}{isTechnician && row.status === "collected" && <Button type="button" onClick={() => void perform(() => receiveLabSample(row.id))}>{t.receive}</Button>}{isTechnician && row.status === "received" && <Button type="button" onClick={() => void perform(() => acceptLabSample(row.id))}>{t.accept}</Button>}{isTechnician && row.status === "accepted" && <Button type="button" onClick={() => void perform(() => startLabProcessing(row.id))}>{t.startProcessing}</Button>}{isTechnician && row.status === "processing" && <Button type="button" variant="secondary" onClick={() => { setResultEntrySampleId(row.id); setResultForm({ order_item_id: row.order_item, sample_id: row.id, result_value: "", numeric_value: "", unit: row.unit, processing_notes: "", result_type: row.result_type, result_options: row.result_options }); }}>{t.enterResult}</Button>}{isTechnician && ["collected", "received"].includes(row.status) && <Button type="button" variant="danger" onClick={() => { const reason = window.prompt(t.reason); if (reason?.trim()) void perform(() => rejectLabSample(row.id, reason)); }}>{t.reject}</Button>}{isTechnician && row.status === "rejected" && <Button type="button" variant="secondary" onClick={() => void perform(() => recollectLabSample(row.id))}>{t.recollect}</Button>}<Button type="button" variant="secondary" onClick={() => void perform(async () => triggerBlobDownload(await downloadLabSampleLabel(row.id), `${row.sample_number}.pdf`))}><Download className="mr-1 h-3 w-3" />{t.label}</Button><Button type="button" variant="secondary" onClick={() => void openSampleHistory(row.id)}>{t.history}</Button></div> },
-  ], [isTechnician, openSampleHistory, perform, t]);
+    { key: "actions", header: t.action, render: (row: LabSample) => <div className="flex flex-wrap gap-1">{isTechnician && row.status === "pending_collection" && <Button type="button" onClick={() => setCollectModal({ sampleId: row.id, uhid: row.patient_uhid, orderNumber: row.order_number, notes: "" })}>{t.collect}</Button>}{isTechnician && row.status === "collected" && <Button type="button" onClick={() => void perform(() => receiveLabSample(row.id))}>{t.receive}</Button>}{isTechnician && row.status === "received" && <Button type="button" onClick={() => void perform(() => acceptLabSample(row.id))}>{t.accept}</Button>}{isTechnician && row.status === "accepted" && <Button type="button" onClick={() => void perform(() => startLabProcessing(row.id))}>{t.startProcessing}</Button>}{isTechnician && row.status === "processing" && (row.active_result_id ? <StatusBadge label={t.resultRecorded} tone="neutral" /> : <Button type="button" variant="secondary" onClick={() => { setResultEntrySampleId(row.id); setResultForm({ order_item_id: row.order_item, sample_id: row.id, result_value: "", numeric_value: "", unit: row.unit, processing_notes: "", result_type: row.result_type, result_options: row.result_options }); }}>{t.enterResult}</Button>)}{isTechnician && ["collected", "received"].includes(row.status) && <Button type="button" variant="danger" onClick={() => setReasonModal({ kind: "reject_sample", targetId: row.id, title: t.reject, label: t.reason, reason: "" })}>{t.reject}</Button>}{isTechnician && row.status === "rejected" && <Button type="button" variant="secondary" onClick={() => void perform(() => recollectLabSample(row.id))}>{t.recollect}</Button>}<Button type="button" variant="secondary" onClick={() => void perform(async () => triggerBlobDownload(await downloadLabSampleLabel(row.id), `${row.sample_number}.pdf`))}><Download className="mr-1 h-3 w-3" />{t.label}</Button><Button type="button" variant="secondary" onClick={() => void openSampleHistory(row.id)}>{t.history}</Button></div> },
+  ], [isTechnician, language, openSampleHistory, perform, t]);
 
   const resultColumns = useMemo(() => [
     { key: "test", header: t.testName, render: (row: LabResult) => <div><div className="font-semibold">{row.test_name}</div><div className="text-xs text-muted">{row.order_number} · {row.patient_uhid}</div></div> },
     { key: "value", header: t.resultValue, render: (row: LabResult) => <div>{row.result_value} {row.unit}<div className="text-xs text-muted">{row.abnormal_flag || t.noFlag}</div></div> },
     { key: "status", header: t.status, render: (row: LabResult) => <StatusBadge label={row.is_critical ? t.critical : labStatusLabel(row.status, language)} tone={row.is_critical ? "error" : tone(row.status)} /> },
-    { key: "actions", header: t.action, render: (row: LabResult) => <div className="flex flex-wrap gap-2">{activeTab === "Verification" && isApprover && ["submitted", "amended"].includes(row.status) && <><Button type="button" onClick={() => void perform(() => verifyLabResult(row.id, "verified"))}>{t.verify}</Button><Button type="button" variant="secondary" onClick={() => { const reason = window.prompt(t.reason); if (reason?.trim()) void perform(() => verifyLabResult(row.id, "rejected", reason)); }}>{t.rejectResult}</Button></>}{activeTab === "Result Approval" && isApprover && row.status === "verified" && <Button type="button" onClick={() => void perform(() => approveLabResult(row.id))}>{t.approve}</Button>}{activeTab === "Results" && isApprover && row.status === "released" && <Button type="button" variant="secondary" onClick={() => { const correctionReason = window.prompt(t.correctionReason); if (!correctionReason?.trim()) return; const value = window.prompt(t.resultValue, row.result_value); if (value !== null && value.trim()) void perform(() => amendLabResult(row.id, { result_value: value.trim(), correction_reason: correctionReason.trim() })); }}>{t.amend}</Button>}<Button type="button" variant="secondary" onClick={() => void openResultHistory(row.id)}>{t.history}</Button></div> },
-  ], [activeTab, isApprover, openResultHistory, perform, t]);
+    { key: "actions", header: t.action, render: (row: LabResult) => <div className="flex flex-wrap gap-2">{activeTab === "Results" && isTechnician && ["draft", "submitted"].includes(row.status) && <Button type="button" variant="secondary" onClick={() => setEditingResult({ id: row.id, test_name: row.test_name, mode: "update", result_value: row.result_value, numeric_value: row.numeric_value ?? "", unit: row.unit, processing_notes: row.processing_notes, correction_reason: "", result_type: row.result_type ?? "numeric", result_options: row.result_options ?? [] })}>{t.editResult}</Button>}{activeTab === "Verification" && isApprover && ["submitted", "amended"].includes(row.status) && <><Button type="button" onClick={() => void perform(() => verifyLabResult(row.id, "verified"))}>{t.verify}</Button><Button type="button" variant="secondary" onClick={() => setReasonModal({ kind: "reject_result", targetId: row.id, title: t.rejectResult, label: t.reason, reason: "" })}>{t.rejectResult}</Button></>}{activeTab === "Result Approval" && isApprover && row.status === "verified" && <Button type="button" onClick={() => void perform(() => approveLabResult(row.id))}>{t.approve}</Button>}{activeTab === "Results" && isApprover && row.status === "released" && <Button type="button" variant="secondary" onClick={() => setEditingResult({ id: row.id, test_name: row.test_name, mode: "amend", result_value: row.result_value, numeric_value: row.numeric_value ?? "", unit: row.unit, processing_notes: row.processing_notes, correction_reason: "", result_type: row.result_type ?? "numeric", result_options: row.result_options ?? [] })}>{t.amend}</Button>}<Button type="button" variant="secondary" onClick={() => void openResultHistory(row.id)}>{t.history}</Button></div> },
+  ], [activeTab, isApprover, isTechnician, language, openResultHistory, perform, t]);
 
   const reportColumns = useMemo(() => [
     { key: "report", header: t.report, render: (row: LabReport) => <div><div className="font-semibold">{row.report_number}</div><div className="text-xs text-muted">{row.order_number} · {row.patient_uhid}</div></div> },
     { key: "version", header: t.version, render: (row: LabReport) => `v${row.current_version}` },
     { key: "status", header: t.status, render: (row: LabReport) => <StatusBadge label={labStatusLabel(row.status, language)} tone={tone(row.status)} /> },
-    { key: "actions", header: t.action, render: (row: LabReport) => <div className="flex flex-wrap gap-1">{isApprover && row.status === "draft" && <Button type="button" onClick={() => void perform(() => approveLabReport(row.id))}>{t.approve}</Button>}{isApprover && row.status === "approved" && <Button type="button" onClick={() => void perform(() => releaseLabReport(row.id))}>{t.release}</Button>}{isApprover && ["released", "corrected"].includes(row.status) && <Button type="button" variant="secondary" onClick={() => { const reason = window.prompt(t.correctionReason); if (reason?.trim()) void perform(() => correctLabReport(row.id, reason)); }}>{t.correct}</Button>}<Button type="button" variant="secondary" onClick={() => void perform(async () => triggerBlobDownload(await downloadLabReportPdf(row.id), `${row.report_number}.pdf`))}><Download className="mr-1 h-3 w-3" />{t.download}</Button></div> },
-  ], [isApprover, perform, t]);
+    { key: "actions", header: t.action, render: (row: LabReport) => <div className="flex flex-wrap gap-1">{isApprover && row.status === "draft" && <Button type="button" onClick={() => void perform(() => approveLabReport(row.id))}>{t.approve}</Button>}{isApprover && row.status === "approved" && <Button type="button" onClick={() => void perform(() => releaseLabReport(row.id))}>{t.release}</Button>}{isApprover && ["released", "corrected"].includes(row.status) && <Button type="button" variant="secondary" onClick={() => setReasonModal({ kind: "correct_report", targetId: row.id, title: t.correct, label: t.correctionReason, reason: "" })}>{t.correct}</Button>}<Button type="button" variant="secondary" onClick={() => void perform(async () => triggerBlobDownload(await downloadLabReportPdf(row.id), `${row.report_number}.pdf`))}><Download className="mr-1 h-3 w-3" />{t.download}</Button></div> },
+  ], [isApprover, language, perform, t]);
 
   async function submitCategory(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -339,7 +395,25 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
       {loading && <LoadingState message={t.loading} />}
 
       {activeTab !== "Overview" && activeTab !== "Critical Results" && (
-        <div className="flex items-center gap-2"><Search className="h-4 w-4 text-muted" /><SearchInput value={search} onChange={(value) => { setSearch(value); setPage(1); }} placeholder={t.search} /></div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-1 min-w-[220px] items-center gap-2"><Search className="h-4 w-4 text-muted" /><SearchInput value={search} onChange={(value) => { setSearch(value); setPage(1); }} placeholder={t.search} /></div>
+          {activeTab === "Orders" && (
+            <select aria-label={t.status} value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm">
+              <option value="">{t.allStatuses}</option>
+              {["ordered", "collected", "processing", "result_entered", "verified", "approved", "released", "rejected", "cancelled"].map((s) => (
+                <option key={s} value={s}>{labStatusLabel(s, language)}</option>
+              ))}
+            </select>
+          )}
+          {activeTab === "Samples" && (
+            <select aria-label={t.status} value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} className="rounded-lg border border-line bg-canvas px-3 py-2 text-sm">
+              <option value="">{t.allStatuses}</option>
+              {["pending_collection", "collected", "received", "accepted", "processing", "completed", "rejected"].map((s) => (
+                <option key={s} value={s}>{labStatusLabel(s, language)}</option>
+              ))}
+            </select>
+          )}
+        </div>
       )}
 
       {activeTab === "Overview" && dashboard && (
@@ -419,15 +493,185 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
         </div>
       )}
 
-      {activeTab === "Reports" && (reports.length ? <DataTable columns={reportColumns} rows={reports} rowKey={(row) => row.id} /> : !loading && <EmptyState title={t.noRows} description={t.noRowsDesc} />)}
+      {activeTab === "Reports" && (
+        <div className="space-y-4">
+          {reports.length ? <DataTable columns={reportColumns} rows={reports} rowKey={(row) => row.id} /> : !loading && <EmptyState title={t.noRows} description={t.noRowsDesc} />}
+          {isApprover && !metricsDenied && (
+            <Card className="space-y-3">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <h3 className="font-semibold">{t.turnaroundHeading}</h3>
+                <div className="flex flex-wrap items-end gap-2">
+                  <FormField id="lab-tat-from" label={t.tatFrom}><input id="lab-tat-from" type="date" value={tatDateFrom} onChange={(e) => setTatDateFrom(e.target.value)} className="rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-sm" /></FormField>
+                  <FormField id="lab-tat-to" label={t.tatTo}><input id="lab-tat-to" type="date" value={tatDateTo} onChange={(e) => setTatDateTo(e.target.value)} className="rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-sm" /></FormField>
+                </div>
+              </div>
+              {turnaroundRows.length > 0 && (
+                <DataTable
+                  columns={[
+                    { key: "report", header: t.report, render: (row: LabTurnaroundRow) => row.report_number },
+                    { key: "order", header: t.orderNumber, render: (row: LabTurnaroundRow) => row.order_number },
+                    { key: "released", header: t.releasedAtHeader, render: (row: LabTurnaroundRow) => new Date(row.released_at).toLocaleString() },
+                    { key: "tat", header: t.tatMinutesHeader, render: (row: LabTurnaroundRow) => String(row.turnaround_minutes) },
+                  ]}
+                  rows={turnaroundRows}
+                  rowKey={(row) => row.report_number}
+                />
+              )}
+              {workloadRows.length > 0 && (
+                <div className="space-y-2 border-t border-line pt-3">
+                  <h4 className="text-sm font-semibold">{t.workloadHeading}</h4>
+                  <DataTable
+                    columns={[
+                      { key: "tech", header: t.assignedTechnician, render: (row: LabWorkloadRow) => [row.assigned_technician__first_name, row.assigned_technician__last_name].filter(Boolean).join(" ") || t.unassigned },
+                      { key: "total", header: t.totalOrders, render: (row: LabWorkloadRow) => String(row.total_items) },
+                      { key: "pending", header: t.pendingOrders, render: (row: LabWorkloadRow) => String(row.pending_items) },
+                      { key: "done", header: t.releasedReports, render: (row: LabWorkloadRow) => String(row.completed_items) },
+                    ]}
+                    rows={workloadRows}
+                    rowKey={(row) => row.assigned_technician_id || "unassigned"}
+                  />
+                </div>
+              )}
+            </Card>
+          )}
+        </div>
+      )}
 
       {activeTab === "Critical Results" && (
         criticalResults.length ? <DataTable columns={[
           { key: "test", header: t.testName, render: (row: LabResult) => <div><div className="font-semibold">{row.test_name}</div><div className="text-xs text-muted">{row.order_number} · {row.patient_uhid}</div></div> },
           { key: "value", header: t.resultValue, render: (row: LabResult) => `${row.result_value} ${row.unit}` },
           { key: "status", header: t.status, render: () => <StatusBadge label="CRITICAL" tone="error" /> },
-          { key: "ack", header: t.action, render: () => <span className="text-xs text-muted">{t.clinicianAcknowledgement}</span> },
+          { key: "ack", header: t.action, render: (row: LabResult) => row.is_acknowledged ? <span className="text-xs text-emerald-700">{t.acknowledgedLabel}{row.acknowledged_by_name ? ` · ${row.acknowledged_by_name}` : ""}{row.acknowledged_at ? ` · ${new Date(row.acknowledged_at).toLocaleString()}` : ""}</span> : <span className="text-xs text-muted">{t.awaitingAck}</span> },
         ]} rows={criticalResults} rowKey={(row) => row.id} /> : !loading && <EmptyState title={t.noCritical} description={t.noRowsDesc} />
+      )}
+
+      {editingResult && (
+        <div role="dialog" aria-modal="true" aria-label={editingResult.mode === "amend" ? t.amendResultTitle : t.editResult} className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4">
+          <Card className="w-full max-w-lg space-y-3">
+            <h3 className="font-semibold">{editingResult.mode === "amend" ? t.amendResultTitle : t.editResult}: {editingResult.test_name}</h3>
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (editingResult.mode === "amend") {
+                  void perform(async () => {
+                    await amendLabResult(editingResult.id, {
+                      result_value: editingResult.result_value,
+                      numeric_value: editingResult.result_type === "numeric" ? (editingResult.numeric_value || editingResult.result_value) : null,
+                      unit: editingResult.unit,
+                      processing_notes: editingResult.processing_notes,
+                      correction_reason: editingResult.correction_reason,
+                    });
+                    setEditingResult(null);
+                  });
+                } else {
+                  void perform(async () => {
+                    await updateLabResult(editingResult.id, {
+                      result_value: editingResult.result_value,
+                      numeric_value: editingResult.result_type === "numeric" ? (editingResult.numeric_value || editingResult.result_value) : null,
+                      unit: editingResult.unit,
+                      processing_notes: editingResult.processing_notes,
+                    });
+                    setEditingResult(null);
+                  });
+                }
+              }}
+            >
+              <FormField id="edit-result-value" label={t.resultValue} required>
+                {editingResult.result_type === "qualitative" && editingResult.result_options.length > 0 ? (
+                  <select id="edit-result-value" value={editingResult.result_value} onChange={(e) => setEditingResult((p) => p && ({ ...p, result_value: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" required>
+                    {editingResult.result_options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                  </select>
+                ) : (
+                  <input id="edit-result-value" value={editingResult.result_value} onChange={(e) => setEditingResult((p) => p && ({ ...p, result_value: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" required />
+                )}
+              </FormField>
+              {editingResult.result_type === "numeric" && (
+                <FormField id="edit-result-numeric" label={t.numericValue} required>
+                  <input id="edit-result-numeric" type="number" step="any" value={editingResult.numeric_value} onChange={(e) => setEditingResult((p) => p && ({ ...p, numeric_value: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" required />
+                </FormField>
+              )}
+              <FormField id="edit-result-unit" label={t.unit}>
+                <input id="edit-result-unit" value={editingResult.unit} onChange={(e) => setEditingResult((p) => p && ({ ...p, unit: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" />
+              </FormField>
+              <FormField id="edit-result-notes" label={t.notes}>
+                <input id="edit-result-notes" value={editingResult.processing_notes} onChange={(e) => setEditingResult((p) => p && ({ ...p, processing_notes: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" />
+              </FormField>
+              {editingResult.mode === "amend" && (
+                <FormField id="edit-result-reason" label={t.correctionReason} required>
+                  <input id="edit-result-reason" value={editingResult.correction_reason} onChange={(e) => setEditingResult((p) => p && ({ ...p, correction_reason: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" required />
+                </FormField>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="secondary" onClick={() => setEditingResult(null)}>{t.close}</Button>
+                <Button type="submit">{t.saveEditedResult}</Button>
+              </div>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {collectModal && (
+        <div role="dialog" aria-modal="true" aria-label={t.collect} className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4">
+          <Card className="w-full max-w-md space-y-3">
+            <h3 className="font-semibold">{t.collect}</h3>
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void perform(async () => {
+                  await collectLabSample(collectModal.sampleId, collectModal.uhid.trim(), collectModal.orderNumber.trim(), collectModal.notes.trim());
+                  setCollectModal(null);
+                });
+              }}
+            >
+              <FormField id="collect-uhid" label={t.verifyPatientUHID} required>
+                <input id="collect-uhid" value={collectModal.uhid} onChange={(e) => setCollectModal((p) => p && ({ ...p, uhid: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" required />
+              </FormField>
+              <FormField id="collect-order" label={t.verifyOrderNumber} required>
+                <input id="collect-order" value={collectModal.orderNumber} onChange={(e) => setCollectModal((p) => p && ({ ...p, orderNumber: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" required />
+              </FormField>
+              <FormField id="collect-notes" label={t.collectionNotes}>
+                <input id="collect-notes" value={collectModal.notes} onChange={(e) => setCollectModal((p) => p && ({ ...p, notes: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" />
+              </FormField>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="secondary" onClick={() => setCollectModal(null)}>{t.close}</Button>
+                <Button type="submit">{t.confirmCollect}</Button>
+              </div>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {reasonModal && (
+        <div role="dialog" aria-modal="true" aria-label={reasonModal.title} className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4">
+          <Card className="w-full max-w-md space-y-3">
+            <h3 className="font-semibold">{reasonModal.title}</h3>
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!reasonModal.reason.trim()) return;
+                const { kind, targetId, reason } = reasonModal;
+                void perform(async () => {
+                  if (kind === "reject_sample") await rejectLabSample(targetId, reason.trim());
+                  else if (kind === "reject_result") await verifyLabResult(targetId, "rejected", reason.trim());
+                  else if (kind === "correct_report") await correctLabReport(targetId, reason.trim());
+                  setReasonModal(null);
+                });
+              }}
+            >
+              <FormField id="lab-reason-input" label={reasonModal.label} required>
+                <input id="lab-reason-input" value={reasonModal.reason} onChange={(e) => setReasonModal((p) => p && ({ ...p, reason: e.target.value }))} className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm" required />
+              </FormField>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="secondary" onClick={() => setReasonModal(null)}>{t.close}</Button>
+                <Button type="submit" disabled={!reasonModal.reason.trim()}>{t.confirmSubmit}</Button>
+              </div>
+            </form>
+          </Card>
+        </div>
       )}
 
       {pagination && pagination.total_pages > 1 && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3 text-sm"><span className="text-muted">{pagination.count} {t.records} · {t.page} {pagination.page} {t.of} {pagination.total_pages}</span><div className="flex gap-2"><Button type="button" variant="secondary" disabled={!pagination.previous || loading} onClick={() => setPage((current) => Math.max(1, current - 1))}>{t.previous}</Button><Button type="button" variant="secondary" disabled={!pagination.next || loading} onClick={() => setPage((current) => current + 1)}>{t.next}</Button></div></div>}

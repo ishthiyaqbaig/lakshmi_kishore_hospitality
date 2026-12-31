@@ -1210,7 +1210,7 @@ export function BillingWorkspace({
     setDownloadingPdfId(invoice.id);
     let objectUrl: string | null = null;
     try {
-      const blob = await downloadBillingInvoicePdf(invoice.id, true);
+      const blob = await (lang === "en" ? downloadBillingInvoicePdf(invoice.id, true) : downloadBillingInvoicePdf(invoice.id, true, lang));
       if (typeof window !== "undefined" && typeof window.URL?.createObjectURL === "function") {
         objectUrl = window.URL.createObjectURL(blob);
         const anchor = document.createElement("a");

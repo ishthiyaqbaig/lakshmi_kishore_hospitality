@@ -13,6 +13,22 @@ def client_ip_from_request(request) -> str | None:
     return request.META.get("REMOTE_ADDR")
 
 
+def audit_scope(request, actor_user=None):
+    grant = getattr(request, "active_grant", None) if request else None
+    if grant is None and request is not None:
+        grant = getattr(getattr(request, "auth", None), "active_grant", None)
+    department = getattr(getattr(grant, "user_role", None), "department", None) if grant else None
+    if department:
+        return department.hospital_id, department.id
+    if actor_user is not None and getattr(actor_user, "is_authenticated", False):
+        from apps.iam.models import UserRole
+        hospitals = list(UserRole.objects.filter(user=actor_user, department__isnull=False, is_active=True)
+            .values_list("department__hospital_id", flat=True).distinct()[:2])
+        if len(hospitals) == 1:
+            return hospitals[0], None
+    return None, None
+
+
 def record_audit_event(
     *,
     request=None,
@@ -23,6 +39,7 @@ def record_audit_event(
     resource_type: str,
     resource_id=None,
     patient_id=None,
+    correlation_id=None,
     outcome: str = AuditOutcome.SUCCESS,
     reason: str = "",
     before_snapshot: dict[str, Any] | None = None,
@@ -42,7 +59,10 @@ def record_audit_event(
         if active_grant is not None:
             role_code = active_grant.user_role.role.code
 
+    hospital_id, department_id = audit_scope(request, user)
     return AuditEvent.objects.create(
+        hospital_id=hospital_id, department_id=department_id,
+        correlation_id=correlation_id,
         actor_user=user,
         actor_role_code=role_code,
         action=action,

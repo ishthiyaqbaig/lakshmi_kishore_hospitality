@@ -448,6 +448,59 @@ def test_procurement_api_rbac_denials_and_authorized_supplier_audit():
 
 
 @pytest.mark.django_db
+def test_rfq_issuance_is_scoped_and_idempotent(department_requisition_context):
+    context = department_requisition_context
+    context.own_requisition.status = RequisitionStatus.SUBMITTED
+    context.own_requisition.save(update_fields=["status"])
+    supplier = Supplier.objects.create(
+        hospital=context.authorized_department.hospital, supplier_code="RFQ-SYN", name="Synthetic supplier"
+    )
+    payload = {"requisition_id": str(context.own_requisition.id), "title": "Synthetic RFQ",
+               "invited_supplier_ids": [str(supplier.id)]}
+    path = "/api/v1/procurement/rfqs/"
+    first = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-rfq-1")
+    assert first.status_code == 201, first.content
+    replay = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-rfq-1")
+    assert replay.status_code == 201, replay.content
+    assert replay.json()["data"]["id"] == first.json()["data"]["id"]
+    assert first.json()["data"]["invited_suppliers"][0]["id"] == str(supplier.id)
+    denied = context.client.post(path, {**payload, "requisition_id": str(context.other_requisition.id)}, format="json")
+    assert denied.status_code == 403
+
+
+@pytest.mark.django_db
+def test_requisition_department_lookup_respects_department_scope(department_requisition_context):
+    context = department_requisition_context
+    response = context.client.get("/api/v1/procurement/requisition-departments/")
+    assert response.status_code == 200, response.content
+    assert [row["id"] for row in response.json()["data"]] == [str(context.authorized_department.id)]
+
+
+@pytest.mark.django_db
+def test_requisition_hospital_scope_excludes_foreign_departments():
+    hospital = HospitalProfile.objects.create(hospital_code="REQ-HOSP", hospital_name="Request hospital")
+    other = HospitalProfile.objects.create(hospital_code="REQ-EXT", hospital_name="Other hospital")
+    own = Department.objects.create(hospital=hospital, code="OWN", name="Own department")
+    foreign = Department.objects.create(hospital=other, code="EXT", name="Other department")
+    client, user = _procurement_api_client(
+        username="hospital-procurement-scope", workspace_slug="supply-chain", department=own,
+        permissions=(("requisitions", PermissionAction.VIEW), ("requisitions", PermissionAction.CREATE)),
+    )
+    PurchaseRequisition.objects.create(department=own, requested_by=user)
+    PurchaseRequisition.objects.create(department=foreign, requested_by=user)
+    lookup = client.get("/api/v1/procurement/requisition-departments/")
+    assert lookup.status_code == 200
+    assert [row["id"] for row in lookup.json()["data"]] == [str(own.id)]
+    listing = client.get("/api/v1/procurement/requisitions/")
+    assert listing.status_code == 200
+    assert [row["department_id"] for row in listing.json()["data"]] == [str(own.id)]
+    denied = client.post("/api/v1/procurement/requisitions/", {
+        "department_id": str(foreign.id), "lines": [{"description": "Synthetic", "quantity": "1", "unit_of_measure": "box"}],
+    }, format="json")
+    assert denied.status_code == 403
+
+
+@pytest.mark.django_db
 def test_requisition_list_is_limited_to_the_authorized_department(
     department_requisition_context,
 ):
@@ -1130,6 +1183,7 @@ def test_pro_policy_maker_checker_rfq_grn_inv_posting_returns_and_ap_handoff():
         HTTP_IDEMPOTENCY_KEY="pol-create-1",
     )
     assert pol.status_code == 201, pol.content
+    assert pol.json()["data"]["managed_by_administration"] is False
     pol_id = pol.json()["data"]["id"]
     assert (
         maker_c.post(
@@ -2121,3 +2175,168 @@ def test_concurrent_ap_invoices_share_accepted_quantity(related_department_procu
     assert handoff.net_payable_amount == Decimal("5.00")
     event = IntegrationOutbox.objects.get(event_type="procurement.ap_invoice_ready.v1")
     assert str(event.event_id) == event.payload["event_id"] == str(handoff.outbox_event_id)
+
+@pytest.mark.django_db
+def test_quotation_recording_selection_and_scope(department_requisition_context):
+    context = department_requisition_context
+    context.own_requisition.status = RequisitionStatus.SUBMITTED
+    context.own_requisition.save(update_fields=["status"])
+    line = PurchaseRequisitionLine.objects.create(
+        requisition=context.own_requisition, description="Synthetic gloves",
+        quantity=Decimal("2.000"), unit_of_measure="box",
+    )
+    supplier = Supplier.objects.create(
+        hospital=context.authorized_department.hospital,
+        supplier_code="QUOTE-SYN", name="Synthetic quotation supplier",
+    )
+    payload = {
+        "requisition_id": str(context.own_requisition.id), "supplier_id": str(supplier.id),
+        "quotation_reference": "SYN-QUOTE-TEST", "quoted_at": timezone.now().isoformat(),
+        "lines": [{"requisition_line_id": str(line.id), "quantity": "2.000", "unit_price": "10.00"}],
+    }
+    path = "/api/v1/procurement/quotations/"
+    first = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-quote-test")
+    assert first.status_code == 201, first.content
+    quote = first.json()["data"]
+    assert quote["supplier_name"] == supplier.name
+    assert quote["requisition_number"] == context.own_requisition.requisition_number
+    replay = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-quote-test")
+    assert replay.status_code == 201, replay.content
+    assert replay.json()["data"]["id"] == quote["id"]
+    denied = context.client.post(path, {**payload, "requisition_id": str(context.other_requisition.id)}, format="json")
+    assert denied.status_code == 403
+    selected = context.client.post(path + quote["id"] + "/select/", {}, format="json")
+    assert selected.status_code == 200, selected.content
+    listing = context.client.get(path, {"selected": "true"})
+    assert listing.status_code == 200
+    assert [row["id"] for row in listing.json()["data"]] == [quote["id"]]
+    comparison = context.client.get(path + "compare/" + str(context.own_requisition.id) + "/")
+    assert comparison.status_code == 200, comparison.content
+    assert comparison.json()["data"]["quotations"][0]["quoted_total"] == "20.00"
+
+@pytest.mark.django_db
+def test_purchase_order_workspace_scope_and_lifecycle(department_requisition_context):
+    context = department_requisition_context
+    context.own_requisition.status = RequisitionStatus.SUBMITTED
+    context.own_requisition.save(update_fields=["status"])
+    line = PurchaseRequisitionLine.objects.create(
+        requisition=context.own_requisition, description="Synthetic gloves",
+        quantity=Decimal("2.000"), unit_of_measure="box",
+    )
+    supplier = Supplier.objects.create(
+        hospital=context.authorized_department.hospital, supplier_code="PO-SYN", name="Synthetic order supplier",
+    )
+    role = context.user.user_roles.get().role
+    permission, _ = Permission.objects.get_or_create(module_code="FR-PRO", resource_code="purchase_orders", action=PermissionAction.UPDATE)
+    RolePermission.objects.get_or_create(role=role, permission=permission, scope_type=ScopeType.DEPARTMENT)
+    payload = {"supplier_id": str(supplier.id), "requisition_id": str(context.own_requisition.id),
+               "lines": [{"requisition_line_id": str(line.id), "description": line.description,
+                          "quantity": "2.000", "unit_of_measure": "box", "unit_price": "10.00"}]}
+    path = "/api/v1/procurement/orders/"
+    first = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-po-test")
+    assert first.status_code == 201, first.content
+    order = first.json()["data"]
+    assert order["supplier_name"] == supplier.name
+    assert order["requisition_number"] == context.own_requisition.requisition_number
+    replay = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-po-test")
+    assert replay.status_code == 201
+    assert replay.json()["data"]["id"] == order["id"]
+    denied = context.client.post(path, {**payload, "requisition_id": str(context.other_requisition.id)}, format="json")
+    assert denied.status_code == 403
+    submitted = context.client.post(path + order["id"] + "/submit/", {}, format="json")
+    assert submitted.status_code == 200, submitted.content
+    assert submitted.json()["data"]["status"] == "pending_approval"
+    listing = context.client.get(path, {"status": "pending_approval"})
+    assert listing.status_code == 200
+    assert [row["id"] for row in listing.json()["data"]] == [order["id"]]
+
+@pytest.mark.django_db
+def test_goods_receipt_workspace_scope_and_inspection(department_requisition_context):
+    context = department_requisition_context
+    supplier = Supplier.objects.create(hospital=context.authorized_department.hospital,
+        supplier_code="GRN-SYN", name="Synthetic receipt supplier")
+    order = PurchaseOrder.objects.create(po_number="SYN-GRN-TEST", supplier=supplier,
+        requisition=context.own_requisition, created_by=context.user, status=PurchaseOrderStatus.APPROVED)
+    line = PurchaseOrderLine.objects.create(purchase_order=order, description="Synthetic gloves",
+        quantity=Decimal("5.000"), unit_of_measure="box", unit_price=Decimal("10.00"))
+    role = context.user.user_roles.get().role
+    for resource, action in [("goods_receipts", PermissionAction.VIEW), ("goods_receipts", PermissionAction.CREATE),
+                             ("inspections", PermissionAction.CREATE)]:
+        permission, _ = Permission.objects.get_or_create(module_code="FR-PRO", resource_code=resource, action=action)
+        RolePermission.objects.get_or_create(role=role, permission=permission, scope_type=ScopeType.DEPARTMENT)
+    path = "/api/v1/procurement/goods-receipts/"
+    payload = {"purchase_order_id": str(order.id), "received_at": timezone.now().isoformat(),
+               "lines": [{"purchase_order_line_id": str(line.id), "quantity_received": "2.000"}]}
+    first = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-grn-test")
+    assert first.status_code == 201, first.content
+    receipt = first.json()["data"]
+    assert receipt["po_number"] == order.po_number
+    replay = context.client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY="synthetic-grn-test")
+    assert replay.status_code == 201 and replay.json()["data"]["id"] == receipt["id"]
+    other = PurchaseOrder.objects.create(po_number="SYN-GRN-OTHER", supplier=supplier,
+        requisition=context.other_requisition, created_by=context.user, status=PurchaseOrderStatus.APPROVED)
+    denied = context.client.post(path, {**payload, "purchase_order_id": str(other.id)}, format="json",
+        HTTP_IDEMPOTENCY_KEY="synthetic-grn-denied")
+    assert denied.status_code == 403
+    inspected = context.client.post(path + receipt["id"] + "/inspect/",
+        {"post_to_inventory": False, "lines": [{"receipt_line_id": receipt["lines"][0]["id"], "result": "partially_accepted",
+            "accepted_quantity": "1.000", "rejected_quantity": "1.000", "quarantined_quantity": "0.000"}]},
+        format="json", HTTP_IDEMPOTENCY_KEY="synthetic-inspect")
+    assert inspected.status_code == 200, inspected.content
+    assert inspected.json()["data"]["lines"][0]["inventory_posted"] is False
+    listing = context.client.get(path, {"inspection_status": "partially_accepted"})
+    assert listing.status_code == 200 and len(listing.json()["data"]) == 1
+
+@pytest.mark.django_db
+def test_purchase_return_workspace_options_are_scoped_and_deduct_drafts(department_requisition_context):
+    context = department_requisition_context
+    role = context.user.user_roles.get().role
+    for resource, action in [("returns", PermissionAction.VIEW), ("returns", PermissionAction.CREATE),
+                             ("returns", PermissionAction.UPDATE), ("goods_receipts", PermissionAction.VIEW),
+                             ("goods_receipts", PermissionAction.CREATE)]:
+        permission, _ = Permission.objects.get_or_create(module_code="FR-PRO", resource_code=resource, action=action)
+        RolePermission.objects.get_or_create(role=role, permission=permission, scope_type=ScopeType.DEPARTMENT)
+    supplier = Supplier.objects.create(hospital=context.authorized_department.hospital, supplier_code="RET-SYN", name="Synthetic supplier")
+    order = PurchaseOrder.objects.create(po_number="RET-PO", supplier=supplier, requisition=context.own_requisition,
+                                         created_by=context.user, status=PurchaseOrderStatus.APPROVED)
+    line = PurchaseOrderLine.objects.create(purchase_order=order, description="Synthetic item", quantity=Decimal("5"),
+                                            unit_of_measure="box", unit_price=Decimal("10"))
+    receipt = GoodsReceipt.objects.create(grn_number="RET-GRN", purchase_order=order, received_by=context.user, received_at=timezone.now())
+    receipt_line = GoodsReceiptLine.objects.create(goods_receipt=receipt, purchase_order_line=line, quantity_received=Decimal("5"),
+        rejected_quantity=Decimal("3"), quarantined_quantity=Decimal("2"), inspection_status=ReceiptInspectionStatus.PARTIALLY_ACCEPTED)
+    other_order = PurchaseOrder.objects.create(po_number="RET-OTHER", supplier=supplier, requisition=context.other_requisition,
+                                               created_by=context.user, status=PurchaseOrderStatus.APPROVED)
+    other_receipt = GoodsReceipt.objects.create(grn_number="RET-OTHER-GRN", purchase_order=other_order, received_by=context.user, received_at=timezone.now())
+    options = f"/api/v1/procurement/goods-receipts/{receipt.id}/return-options/"
+    assert context.client.get(options).json()["data"][0]["sources"] == {"rejected": "3.000", "quarantined": "2.000"}
+    assert context.client.get(f"/api/v1/procurement/goods-receipts/{other_receipt.id}/return-options/").status_code in (403, 404)
+    payload = {"goods_receipt_id": str(receipt.id), "reason": "Synthetic defect", "lines": [
+        {"goods_receipt_line_id": str(receipt_line.id), "return_source": "rejected", "quantity_returned": "1.000"}]}
+    response = context.client.post("/api/v1/procurement/returns/", payload, format="json", HTTP_IDEMPOTENCY_KEY="return-synthetic")
+    assert response.status_code == 201, response.content
+    assert response.json()["data"]["supplier_name"] == supplier.name
+    assert context.client.get(options).json()["data"][0]["sources"]["rejected"] == "2.000"
+    assert context.client.get("/api/v1/procurement/returns/", {"status": "draft"}).json()["data"][0]["return_number"]
+    assert context.client.post("/api/v1/procurement/returns/", {**payload, "goods_receipt_id": str(other_receipt.id)},
+        format="json", HTTP_IDEMPOTENCY_KEY="return-other").status_code == 403
+
+def test_procurement_export_respects_date_range_and_department(department_requisition_context):
+    ctx = department_requisition_context
+    role = UserRole.objects.get(user=ctx.user).role
+    permission, _ = Permission.objects.get_or_create(
+        module_code="FR-PRO", resource_code="reports", action=PermissionAction.VIEW
+    )
+    RolePermission.objects.get_or_create(role=role, permission=permission, scope_type=ScopeType.DEPARTMENT)
+    url = "/api/v1/procurement/reports/requisitions/export/"
+    assert ctx.client.get(url, {"date_from": "2026-12-31", "date_to": "2026-01-01"}).status_code == 400
+    assert ctx.client.get(url, {"date_from": "invalid"}).status_code == 400
+    with patch("apps.reporting.exports.build_reporting_pdf", return_value=b"%PDF-test") as build:
+        response = ctx.client.get(url, {"file_type": "pdf", "date_from": "2000-01-01", "date_to": "2099-12-31"}, HTTP_ACCEPT="application/json")
+        assert response.status_code == 200, response.content
+        rows = build.call_args.kwargs["sections"][0]["rows"]
+        assert len(rows) == 1
+        assert rows[0][1] == ctx.authorized_department.name
+    with patch("apps.reporting.exports.build_reporting_pdf", return_value=b"%PDF-test") as build:
+        response = ctx.client.get(url, {"date_to": "1900-01-01"}, HTTP_ACCEPT="application/json")
+        assert response.status_code == 200
+        assert build.call_args.kwargs["sections"][0]["rows"] == []

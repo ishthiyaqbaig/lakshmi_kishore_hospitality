@@ -40,6 +40,8 @@ export interface TelemedicineConsultation {
   patient: string;
   patient_uhid: string;
   patient_name: string;
+  /** Returned by the assigned Doctor detail endpoint only; omitted from lists and other roles. */
+  patient_phone?: string | null;
   doctor: string;
   doctor_registration_number: string;
   department: string;
@@ -50,6 +52,7 @@ export interface TelemedicineConsultation {
   appointment_end_at: string | null;
   encounter: string | null;
   encounter_number: string | null;
+  rural_request?: string | null;
   consent_record: string;
   consent_status: string;
   status: string;
@@ -306,8 +309,10 @@ export function listTelemedicinePatients(search?: string) {
   return apiRequestLive<PatientSummary[]>("/patients/?" + query.toString());
 }
 
-export function listTelemedicineDoctors() {
+export function listTelemedicineDoctors(forPatient = false) {
   return apiRequestLive<DoctorProfileItem[]>(
-    "/appointments/doctors/?available_only=true&page_size=100",
+    forPatient
+      ? "/patient/doctors/?page_size=100"
+      : "/appointments/doctors/?available_only=true&page_size=100",
   );
 }

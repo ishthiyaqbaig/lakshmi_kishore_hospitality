@@ -27,6 +27,8 @@ from apps.iam.models import PermissionAction
 
 from .models import (
     RESERVED_REFUND_STATUSES,
+    AdvanceDepositStatus,
+    PatientAdvanceDeposit,
     Payment,
     PaymentMethod,
     PaymentStatus,
@@ -151,6 +153,7 @@ def _notify_financial_workspace(
     correlation_id: str | None,
     created_by,
     department_id=None,
+    hospital_id=None,
     exclude_user_ids=None,
     priority: str = "normal",
 ) -> None:
@@ -162,6 +165,7 @@ def _notify_financial_workspace(
     try_notify_scoped_recipients(
         workspace_slug=workspace_slug,
         department_id=department_id,
+        hospital_id=hospital_id,
         required_permission=required_permission,
         exclude_user_ids=exclude_user_ids,
         event_type=event_type,
@@ -502,6 +506,7 @@ def record_payment(
                 _notify_financial_workspace(
                     workspace_slug="finance",
                     required_permission=("FR-PAY", "payment", PermissionAction.VIEW),
+                    hospital_id=invoice.hospital_id,
                     event_type="pay.payment_recorded",
                     event_key=f"pay-rec-{payment.id}",
                     title=f"Payment {payment.receipt_number} recorded",
@@ -511,6 +516,14 @@ def record_payment(
                     correlation_id=corr_str,
                     created_by=actor_user,
                 )
+                if invoice.hospital_id:
+                    from apps.notifications.services import notify_patient_event
+                    notify_patient_event(patient_id=payment.patient_id, hospital_id=invoice.hospital_id,
+                        department_id=None, event_type="pay.payment_recorded",
+                        event_key=f"pay-patient-{payment.id}", title="Payment receipt available",
+                        message="Receipt " + payment.receipt_number + " is available in the patient portal.",
+                        resource_type="payment", resource_id=payment.id, module_code="FR-PAY",
+                        action_path="/portal/patient", created_by=actor_user)
                 return (
                     Payment.objects.select_related("invoice", "recorded_by")
                     .prefetch_related("refunds")
@@ -674,6 +687,7 @@ def request_refund(
                     workspace_slug="finance",
                     required_permission=("FR-PAY", "refund", PermissionAction.APPROVE),
                     exclude_user_ids=[actor_user.id] if actor_user is not None else None,
+                    hospital_id=refund.invoice.hospital_id,
                     event_type="pay.refund_requested",
                     event_key=f"pay-ref-req-{refund.id}",
                     title=f"Refund {refund.refund_number} awaiting approval",
@@ -1217,6 +1231,7 @@ def complete_refund(
                 _notify_financial_workspace(
                     workspace_slug="finance",
                     required_permission=("FR-PAY", "payment", PermissionAction.VIEW),
+                    hospital_id=refund.invoice.hospital_id,
                     event_type="pay.refund_completed",
                     event_key=f"pay-ref-comp-{refund.id}",
                     title=f"Refund {refund.refund_number} completed",
@@ -1427,4 +1442,213 @@ def compute_collections_summary(
         },
         "refund_adjusted": True,
         "note": "IST-dated cash, card, UPI, bank-transfer, and cheque collections: gross valid payments by paid_at less completed refunds by completed_at (not accrual revenue).",
+    }
+
+
+@transaction.atomic
+def record_split_payments(
+    *,
+    invoice_id,
+    tenders: list[dict[str, Any]],
+    actor_user,
+    request=None,
+) -> list[Payment]:
+    """Atomically record multiple payment tenders against a single invoice (PAY-007)."""
+    if not tenders or len(tenders) < 2:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="Split payment requires at least two tenders.",
+            status_code=400,
+        )
+    recorded: list[Payment] = []
+    for t in tenders:
+        pmt = record_payment(
+            invoice_id=invoice_id,
+            payment_method=t["payment_method"],
+            amount=t["amount"],
+            transaction_reference=t.get("transaction_reference", ""),
+            notes=t.get("notes", ""),
+            actor_user=actor_user,
+            request=request,
+        )
+        recorded.append(pmt)
+    return recorded
+
+
+@transaction.atomic
+def reverse_payment(
+    *,
+    hospital_id,
+    payment_id,
+    reason: str,
+    actor_user,
+    request=None,
+) -> Payment:
+    """Reverse a completed payment and restore invoice paid/balance amounts (PAY-013)."""
+    payment = (
+        Payment.objects.select_for_update()
+        .select_related("invoice")
+        .filter(id=payment_id, invoice__hospital_id=hospital_id)
+        .first()
+    )
+    if payment is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Payment was not found.", status_code=404)
+    if payment.status != PaymentStatus.COMPLETED:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message=f"Payment in status '{payment.status}' cannot be reversed.",
+            status_code=409,
+        )
+    if Refund.objects.filter(payment=payment, status__in=RESERVED_REFUND_STATUSES).exists():
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="Cannot reverse a payment with active or completed refunds.",
+            status_code=409,
+        )
+    if str(payment.recorded_by_id) == str(actor_user.id):
+        raise NextCareApiError(
+            code="MAKER_CHECKER_VIOLATION",
+            message="Payment collector cannot reverse their own payment.",
+            status_code=403,
+        )
+    invoice = Invoice.objects.select_for_update().get(id=payment.invoice_id)
+    new_paid = max(Decimal("0.00"), (invoice.paid_amount - payment.amount).quantize(Decimal("0.01")))
+    invoice.paid_amount = new_paid
+    invoice.balance_due = max(Decimal("0.00"), (invoice.net_amount - new_paid).quantize(Decimal("0.01")))
+    if invoice.status in (InvoiceStatus.PAID, InvoiceStatus.PART_PAID):
+        invoice.status = InvoiceStatus.PART_PAID if new_paid > Decimal("0.00") else InvoiceStatus.FINAL
+    invoice.save(update_fields=["paid_amount", "balance_due", "status", "updated_at"])
+
+    payment.status = PaymentStatus.REVERSED
+    payment.save(update_fields=["status", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor_user,
+        action="payment.reversed",
+        module_code="FR-PAY",
+        resource_type="Payment",
+        resource_id=payment.id,
+        outcome=AuditOutcome.SUCCESS,
+        after_snapshot={
+            "payment_number": payment.payment_number,
+            "amount": str(payment.amount),
+            "reason": reason.strip(),
+            "invoice_balance_due": str(invoice.balance_due),
+        },
+    )
+    return payment
+
+
+@transaction.atomic
+def record_advance_deposit(
+    *,
+    hospital_id,
+    patient_id,
+    payment_method: str,
+    amount: Decimal,
+    transaction_reference: str,
+    notes: str,
+    actor_user,
+    request=None,
+) -> PatientAdvanceDeposit:
+    """Collect a patient advance deposit into the hospital-scoped wallet (PAY-008)."""
+    if payment_method != PaymentMethod.CASH and not (transaction_reference or "").strip():
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="transaction_reference is required for non-cash advance deposits.",
+            status_code=400,
+        )
+    receipt_num, _, _ = allocate_sequence_number("PAY_ADV", default_prefix="ADV", default_padding=6)
+    dep = PatientAdvanceDeposit.objects.create(
+        hospital_id=hospital_id,
+        patient_id=patient_id,
+        receipt_number=receipt_num,
+        payment_method=payment_method,
+        amount=amount,
+        balance_remaining=amount,
+        transaction_reference=(transaction_reference or "").strip(),
+        notes=(notes or "").strip(),
+        status=AdvanceDepositStatus.ACTIVE,
+        received_by=actor_user,
+        received_at=timezone.now(),
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor_user,
+        action="payment.advance_recorded",
+        module_code="FR-PAY",
+        resource_type="PatientAdvanceDeposit",
+        resource_id=dep.id,
+        outcome=AuditOutcome.SUCCESS,
+        after_snapshot={"receipt_number": dep.receipt_number, "amount": str(dep.amount)},
+    )
+    return dep
+
+
+@transaction.atomic
+def apply_advance_to_invoice(
+    *,
+    hospital_id,
+    advance_id,
+    invoice_id,
+    amount: Decimal,
+    actor_user,
+    request=None,
+) -> dict[str, Any]:
+    """Apply an active patient advance deposit against an open invoice (PAY-008 / BIL-016)."""
+    dep = PatientAdvanceDeposit.objects.select_for_update().filter(
+        id=advance_id, hospital_id=hospital_id
+    ).first()
+    if dep is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Advance deposit not found.", status_code=404)
+    if dep.status != AdvanceDepositStatus.ACTIVE or dep.balance_remaining <= Decimal("0.00"):
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Advance deposit has no remaining balance.", status_code=409)
+    if amount > dep.balance_remaining:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message=f"Requested amount exceeds remaining advance balance INR {dep.balance_remaining}.",
+            status_code=400,
+        )
+    invoice = Invoice.objects.select_for_update().filter(id=invoice_id, hospital_id=hospital_id).first()
+    if invoice is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Invoice not found.", status_code=404)
+    if str(invoice.patient_id) != str(dep.patient_id):
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Advance deposit belongs to a different patient.", status_code=400)
+    if invoice.status not in (InvoiceStatus.FINAL, InvoiceStatus.PART_PAID, InvoiceStatus.ADJUSTED):
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Advance can only be applied to open finalized/part-paid/adjusted invoices.", status_code=409)
+    if amount > invoice.balance_due:
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Applied amount exceeds invoice balance_due.", status_code=400)
+
+    dep.balance_remaining = (dep.balance_remaining - amount).quantize(Decimal("0.01"))
+    if dep.balance_remaining == Decimal("0.00"):
+        dep.status = AdvanceDepositStatus.EXHAUSTED
+    dep.save(update_fields=["balance_remaining", "status", "updated_at"])
+
+    invoice.paid_amount = (invoice.paid_amount + amount).quantize(Decimal("0.01"))
+    invoice.balance_due = max(Decimal("0.00"), (invoice.net_amount - invoice.paid_amount).quantize(Decimal("0.01")))
+    invoice.status = InvoiceStatus.PAID if invoice.balance_due == Decimal("0.00") else InvoiceStatus.PART_PAID
+    invoice.save(update_fields=["paid_amount", "balance_due", "status", "updated_at"])
+
+    record_audit_event(
+        request=request,
+        actor_user=actor_user,
+        action="payment.advance_applied",
+        module_code="FR-PAY",
+        resource_type="PatientAdvanceDeposit",
+        resource_id=dep.id,
+        outcome=AuditOutcome.SUCCESS,
+        after_snapshot={
+            "receipt_number": dep.receipt_number,
+            "invoice_number": invoice.invoice_number,
+            "applied_amount": str(amount),
+            "advance_balance_remaining": str(dep.balance_remaining),
+            "invoice_balance_due": str(invoice.balance_due),
+        },
+    )
+    return {
+        "advance_id": str(dep.id),
+        "advance_balance_remaining": str(dep.balance_remaining),
+        "invoice_id": str(invoice.id),
+        "invoice_balance_due": str(invoice.balance_due),
+        "invoice_status": invoice.status,
     }

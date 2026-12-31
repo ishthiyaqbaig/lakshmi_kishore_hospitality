@@ -49,6 +49,7 @@ APPROVED_NOTIFICATION_EVENT_TYPES: frozenset[str] = frozenset(
         "que.checked_in",
         "que.called",
         "que.recalled",
+        "que.cancelled",
         "rur.token_announced",
         "nur.completed",
         "opd.completed",
@@ -219,6 +220,7 @@ def resolve_scoped_recipients(
     role_codes: tuple[str, ...] | list[str] | None = None,
     required_permission: tuple[str, str, str] | None = None,
     exclude_user_ids: Iterable[uuid.UUID | str] | None = None,
+    hospital_id: uuid.UUID | str | None = None,
 ) -> list[User]:
     """Resolve active, granted users eligible for notifications inside workspace/department scope."""
     clean_slug = (workspace_slug or "").strip()
@@ -256,6 +258,8 @@ def resolve_scoped_recipients(
         .filter(Q(user_role__valid_until__isnull=True) | Q(user_role__valid_until__gt=now))
         .order_by("user_role__user__username", "user_role__user_id")
     )
+    if hospital_id is not None:
+        grants_qs = grants_qs.filter(user_role__department__hospital_id=hospital_id)
     if role_codes:
         grants_qs = grants_qs.filter(user_role__role__code__in=list(role_codes))
 
@@ -275,7 +279,7 @@ def resolve_scoped_recipients(
                 module_code=mod,
                 resource_code=res,
                 action=act,
-                department_id=dept_uuid,
+                department_id=dept_uuid or (grant.user_role.department_id if hospital_id is not None else None),
             ):
                 continue
         elif dept_uuid is not None:
@@ -317,6 +321,7 @@ def create_notifications_for_users(
     correlation_id: uuid.UUID | str | None = None,
     created_by: User | None = None,
     record_delivery: bool = True,
+    hospital_id: uuid.UUID | str | None = None,
 ) -> list[Notification]:
     """Persist durable recipient-scoped notifications idempotently and dispatch WS on commit."""
     clean_event_type = (event_type or "").strip()
@@ -359,20 +364,52 @@ def create_notifications_for_users(
     created_rows: list[Notification] = []
     result_rows: list[Notification] = []
 
-    from .com_services import _is_suppressed_by_preference, record_domain_delivery
+    from .com_services import (_is_suppressed_by_preference, record_domain_delivery, hospital_default_language,
+        notification_template_context, _validate_and_render_in_app_template)
     from .contracts import FR_COM_SUBSCRIBED_DOMAIN_EVENTS
-    from .models import CommunicationChannel, NotificationPreference
+    from .models import CommunicationChannel, NotificationPreference, NotificationTemplate, CommunicationDispatch
 
     subscribed = record_delivery and clean_event_type in FR_COM_SUBSCRIBED_DOMAIN_EVENTS.get(
         (module_code or "").removeprefix("FR-"), ()
     )
     with transaction.atomic():
         for recipient in active_recipients:
+            pref = NotificationPreference.objects.filter(user=recipient).first() if subscribed else None
             if subscribed and _is_suppressed_by_preference(
-                pref=NotificationPreference.objects.filter(user=recipient).first(),
-                channel=CommunicationChannel.IN_APP, event_type=clean_event_type,
+                pref=pref, channel=CommunicationChannel.IN_APP, event_type=clean_event_type,
             ):
+                if pref and (pref.email_opt_in or pref.sms_opt_in or pref.whatsapp_opt_in):
+                    pending = Notification(recipient_user=recipient, event_key=clean_event_key, event_type=clean_event_type,
+                        module_code=module_code, resource_type=clean_resource_type, resource_id=norm_res_id,
+                        title=clean_title, message=clean_message, department_id=norm_dept_id,
+                        correlation_id=norm_corr_id, created_by=created_by)
+                    record_domain_delivery(pending, hospital_id=hospital_id, in_app=False)
                 continue
+            rendered_title, rendered_message = clean_title, clean_message
+            in_app_template = None
+            existing = Notification.objects.filter(recipient_user=recipient, event_key=clean_event_key).first() if subscribed else None
+            if existing:
+                previous = CommunicationDispatch.objects.filter(notification=existing, channel=CommunicationChannel.IN_APP).first()
+                if previous and previous.template_id:
+                    # Preserve the original rendered version on replay after template edits.
+                    rendered_title, rendered_message = existing.title, existing.message
+            elif subscribed:
+                from apps.administration.models import HospitalProfile, Department
+                hospital = HospitalProfile.objects.filter(pk=hospital_id, is_active=True).first() if hospital_id else None
+                if hospital is None and norm_dept_id:
+                    hospital = Department.objects.select_related("hospital").filter(pk=norm_dept_id).values_list("hospital_id", flat=True).first()
+                    hospital = HospitalProfile.objects.filter(pk=hospital, is_active=True).first() if hospital else None
+                if hospital:
+                    language = pref.preferred_language if pref else hospital_default_language(hospital)
+                    templates = NotificationTemplate.objects.filter(hospital=hospital, event_type=clean_event_type,
+                        channel=CommunicationChannel.IN_APP, is_active=True).order_by("template_code")
+                    in_app_template = templates.filter(language=language).first() or templates.filter(language="en").first()
+                    if in_app_template:
+                        candidate = Notification(recipient_user=recipient, event_key=clean_event_key, event_type=clean_event_type,
+                            module_code=module_code, resource_type=clean_resource_type, resource_id=norm_res_id,
+                            department_id=norm_dept_id, title=clean_title, message=clean_message)
+                        context = notification_template_context(candidate, hospital)
+                        rendered_title, rendered_message = _validate_and_render_in_app_template(template=in_app_template, context=context)
             try:
                 with transaction.atomic():
                     notif, created = Notification.objects.get_or_create(
@@ -385,8 +422,8 @@ def create_notifications_for_users(
                             "resource_id": norm_res_id,
                             "workspace_slug": (workspace_slug or "").strip()[:60],
                             "department_id": norm_dept_id,
-                            "title": clean_title,
-                            "message": clean_message,
+                            "title": rendered_title,
+                            "message": rendered_message,
                             "priority": priority,
                             "action_path": clean_action_path,
                             "correlation_id": norm_corr_id,
@@ -403,7 +440,7 @@ def create_notifications_for_users(
             if subscribed and not created and (
                 notif.event_type != clean_event_type or notif.module_code != module_code
                 or notif.resource_id != norm_res_id or notif.resource_type != clean_resource_type
-                or notif.title != clean_title or notif.message != clean_message
+                or notif.title != rendered_title or notif.message != rendered_message
                 or notif.workspace_slug != workspace_slug or notif.department_id != norm_dept_id
                 or notif.action_path != clean_action_path or notif.priority != priority
             ):
@@ -411,7 +448,7 @@ def create_notifications_for_users(
                     code="EVENT_PAYLOAD_MISMATCH", message="Notification key reused.", status_code=409
                 )
             if subscribed and created:
-                record_domain_delivery(notif)
+                record_domain_delivery(notif, hospital_id=hospital_id, in_app_template=in_app_template)
             result_rows.append(notif)
             if created:
                 created_rows.append(notif)
@@ -442,6 +479,7 @@ def notify_scoped_recipients(
     correlation_id: uuid.UUID | str | None = None,
     created_by: User | None = None,
     record_delivery: bool = True,
+    hospital_id: uuid.UUID | str | None = None,
 ) -> list[Notification]:
     """Resolve active workspace/department recipients server-side and persist notifications."""
     recipients = resolve_scoped_recipients(
@@ -450,6 +488,7 @@ def notify_scoped_recipients(
         role_codes=role_codes,
         required_permission=required_permission,
         exclude_user_ids=exclude_user_ids,
+        hospital_id=hospital_id,
     )
     return create_notifications_for_users(
         recipient_users=recipients,
@@ -467,6 +506,7 @@ def notify_scoped_recipients(
         correlation_id=correlation_id,
         created_by=created_by,
         record_delivery=record_delivery,
+        hospital_id=hospital_id,
     )
 
 
@@ -519,7 +559,11 @@ def scoped_notifications_queryset(user: User, grant: WorkspaceGrant):
     qs = Notification.objects.filter(recipient_user=user).filter(
         Q(workspace_slug="") | Q(workspace_slug=grant.workspace.slug)
     )
-    if _user_holds_hospital_scope_for_workspace(grant):
+    from .models import HospitalAnnouncement, AnnouncementStatus
+    visible_announcements = HospitalAnnouncement.objects.filter(status=AnnouncementStatus.PUBLISHED).filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())).values("id")
+    qs = qs.exclude(Q(resource_type="HospitalAnnouncement") & ~Q(resource_id__in=visible_announcements))
+    if grant.workspace.slug == "patient" or _user_holds_hospital_scope_for_workspace(grant):
         return qs
     assigned_dept_id = grant.user_role.department_id
     if assigned_dept_id is not None:
@@ -546,6 +590,7 @@ def is_deep_link_authorized(notif: Notification, grant: WorkspaceGrant, user: Us
             return False
     return not (
         notif.department_id is not None
+        and grant.workspace.slug != "patient"
         and not _user_holds_hospital_scope_for_workspace(grant)
         and grant.user_role.department_id != notif.department_id
     )
@@ -624,3 +669,27 @@ def mark_all_notifications_read(
         "read_at": now.isoformat(),
         "workspace_slug": grant.workspace.slug,
     }
+
+
+def notify_patient_event(*, patient_id, hospital_id, department_id, **kwargs):
+    """Resolve the linked portal identity from the canonical hospital patient record."""
+    from apps.patients.models import Patient, IdentityStatus
+    patient = Patient.objects.select_related("portal_user").filter(pk=patient_id, hospital_id=hospital_id).exclude(
+        identity_status=IdentityStatus.MERGED).first()
+    if not patient or not patient.portal_user_id:
+        return []
+    return try_notify_users(recipient_users=[patient.portal_user], workspace_slug="patient",
+                            department_id=department_id, hospital_id=hospital_id, **kwargs)
+
+
+def notify_asset_alert(*, department, event_key, resource_id, resource_type, message, assigned_user_id=None, created_by=None):
+    if not department:
+        return []
+    users = resolve_scoped_recipients(workspace_slug="facilities", department_id=department.id,
+        hospital_id=department.hospital_id, required_permission=("FR-AST", "maintenance", "view"))
+    if assigned_user_id:
+        users = [user for user in users if user.id == assigned_user_id]
+    return try_notify_users(recipient_users=users, event_type="ast.maintenance_alert", event_key=event_key,
+        title="Equipment maintenance alert", message=message, resource_type=resource_type, resource_id=resource_id,
+        module_code="FR-AST", workspace_slug="facilities", department_id=department.id,
+        hospital_id=department.hospital_id, action_path="/portal/facilities", created_by=created_by)

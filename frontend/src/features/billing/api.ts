@@ -389,9 +389,13 @@ export async function cancelBillingInvoice(
 export async function downloadBillingInvoicePdf(
   invoiceId: string,
   download = true,
+  language = "en",
 ): Promise<Blob> {
   const base = import.meta.env.VITE_API_BASE_URL || "/api/v1";
-  const qs = download ? "?download=1" : "";
+  const query = new URLSearchParams();
+  if (download) query.set("download", "1");
+  if (language !== "en") query.set("language", language);
+  const qs = query.size ? "?" + query.toString() : "";
   const response = await fetch(`${base}/billing/invoices/${invoiceId}/pdf/${qs}`, {
     method: "GET",
     headers: { Accept: "application/pdf" },
@@ -404,4 +408,66 @@ export async function downloadBillingInvoicePdf(
     throw errPayload;
   }
   return await response.blob();
+}
+
+export async function getOutpatientPayerSelection(encounterId: string) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/encounters/${encounterId}/payer-selection/`,
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function saveOutpatientPayerSelection(
+  encounterId: string,
+  payload: { payer_category: string; insurance_policy_id?: string | null },
+) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/encounters/${encounterId}/payer-selection/`,
+    { method: "PUT", body: JSON.stringify(payload) },
+  );
+  return res.data;
+}
+
+export async function listBillingPackages() {
+  const res = await apiRequest<{ data: Array<Record<string, unknown>> }>(
+    "/billing/packages/",
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function applyBillingPackageToInvoice(invoiceId: string, packageId: string) {
+  const res = await apiRequest<{ data: BillingInvoice }>(
+    `/billing/invoices/${invoiceId}/apply-package/`,
+    { method: "POST", body: JSON.stringify({ package_id: packageId }) },
+  );
+  return res.data;
+}
+
+export async function listInvoiceAdjustmentNotes(invoiceId: string) {
+  const res = await apiRequest<{ data: Array<Record<string, unknown>> }>(
+    `/billing/invoices/${invoiceId}/adjustment-notes/`,
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function createInvoiceAdjustmentNote(
+  invoiceId: string,
+  payload: { note_type: "credit" | "debit"; amount: string; reason: string },
+) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/invoices/${invoiceId}/adjustment-notes/`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+  return res.data;
+}
+
+export async function approveAdjustmentNote(noteId: string) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/adjustment-notes/${noteId}/approve/`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  return res.data;
 }

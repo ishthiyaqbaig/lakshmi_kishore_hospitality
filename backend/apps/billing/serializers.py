@@ -5,7 +5,15 @@ from rest_framework import serializers
 
 from apps.integration.models import IntegrationInbox
 
-from .models import BillingChargeRequest, Invoice, InvoiceItem, InvoiceType
+from .models import (
+    BillingAdjustmentNote,
+    BillingAdjustmentNoteType,
+    BillingChargeRequest,
+    BillingPackage,
+    Invoice,
+    InvoiceItem,
+    InvoiceType,
+)
 from .services import ConsumerRejectionError, validate_canonical_charge_key
 
 
@@ -260,3 +268,52 @@ class InvoiceCancelSerializer(serializers.Serializer):
         allow_blank=False,
         trim_whitespace=True,
     )
+
+
+class BillingPackageSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BillingPackage
+        fields = [
+            "id",
+            "code",
+            "name",
+            "department_id",
+            "package_price",
+            "tax_code",
+            "effective_from",
+            "effective_to",
+            "is_active",
+            "is_hospital_approved",
+            "approved_by_id",
+            "approved_at",
+            "created_at",
+        ]
+        read_only_fields = ["id", "is_hospital_approved", "approved_by_id", "approved_at", "created_at"]
+
+
+class BillingAdjustmentNoteSerializer(serializers.ModelSerializer):
+    invoice_id = serializers.UUIDField(read_only=True)
+
+    class Meta:
+        model = BillingAdjustmentNote
+        fields = [
+            "id",
+            "invoice_id",
+            "note_number",
+            "note_type",
+            "amount",
+            "reason",
+            "status",
+            "created_by_id",
+            "approved_by_id",
+            "approved_at",
+            "rejection_reason",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class BillingAdjustmentNoteCreateSerializer(serializers.Serializer):
+    note_type = serializers.ChoiceField(choices=BillingAdjustmentNoteType.choices)
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
+    reason = serializers.CharField(max_length=500, allow_blank=False, trim_whitespace=True)

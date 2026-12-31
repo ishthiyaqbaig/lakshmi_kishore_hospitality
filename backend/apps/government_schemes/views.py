@@ -217,7 +217,19 @@ class GovBeneficiaryExternalVerifyView(APIView):
         tags=["Government Schemes"],
     )
     def post(self, request, beneficiary_id: str):
-        verify_beneficiary_external_fail_closed(request, beneficiary_id)
+        from apps.common.exceptions import NextCareApiError
+        from .services import record_external_request_failure
+
+        try:
+            verify_beneficiary_external_fail_closed(request, beneficiary_id)
+        except NextCareApiError as exc:
+            record_external_request_failure(
+                request,
+                beneficiary_id=beneficiary_id,
+                error_code=exc.code,
+                error_message=str(exc.detail),
+            )
+            raise
         return api_success({"verified": True}, request=request)
 
 
@@ -557,3 +569,286 @@ class SettlementClearance(GovClaimSettleView):
         from apps.insurance.reversals import authorize
 
         return authorize(request, "FR-GOV", settlement_id)
+
+
+class GovSchemeLifecycleView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovSchemeRuleConfig"
+    required_permissions = [("FR-GOV", "scheme_rule", PermissionAction.CONFIGURE)]
+    allowed_workspaces = GOV_CONFIG_WORKSPACES
+    allowed_role_codes = GOV_CONFIG_ROLES
+
+    @extend_schema(
+        summary="Activate, suspend, or retire a hospital-local scheme configuration (FR-GOV)",
+        request=None,
+        responses={200: GovSchemeRuleSerializer, 400: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Government Schemes"],
+    )
+    def post(self, request, scheme_id: str, action_name: str):
+        from .serializers import GovSchemeLifecycleActionSerializer
+        from .services import transition_scheme_lifecycle
+
+        ser = GovSchemeLifecycleActionSerializer(data=request.data or {})
+        ser.is_valid(raise_exception=True)
+        obj = transition_scheme_lifecycle(
+            request, scheme_id, action_name, reason=ser.validated_data.get("reason", "")
+        )
+        return api_success(GovSchemeRuleSerializer(obj).data, request=request)
+
+
+class GovPackageDetailView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovTreatmentPackage"
+    required_permissions = [("FR-GOV", "package", PermissionAction.CONFIGURE)]
+    allowed_workspaces = GOV_CONFIG_WORKSPACES
+    allowed_role_codes = GOV_CONFIG_ROLES
+
+    @extend_schema(
+        summary="Update a hospital-configured treatment package (FR-GOV)",
+        responses={200: GovTreatmentPackageSerializer, 400: dict, 403: dict, 404: dict},
+        tags=["Government Schemes"],
+    )
+    def patch(self, request, package_id: str):
+        from .serializers import GovTreatmentPackagePatchSerializer
+        from .services import update_treatment_package
+
+        ser = GovTreatmentPackagePatchSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        obj = update_treatment_package(request, package_id, ser.validated_data)
+        return api_success(GovTreatmentPackageSerializer(obj).data, request=request)
+
+
+class GovBeneficiaryDetailView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovBeneficiaryEnrollment"
+    required_permissions = [("FR-GOV", "beneficiary", PermissionAction.UPDATE)]
+    allowed_workspaces = GOV_STAFF_WRITE_WORKSPACES
+    allowed_role_codes = GOV_STAFF_WRITE_ROLES
+
+    @extend_schema(
+        summary="Update documented beneficiary details with audit trail (FR-GOV)",
+        responses={200: GovBeneficiarySerializer, 400: dict, 403: dict, 404: dict},
+        tags=["Government Schemes"],
+    )
+    def patch(self, request, beneficiary_id: str):
+        from .serializers import GovBeneficiaryPatchSerializer
+        from .services import update_beneficiary_enrollment
+
+        ser = GovBeneficiaryPatchSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        obj = update_beneficiary_enrollment(request, beneficiary_id, ser.validated_data)
+        return api_success(GovBeneficiarySerializer(obj).data, request=request)
+
+
+class GovAuthorizationResubmitView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovSchemeAuthorization"
+    required_permissions = [("FR-GOV", "authorization", PermissionAction.UPDATE)]
+    allowed_workspaces = GOV_STAFF_WRITE_WORKSPACES
+    allowed_role_codes = GOV_STAFF_WRITE_ROLES
+
+    @extend_schema(
+        summary="Correct and resubmit a local authorization request (FR-GOV)",
+        responses={200: GovSchemeAuthSerializer, 400: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Government Schemes"],
+    )
+    def post(self, request, auth_id: str):
+        from .serializers import GovSchemeAuthResubmitSerializer
+        from .services import resubmit_scheme_authorization
+
+        ser = GovSchemeAuthResubmitSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        obj = resubmit_scheme_authorization(request, auth_id, ser.validated_data)
+        return api_success(GovSchemeAuthSerializer(obj).data, request=request)
+
+
+class GovSchemeUtilizationExportView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovSchemeClaim"
+    required_permissions = [("FR-GOV", "report", PermissionAction.VIEW)]
+    allowed_workspaces = GOV_READ_WORKSPACES
+    allowed_role_codes = ("R-01", "R-02", "R-10", "R-11", "R-15")
+
+    @extend_schema(
+        summary="Export government scheme utilization report as CSV or JSON (FR-GOV)",
+        responses={200: dict, 403: dict},
+        tags=["Government Schemes"],
+    )
+    def get(self, request):
+        import csv
+        from django.http import HttpResponse
+        from apps.audit.models import AuditOutcome
+        from apps.common.audit import record_audit_event
+
+        rows = list_scheme_utilization_report(request)
+        fmt = (request.query_params.get("format") or "csv").strip().lower()
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            action="gov.utilization.exported",
+            module_code="FR-GOV",
+            resource_type="GovSchemeClaim",
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={"format": fmt, "row_count": len(rows)},
+        )
+        if fmt == "json":
+            return api_success(rows, request=request)
+        resp = HttpResponse(content_type="text/csv")
+        resp["Content-Disposition"] = 'attachment; filename="gov-scheme-utilization.csv"'
+        writer = csv.writer(resp)
+        writer.writerow([
+            "scheme_code", "scheme_name_en", "is_active", "beneficiary_count",
+            "package_count", "authorization_count", "claim_count",
+            "total_claimed_amount", "total_approved_amount", "total_settled_amount",
+            "total_receivable_outstanding", "total_patient_contribution_assessed",
+            "total_patient_contribution_collected",
+        ])
+        for row in rows:
+            writer.writerow([
+                row["scheme_code"], row["scheme_name_en"], row["is_active"],
+                row["beneficiary_count"], row["package_count"], row["authorization_count"],
+                row["claim_count"], row["total_claimed_amount"], row["total_approved_amount"],
+                row["total_settled_amount"], row["total_receivable_outstanding"],
+                row["total_patient_contribution_assessed"], row["total_patient_contribution_collected"],
+            ])
+        return resp
+
+
+
+class GovExternalRequestLogListView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovExternalRequestLog"
+    required_permissions = [("FR-GOV", "beneficiary", PermissionAction.VIEW)]
+    allowed_workspaces = GOV_READ_WORKSPACES
+    allowed_role_codes = GOV_READ_ROLES
+
+    @extend_schema(
+        summary="List external government scheme request attempts and failure history (GOV-023)",
+        responses={200: dict, 403: dict},
+        tags=["Government Schemes"],
+    )
+    def get(self, request):
+        from .serializers import GovExternalRequestLogSerializer
+        from .services import list_external_requests_queryset
+
+        return paginate_queryset(
+            list_external_requests_queryset(request), request, GovExternalRequestLogSerializer
+        )
+
+
+class GovExternalRequestReconcileView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovExternalRequestLog"
+    required_permissions = [("FR-GOV", "beneficiary", PermissionAction.APPROVE)]
+    allowed_workspaces = GOV_FINANCE_REVIEW_WORKSPACES
+    allowed_role_codes = GOV_FINANCE_ROLES
+
+    @extend_schema(
+        summary="Reconcile an external request log entry locally without claiming external verification",
+        responses={200: dict, 400: dict, 403: dict, 404: dict},
+        tags=["Government Schemes"],
+    )
+    def post(self, request, log_id: str):
+        from .serializers import GovExternalRequestLogSerializer, GovExternalRequestReconcileSerializer
+        from .services import reconcile_external_request_log
+
+        ser = GovExternalRequestReconcileSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        obj = reconcile_external_request_log(request, log_id, ser.validated_data)
+        return api_success(GovExternalRequestLogSerializer(obj).data, request=request)
+
+
+class GovFinancialTransactionListView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovSchemeClaim"
+    required_permissions = [("FR-GOV", "claim", PermissionAction.VIEW)]
+    allowed_workspaces = GOV_READ_WORKSPACES
+    allowed_role_codes = GOV_READ_ROLES
+
+    @extend_schema(
+        summary="List scheme financial transactions, settlements, and Finance posting exceptions (GOV-025)",
+        responses={200: dict, 403: dict},
+        tags=["Government Schemes"],
+    )
+    def get(self, request):
+        from .services import list_gov_financial_transactions
+
+        return api_success(list_gov_financial_transactions(request), request=request)
+
+
+
+class GovPackageVersionsView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovTreatmentPackage"
+    required_permissions = [("FR-GOV", "package", PermissionAction.VIEW)]
+    allowed_workspaces = GOV_READ_WORKSPACES
+    allowed_role_codes = GOV_READ_ROLES
+
+    @extend_schema(summary="List immutable version history for a treatment package (GOV-008)", responses={200: dict}, tags=["Government Schemes"])
+    def get(self, request, package_id: str):
+        from .models import GovTreatmentPackageVersion
+        from .serializers import GovTreatmentPackageVersionSerializer
+        from .services import parse_uuid_or_404, resolve_gov_actor_context
+
+        actor = resolve_gov_actor_context(request, required_permissions=self.required_permissions)
+        pkg_uuid = parse_uuid_or_404(package_id, "GovTreatmentPackage")
+        qs = GovTreatmentPackageVersion.objects.select_related("changed_by").filter(
+            package_id=pkg_uuid, hospital=actor.hospital
+        )
+        return paginate_queryset(qs, request, GovTreatmentPackageVersionSerializer)
+
+
+class GovPackageLifecycleView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovTreatmentPackage"
+    required_permissions = [("FR-GOV", "package", PermissionAction.CONFIGURE)]
+    allowed_workspaces = GOV_CONFIG_WORKSPACES
+    allowed_role_codes = GOV_CONFIG_ROLES
+
+    @extend_schema(summary="Activate or retire a hospital treatment package (GOV-008)", responses={200: GovTreatmentPackageSerializer}, tags=["Government Schemes"])
+    def post(self, request, package_id: str, action_name: str):
+        from .serializers import GovSchemeLifecycleActionSerializer
+        from .services import transition_package_lifecycle
+
+        ser = GovSchemeLifecycleActionSerializer(data=request.data or {})
+        ser.is_valid(raise_exception=True)
+        obj = transition_package_lifecycle(
+            request, package_id, action_name, reason=ser.validated_data.get("reason", "")
+        )
+        return api_success(GovTreatmentPackageSerializer(obj).data, request=request)
+
+
+class GovClaimDocumentVerifyView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovClaimDocument"
+    required_permissions = [("FR-GOV", "claim_document", PermissionAction.APPROVE)]
+    allowed_workspaces = GOV_FINANCE_REVIEW_WORKSPACES
+    allowed_role_codes = GOV_FINANCE_ROLES
+
+    @extend_schema(summary="Verify or reject a claim document reference (GOV-010)", responses={200: GovClaimDocumentSerializer}, tags=["Government Schemes"])
+    def post(self, request, claim_id: str, doc_id: str):
+        from .serializers import GovClaimDocumentVerifySerializer
+        from .services import verify_gov_claim_document
+
+        ser = GovClaimDocumentVerifySerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        obj = verify_gov_claim_document(request, claim_id, doc_id, ser.validated_data)
+        return api_success(GovClaimDocumentSerializer(obj).data, request=request)
+
+
+class GovClaimSettlementReverseView(APIView):
+    permission_classes = [GovSchemePortalPermission]
+    audit_resource_type = "GovSchemeSettlement"
+    required_permissions = [("FR-GOV", "settlement", PermissionAction.APPROVE)]
+    allowed_workspaces = GOV_FINANCE_REVIEW_WORKSPACES
+    allowed_role_codes = GOV_FINANCE_ROLES
+
+    @extend_schema(summary="Reverse a scheme settlement advice with audit history (GOV-012)", responses={200: GovSchemeSettlementSerializer}, tags=["Government Schemes"])
+    def post(self, request, claim_id: str):
+        from .serializers import GovSettlementReverseSerializer
+        from .services import reverse_gov_claim_settlement
+
+        ser = GovSettlementReverseSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        obj = reverse_gov_claim_settlement(request, claim_id, ser.validated_data["reversal_reason"])
+        return api_success(GovSchemeSettlementSerializer(obj).data, request=request)

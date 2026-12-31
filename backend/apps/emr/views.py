@@ -43,7 +43,17 @@ from .services import (
 )
 
 
-class EmrPatientTimelineView(APIView):
+class EmrScopedAPIView(APIView):
+    """Use the clinical grant for the permission gate; services enforce patient ownership."""
+
+    def get_permission_department_id(self, request):
+        grant = getattr(getattr(request, "auth", None), "active_grant", None)
+        if grant and grant.user_role.role.code in ("R-03", "R-04"):
+            return grant.user_role.department_id
+        return None
+
+
+class EmrPatientTimelineView(EmrScopedAPIView):
     """Longitudinal scoped patient clinical timeline (`GET /api/v1/emr/patients/{id}/timeline/`)."""
 
     permission_classes = [EmrPortalPermission]
@@ -109,7 +119,7 @@ class EmrRadiologyPdfView(EmrPatientTimelineView):
         return response
 
 
-class EmrPatientAllergyCollectionView(APIView):
+class EmrPatientAllergyCollectionView(EmrScopedAPIView):
     """List (`R-03`/`R-04`) or record (`R-03` only) patient allergies."""
 
     permission_classes = [EmrPortalPermission]
@@ -166,7 +176,7 @@ class EmrPatientAllergyCollectionView(APIView):
         return api_success(payload, request=request, status=status_code)
 
 
-class EmrEncounterDiagnosisCollectionView(APIView):
+class EmrEncounterDiagnosisCollectionView(EmrScopedAPIView):
     """List (`R-03`/`R-04`) or record (`R-03` only) encounter diagnoses."""
 
     permission_classes = [EmrPortalPermission]
@@ -222,7 +232,7 @@ class EmrEncounterDiagnosisCollectionView(APIView):
         return api_success(payload, request=request, status=status_code)
 
 
-class EmrEncounterNoteCollectionView(APIView):
+class EmrEncounterNoteCollectionView(EmrScopedAPIView):
     """List (`R-03`/`R-04`) or create (`R-03` only) encounter clinical notes."""
 
     permission_classes = [EmrPortalPermission]
@@ -278,7 +288,7 @@ class EmrEncounterNoteCollectionView(APIView):
         return api_success(payload, request=request, status=status_code)
 
 
-class EmrClinicalNoteAmendView(APIView):
+class EmrClinicalNoteAmendView(EmrScopedAPIView):
     """Controlled clinical note amendment (`POST /api/v1/emr/notes/{id}/amend/`)."""
 
     permission_classes = [EmrPortalPermission]
@@ -314,7 +324,7 @@ class EmrClinicalNoteAmendView(APIView):
         return api_success(payload, request=request, status=status_code)
 
 
-class EmrClinicalNoteFinalizeView(APIView):
+class EmrClinicalNoteFinalizeView(EmrScopedAPIView):
     """Explicitly finalize a draft ClinicalNote (`POST /api/v1/emr/notes/{id}/finalize/`)."""
 
     permission_classes = [EmrPortalPermission]
@@ -350,7 +360,7 @@ class EmrClinicalNoteFinalizeView(APIView):
         return api_success(payload, request=request, status=status_code)
 
 
-class EmrDischargeSummaryPdfView(APIView):
+class EmrDischargeSummaryPdfView(EmrScopedAPIView):
     """Download/preview official ReportLab Discharge & Clinical Summary PDF (R-03 / scoped R-04)."""
 
     permission_classes = [EmrPortalPermission]
@@ -384,7 +394,7 @@ class EmrDischargeSummaryPdfView(APIView):
         return response
 
 
-class EmrPatientClinicalRecordPdfView(APIView):
+class EmrPatientClinicalRecordPdfView(EmrScopedAPIView):
     """Download/preview longitudinal Patient Clinical Record PDF (R-03 / scoped R-04)."""
 
     permission_classes = [EmrPortalPermission]

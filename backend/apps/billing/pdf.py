@@ -70,9 +70,16 @@ def _actor_label(user) -> str:
     return full_name or getattr(user, "username", str(user.id))
 
 
-def render_invoice_pdf(invoice: Invoice) -> bytes:
+def render_invoice_pdf(invoice: Invoice, *, language="en") -> bytes:
     """Render an immutable A4 ReportLab PDF for an Invoice using stored line snapshots."""
     hospital_name, hospital_lines = _resolve_hospital_header(invoice.hospital)
+    from apps.administration.presentation import resolve_presentation
+    from django.utils import timezone
+    presentation = resolve_presentation(invoice.hospital, "invoice", language=language,
+        at=invoice.finalized_at or timezone.now(), title="Invoice", number=invoice.invoice_number)
+    from xml.sax.saxutils import escape
+    if presentation.get("display_name"):
+        hospital_name = escape(presentation["display_name"])
     patient_name, uhid_label = _resolve_patient_summary(
         invoice.patient_id, invoice.hospital_id
     )
@@ -211,8 +218,9 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
         metadata_rows=metadata_rows,
         table_headers=table_headers,
         table_rows=table_rows,
-        col_widths_mm=[8, 28, 52, 14, 21, 18, 15, 22],
+        col_widths_mm=[8, 23, 43, 13, 20, 18, 16, 21],
         summary_rows=summary_rows,
         notes=notes,
         watermark_text=watermark_text,
+        presentation=presentation,
     )

@@ -57,6 +57,12 @@ class NextCareSessionAuthentication(SessionAuthentication):
         ):
             raise AuthenticationFailed("Session has expired or been revoked.")
 
+        from .mfa import needs_factor
+        from .services import active_grants_for_user
+        grant = active_grants_for_user(user).filter(id=user_session.active_grant_id).first()
+        if grant is None or (needs_factor(user, grant) and user_session.auth_strength != "mfa"):
+            raise AuthenticationFailed("Session has expired or been revoked.")
+
         idle_seconds = (
             getattr(settings, "NEXTCARE_PATIENT_SESSION_IDLE_SECONDS", 1800)
             if user.identity_type == IdentityType.PATIENT
@@ -70,4 +76,7 @@ class NextCareSessionAuthentication(SessionAuthentication):
 
         user_session.last_seen_at = now
         user_session.save(update_fields=["last_seen_at"])
+        request._request._nc_session_deadline = min(
+            user_session.expires_at, user_session.last_seen_at + timedelta(seconds=idle_seconds)
+        )
         return (user, user_session)

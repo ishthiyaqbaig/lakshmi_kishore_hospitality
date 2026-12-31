@@ -243,6 +243,10 @@ describe("FinanceAccountingWorkspace", () => {
       await screen.findByText("Finance posting mappings"),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Exact component key")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Source system"), { target: { value: "FR-INV" } });
+    expect(screen.getByLabelText("Active")).toBeDisabled();
+    expect(screen.getByLabelText("Active")).not.toBeChecked();
+    expect(api.request).not.toHaveBeenCalledWith("/finance/inventory-review/?page=1");
     expect(screen.getByLabelText("Debit account")).toBeInTheDocument();
     expect(screen.getByLabelText("Credit account")).toBeInTheDocument();
     expect(

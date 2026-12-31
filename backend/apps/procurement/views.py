@@ -1,11 +1,15 @@
-from django.db.models import Q
+from django.db.models import Q, Sum
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.views import APIView
 
+from apps.inventory.models import Store
+from apps.administration.models import Department
+from apps.administration.services import active_hospital_for_grant
 from apps.common.exceptions import api_error
 from apps.common.queries import paginate_queryset, parse_bool_param
 from apps.common.responses import api_success
@@ -26,6 +30,7 @@ from .models import (
     PurchaseOrder,
     PurchaseRequisition,
     PurchaseReturn,
+    PurchaseReturnLine,
     RequestForQuotation,
     Supplier,
     SupplierInvoice,
@@ -71,6 +76,7 @@ from .services import (
     compare_quotations,
     compare_supplier_invoice,
     create_approval_policy,
+    visible_approval_policies,
     create_goods_receipt,
     create_purchase_order,
     create_purchase_return,
@@ -285,7 +291,7 @@ class ApprovalPolicyListCreateView(APIView):
     def get(self, request):
         _require_hospital_scope(request, "approval_policies", PermissionAction.VIEW)
         return paginate_queryset(
-            ProcurementApprovalPolicy.objects.all(), request, ProcurementApprovalPolicySerializer
+            visible_approval_policies(request).select_related("departmentalapprovalversion"), request, ProcurementApprovalPolicySerializer
         )
 
     @extend_schema(
@@ -333,7 +339,7 @@ class ApprovalPolicyDetailView(APIView):
     )
     def get(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.VIEW)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
         return api_success(ProcurementApprovalPolicySerializer(policy).data, request=request)
 
     @extend_schema(
@@ -345,7 +351,11 @@ class ApprovalPolicyDetailView(APIView):
     )
     def patch(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
+        from apps.procurement.services import is_adm_managed_policy
+        if is_adm_managed_policy(policy):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Managed policies must be changed through Administration.")
         serializer = ProcurementApprovalPolicyUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         for field, value in serializer.validated_data.items():
@@ -365,7 +375,11 @@ class ApprovalPolicyDetailView(APIView):
     )
     def delete(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
+        from apps.procurement.services import is_adm_managed_policy
+        if is_adm_managed_policy(policy):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Managed policies must be changed through Administration.")
         policy.is_active = False
         policy.is_approved = False
         policy.approved_by = None
@@ -391,7 +405,11 @@ class ApprovalPolicyApproveView(APIView):
     )
     def post(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.APPROVE)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
+        from apps.procurement.services import is_adm_managed_policy
+        if is_adm_managed_policy(policy):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Activate managed policies through Administration.")
         serializer = ApprovalDecisionSerializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)
         code, data = _execute_optional_idempotent(
@@ -430,7 +448,7 @@ class ApprovalPolicyRequestApprovalView(APIView):
     )
     def post(self, request, policy_id):
         _require_hospital_scope(request, "approval_policies", PermissionAction.CONFIGURE)
-        policy = get_object_or_404(ProcurementApprovalPolicy, id=policy_id)
+        policy = get_object_or_404(visible_approval_policies(request), id=policy_id)
         if policy.is_approved:
             return api_error(code="POLICY_ALREADY_APPROVED", message="This policy is already approved.", status_code=409, request=request)
         created = try_notify_scoped_recipients(
@@ -475,7 +493,8 @@ class SupplierListCreateView(APIView):
     )
     def get(self, request):
         _require_hospital_scope(request, "suppliers", PermissionAction.VIEW)
-        queryset = Supplier.objects.all()
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        queryset = Supplier.objects.filter(Q(hospital=hospital) | Q(hospital__isnull=True))
         search = (request.query_params.get("search") or "").strip()
         if search:
             queryset = queryset.filter(
@@ -559,6 +578,31 @@ class SupplierDetailView(APIView):
         return api_success(SupplierSerializer(updated).data, request=request)
 
 
+def _visible_requisitions(request):
+    hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+    return PurchaseRequisition.objects.filter(department__hospital=hospital) if hospital else PurchaseRequisition.objects.none()
+
+
+class RequisitionDepartmentLookupView(APIView):
+    def get_permission_department_id(self, request):
+        return _grant_department_for_permission(request)
+
+    permission_classes = [PortalPermission]
+    allowed_workspaces = WORKSPACE
+    allowed_role_codes = ROLES
+    required_permissions = [("FR-PRO", "requisitions", PermissionAction.VIEW)]
+
+    @extend_schema(summary="List authorized departments for requisition entry", responses={200: dict}, tags=["Procurement"])
+    def get(self, request):
+        department_id = _authorized_department_id(request, "requisitions", PermissionAction.VIEW)
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        departments = Department.objects.filter(hospital=hospital, is_active=True) if hospital else Department.objects.none()
+        if department_id is not None:
+            departments = departments.filter(id=department_id)
+        data = [{"id": str(d.id), "code": d.code, "name": d.name} for d in departments.order_by("code")]
+        return api_success(data, request=request)
+
+
 class PurchaseRequisitionListCreateView(RequisitionDepartmentScopeMixin, APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = WORKSPACE
@@ -586,7 +630,7 @@ class PurchaseRequisitionListCreateView(RequisitionDepartmentScopeMixin, APIView
         authorized_department_id = _authorized_department_id(
             request, "requisitions", PermissionAction.VIEW
         )
-        queryset = PurchaseRequisition.objects.select_related(
+        queryset = _visible_requisitions(request).select_related(
             "department", "requested_by"
         ).prefetch_related("lines")
         requested_department_id = request.query_params.get("department_id")
@@ -598,6 +642,8 @@ class PurchaseRequisitionListCreateView(RequisitionDepartmentScopeMixin, APIView
             raise PermissionDenied("Requisitions are limited to your authorized department.")
         if authorized_department_id is not None:
             queryset = queryset.filter(department_id=authorized_department_id)
+        elif requested_department_id:
+            queryset = queryset.filter(department_id=requested_department_id)
         status_filter = request.query_params.get("status")
         if status_filter:
             queryset = queryset.filter(status=status_filter)
@@ -621,6 +667,11 @@ class PurchaseRequisitionListCreateView(RequisitionDepartmentScopeMixin, APIView
             and str(serializer.validated_data["department_id"]) != str(authorized_department_id)
         ):
             raise PermissionDenied("Requisitions can only be created for your authorized department.")
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        if not hospital or not Department.objects.filter(
+            id=serializer.validated_data["department_id"], hospital=hospital, is_active=True
+        ).exists():
+            raise PermissionDenied("Select an active department in your hospital.")
         code, data = _execute_optional_idempotent(
             request=request,
             scope="procurement.requisition.create",
@@ -653,7 +704,7 @@ class PurchaseRequisitionDetailView(RequisitionDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "requisitions", PermissionAction.VIEW
         )
-        queryset = PurchaseRequisition.objects.select_related(
+        queryset = _visible_requisitions(request).select_related(
             "department", "requested_by"
         ).prefetch_related("lines")
         if authorized_department_id is not None:
@@ -681,7 +732,7 @@ class PurchaseRequisitionSubmitView(RequisitionDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "requisitions", PermissionAction.UPDATE
         )
-        queryset = PurchaseRequisition.objects.all()
+        queryset = _visible_requisitions(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(department_id=authorized_department_id)
         requisition = get_object_or_404(queryset, id=requisition_id)
@@ -711,7 +762,7 @@ class PurchaseRequisitionApproveView(RequisitionDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "requisitions", PermissionAction.APPROVE
         )
-        queryset = PurchaseRequisition.objects.all()
+        queryset = _visible_requisitions(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(department_id=authorized_department_id)
         requisition = get_object_or_404(queryset, id=requisition_id)
@@ -761,7 +812,7 @@ class PurchaseRequisitionRejectView(RequisitionDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "requisitions", PermissionAction.APPROVE
         )
-        queryset = PurchaseRequisition.objects.all()
+        queryset = _visible_requisitions(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(department_id=authorized_department_id)
         requisition = get_object_or_404(queryset, id=requisition_id)
@@ -792,7 +843,7 @@ class PurchaseRequisitionCancelView(RequisitionDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "requisitions", PermissionAction.UPDATE
         )
-        queryset = PurchaseRequisition.objects.all()
+        queryset = _visible_requisitions(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(department_id=authorized_department_id)
         requisition = get_object_or_404(queryset, id=requisition_id)
@@ -832,10 +883,15 @@ class RfqListCreateView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.VIEW
         )
-        qs = RequestForQuotation.objects.prefetch_related("invited_suppliers")
+        qs = RequestForQuotation.objects.filter(requisition__in=_visible_requisitions(request)).select_related(
+            "requisition"
+        ).prefetch_related("invited_suppliers")
         req_id = request.query_params.get("requisition_id")
         if req_id:
             qs = qs.filter(requisition_id=req_id)
+        status_filter = request.query_params.get("status")
+        if status_filter:
+            qs = qs.filter(status=status_filter)
         if authorized_department_id is not None:
             qs = qs.filter(requisition__department_id=authorized_department_id)
         return paginate_queryset(qs, request, RequestForQuotationSerializer)
@@ -858,12 +914,21 @@ class RfqListCreateView(RequisitionReferenceScopeMixin, APIView):
             department_id=authorized_department_id,
         ).exists():
             raise PermissionDenied("RFQs are limited to your authorized department.")
-        rfq = create_rfq(request=request, data=dict(serializer.validated_data))
-        return api_success(
-            RequestForQuotationSerializer(rfq).data,
-            request=request,
-            status=status.HTTP_201_CREATED,
+        if not _visible_requisitions(request).filter(id=serializer.validated_data["requisition_id"]).exists():
+            raise PermissionDenied("Select a requisition in your hospital.")
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        supplier_ids = set(serializer.validated_data.get("invited_supplier_ids", []))
+        if Supplier.objects.filter(id__in=supplier_ids, is_active=True).filter(
+            Q(hospital=hospital) | Q(hospital__isnull=True)
+        ).count() != len(supplier_ids):
+            raise PermissionDenied("Select active suppliers available to your hospital.")
+        code, data = _execute_optional_idempotent(
+            request=request, scope="procurement.rfq.create", payload=request.data,
+            work_fn=lambda: (status.HTTP_201_CREATED, RequestForQuotationSerializer(
+                create_rfq(request=request, data=dict(serializer.validated_data))
+            ).data),
         )
+        return api_success(data, request=request, status=code)
 
 
 class RfqCloseView(RequisitionReferenceScopeMixin, APIView):
@@ -885,7 +950,7 @@ class RfqCloseView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.CREATE
         )
-        qs = RequestForQuotation.objects.all()
+        qs = RequestForQuotation.objects.filter(requisition__in=_visible_requisitions(request))
         if authorized_department_id is not None:
             qs = qs.filter(requisition__department_id=authorized_department_id)
         rfq = get_object_or_404(qs, id=rfq_id)
@@ -919,7 +984,7 @@ class SupplierQuotationListCreateView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.VIEW
         )
-        queryset = SupplierQuotation.objects.select_related(
+        queryset = SupplierQuotation.objects.filter(requisition__in=_visible_requisitions(request)).select_related(
             "supplier", "requisition", "rfq"
         ).prefetch_related("lines__requisition_line")
         requisition_id = request.query_params.get("requisition_id")
@@ -931,6 +996,9 @@ class SupplierQuotationListCreateView(RequisitionReferenceScopeMixin, APIView):
             queryset = queryset.filter(requisition_id=requisition_id)
         elif authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
+        selected = parse_bool_param(request, "selected")
+        if selected is not None:
+            queryset = queryset.filter(is_selected=selected)
         return paginate_queryset(queryset, request, SupplierQuotationSerializer)
 
     @extend_schema(
@@ -951,12 +1019,20 @@ class SupplierQuotationListCreateView(RequisitionReferenceScopeMixin, APIView):
             department_id=authorized_department_id,
         ).exists():
             raise PermissionDenied("Quotations can only be recorded for your authorized department.")
-        quotation = create_quotation(request=request, data=dict(serializer.validated_data))
-        return api_success(
-            SupplierQuotationSerializer(quotation).data,
-            request=request,
-            status=status.HTTP_201_CREATED,
+        if not _visible_requisitions(request).filter(id=serializer.validated_data["requisition_id"]).exists():
+            raise PermissionDenied("Select a requisition in your hospital.")
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        if not Supplier.objects.filter(id=serializer.validated_data["supplier_id"], is_active=True).filter(
+            Q(hospital=hospital) | Q(hospital__isnull=True)
+        ).exists():
+            raise PermissionDenied("Select an active supplier available to your hospital.")
+        code, data = _execute_optional_idempotent(
+            request=request, scope="procurement.quotation.create", payload=request.data,
+            work_fn=lambda: (status.HTTP_201_CREATED, SupplierQuotationSerializer(
+                create_quotation(request=request, data=dict(serializer.validated_data))
+            ).data),
         )
+        return api_success(data, request=request, status=code)
 
 
 class QuotationSelectView(RequisitionReferenceScopeMixin, APIView):
@@ -978,7 +1054,7 @@ class QuotationSelectView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.CREATE
         )
-        qs = SupplierQuotation.objects.all()
+        qs = SupplierQuotation.objects.filter(requisition__in=_visible_requisitions(request))
         if authorized_department_id is not None:
             qs = qs.filter(requisition__department_id=authorized_department_id)
         quotation = get_object_or_404(qs, id=quotation_id)
@@ -1005,11 +1081,21 @@ class QuotationComparisonView(RequisitionReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "quotations", PermissionAction.VIEW
         )
-        queryset = PurchaseRequisition.objects.all()
+        queryset = _visible_requisitions(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(department_id=authorized_department_id)
         requisition = get_object_or_404(queryset, id=requisition_id)
         return api_success(compare_quotations(requisition), request=request)
+
+
+def _visible_purchase_orders(request):
+    hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+    if not hospital:
+        return PurchaseOrder.objects.none()
+    return PurchaseOrder.objects.filter(
+        Q(requisition__department__hospital=hospital)
+        | Q(requisition__isnull=True, supplier__hospital=hospital)
+    )
 
 
 class PurchaseOrderListCreateView(PurchaseOrderReferenceScopeMixin, APIView):
@@ -1038,7 +1124,7 @@ class PurchaseOrderListCreateView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.VIEW
         )
-        queryset = PurchaseOrder.objects.select_related(
+        queryset = _visible_purchase_orders(request).select_related(
             "supplier", "requisition", "quotation", "target_store"
         ).prefetch_related("lines")
         if authorized_department_id is not None:
@@ -1062,6 +1148,27 @@ class PurchaseOrderListCreateView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.CREATE
         )
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        data = serializer.validated_data
+        supplier = Supplier.objects.filter(id=data["supplier_id"], is_active=True).filter(
+            Q(hospital=hospital) | Q(hospital__isnull=True)
+        ).first()
+        if not hospital or not supplier:
+            raise PermissionDenied("Select a supplier available to your hospital.")
+        requisition_id = data.get("requisition_id")
+        quotation_id = data.get("quotation_id")
+        if requisition_id and not _visible_requisitions(request).filter(id=requisition_id).exists():
+            raise PermissionDenied("Select a requisition in your hospital.")
+        if quotation_id and not SupplierQuotation.objects.filter(
+            id=quotation_id, requisition__in=_visible_requisitions(request)
+        ).exists():
+            raise PermissionDenied("Select a quotation in your hospital.")
+        if not requisition_id and not quotation_id and supplier.hospital_id != hospital.id:
+            raise PermissionDenied("Unlinked orders require a supplier assigned to your hospital.")
+        if data.get("target_store_id") and not Store.objects.filter(
+            id=data["target_store_id"], is_active=True
+        ).filter(Q(hospital=hospital) | Q(hospital__isnull=True)).exists():
+            raise PermissionDenied("Select a store available to your hospital.")
         if authorized_department_id is not None:
             requisition_id = serializer.validated_data.get("requisition_id")
             quotation_id = serializer.validated_data.get("quotation_id")
@@ -1111,7 +1218,7 @@ class PurchaseOrderDetailView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.VIEW
         )
-        queryset = PurchaseOrder.objects.select_related(
+        queryset = _visible_purchase_orders(request).select_related(
             "supplier", "requisition", "quotation", "target_store"
         ).prefetch_related("lines")
         if authorized_department_id is not None:
@@ -1139,7 +1246,7 @@ class PurchaseOrderSubmitView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.UPDATE
         )
-        queryset = PurchaseOrder.objects.all()
+        queryset = _visible_purchase_orders(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
         order = get_object_or_404(queryset, id=order_id)
@@ -1166,7 +1273,7 @@ class PurchaseOrderApproveView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.APPROVE
         )
-        queryset = PurchaseOrder.objects.all()
+        queryset = _visible_purchase_orders(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
         order = get_object_or_404(queryset, id=order_id)
@@ -1216,7 +1323,7 @@ class PurchaseOrderRejectView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.APPROVE
         )
-        queryset = PurchaseOrder.objects.all()
+        queryset = _visible_purchase_orders(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
         order = get_object_or_404(queryset, id=order_id)
@@ -1247,7 +1354,7 @@ class PurchaseOrderCancelView(PurchaseOrderReferenceScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "purchase_orders", PermissionAction.UPDATE
         )
-        queryset = PurchaseOrder.objects.all()
+        queryset = _visible_purchase_orders(request)
         if authorized_department_id is not None:
             queryset = queryset.filter(requisition__department_id=authorized_department_id)
         order = get_object_or_404(queryset, id=order_id)
@@ -1259,6 +1366,22 @@ class PurchaseOrderCancelView(PurchaseOrderReferenceScopeMixin, APIView):
             reason=serializer.validated_data.get("notes", ""),
         )
         return api_success(PurchaseOrderSerializer(updated).data, request=request)
+
+
+class GoodsReceiptStoreLookupView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = WORKSPACE
+    allowed_role_codes = ROLES
+    required_permissions = [("FR-PRO", "goods_receipts", PermissionAction.CREATE)]
+
+    @extend_schema(summary="List hospital stores available for goods receipts", responses={200: dict}, tags=["Procurement"])
+    def get(self, request):
+        department_id = _authorized_department_id(request, "goods_receipts", PermissionAction.CREATE)
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        stores = Store.objects.filter(hospital=hospital, is_active=True) if hospital else Store.objects.none()
+        if department_id:
+            stores = stores.filter(Q(department_id=department_id) | Q(department__isnull=True))
+        return api_success([{"id": str(s.id), "store_code": s.store_code, "name": s.name} for s in stores], request=request)
 
 
 class GoodsReceiptListCreateView(GoodsReceiptDepartmentScopeMixin, APIView):
@@ -1287,12 +1410,12 @@ class GoodsReceiptListCreateView(GoodsReceiptDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "goods_receipts", PermissionAction.VIEW
         )
-        queryset = GoodsReceipt.objects.select_related(
-            "purchase_order", "received_by", "target_store"
+        queryset = GoodsReceipt.objects.filter(purchase_order__in=_visible_purchase_orders(request)).select_related(
+            "purchase_order__supplier", "received_by", "target_store"
         ).prefetch_related("lines__purchase_order_line")
         purchase_order_id = request.query_params.get("purchase_order_id")
         if purchase_order_id:
-            if authorized_department_id is not None and not PurchaseOrder.objects.filter(
+            if authorized_department_id is not None and not _visible_purchase_orders(request).filter(
                 id=purchase_order_id, requisition__department_id=authorized_department_id
             ).exists():
                 raise PermissionDenied("Goods receipts are limited to your authorized department.")
@@ -1301,6 +1424,9 @@ class GoodsReceiptListCreateView(GoodsReceiptDepartmentScopeMixin, APIView):
             queryset = queryset.filter(
                 purchase_order__requisition__department_id=authorized_department_id
             )
+        inspection_status = request.query_params.get("inspection_status")
+        if inspection_status:
+            queryset = queryset.filter(lines__inspection_status=inspection_status).distinct()
         return paginate_queryset(queryset, request, GoodsReceiptSerializer)
 
     @extend_schema(
@@ -1316,13 +1442,22 @@ class GoodsReceiptListCreateView(GoodsReceiptDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "goods_receipts", PermissionAction.CREATE
         )
-        if authorized_department_id is not None and not PurchaseOrder.objects.filter(
+        if authorized_department_id is not None and not _visible_purchase_orders(request).filter(
             id=serializer.validated_data["purchase_order_id"],
             requisition__department_id=authorized_department_id,
         ).exists():
             raise PermissionDenied(
                 "Goods receipts require a purchase order from your authorized department."
             )
+        if not _visible_purchase_orders(request).filter(id=serializer.validated_data["purchase_order_id"]).exists():
+            raise PermissionDenied("Select a purchase order in your hospital.")
+        store_id = serializer.validated_data.get("target_store_id")
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        stores = Store.objects.filter(id=store_id, hospital=hospital, is_active=True)
+        if authorized_department_id is not None:
+            stores = stores.filter(Q(department_id=authorized_department_id) | Q(department__isnull=True))
+        if store_id and not stores.exists():
+            raise PermissionDenied("Select an active store in your hospital.")
         code, data = _execute_optional_idempotent(
             request=request,
             scope="procurement.grn.create",
@@ -1360,8 +1495,8 @@ class GoodsReceiptDetailView(GoodsReceiptDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "goods_receipts", PermissionAction.VIEW
         )
-        queryset = GoodsReceipt.objects.select_related(
-            "purchase_order", "received_by", "target_store"
+        queryset = GoodsReceipt.objects.filter(purchase_order__in=_visible_purchase_orders(request)).select_related(
+            "purchase_order__supplier", "received_by", "target_store"
         ).prefetch_related("lines__purchase_order_line")
         if authorized_department_id is not None:
             queryset = queryset.filter(
@@ -1390,7 +1525,7 @@ class GoodsReceiptInspectView(GoodsReceiptDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "inspections", PermissionAction.CREATE
         )
-        queryset = GoodsReceipt.objects.all()
+        queryset = GoodsReceipt.objects.filter(purchase_order__in=_visible_purchase_orders(request))
         if authorized_department_id is not None:
             queryset = queryset.filter(
                 purchase_order__requisition__department_id=authorized_department_id
@@ -1437,7 +1572,7 @@ class GoodsReceiptPostInventoryView(GoodsReceiptDepartmentScopeMixin, APIView):
         authorized_department_id = _authorized_department_id(
             request, "goods_receipts", PermissionAction.CREATE
         )
-        queryset = GoodsReceipt.objects.all()
+        queryset = GoodsReceipt.objects.filter(purchase_order__in=_visible_purchase_orders(request))
         if authorized_department_id is not None:
             queryset = queryset.filter(
                 purchase_order__requisition__department_id=authorized_department_id
@@ -1456,6 +1591,54 @@ class GoodsReceiptPostInventoryView(GoodsReceiptDepartmentScopeMixin, APIView):
             ),
         )
         return api_success(data, request=request, status=code)
+
+
+class PurchaseReturnOptionsView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = WORKSPACE
+    allowed_role_codes = ROLES
+    required_permissions = [
+        ("FR-PRO", "returns", PermissionAction.CREATE),
+        ("FR-PRO", "goods_receipts", PermissionAction.VIEW),
+    ]
+
+    def get_permission_department_id(self, request):
+        return GoodsReceipt.objects.filter(id=self.kwargs["receipt_id"]).values_list(
+            "purchase_order__requisition__department_id", flat=True
+        ).first()
+
+    @extend_schema(summary="Get remaining returnable quantities for a receipt", responses={200: dict}, tags=["Procurement"])
+    def get(self, request, receipt_id):
+        try:
+            department_id = _authorized_department_id(request, "returns", PermissionAction.CREATE)
+        except PermissionDenied:
+            department_id = _authorized_department_id(request, "goods_receipts", PermissionAction.CREATE)
+        receipts = GoodsReceipt.objects.filter(purchase_order__in=_visible_purchase_orders(request))
+        if department_id is not None:
+            receipts = receipts.filter(purchase_order__requisition__department_id=department_id)
+        receipt = get_object_or_404(receipts, id=receipt_id)
+        lines = list(receipt.lines.select_related("purchase_order_line").order_by("id"))
+        used = {
+            (r["goods_receipt_line_id"], r["return_source"]): r["total"]
+            for r in PurchaseReturnLine.objects.filter(goods_receipt_line__in=lines)
+            .values("goods_receipt_line_id", "return_source").annotate(total=Sum("quantity_returned"))
+        }
+        options = []
+        for line in lines:
+            if line.inspection_status == "pending":
+                continue
+            capacities = {
+                "rejected": line.rejected_quantity,
+                "quarantined": line.quarantined_quantity,
+            }
+            if line.inventory_posted and line.inventory_batch_id:
+                capacities["accepted"] = line.effective_accepted_quantity()
+            sources = {source: str(max(capacity - used.get((line.id, source), 0), 0))
+                       for source, capacity in capacities.items() if capacity - used.get((line.id, source), 0) > 0}
+            if sources:
+                options.append({"id": str(line.id), "description": line.purchase_order_line.description,
+                                "unit_of_measure": line.purchase_order_line.unit_of_measure, "sources": sources})
+        return api_success(options, request=request)
 
 
 class PurchaseReturnDepartmentScopeMixin:
@@ -1517,9 +1700,15 @@ class PurchaseReturnListCreateView(PurchaseReturnDepartmentScopeMixin, APIView):
             authorized_department_id = _authorized_department_id(
                 request, "goods_receipts", PermissionAction.VIEW
             )
-        qs = PurchaseReturn.objects.prefetch_related("lines")
+        qs = PurchaseReturn.objects.filter(purchase_order__in=_visible_purchase_orders(request)).select_related(
+            "goods_receipt", "purchase_order", "supplier"
+        ).prefetch_related("lines__goods_receipt_line__purchase_order_line")
         if authorized_department_id is not None:
             qs = qs.filter(purchase_order__requisition__department_id=authorized_department_id)
+        if request.query_params.get("status"):
+            qs = qs.filter(status=request.query_params["status"])
+        if request.query_params.get("goods_receipt_id"):
+            qs = qs.filter(goods_receipt_id=request.query_params["goods_receipt_id"])
         return paginate_queryset(qs, request, PurchaseReturnSerializer)
 
     @extend_schema(
@@ -1540,6 +1729,9 @@ class PurchaseReturnListCreateView(PurchaseReturnDepartmentScopeMixin, APIView):
             authorized_department_id = _authorized_department_id(
                 request, "goods_receipts", PermissionAction.CREATE
             )
+        if not GoodsReceipt.objects.filter(purchase_order__in=_visible_purchase_orders(request),
+                                          id=serializer.validated_data["goods_receipt_id"]).exists():
+            raise PermissionDenied("Select a goods receipt in your hospital.")
         if authorized_department_id is not None and not GoodsReceipt.objects.filter(
             id=serializer.validated_data["goods_receipt_id"],
             purchase_order__requisition__department_id=authorized_department_id,
@@ -1586,7 +1778,9 @@ class PurchaseReturnDetailView(PurchaseReturnDepartmentScopeMixin, APIView):
             authorized_department_id = _authorized_department_id(
                 request, "goods_receipts", PermissionAction.VIEW
             )
-        qs = PurchaseReturn.objects.prefetch_related("lines")
+        qs = PurchaseReturn.objects.filter(purchase_order__in=_visible_purchase_orders(request)).select_related(
+            "goods_receipt", "purchase_order", "supplier"
+        ).prefetch_related("lines__goods_receipt_line__purchase_order_line")
         if authorized_department_id is not None:
             qs = qs.filter(purchase_order__requisition__department_id=authorized_department_id)
         ret = get_object_or_404(qs, id=return_id)
@@ -1620,7 +1814,7 @@ class PurchaseReturnDispatchView(PurchaseReturnDepartmentScopeMixin, APIView):
             authorized_department_id = _authorized_department_id(
                 request, "goods_receipts", PermissionAction.CREATE
             )
-        qs = PurchaseReturn.objects.all()
+        qs = PurchaseReturn.objects.filter(purchase_order__in=_visible_purchase_orders(request))
         if authorized_department_id is not None:
             qs = qs.filter(purchase_order__requisition__department_id=authorized_department_id)
         ret = get_object_or_404(qs, id=return_id)
@@ -1888,3 +2082,127 @@ class ProcurementReconciliationView(APIView):
             },
             request=request,
         )
+
+
+class ProcurementExportView(APIView):
+    def get_permission_department_id(self, request):
+        return _grant_department_for_permission(request)
+
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain", "management", "finance")
+    allowed_role_codes = ROLES
+    required_permissions = [("FR-PRO", "reports", PermissionAction.VIEW)]
+    audit_module_code = "FR-PRO"
+    audit_resource_type = "ProcurementReport"
+
+    @extend_schema(
+        operation_id="api_v1_procurement_report_export",
+        summary="Export authorized Procurement records as PDF or Excel",
+        parameters=[
+            OpenApiParameter("file_type", OpenApiTypes.STR, OpenApiParameter.QUERY, enum=["pdf", "xlsx"]),
+            OpenApiParameter("date_from", OpenApiTypes.DATE, OpenApiParameter.QUERY),
+            OpenApiParameter("date_to", OpenApiTypes.DATE, OpenApiParameter.QUERY),
+        ],
+        responses={200: OpenApiTypes.BINARY, 400: dict, 401: dict, 403: dict},
+        tags=["Procurement"],
+    )
+    def get(self, request, resource: str):
+        if resource not in ("requisitions", "orders", "goods-receipts", "returns", "supplier-invoices"):
+            raise ValidationError({"resource": "Unsupported procurement export resource."})
+        fmt = request.query_params.get("file_type", "pdf")
+        if fmt not in ("pdf", "xlsx"):
+            raise ValidationError({"file_type": "file_type must be pdf or xlsx."})
+        from rest_framework import serializers
+
+        class ExportDatesSerializer(serializers.Serializer):
+            date_from = serializers.DateField(required=False)
+            date_to = serializers.DateField(required=False)
+
+            def validate(self, attrs):
+                if attrs.get("date_from") and attrs.get("date_to") and attrs["date_from"] > attrs["date_to"]:
+                    raise ValidationError({"date_to": "Must be on or after date_from."})
+                return attrs
+
+        dates = ExportDatesSerializer(data=request.query_params)
+        dates.is_valid(raise_exception=True)
+        date_from = dates.validated_data.get("date_from")
+        date_to = dates.validated_data.get("date_to")
+
+        def in_period(queryset, field):
+            if date_from:
+                queryset = queryset.filter(**{field + "__gte": date_from})
+            if date_to:
+                queryset = queryset.filter(**{field + "__lte": date_to})
+            return queryset
+
+        dept_id = _authorized_department_id(request, "purchase_orders", PermissionAction.VIEW)
+        hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        if hospital is None:
+            raise PermissionDenied("An active hospital assignment is required.")
+        visible_orders = _visible_purchase_orders(request)
+
+        if resource == "requisitions":
+            qs = _visible_requisitions(request).select_related("department")
+            qs = in_period(qs, "created_at__date")
+            if dept_id:
+                qs = qs.filter(department_id=dept_id)
+            headers = ["Requisition #", "Department", "Status", "Needed By", "Justification"]
+            rows = [[r.requisition_number, r.department.name, r.status, str(r.needed_by or ""), r.justification[:80]] for r in qs[:10000]]
+        elif resource == "orders":
+            qs = in_period(visible_orders.select_related("supplier"), "created_at__date")
+            if dept_id:
+                qs = qs.filter(requisition__department_id=dept_id)
+            headers = ["PO #", "Supplier", "Status", "Receipt Status", "Total Amount"]
+            rows = [[o.po_number, o.supplier.name, o.status, o.receipt_status, str(o.total_amount)] for o in qs[:10000]]
+        elif resource == "goods-receipts":
+            qs = GoodsReceipt.objects.select_related("purchase_order").filter(purchase_order__in=visible_orders)
+            qs = in_period(qs, "received_at__date")
+            if dept_id:
+                qs = qs.filter(purchase_order__requisition__department_id=dept_id)
+            headers = ["GRN #", "PO #", "Status", "Delivery Ref", "Received At"]
+            rows = [[g.grn_number, g.purchase_order.po_number, g.status, g.delivery_reference, g.received_at.isoformat()] for g in qs[:10000]]
+        elif resource == "returns":
+            qs = PurchaseReturn.objects.select_related("supplier", "purchase_order").filter(purchase_order__in=visible_orders)
+            qs = in_period(qs, "created_at__date")
+            if dept_id:
+                qs = qs.filter(purchase_order__requisition__department_id=dept_id)
+            headers = ["Return #", "PO #", "Supplier", "Status", "Reason"]
+            rows = [[r.return_number, r.purchase_order.po_number, r.supplier.name, r.status, r.reason[:80]] for r in qs[:10000]]
+        else:
+            qs = SupplierInvoice.objects.select_related("supplier", "purchase_order").filter(purchase_order__in=visible_orders)
+            qs = in_period(qs, "invoice_date")
+            if dept_id:
+                qs = qs.filter(purchase_order__requisition__department_id=dept_id)
+            headers = ["Invoice #", "PO #", "Supplier", "Match Status", "Submitted Amount"]
+            rows = [[i.invoice_number, i.purchase_order.po_number, i.supplier.name, i.match_status, str(i.submitted_amount)] for i in qs[:10000]]
+
+        from apps.reporting.exports import build_reporting_pdf, build_reporting_xlsx
+        from apps.common.audit import record_audit_event
+        from apps.audit.models import AuditOutcome
+        import uuid as _uuid
+
+        ref = str(_uuid.uuid4())
+        hospital_name = hospital.hospital_name if hospital else "NextCare Hospital"
+        kwargs = dict(
+            hospital_name=hospital_name,
+            report_title=f"Procurement {resource.replace('-', ' ').title()} Report",
+            export_reference=ref,
+            metadata_rows=[("Row count", str(len(rows))), ("From", str(date_from or "All dates")), ("To", str(date_to or "All dates"))],
+            sections=[{"title": f"Procurement {resource}", "headers": headers, "rows": rows}],
+            privacy_notice="Confidential. Authorized hospital use only.",
+        )
+        data = build_reporting_pdf(**kwargs, hospital_lines=[]) if fmt == "pdf" else build_reporting_xlsx(**kwargs)
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=request.active_grant.user_role.role.code,
+            action="procurement.report.exported",
+            module_code="FR-PRO",
+            resource_type="ProcurementReport",
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={"resource": resource, "format": fmt, "count": len(rows), "date_from": str(date_from or ""), "date_to": str(date_to or ""), "reference": ref},
+        )
+        response = HttpResponse(data, content_type="application/pdf" if fmt == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        response["Content-Disposition"] = f'attachment; filename="procurement-{resource}.{fmt}"'
+        response["Cache-Control"] = "no-store"
+        return response

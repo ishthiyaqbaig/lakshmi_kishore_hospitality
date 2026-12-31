@@ -83,7 +83,14 @@ class PatientCollectionView(APIView):
     audit_resource_type = "Patient"
 
     def get_permission_department_id(self, request):
-        return request.query_params.get("department_id") or None
+        requested = request.query_params.get("department_id")
+        if requested:
+            return requested
+        session = getattr(request, "auth", None)
+        grant = getattr(session, "active_grant", None)
+        if request.method == "GET" and grant and grant.user_role.role.code == "R-03":
+            return grant.user_role.department_id
+        return None
 
     @extend_schema(
         summary="Search patient directory",
@@ -166,8 +173,14 @@ class PatientDetailView(APIView):
     audit_resource_type = "Patient"
 
     def get_permission_department_id(self, request):
-        if request.method.upper() == "GET":
-            return request.query_params.get("department_id") or None
+        if request.method != "GET":
+            return None
+        requested = request.query_params.get("department_id")
+        if requested:
+            return requested
+        grant = getattr(getattr(request, "auth", None), "active_grant", None)
+        if grant and grant.user_role.role.code == "R-03":
+            return grant.user_role.department_id
         return None
 
     @extend_schema(

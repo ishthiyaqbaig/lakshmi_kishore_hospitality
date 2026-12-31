@@ -1057,7 +1057,7 @@ export function PrescriptionPanel({
     setDownloadingPdfId(rx.id);
     setActionError(null);
     try {
-      const blob = await downloadPrescriptionPdfApi(rx.id, true);
+      const blob = await (language === "en" ? downloadPrescriptionPdfApi(rx.id, true) : downloadPrescriptionPdfApi(rx.id, true, language));
       if (
         typeof URL !== "undefined" &&
         typeof URL.createObjectURL === "function"

@@ -39,7 +39,7 @@ def validate_sterile_batch_for_ot(
     if distribution is None:
         return {"status": "failed", "details": {"reason": "HOSPITAL_DELIVERY_NOT_ACKNOWLEDGED"}}
 
-    if batch.cycle_status == CycleStatus.RECALLED:
+    if batch.cycle_status == CycleStatus.RECALLED or package.assembly_status == AssemblyStatus.RECALLED:
         return {"status": "recalled", "details": {"reason": "BATCH_RECALLED"}}
     if (
         batch.cycle_status != CycleStatus.RELEASED
@@ -47,13 +47,19 @@ def validate_sterile_batch_for_ot(
         or batch.released_at is None
         or batch.completed_at is None
         or not (
-        batch.physical_params_ok
-        and batch.chemical_indicator_result == IndicatorResult.PASS
-        and batch.biological_indicator_result
-        in {IndicatorResult.PASS, IndicatorResult.NOT_REQUIRED}
-        and package.assembly_status == AssemblyStatus.STERILE_STORED
+            batch.physical_params_ok
+            and batch.chemical_indicator_result == IndicatorResult.PASS
+            and batch.biological_indicator_result
+            in {IndicatorResult.PASS, IndicatorResult.NOT_REQUIRED}
+            and package.assembly_status in {AssemblyStatus.STERILE_STORED, AssemblyStatus.ISSUED}
         )
     ):
+        if package.assembly_status == AssemblyStatus.EXPIRED:
+            return {
+                "status": "expired",
+                "sterilized_at": batch.completed_at,
+                "details": {"reason": "PACK_EXPIRED"},
+            }
         return {
             "status": "failed",
             "details": {"reason": "STERILIZATION_RELEASE_NOT_VERIFIED"},

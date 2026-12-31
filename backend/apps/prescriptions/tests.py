@@ -643,6 +643,22 @@ def test_rx_draft_finalize_snapshots_immutability_pdf_and_controlled_cancel():
     assert phm.get(f"/api/v1/prescriptions/{rx_id}/").status_code == 403
     assert phm.get(f"/api/v1/prescriptions/{rx_id}/pdf/").status_code == 403
 
+    from unittest.mock import patch
+    from apps.administration.presentation_models import DocumentPresentationVersion
+    from apps.common.regional_pdf import render_regional_pdf
+    from apps.prescriptions.models import Prescription
+    rx = Prescription.objects.get(id=rx_id)
+    DocumentPresentationVersion.objects.create(
+        hospital=rx.patient.hospital, kind="prescription", language="hi", version=1,
+        footer="Synthetic prescription {document_number}", reason="Synthetic test",
+        created_by=fx["doc_user_1"],
+    )
+    with patch("apps.common.regional_pdf.render_regional_pdf", wraps=render_regional_pdf) as renderer:
+        regional = doc1.get(f"/api/v1/prescriptions/{rx_id}/pdf/?language=hi")
+    assert regional.status_code == 200 and regional.content.startswith(b"%PDF-")
+    assert renderer.call_args.kwargs["presentation"]["footer"] == f"Synthetic prescription {rx.prescription_number}"
+    assert phm.get(f"/api/v1/prescriptions/{rx_id}/pdf/?language=hi").status_code == 403
+
     # Update draft with valid medicine item + clinical instructions
     patch_res = doc1.patch(
         f"/api/v1/prescriptions/{rx_id}/",

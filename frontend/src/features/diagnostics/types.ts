@@ -157,6 +157,8 @@ export interface LabSample {
   rejection_reason: string;
   collection_notes: string;
   recollects_sample: string | null;
+  active_result_id?: string | null;
+  active_result_status?: LabResultStatus | null;
 }
 
 export interface LabResultHistory {
@@ -172,6 +174,8 @@ export interface LabResult {
   encounter_id: string | null;
   test_name: string;
   patient_uhid: string;
+  result_type?: "numeric" | "text" | "qualitative";
+  result_options?: string[];
   result_value: string;
   numeric_value: string | null;
   unit: string;
@@ -186,6 +190,9 @@ export interface LabResult {
   entered_at: string;
   processing_notes: string;
   result_version: number;
+  is_acknowledged?: boolean;
+  acknowledged_at?: string | null;
+  acknowledged_by_name?: string | null;
 }
 
 export interface LabReportVersion {
@@ -223,3 +230,19 @@ export type LabPaginationMeta = {
   next: string | null;
   previous: string | null;
 };
+
+export interface LabTurnaroundRow {
+  report_number: string;
+  order_number: string;
+  released_at: string;
+  turnaround_minutes: number;
+}
+
+export interface LabWorkloadRow {
+  assigned_technician_id: string | null;
+  assigned_technician__first_name: string | null;
+  assigned_technician__last_name: string | null;
+  total_items: number;
+  pending_items: number;
+  completed_items: number;
+}

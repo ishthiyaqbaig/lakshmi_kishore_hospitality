@@ -11,6 +11,7 @@ export interface DepartmentIssueRequestRecord {
   requested_quantity: string;
   issued_quantity: string;
   status: IssueRequestStatus;
+  priority?: "normal" | "urgent";
   justification: string;
   reviewed_by_id: string | null;
   reviewed_at: string | null;
@@ -20,7 +21,7 @@ export interface DepartmentIssueRequestRecord {
 
 export interface IssueRequestDecision { note?: string; }
 export interface VerificationLineInput { stock_batch_id: string; counted_quantity: string; remarks?: string; }
-export interface VerificationCreateInput { store_id: string; verification_type: "scheduled" | "ad_hoc"; scheduled_for?: string; counted_by_id?: string; notes?: string; lines: VerificationLineInput[]; }
+export interface VerificationCreateInput { store_id: string; verification_type: "scheduled" | "ad_hoc"; scheduled_for?: string; counted_by_id?: string; notes?: string; submit_immediately?: boolean; lines: VerificationLineInput[]; }
 export interface VerificationReviewInput { approve: boolean; notes?: string; }
 
 /** Canonical, idempotency-aware departmental requisition decision APIs. */
@@ -32,6 +33,12 @@ export function approveIssueRequest(id: string, body: IssueRequestDecision, idem
 
 export function rejectIssueRequest(id: string, reason: string, idempotencyKey: string) {
   return apiRequestLive<DepartmentIssueRequestRecord>(`/inventory/requests/${id}/reject/`, {
+    method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify({ reason }),
+  });
+}
+
+export function cancelIssueRequest(id: string, reason: string, idempotencyKey: string) {
+  return apiRequestLive<DepartmentIssueRequestRecord>(`/inventory/requests/${id}/cancel/`, {
     method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify({ reason }),
   });
 }

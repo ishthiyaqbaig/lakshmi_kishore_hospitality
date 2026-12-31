@@ -92,6 +92,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     username = models.CharField(max_length=150, unique=True)
     email = models.EmailField(max_length=254, null=True, blank=True)
     phone = models.CharField(max_length=20, null=True, blank=True, db_index=True)
+    email_recovery_digest = models.CharField(max_length=64, blank=True, default="")
+    phone_recovery_digest = models.CharField(max_length=64, blank=True, default="")
     first_name = models.CharField(max_length=100)
     last_name = models.CharField(max_length=100, blank=True, default="")
     identity_type = models.CharField(
@@ -107,6 +109,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     last_login_at = models.DateTimeField(null=True, blank=True)
     password_changed_at = models.DateTimeField(null=True, blank=True)
     failed_login_count = models.PositiveIntegerField(default=0)
+    last_failed_login_at = models.DateTimeField(null=True, blank=True)
     locked_until = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -361,6 +364,9 @@ class MfaDevice(models.Model):
     method = models.CharField(max_length=30)
     label = models.CharField(max_length=100, blank=True, default="")
     secret_ref = models.CharField(max_length=255)
+    enrollment_attempts = models.PositiveSmallIntegerField(default=0)
+    last_counter = models.BigIntegerField(default=-1)
+    recovery_hashes = models.JSONField(default=list)
     verified_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -463,6 +469,9 @@ class BreakGlassEligibility(models.Model):
 
     class Meta:
         db_table = "iam_break_glass_eligibilities"
+
+
+from .break_glass_governance import BreakGlassGovernanceApproval  # noqa: E402,F401
 
 
 class BreakGlassEvent(models.Model):
@@ -572,3 +581,29 @@ class BreakGlassPolicy(models.Model):
     class Meta:
         db_table = "iam_break_glass_policies"
         constraints = [models.UniqueConstraint(fields=["hospital"], condition=models.Q(status="published"), name="uq_iam_one_published_bg_policy")]
+
+
+class MfaLoginChallenge(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    grant = models.ForeignKey(WorkspaceGrant, on_delete=models.CASCADE)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+
+class RecoveryContactChallenge(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="recovery_contact_challenges")
+    channel = models.CharField(max_length=10, choices=PasswordRecoveryChannel.choices)
+    contact_digest = models.CharField(max_length=64)
+    code_hash = models.CharField(max_length=255)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "iam_recovery_contact_challenges"
+
+from .role_policy_models import HospitalRolePermission  # noqa: E402,F401

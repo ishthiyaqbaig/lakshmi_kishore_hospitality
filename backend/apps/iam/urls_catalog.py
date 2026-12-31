@@ -1,6 +1,11 @@
+from .unlock_views import UserUnlockView
+from .mfa_admin import AdminMfaResetView
 from django.urls import path
 
+from .governance_views import BreakGlassGovernanceView
+from .oversight_views import BreakGlassOversightCapabilitiesView, BreakGlassGrantDetailView
 from .views import (
+    UserRoleBreakGlassEligibilityView,
     AdminWorkspaceCatalogView,
     BreakGlassActivateView,
     BreakGlassActiveView,
@@ -18,6 +23,8 @@ from .views import (
     PermissionListView,
     RoleListView,
     UserDetailView,
+    UserRoleBreakGlassEligibilityView,
+    UserActivityView,
     UserListView,
     UserRoleAssignmentDetailView,
     UserRoleAssignmentsView,
@@ -28,11 +35,18 @@ from .views import (
 )
 
 urlpatterns = [
+    path("break-glass/oversight/", BreakGlassOversightCapabilitiesView.as_view()),
+    path("break-glass/grants/<uuid:event_id>/", BreakGlassGrantDetailView.as_view()),
+    path("users/<uuid:user_id>/roles/<uuid:user_role_id>/break-glass-eligibility/", UserRoleBreakGlassEligibilityView.as_view()),
+    path("break-glass/policies/<uuid:policy_id>/governance/", BreakGlassGovernanceView.as_view()),
     path("roles/", RoleListView.as_view(), name="iam-roles-list"),
     path("permissions/", PermissionListView.as_view(), name="iam-permissions-list"),
     path("workspaces/", AdminWorkspaceCatalogView.as_view(), name="iam-workspaces-list"),
     path("users/", UserListView.as_view(), name="iam-users-list"),
+    path("users/<uuid:user_id>/activity/", UserActivityView.as_view(), name="iam-user-activity"),
     path("users/<uuid:user_id>/", UserDetailView.as_view(), name="iam-user-detail"),
+    path("users/<uuid:user_id>/roles/<uuid:user_role_id>/break-glass-eligibility/",
+         UserRoleBreakGlassEligibilityView.as_view(), name="iam-user-break-glass-eligibility"),
     path("users/<uuid:user_id>/roles/", UserRoleAssignmentsView.as_view(), name="iam-user-roles"),
     path(
         "users/<uuid:user_id>/roles/<uuid:user_role_id>/",
@@ -62,6 +76,8 @@ urlpatterns = [
         UserWorkspaceGrantDetailView.as_view(),
         name="iam-user-workspace-grant-detail",
     ),
+    path("users/<uuid:user_id>/unlock/", UserUnlockView.as_view(), name="iam-user-unlock"),
+    path("users/<uuid:user_id>/mfa/reset/", AdminMfaResetView.as_view(), name="iam-user-mfa-reset"),
     path("users/<uuid:user_id>/sessions/", UserSessionsView.as_view(), name="iam-user-sessions"),
     path(
         "users/<uuid:user_id>/sessions/<uuid:session_id>/revoke/",

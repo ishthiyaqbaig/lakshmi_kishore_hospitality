@@ -1,3 +1,6 @@
+import uuid
+
+from django.db import transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.utils.dateparse import parse_date
@@ -574,15 +577,41 @@ class FoodWastageListCreateView(APIView):
         ser = FoodWastageRecordSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         w_num, _, _ = allocate_sequence_number("DIE_WST", default_prefix="DIEW", default_padding=6)
-        rec = FoodWastageRecord(
-            **ser.validated_data,
-            wastage_number=w_num,
-            recorded_by_id=request.user.id,
-            created_by_id=request.user.id,
-            updated_by_id=request.user.id,
-        )
-        full_clean_drf(rec)
-        rec.save()
+        with transaction.atomic():
+            rec = FoodWastageRecord(
+                **ser.validated_data,
+                wastage_number=w_num,
+                recorded_by_id=request.user.id,
+                created_by_id=request.user.id,
+                updated_by_id=request.user.id,
+            )
+            full_clean_drf(rec)
+            rec.save()
+            inv_store_id = request.data.get("inventory_store_id")
+            inv_item_code = (request.data.get("inventory_item_code") or "").strip()
+            if inv_store_id and inv_item_code and not rec.inventory_adjustment_reference:
+                from apps.administration.models import HospitalProfile
+                from apps.inventory.contracts import consume_stock_for_department
+                from apps.inventory.models import Store
+
+                store = Store.objects.filter(id=inv_store_id, is_active=True).first()
+                hospital_id = store.hospital_id if store and store.hospital_id else HospitalProfile.objects.filter(is_active=True).values_list("id", flat=True).first()
+                if hospital_id:
+                    inv_res = consume_stock_for_department(
+                        hospital_id=hospital_id,
+                        store_id=store.id if store else inv_store_id,
+                        item_code=inv_item_code,
+                        quantity=rec.quantity_wasted,
+                        source_module="FR-DIE",
+                        reference_type="FoodWastageRecord",
+                        reference_id=rec.id,
+                        reference_number=rec.wastage_number,
+                        reason=f"Dietary wastage ({rec.reason})",
+                        actor_user_id=request.user.id,
+                        correlation_id=getattr(request, "request_id", None) or uuid.uuid4(),
+                    )
+                    rec.inventory_adjustment_reference = inv_res["movement_numbers"][0]
+                    rec.save(update_fields=["inventory_adjustment_reference", "updated_at"])
         return api_success(
             FoodWastageRecordSerializer(rec).data,
             request=request,

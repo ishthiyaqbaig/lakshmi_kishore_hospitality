@@ -35,6 +35,8 @@ type Props = {
   side: "ar" | "ap";
   canCreate: boolean;
   canCreateParty?: boolean;
+  canViewInvoices?: boolean;
+  canViewParties?: boolean;
   canApprove: boolean;
   canReport: boolean;
   canAllocate?: boolean;
@@ -70,6 +72,8 @@ export function FinanceSubledgerPanel({
   side,
   canCreate,
   canCreateParty = canCreate,
+  canViewInvoices = true,
+  canViewParties = true,
   canApprove,
   canReport,
   canAllocate = canCreate,
@@ -239,6 +243,8 @@ export function FinanceSubledgerPanel({
       canViewParties,
       canCreate,
       canReport,
+      canViewInvoices,
+      canViewParties,
       invoiceFrom,
       invoicePath,
       invoiceParty,

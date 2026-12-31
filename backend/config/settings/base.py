@@ -23,6 +23,12 @@ NEXTCARE_ENABLE_BREAK_GLASS = (
     in {"1", "true", "yes", "on"}
 )
 
+# Separate, default-off gate for independently approved administrative oversight.
+NEXTCARE_ENABLE_BREAK_GLASS_ADMIN_ACCESS = (
+    os.environ.get("NEXTCARE_ENABLE_BREAK_GLASS_ADMIN_ACCESS", "false").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+
 ALLOWED_HOSTS = [
     h.strip()
     for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
@@ -104,6 +110,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "apps.common.middleware.RequestIDMiddleware",
+    "apps.iam.session_middleware.SessionDeadlineMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -230,8 +237,17 @@ NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER = os.environ.get(
     "NEXTCARE_PASSWORD_RECOVERY_SMS_SENDER", ""
 ).strip()
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "")
+EMAIL_BACKEND = os.environ.get("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true").lower() == "true"
+EMAIL_USE_SSL = os.environ.get("EMAIL_USE_SSL", "false").lower() == "true"
+EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "15"))
 
 CORS_ALLOW_CREDENTIALS = True
+CORS_EXPOSE_HEADERS = ["X-NextCare-Session-Deadline", "X-Request-ID"]
 CORS_ALLOWED_ORIGINS = [
     o.strip()
     for o in os.environ.get(
@@ -765,6 +781,11 @@ CELERY_BEAT_SCHEDULE = {
         "kwargs": {"limit": OUTBOX_RECOVERY_BATCH_SIZE},
         "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
     },
+    "process-com-deliveries": {
+        "task": "apps.notifications.tasks.process_pending_deliveries",
+        "schedule": 30.0,
+        "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+    },
     "recover-pending-billing-charge-outbox": {
         "task": "apps.billing.tasks.consume_pending_charge_outbox",
         "schedule": float(OUTBOX_RECOVERY_INTERVAL_SECONDS),
@@ -777,13 +798,18 @@ CELERY_BEAT_SCHEDULE = {
         "kwargs": {"limit": OUTBOX_RECOVERY_BATCH_SIZE},
         "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
     },
+    "recover-pending-finance-inventory-outbox": {
+        "task": "apps.finance.tasks.consume_pending_inventory_outbox",
+        "schedule": float(OUTBOX_RECOVERY_INTERVAL_SECONDS),
+        "kwargs": {"limit": OUTBOX_RECOVERY_BATCH_SIZE},
+        "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+    },
     "enqueue-due-fr-sys-backup": {
         "task": "apps.audit.tasks.enqueue_due_fr_sys_backup",
         "schedule": float(FR_SYS_BACKUP_SCHEDULER_POLL_SECONDS),
         "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
     },
 }
-
 
 # Deployment-controlled evidence, never populated from invoice API input.
 def _billing_configuration(name):
@@ -828,3 +854,47 @@ if FINANCE_INTAKE_SCHEDULES:
         "task": "apps.finance.tasks.receive_billing", "schedule": float(OUTBOX_RECOVERY_INTERVAL_SECONDS),
         "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
     }
+# FR-COM provider configuration is supplied by deployment secrets. Never expose tokens.
+import json as _com_json
+NEXTCARE_COM_GATEWAYS = _com_json.loads(os.environ.get("NEXTCARE_COM_GATEWAYS_JSON", "{}"))
+if not isinstance(NEXTCARE_COM_GATEWAYS, dict):
+    raise RuntimeError("NEXTCARE_COM_GATEWAYS_JSON must be an object")
+
+# Scheduling offsets are explicitly configured by the hospital deployment.
+NEXTCARE_COM_APPOINTMENT_LEAD_MINUTES = int(os.environ.get("NEXTCARE_COM_APPOINTMENT_LEAD_MINUTES", "0"))
+# Comma-separated, hospital-approved reminder offsets. The legacy single offset remains supported.
+NEXTCARE_COM_APPOINTMENT_REMINDER_MINUTES = tuple(sorted({
+    int(value.strip()) for value in os.environ.get("NEXTCARE_COM_APPOINTMENT_REMINDER_MINUTES", "").split(",")
+    if value.strip()
+})) or ((NEXTCARE_COM_APPOINTMENT_LEAD_MINUTES,) if NEXTCARE_COM_APPOINTMENT_LEAD_MINUTES > 0 else ())
+if any(value <= 0 for value in NEXTCARE_COM_APPOINTMENT_REMINDER_MINUTES):
+    raise ValueError("Communication reminder offsets must be positive minutes.")
+
+NEXTCARE_COM_FOLLOWUP_LEAD_DAYS = int(os.environ.get("NEXTCARE_COM_FOLLOWUP_LEAD_DAYS", "-1"))
+NEXTCARE_COM_MAINTENANCE_LEAD_DAYS = int(os.environ.get("NEXTCARE_COM_MAINTENANCE_LEAD_DAYS", "-1"))
+CELERY_BEAT_SCHEDULE["process-com-reminders"] = {
+    "task": "apps.notifications.tasks.process_reminders", "schedule": 60.0,
+    "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+}
+
+CELERY_BEAT_SCHEDULE["process-com-announcements"] = {
+    "task": "apps.notifications.tasks.process_announcements", "schedule": 60.0,
+    "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+}
+
+# Enrollment is always enforced for enrolled users. Privileged enforcement requires security-owner rollout.
+NEXTCARE_MFA_ENCRYPTION_KEY = os.environ.get("NEXTCARE_MFA_ENCRYPTION_KEY", "")
+NEXTCARE_MFA_ENFORCE_PRIVILEGED = os.environ.get("NEXTCARE_MFA_ENFORCE_PRIVILEGED", "").lower() == "true"
+NEXTCARE_RECOVERY_WINDOW_MINUTES = _positive_int_env("NEXTCARE_RECOVERY_WINDOW_MINUTES", 15)
+NEXTCARE_RECOVERY_MAX_REQUESTS = _positive_int_env("NEXTCARE_RECOVERY_MAX_REQUESTS", 3)
+NEXTCARE_RECOVERY_MAX_ATTEMPTS = _positive_int_env("NEXTCARE_RECOVERY_MAX_ATTEMPTS", 5)
+NEXTCARE_RECOVERY_EXPIRY_MINUTES = _positive_int_env("NEXTCARE_RECOVERY_EXPIRY_MINUTES", 15)
+
+
+# Deployment-owned Unicode TrueType fonts for localized document templates.
+NEXTCARE_DOCUMENT_FONTS = {
+    language: os.environ.get("NEXTCARE_DOCUMENT_FONT_" + language.upper(), "")
+    for language in ("te", "hi", "ur")
+}
+
+FR_SYS_BACKUP_PURGE_ENABLED = os.environ.get("NEXTCARE_FR_SYS_BACKUP_PURGE_ENABLED", "").lower() == "true"

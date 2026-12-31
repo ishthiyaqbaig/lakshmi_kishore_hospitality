@@ -397,6 +397,31 @@ def _active_schedules_for_doctor_on_date(
     )
 
 
+def _assert_department_open_for_date(*, department: Department, ist_date: date) -> None:
+    from apps.administration.closure_models import OperationalClosure
+    from apps.administration.models import HospitalProfile
+    from django.db import connection
+
+    if connection.in_atomic_block:
+        HospitalProfile.objects.select_for_update().get(id=department.hospital_id)
+    departments = Department.objects
+    if connection.in_atomic_block:
+        departments = departments.select_for_update()
+    current = departments.filter(id=department.id, hospital_id=department.hospital_id).first()
+    if current is None:
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Selected department does not allow appointments.",
+            status_code=400, field_errors={"department_id": ["Department does not allow appointments."]})
+    if OperationalClosure.objects.filter(hospital_id=current.hospital_id, date=ist_date, active=True).filter(
+        Q(department__isnull=True) | Q(department=current)
+    ).exists():
+        raise NextCareApiError(code="DEPARTMENT_CLOSED", message="The department is closed on this date.",
+            status_code=409, field_errors={"start_at": ["The department is closed on this date."]})
+    if not current.is_active or not current.is_clinical or not current.allows_appointments:
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Selected department does not allow appointments.",
+            status_code=400, field_errors={"department_id": ["Department does not allow appointments."]})
+
+
+
 def _resolve_schedule_and_slot_window(
     *,
     doctor: DoctorProfile,
@@ -409,6 +434,7 @@ def _resolve_schedule_and_slot_window(
         start_at = timezone.make_aware(start_at, IST_ZONE)
     start_ist = start_at.astimezone(IST_ZONE)
     ist_date = start_ist.date()
+    _assert_department_open_for_date(department=department, ist_date=ist_date)
 
     schedules = _active_schedules_for_doctor_on_date(
         doctor=doctor, department=department, ist_date=ist_date
@@ -569,6 +595,7 @@ def create_telemedicine_appointment(
     if booking_source == BookingSource.ASSISTED:
         schedule = None
         ist_date = start_at.astimezone(IST_ZONE).date()
+        _assert_department_open_for_date(department=department, ist_date=ist_date)
     else:
         schedule, start_at, end_at, ist_date = _resolve_schedule_and_slot_window(
             doctor=doctor, department=department, start_at=start_at, end_at=end_at,

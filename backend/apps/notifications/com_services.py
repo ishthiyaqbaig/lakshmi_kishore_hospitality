@@ -55,10 +55,12 @@ from .models import (
     CommunicationDispatch,
     DeliveryStatus,
     HospitalAnnouncement,
+    AnnouncementStatus,
     Notification,
     NotificationPreference,
     NotificationPriority,
     NotificationTemplate,
+    NotificationTemplateVersion,
     TemplateLanguage,
 )
 from .services import (
@@ -148,7 +150,8 @@ def resolve_hospital(request=None, *, required_status: int = 409) -> HospitalPro
     dept = getattr(getattr(grant, "user_role", None), "department", None)
     if dept is not None and dept.hospital_id is not None and dept.hospital.is_active:
         return dept.hospital
-    hospital = HospitalProfile.objects.filter(is_active=True).order_by("created_at").first()
+    hospitals = list(HospitalProfile.objects.filter(is_active=True).order_by("created_at")[:2])
+    hospital = hospitals[0] if len(hospitals) == 1 else None
     if hospital is None:
         raise NextCareApiError(
             code="HOSPITAL_NOT_CONFIGURED",
@@ -169,29 +172,26 @@ def resolve_com_actor_context(
 ) -> ComActorContext:
     user = request.user
     session = getattr(request, "auth", None)
-    grant = getattr(request, "active_grant", None)
-    if grant is None and session is not None:
-        grant = active_grants_for_user(user).filter(id=session.active_grant_id).first()
-    if grant is None:
+    supplied_grant = getattr(request, "active_grant", None)
+    grant_id = getattr(supplied_grant, "id", None) or getattr(session, "active_grant_id", None)
+    grant = active_grants_for_user(user).filter(id=grant_id).first() if grant_id else None
+    if grant is None or not user.is_active:
         raise PermissionDenied("Active workspace grant is missing or revoked.")
 
-    hospital = resolve_hospital(request)
+    hospital = resolve_hospital(type("ScopedRequest", (), {"active_grant": grant})())
     role = grant.user_role.role
     role_code = role.code
-    is_hospital_scoped = RolePermission.objects.filter(
-        role_id=role.id,
-        permission__module_code="FR-COM",
-        scope_type=ScopeType.HOSPITAL,
-    ).exists()
+    # Scope is determined for the requested actions, never an unrelated permission.
+    is_hospital_scoped = all(
+        RolePermission.objects.filter(role_id=role.id, permission__module_code=mod,
+            permission__resource_code=res, permission__action=act,
+            scope_type=ScopeType.HOSPITAL).exists()
+        for mod, res, act in required_permissions
+    )
 
+    # Existing hospital-wide configuration and event ingestion require hospital scope.
     perm_checks = [
-        has_scoped_permission(
-            user,
-            grant,
-            module_code=mod,
-            resource_code=res,
-            action=act,
-        )
+        has_scoped_permission(user, grant, module_code=mod, resource_code=res, action=act)
         for mod, res, act in required_permissions
     ]
     authorized = all(perm_checks) if require_all else any(perm_checks)
@@ -559,23 +559,18 @@ def _assert_trusted_source_module(*, source_module: str, event_type: str) -> str
 
 
 def _user_belongs_to_hospital(user: User, hospital: HospitalProfile) -> bool:
-    if Patient.objects.filter(portal_user=user, hospital=hospital).exists():
+    if Patient.objects.filter(portal_user=user, hospital=hospital).exclude(identity_status=IdentityStatus.MERGED).exists():
         return True
-    active_grants = WorkspaceGrant.objects.select_related("user_role__department").filter(
-        user_role__user=user,
-        revoked_at__isnull=True,
-        user_role__is_active=True,
-        workspace__is_enabled=True,
-    )
-    has_any_grant = False
-    for gr in active_grants:
-        dept = gr.user_role.department
-        if dept is not None:
-            if dept.hospital_id == hospital.id:
+    grants = active_grants_for_user(user).select_related("user_role__department")
+    for grant in grants:
+        department = grant.user_role.department
+        if department is not None:
+            if department.hospital_id == hospital.id:
                 return True
-        else:
-            has_any_grant = True
-    return has_any_grant
+        elif HospitalProfile.objects.filter(is_active=True).count() == 1 and hospital.is_active:
+            # A department-free grant has no explicit hospital assignment.
+            return HospitalProfile.objects.filter(pk=hospital.pk, is_active=True).exists()
+    return False
 
 
 def seed_default_templates_for_hospital(
@@ -649,6 +644,11 @@ def update_user_preference(request, data: dict[str, Any]) -> NotificationPrefere
             pref.allow_email = bool(data["allow_email"])
         if "allow_whatsapp" in data:
             pref.allow_whatsapp = bool(data["allow_whatsapp"])
+        for field in ("email_opt_in", "sms_opt_in"):
+            if field in data:
+                setattr(pref, field, bool(data[field]))
+        if "whatsapp_opt_in" in data:
+            pref.whatsapp_opt_in = bool(data["whatsapp_opt_in"])
         if "muted_event_types" in data:
             pref.muted_event_types = muted
         if "quiet_hours_start" in data:
@@ -759,6 +759,17 @@ def upsert_notification_template(
             )
             .first()
         )
+        def snapshot(template):
+            NotificationTemplateVersion.objects.get_or_create(
+                template=template, version=template.version,
+                defaults={"recorded_by": template.updated_by, "snapshot": {
+                    field: getattr(template, field) for field in (
+                        "template_code", "event_type", "language", "channel",
+                        "subject_template", "body_template", "is_active",
+                    )
+                }},
+            )
+
         created = False
         if obj is None:
             obj = NotificationTemplate.objects.create(
@@ -776,6 +787,7 @@ def upsert_notification_template(
             )
             created = True
         else:
+            snapshot(obj)
             obj.event_type = data["event_type"]
             obj.subject_template = data["subject_template"].strip()
             obj.body_template = data["body_template"].strip()
@@ -783,6 +795,7 @@ def upsert_notification_template(
             obj.version += 1
             obj.updated_by = actor.user
             obj.save()
+        snapshot(obj)
 
         record_audit_event(
             request=request,
@@ -817,6 +830,15 @@ def upsert_notification_template(
 # ---------------------------------------------------------------------------
 # Delivery Dispatch, Failure Handling & Retries
 # ---------------------------------------------------------------------------
+
+
+def hospital_default_language(hospital):
+    from apps.administration.models import SystemConfiguration
+    now = timezone.now()
+    config = SystemConfiguration.objects.filter(config_key="FR_COM_LANGUAGE_" + str(hospital.id),
+        effective_from__lte=now).filter(Q(effective_to__isnull=True) | Q(effective_to__gt=now)).first()
+    value = config.config_value.get("language") if config and isinstance(config.config_value, dict) else None
+    return value if value in TemplateLanguage.values else TemplateLanguage.EN
 
 
 def _resolve_recipient_and_preferences(
@@ -876,7 +898,7 @@ def _resolve_recipient_and_preferences(
     if not lang and rec_patient is not None and rec_patient.preferred_language in TemplateLanguage.values:
         lang = rec_patient.preferred_language
     if lang not in TemplateLanguage.values:
-        lang = TemplateLanguage.EN
+        lang = hospital_default_language(hospital)
 
     raw_dest = ""
     if channel == CommunicationChannel.EMAIL:
@@ -900,6 +922,10 @@ def _resolve_recipient_and_preferences(
 def _is_suppressed_by_preference(
     *, pref: NotificationPreference | None, channel: str, event_type: str
 ) -> bool:
+    consent_field = {CommunicationChannel.EMAIL: "email_opt_in", CommunicationChannel.SMS: "sms_opt_in",
+                     CommunicationChannel.WHATSAPP: "whatsapp_opt_in"}.get(channel)
+    if consent_field and (pref is None or not getattr(pref, consent_field)):
+        return True
     if event_type in CRITICAL_NON_MUTABLE_EVENTS or pref is None:
         return False
     if event_type in (pref.muted_event_types or []):
@@ -911,7 +937,7 @@ def _is_suppressed_by_preference(
     if channel == CommunicationChannel.EMAIL:
         return not pref.allow_email
     if channel == CommunicationChannel.WHATSAPP:
-        return not pref.allow_whatsapp
+        return not pref.allow_whatsapp or not pref.whatsapp_opt_in
     return False
 
 
@@ -922,10 +948,13 @@ def _attempt_external_delivery(
     correlation_id: uuid.UUID,
 ) -> None:
     now = timezone.now()
+    from .adapters import hospital_channel_enabled, unavailable
     adapter = get_external_channel_adapter(dispatch.channel)
     dispatch.provider_key = getattr(adapter, "adapter_key", "fail_closed")
     dispatch.dispatched_at = now
     try:
+        if getattr(dispatch, "hospital_id", None) and not hospital_channel_enabled(dispatch.hospital_id, dispatch.channel):
+            raise unavailable(dispatch.channel)
         result = adapter.send(
             channel=dispatch.channel,
             destination=raw_destination,
@@ -933,10 +962,12 @@ def _attempt_external_delivery(
             body=dispatch.rendered_body,
             language=dispatch.language,
             correlation_id=correlation_id,
+            template_code=dispatch.template.template_code if dispatch.template_id else "",
         )
-        dispatch.status = DeliveryStatus.DELIVERED
         dispatch.provider_message_id = str((result or {}).get("provider_message_id") or "")[:120]
-        dispatch.delivered_at = now
+        confirmed = (result or {}).get("delivery_confirmed") is True
+        dispatch.status = DeliveryStatus.DELIVERED if confirmed else DeliveryStatus.SENT
+        dispatch.delivered_at = now if confirmed else None
         dispatch.last_error_code = ""
         dispatch.last_error_message = ""
         dispatch.next_retry_at = None
@@ -948,12 +979,12 @@ def _attempt_external_delivery(
         )
         dispatch.last_error_code = exc.code[:80]
         dispatch.last_error_message = exc.message[:300]
-        dispatch.next_retry_at = now + timezone.timedelta(minutes=5)
-    except Exception as exc:
+        dispatch.next_retry_at = now + timezone.timedelta(minutes=5) if exc.code == "RATE_LIMITED" else None
+    except Exception:
         dispatch.status = DeliveryStatus.FAILED
-        dispatch.last_error_code = exc.__class__.__name__[:80]
-        dispatch.last_error_message = "External gateway transport error."
-        dispatch.next_retry_at = now + timezone.timedelta(minutes=5)
+        dispatch.last_error_code = "SUBMISSION_UNKNOWN"
+        dispatch.last_error_message = "Submission outcome unknown; reconcile with provider before retry."
+        dispatch.next_retry_at = None
 
 
 def list_dispatches_queryset(request):
@@ -973,6 +1004,16 @@ def list_dispatches_queryset(request):
         qs = qs.filter(channel=ch)
     if evt := (request.query_params.get("event_type") or "").strip():
         qs = qs.filter(event_type=evt)
+    if search := (request.query_params.get("search") or "").strip():
+        qs = qs.filter(Q(dispatch_number__icontains=search) | Q(event_type__icontains=search))
+    from django.utils.dateparse import parse_date
+    from rest_framework.exceptions import ValidationError
+    for key, lookup in (("from", "created_at__date__gte"), ("through", "created_at__date__lte")):
+        if value := request.query_params.get(key):
+            parsed = parse_date(value)
+            if parsed is None:
+                raise ValidationError({key: "Use an ISO date."})
+            qs = qs.filter(**{lookup: parsed})
     return qs.order_by("-created_at", "id")
 
 
@@ -984,6 +1025,9 @@ def create_communication_dispatch(
         required_permissions=[("FR-COM", "dispatch", PermissionAction.CREATE)],
         audit_resource_type="CommunicationDispatch",
     )
+    scheduled_at = data.get("scheduled_at")
+    if scheduled_at and (scheduled_at <= timezone.now() or data["channel"] == CommunicationChannel.IN_APP):
+        raise NextCareApiError(code="INVALID_SCHEDULE", message="Schedule a future external delivery only.", status_code=400)
     if data["event_type"] not in APPROVED_NOTIFICATION_EVENT_TYPES:
         raise NextCareApiError(
             code="VALIDATION_ERROR",
@@ -1077,7 +1121,10 @@ def create_communication_dispatch(
                 code="VALIDATION_ERROR", message=str(exc), status_code=400
             ) from exc
 
-    effective_dest = dest_override or raw_dest
+    if dest_override and dest_override != raw_dest:
+        raise NextCareApiError(code="DESTINATION_MISMATCH",
+            message="Queued delivery requires the recipient's registered contact.", status_code=400)
+    effective_dest = raw_dest
     if (
         data["channel"] != CommunicationChannel.IN_APP
         and not effective_dest
@@ -1100,6 +1147,7 @@ def create_communication_dispatch(
         "recipient_patient_id": str(rec_patient.id) if rec_patient else None,
         "subject": subject,
         "body": body_text,
+        "scheduled_at": scheduled_at,
     }
 
     def _work() -> tuple[int, dict[str, Any]]:
@@ -1128,6 +1176,7 @@ def create_communication_dispatch(
                     dispatch_number=dsp_num,
                     hospital=actor.hospital,
                     template=template,
+                    template_version=template.version if template else None,
                     dedup_key=dedup_key,
                     event_type=data["event_type"],
                     event_key=data["event_key"],
@@ -1141,7 +1190,8 @@ def create_communication_dispatch(
                     destination_masked=mask_destination(data["channel"], effective_dest),
                     rendered_subject=subject[:160],
                     rendered_body=body_text,
-                    status=initial_status,
+                    status=DeliveryStatus.SCHEDULED if scheduled_at and not suppressed else initial_status,
+                    scheduled_at=scheduled_at,
                     max_retries=data.get("max_retries", 3),
                     correlation_id=corr_id,
                     dispatched_by=actor.user,
@@ -1188,11 +1238,9 @@ def create_communication_dispatch(
                         dispatch.last_error_code = "IN_APP_SKIPPED"
                         dispatch.last_error_message = "Recipient user is inactive."
             else:
-                _attempt_external_delivery(
-                    dispatch=dispatch,
-                    raw_destination=effective_dest,
-                    correlation_id=corr_id,
-                )
+                # The periodic worker resolves registered contact details after commit.
+                # External calls must never run inside the business transaction.
+                dispatch.status = DeliveryStatus.SCHEDULED if scheduled_at else DeliveryStatus.PENDING
             dispatch.save()
 
         if dispatch.status in (DeliveryStatus.FAILED, DeliveryStatus.BLOCKED_PROVIDER_UNAVAILABLE):
@@ -1221,7 +1269,7 @@ def create_communication_dispatch(
             resource_id=dispatch.id,
             outcome=(
                 AuditOutcome.SUCCESS
-                if dispatch.status in (DeliveryStatus.DELIVERED, DeliveryStatus.SUPPRESSED_BY_PREFERENCE)
+                if dispatch.status in (DeliveryStatus.PENDING, DeliveryStatus.DELIVERED, DeliveryStatus.SENT, DeliveryStatus.SUPPRESSED_BY_PREFERENCE)
                 else AuditOutcome.FAILURE
             ),
             after_snapshot={
@@ -1271,9 +1319,13 @@ def retry_communication_dispatch(
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="Communication dispatch was not found.", status_code=404
         )
+    if not actor.is_hospital_scoped and obj.dispatched_by_id != actor.user.id:
+        raise PermissionDenied("Only the dispatcher may retry this delivery.")
 
     with transaction.atomic():
         locked = CommunicationDispatch.objects.select_for_update().get(id=obj.id)
+        if locked.last_error_code == "SUBMISSION_UNKNOWN":
+            raise NextCareApiError(code="RECONCILIATION_REQUIRED", message="Reconcile the provider outcome before retrying.", status_code=409)
         if locked.status == DeliveryStatus.DELIVERED:
             return CommunicationDispatch.objects.select_related(
                 "template", "notification", "recipient_user"
@@ -1319,28 +1371,27 @@ def retry_communication_dispatch(
                 message="External retry requires an approved non-PHI template.",
                 status_code=409,
             )
-        if not raw_dest and rec_patient is not None:
-            raw_dest = (
-                rec_patient.email
-                if locked.channel == CommunicationChannel.EMAIL
+        registered_destination = ""
+        if rec_patient is not None:
+            registered_destination = (
+                rec_patient.email if locked.channel == CommunicationChannel.EMAIL
                 else (rec_patient.mobile_primary or rec_patient.mobile_secondary or "")
             ) or ""
-        if not raw_dest and locked.recipient_user_id is not None:
-            raw_dest = (
-                locked.recipient_user.email
-                if locked.channel == CommunicationChannel.EMAIL
+        elif locked.recipient_user_id is not None:
+            registered_destination = (
+                locked.recipient_user.email if locked.channel == CommunicationChannel.EMAIL
                 else (locked.recipient_user.phone or "")
             ) or ""
+        if raw_dest and raw_dest != registered_destination:
+            raise NextCareApiError(code="INVALID_DESTINATION",
+                message="Retry must use the registered recipient destination.", status_code=400)
 
         corr_id = getattr(request, "request_id", None) or uuid.uuid4()
         now = timezone.now()
+        locked.status = DeliveryStatus.PENDING
+        locked.next_retry_at = None
         locked.retry_count += 1
-        _attempt_external_delivery(
-            dispatch=locked,
-            raw_destination=raw_dest,
-            correlation_id=corr_id,
-        )
-        locked.save()
+        locked.save(update_fields=["status", "next_retry_at", "retry_count", "updated_at"])
 
         record_audit_event(
             request=request,
@@ -1396,18 +1447,19 @@ def list_announcements_queryset(request):
 
 
 def publish_hospital_announcement(
-    request, data: dict[str, Any]
+    request, data: dict[str, Any], *, existing_id=None, staff=False
 ) -> tuple[HospitalAnnouncement, bool]:
     actor = resolve_com_actor_context(
         request,
-        required_permissions=[("FR-COM", "announcement", PermissionAction.CREATE)],
+        required_permissions=[("FR-COM", "staff_announcement" if staff else "announcement", PermissionAction.CREATE)],
         audit_resource_type="HospitalAnnouncement",
     )
     title, message = validate_external_message_privacy(
         subject=data["title"], body=data["message"]
     )
     if data.get("publish_externally"):
-        assert_external_channel_gateway_available(CommunicationChannel.SMS)
+        raise NextCareApiError(code="EXTERNAL_ANNOUNCEMENT_REQUIRES_WORKFLOW",
+            message="External announcement publication is not configured.", status_code=424)
     target_dept = None
     if data.get("target_department_id") is not None:
         target_dept = Department.objects.filter(
@@ -1419,12 +1471,16 @@ def publish_hospital_announcement(
             )
 
     target_ws = (data.get("target_workspace_slug") or "").strip()
+    if staff and (actor.workspace_slug != "hrms" or target_ws != "hrms" or data.get("target_role_codes")):
+        raise PermissionDenied()
     if target_ws and not Workspace.objects.filter(slug=target_ws, is_enabled=True).exists():
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND",
             message=f"Target workspace '{target_ws}' was not found or is disabled.",
             status_code=404,
         )
+    if not actor.is_hospital_scoped and (target_dept is None or target_dept.id != actor.department_id):
+        raise PermissionDenied("Department-scoped publishers must target their own department.")
     target_roles = [r.strip() for r in (data.get("target_role_codes") or []) if r.strip()]
     if target_roles:
         valid_roles = set(Role.objects.filter(code__in=target_roles).values_list("code", flat=True))
@@ -1437,6 +1493,7 @@ def publish_hospital_announcement(
             )
 
     payload_for_hash = {
+        "existing_id": str(existing_id) if existing_id else None,
         "title": title,
         "message": message,
         "language": data["language"],
@@ -1446,94 +1503,77 @@ def publish_hospital_announcement(
     }
 
     def _work() -> tuple[int, dict[str, Any]]:
-        ann_num, _, _ = allocate_sequence_number(
-            "COM_ANNOUNCEMENT", default_prefix="ANN", default_padding=6
-        )
         now = timezone.now()
         corr_id = getattr(request, "request_id", None) or uuid.uuid4()
         evt_id = uuid.uuid4()
 
-        ann = HospitalAnnouncement.objects.create(
-            announcement_number=ann_num,
-            hospital=actor.hospital,
-            title=title,
-            message=message,
-            language=data["language"],
-            target_workspace_slug=target_ws,
-            target_department=target_dept,
-            target_role_codes=target_roles,
-            priority=data["priority"],
-            publish_externally=bool(data.get("publish_externally", False)),
-            outbox_event_id=evt_id,
-            published_by=actor.user,
-            published_at=now,
-        )
+        if existing_id:
+            ann = HospitalAnnouncement.objects.select_for_update().get(pk=existing_id, hospital=actor.hospital)
+            if ann.status not in (AnnouncementStatus.DRAFT, AnnouncementStatus.SCHEDULED):
+                raise NextCareApiError(code="INVALID_ANNOUNCEMENT_STATE", message="Announcement cannot be published.", status_code=409)
+            if ann.expires_at and ann.expires_at <= now:
+                raise NextCareApiError(code="ANNOUNCEMENT_EXPIRED", message="Expiry has passed.", status_code=409)
+            ann.title, ann.message, ann.language = title, message, data["language"]
+            ann.target_workspace_slug, ann.target_department, ann.target_role_codes = target_ws, target_dept, target_roles
+            ann.priority, ann.published_by, ann.published_at = data["priority"], actor.user, now
+            ann.status, ann.outbox_event_id = AnnouncementStatus.PUBLISHED, evt_id
+            ann.save()
+        else:
+            ann_num, _, _ = allocate_sequence_number("COM_ANNOUNCEMENT", default_prefix="ANN", default_padding=6)
+            ann = HospitalAnnouncement.objects.create(
+                announcement_number=ann_num, hospital=actor.hospital, title=title, message=message,
+                language=data["language"], target_workspace_slug=target_ws, target_department=target_dept,
+                target_role_codes=target_roles, priority=data["priority"],
+                publish_externally=bool(data.get("publish_externally", False)),
+                outbox_event_id=evt_id, created_by=actor.user, published_by=actor.user, published_at=now,
+            )
 
         # Fan out into canonical internal Notification infrastructure without competing system
         created_notifs: list[Notification] = []
-        if target_ws:
-            created_notifs = notify_scoped_recipients(
-                record_delivery=False,
-                workspace_slug=target_ws,
-                department_id=target_dept.id if target_dept else None,
-                role_codes=target_roles or None,
-                event_type="com.hospital_announcement",
-                event_key=f"com-ann-{ann.id}",
-                title=title,
-                message=message,
-                resource_type="HospitalAnnouncement",
-                resource_id=ann.id,
-                module_code="FR-COM",
-                priority=data["priority"],
-                action_path=f"/portal/{target_ws}",
-                correlation_id=corr_id,
-                created_by=actor.user,
-            )
+        from .services import resolve_scoped_recipients
+        if staff:
+            seen = set()
+            for slug in Workspace.objects.filter(is_enabled=True).exclude(slug="patient").values_list("slug", flat=True):
+                users = resolve_scoped_recipients(workspace_slug=slug,
+                    department_id=target_dept.id if target_dept else None, hospital_id=actor.hospital.id)
+                users = [u for u in users if u.identity_type == IdentityType.STAFF and u.id not in seen]
+                seen.update(u.id for u in users)
+                created_notifs.extend(create_notifications_for_users(record_delivery=False, recipient_users=users,
+                    event_type="com.hospital_announcement", event_key=f"com-ann-{ann.id}", title=title, message=message,
+                    resource_type="HospitalAnnouncement", resource_id=ann.id, module_code="FR-COM",
+                    workspace_slug=slug, department_id=target_dept.id if target_dept else None,
+                    priority=data["priority"], action_path=f"/portal/{slug}", correlation_id=corr_id,
+                    created_by=actor.user, hospital_id=actor.hospital.id))
         else:
-            now_ts = timezone.now()
-            grants_qs = (
-                WorkspaceGrant.objects.select_related("user_role__user", "workspace")
-                .filter(
-                    workspace__is_enabled=True,
-                    revoked_at__isnull=True,
-                    valid_from__lte=now_ts,
-                    user_role__is_active=True,
-                    user_role__valid_from__lte=now_ts,
-                    user_role__user__is_active=True,
-                    user_role__user__account_state=AccountState.ACTIVE,
-                )
-                .filter(Q(valid_until__isnull=True) | Q(valid_until__gt=now_ts))
-                .filter(Q(user_role__valid_until__isnull=True) | Q(user_role__valid_until__gt=now_ts))
-                .filter(
-                    Q(user_role__department__hospital=actor.hospital)
-                    | Q(user_role__department__isnull=True)
-                )
-            )
-            if "R-14" not in target_roles:
-                grants_qs = grants_qs.exclude(workspace__slug="patient").exclude(
-                    user_role__user__identity_type=IdentityType.PATIENT
-                )
-            if target_roles:
-                grants_qs = grants_qs.filter(user_role__role__code__in=target_roles)
-            if target_dept is not None:
-                grants_qs = grants_qs.filter(user_role__department_id=target_dept.id)
-            users = [g.user_role.user for g in grants_qs]
-            created_notifs = create_notifications_for_users(
-                record_delivery=False,
-                recipient_users=users,
-                event_type="com.hospital_announcement",
-                event_key=f"com-ann-{ann.id}",
-                title=title,
-                message=message,
-                resource_type="HospitalAnnouncement",
-                resource_id=ann.id,
-                module_code="FR-COM",
-                department_id=target_dept.id if target_dept else None,
-                priority=data["priority"],
-                correlation_id=corr_id,
-                created_by=actor.user,
-            )
-
+            if target_ws == "patient":
+                if "R-14" not in target_roles or target_dept is not None or not actor.is_hospital_scoped:
+                    raise PermissionDenied("Patient announcements require hospital scope and explicit patient role without department targeting.")
+                patient_user_ids = Patient.objects.filter(hospital=actor.hospital).exclude(identity_status=IdentityStatus.MERGED).values("portal_user_id")
+                users = []
+                for user in User.objects.filter(id__in=patient_user_ids, is_active=True, account_state=AccountState.ACTIVE):
+                    if active_grants_for_user(user).filter(workspace__slug="patient", user_role__role__code="R-14").exists():
+                        users.append(user)
+            elif target_ws:
+                users = resolve_scoped_recipients(workspace_slug=target_ws,
+                    department_id=target_dept.id if target_dept else None,
+                    role_codes=target_roles or None, hospital_id=actor.hospital.id)
+            else:
+                users = []
+                for slug in Workspace.objects.filter(is_enabled=True).values_list("slug", flat=True):
+                    if slug == "patient" and "R-14" not in target_roles:
+                        continue
+                    users.extend(resolve_scoped_recipients(workspace_slug=slug,
+                        department_id=target_dept.id if target_dept else None,
+                        role_codes=target_roles or None, hospital_id=actor.hospital.id))
+                users = [u for u in users if u.identity_type != IdentityType.PATIENT or "R-14" in target_roles]
+            if target_ws == "hrms":
+                users = [u for u in users if u.identity_type == IdentityType.STAFF]
+            created_notifs = create_notifications_for_users(record_delivery=False,
+                recipient_users=users, event_type="com.hospital_announcement", event_key=f"com-ann-{ann.id}",
+                title=title, message=message, resource_type="HospitalAnnouncement", resource_id=ann.id,
+                module_code="FR-COM", workspace_slug=target_ws,
+                department_id=target_dept.id if target_dept else None, priority=data["priority"],
+                action_path=f"/portal/{target_ws}" if target_ws else "", correlation_id=corr_id, created_by=actor.user)
         ann.recipient_count = len(created_notifs)
         ann.save(update_fields=["recipient_count"])
 
@@ -1663,7 +1703,63 @@ def consume_in_app_outbox(outbox_id) -> bool:
     return True
 
 
-def record_domain_delivery(notification):
+def notification_template_context(notification, hospital):
+    """Build only approved structured variables from the scoped source record."""
+    context = {"ref": str(notification.resource_id or notification.id)}
+    if not notification.resource_id:
+        return context
+    if notification.event_type.startswith("apt."):
+        from apps.appointments.models import Appointment
+        row = Appointment.objects.select_related("department").filter(pk=notification.resource_id,
+            department__hospital=hospital).first()
+        if row:
+            from zoneinfo import ZoneInfo
+            local = row.start_at.astimezone(ZoneInfo("Asia/Kolkata"))
+            context.update(ref=row.appointment_number, date=local.date().isoformat(),
+                time=local.strftime("%H:%M"), department=row.department.name)
+    elif notification.event_type.startswith("que."):
+        from apps.appointments.models import QueueToken
+        row = QueueToken.objects.select_related("department").filter(pk=notification.resource_id,
+            department__hospital=hospital).first()
+        if row:
+            context.update(token=row.token_number, department=row.department.name, counter=row.counter_label)
+    elif notification.event_type == "pay.payment_recorded":
+        from apps.payments.models import Payment
+        row = Payment.objects.filter(pk=notification.resource_id, invoice__hospital=hospital).first()
+        if row:
+            context.update(receipt=row.receipt_number, amount=str(row.amount))
+    elif notification.event_type == "ast.maintenance_alert":
+        from apps.assets.models import Asset, MaintenancePlan, CalibrationRecord, MaintenanceWorkOrder, BreakdownRecord
+        models = {"MaintenancePlan": MaintenancePlan, "CalibrationRecord": CalibrationRecord,
+                  "MaintenanceWorkOrder": MaintenanceWorkOrder, "BreakdownRecord": BreakdownRecord}
+        model = models.get(notification.resource_type)
+        if model:
+            row = model.objects.select_related("asset__current_department").filter(pk=notification.resource_id,
+                asset__current_department__hospital=hospital).first()
+            if row:
+                context.update(asset_code=row.asset.asset_code, department=row.asset.current_department.name)
+    elif notification.event_type == "inv.low_stock_alert":
+        from apps.inventory.models import InventoryItem, Store
+        parts = notification.event_key.split(":")
+        if len(parts) == 4 and parts[0] == "inv.low_stock":
+            try:
+                store_id = uuid.UUID(parts[1])
+            except ValueError:
+                store_id = None
+            store = Store.objects.filter(pk=store_id, hospital=hospital).first() if store_id else None
+            item = InventoryItem.objects.filter(pk=notification.resource_id).first()
+            if store and item:
+                context.update(item_code=item.item_code, store=store.name)
+    elif notification.event_type == "opd.followup_reminder":
+        from apps.opd.models import OpdFollowUpPlan
+        row = OpdFollowUpPlan.objects.select_related("department").filter(pk=notification.resource_id,
+            department__hospital=hospital).first()
+        if row:
+            context.update(date=row.follow_up_date.isoformat(), department=row.department.name)
+    return context
+
+
+def record_domain_delivery(notification, *, hospital_id=None, in_app=True, in_app_template=None):
     """A delivery is one validated, durable notification per recipient and event key."""
     module = notification.module_code.removeprefix("FR-")
     if notification.event_type not in FR_COM_SUBSCRIBED_DOMAIN_EVENTS.get(module, ()):
@@ -1671,7 +1767,11 @@ def record_domain_delivery(notification):
     _assert_trusted_source_module(
         source_module=notification.module_code, event_type=notification.event_type
     )
-    if notification.department_id:
+    if hospital_id:
+        hospital = HospitalProfile.objects.get(pk=hospital_id, is_active=True)
+        if notification.department_id and not Department.objects.filter(pk=notification.department_id, hospital=hospital).exists():
+            raise NextCareApiError(code="HOSPITAL_SCOPE_MISMATCH", message="Department does not belong to hospital.", status_code=409)
+    elif notification.department_id:
         hospital = Department.objects.get(pk=notification.department_id).hospital
     else:
         hospitals = list(HospitalProfile.objects.filter(is_active=True)[:2])
@@ -1680,20 +1780,58 @@ def record_domain_delivery(notification):
                 code="HOSPITAL_SCOPE_REQUIRED", message="Ambiguous notification scope.", status_code=409
             )
         hospital = hospitals[0]
-    number, _, _ = allocate_sequence_number(
-        "COM_DISPATCH", default_prefix="COMDSP", default_padding=6
-    )
-    CommunicationDispatch.objects.create(
-        dispatch_number=number, hospital=hospital, notification=notification,
-        dedup_key=f"notification:{notification.id}", event_type=notification.event_type,
-        event_key=notification.event_key, source_module=notification.module_code,
-        resource_type=notification.resource_type, resource_id=notification.resource_id,
-        recipient_user_id=notification.recipient_user_id, channel=CommunicationChannel.IN_APP,
-        rendered_subject=notification.title, rendered_body=notification.message,
-        status=DeliveryStatus.DELIVERED, provider_key="internal_notifications",
-        dispatched_by=notification.created_by, delivered_at=notification.created_at,
-        correlation_id=notification.correlation_id,
-    )
+    if in_app:
+        number, _, _ = allocate_sequence_number(
+            "COM_DISPATCH", default_prefix="COMDSP", default_padding=6
+        )
+        CommunicationDispatch.objects.create(
+            dispatch_number=number, hospital=hospital, notification=notification,
+            dedup_key=f"notification:{notification.id}", template=in_app_template,
+            template_version=in_app_template.version if in_app_template else None, event_type=notification.event_type,
+            event_key=notification.event_key, source_module=notification.module_code,
+            resource_type=notification.resource_type, resource_id=notification.resource_id,
+            recipient_user_id=notification.recipient_user_id, channel=CommunicationChannel.IN_APP,
+            rendered_subject=notification.title, rendered_body=notification.message,
+            status=DeliveryStatus.DELIVERED, provider_key="internal_notifications",
+            dispatched_by=notification.created_by, delivered_at=notification.created_at,
+            correlation_id=notification.correlation_id,
+        )
+
+    pref = NotificationPreference.objects.filter(user_id=notification.recipient_user_id).first()
+    if not pref:
+        return
+    for channel in (CommunicationChannel.EMAIL, CommunicationChannel.SMS, CommunicationChannel.WHATSAPP):
+        if _is_suppressed_by_preference(pref=pref, channel=channel, event_type=notification.event_type):
+            continue
+        language = pref.preferred_language
+        templates = NotificationTemplate.objects.filter(hospital=hospital, event_type=notification.event_type,
+            channel=channel, is_active=True).order_by("template_code")
+        template = templates.filter(language=language).first() or templates.filter(language=TemplateLanguage.EN).first()
+        status = DeliveryStatus.PENDING
+        subject, body = "Communication configuration required", "An approved channel template is required."
+        if template:
+            try:
+                available = notification_template_context(notification, hospital)
+                required = _extract_template_placeholders(template.subject_template) | _extract_template_placeholders(template.body_template)
+                subject, body = _validate_and_render_external_template(template=template,
+                    context={key: available[key] for key in required if key in available})
+            except NextCareApiError:
+                status = DeliveryStatus.BLOCKED_PHI_GUARD
+                subject, body = "Communication configuration required", "Template variables require configuration."
+        else:
+            status = DeliveryStatus.BLOCKED_PROVIDER_UNAVAILABLE
+        number, _, _ = allocate_sequence_number("COM_DISPATCH", default_prefix="COMDSP", default_padding=6)
+        key = hashlib.sha256((str(notification.recipient_user_id) + ":" + notification.event_key + ":" + channel).encode()).hexdigest()
+        CommunicationDispatch.objects.get_or_create(dedup_key="domain:" + key,
+            defaults={"dispatch_number": number, "hospital": hospital, "notification": notification if in_app else None,
+                "template": template, "template_version": template.version if template else None,
+                "event_type": notification.event_type, "event_key": notification.event_key,
+                "source_module": notification.module_code, "resource_type": notification.resource_type,
+                "resource_id": notification.resource_id, "recipient_user_id": notification.recipient_user_id,
+                "channel": channel, "language": template.language if template else language,
+                "rendered_subject": subject[:160], "rendered_body": body, "status": status,
+                "last_error_code": "" if status == DeliveryStatus.PENDING else "TEMPLATE_CONFIGURATION_REQUIRED",
+                "correlation_id": notification.correlation_id})
 
 
 def ingest_domain_communication_event(
@@ -1834,8 +1972,8 @@ def ingest_domain_communication_event(
 
         dispatches_out: list[dict[str, Any]] = []
         channels = list(data.get("channels") or [CommunicationChannel.IN_APP])
-        pref_lang = data.get("language") or TemplateLanguage.EN
         pref = NotificationPreference.objects.filter(user=rec_user).first() if rec_user else None
+        pref_lang = data.get("language") or (pref.preferred_language if pref else hospital_default_language(actor.hospital))
 
         for ch in channels:
             dedup_key = f"inbox-{event_id}:{ch}"
@@ -1893,6 +2031,7 @@ def ingest_domain_communication_event(
                         dispatch_number=dsp_num,
                         hospital=actor.hospital,
                         template=tpl,
+                        template_version=tpl.version if tpl else None,
                         dedup_key=dedup_key,
                         event_type=event_type,
                         event_key=f"evt-{event_id}",
@@ -1970,11 +2109,7 @@ def ingest_domain_communication_event(
                             else (rec_user.phone or "" if rec_user else "")
                         )
                         dispatch.destination_masked = mask_destination(ch, dest)
-                        _attempt_external_delivery(
-                            dispatch=dispatch,
-                            raw_destination=dest,
-                            correlation_id=inbox.correlation_id or uuid.uuid4(),
-                        )
+                        # Delivery is submitted by the worker after this transaction commits.
                         dispatch.save()
                     dispatches_out.append(
                         {"id": str(dispatch.id), "channel": ch, "status": dispatch.status}

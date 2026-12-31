@@ -20,6 +20,8 @@ from .serializers import (
     ReportingPayloadSerializer,
 )
 from .services import (
+    AGGREGATE_ORDERING_ALLOWLIST,
+    PATIENT_DRILLDOWN_ORDERING_ALLOWLIST,
     REPORT_REQUIRED_VIEW_PERMISSION,
     create_idempotent_report_export,
     download_existing_export_record,
@@ -27,8 +29,11 @@ from .services import (
     get_authorized_patient_drilldown_queryset,
     list_export_records_queryset,
     resolve_ist_date_window,
+    resolve_ordering_param,
     resolve_reporting_actor_context,
     resolve_scoped_department,
+    resolve_scoped_doctor,
+    resolve_status_filter,
     stream_direct_report_export,
 )
 
@@ -36,6 +41,9 @@ COMMON_FILTER_PARAMS = [
     OpenApiParameter("date_from", OpenApiTypes.DATE, OpenApiParameter.QUERY, required=False),
     OpenApiParameter("date_to", OpenApiTypes.DATE, OpenApiParameter.QUERY, required=False),
     OpenApiParameter("department_id", OpenApiTypes.UUID, OpenApiParameter.QUERY, required=False),
+    OpenApiParameter("doctor_id", OpenApiTypes.UUID, OpenApiParameter.QUERY, required=False),
+    OpenApiParameter("status", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+    OpenApiParameter("ordering", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
 ]
 
 
@@ -61,6 +69,20 @@ class _BaseAggregateReportView(APIView):
             request.query_params.get("department_id"),
             audit_resource_type=f"Report:{self.report_key}",
         )
+        doctor = resolve_scoped_doctor(
+            request,
+            actor,
+            request.query_params.get("doctor_id"),
+            department=department,
+            audit_resource_type=f"Report:{self.report_key}",
+        )
+        status_filter = resolve_status_filter(
+            self.report_key, request.query_params.get("status")
+        )
+        ordering = resolve_ordering_param(
+            request.query_params.get("ordering"),
+            AGGREGATE_ORDERING_ALLOWLIST,
+        )
         payload, _ = execute_report_by_key(
             request,
             actor=actor,
@@ -70,6 +92,9 @@ class _BaseAggregateReportView(APIView):
             end_date=end_date,
             start_dt=start_dt,
             end_dt=end_dt,
+            doctor=doctor,
+            status_filter=status_filter,
+            ordering=ordering,
         )
         return api_success(payload, request=request)
 
@@ -219,6 +244,21 @@ class ReportingPatientDrilldownView(APIView):
             request.query_params.get("department_id"),
             audit_resource_type="PatientDrilldown",
         )
+        doctor = resolve_scoped_doctor(
+            request,
+            actor,
+            request.query_params.get("doctor_id"),
+            department=department,
+            audit_resource_type="PatientDrilldown",
+        )
+        status_filter = resolve_status_filter(
+            ReportKey.PATIENT_DRILLDOWN, request.query_params.get("status")
+        )
+        ordering = resolve_ordering_param(
+            request.query_params.get("ordering"),
+            PATIENT_DRILLDOWN_ORDERING_ALLOWLIST,
+            default="-registered_at",
+        )
         qs = get_authorized_patient_drilldown_queryset(
             request,
             actor=actor,
@@ -228,6 +268,9 @@ class ReportingPatientDrilldownView(APIView):
             start_dt=start_dt,
             end_dt=end_dt,
             search=(request.query_params.get("search") or ""),
+            doctor=doctor,
+            status_filter=status_filter,
+            ordering=ordering,
         )
         return paginate_queryset(qs, request, PatientDrilldownRowSerializer)
 
@@ -276,10 +319,14 @@ class ReportingDirectExportView(APIView):
             request,
             report_key=report_key,
             export_format=export_format,
+            language=request.query_params.get("language", "en"),
             raw_date_from=request.query_params.get("date_from"),
             raw_date_to=request.query_params.get("date_to"),
             raw_department_id=request.query_params.get("department_id"),
             search=(request.query_params.get("search") or ""),
+            raw_doctor_id=request.query_params.get("doctor_id"),
+            raw_status=request.query_params.get("status"),
+            raw_ordering=request.query_params.get("ordering"),
         )
         as_download = (request.query_params.get("download") or "true").strip().lower() in (
             "1",
@@ -371,3 +418,108 @@ class ReportingExportDownloadView(APIView):
         resp["X-Content-Type-Options"] = "nosniff"
         resp["X-NextCare-Export-Number"] = rec.export_number
         return resp
+
+
+
+class ReportingHrSummaryView(_BaseAggregateReportView):
+    report_key = ReportKey.HR_SUMMARY
+
+    @extend_schema(
+        summary="HR headcount, leave, credentials & performance report (RPT-031)",
+        parameters=COMMON_FILTER_PARAMS,
+        responses={200: ReportingPayloadSerializer, 400: dict, 401: dict, 403: dict},
+        tags=["Reporting"],
+    )
+    def get(self, request):
+        return super().get(request)
+
+
+class ReportingAttendanceSummaryView(_BaseAggregateReportView):
+    report_key = ReportKey.ATTENDANCE_SUMMARY
+
+    @extend_schema(
+        summary="Attendance, shifts, overtime & corrections report (RPT-031)",
+        parameters=COMMON_FILTER_PARAMS,
+        responses={200: ReportingPayloadSerializer, 400: dict, 401: dict, 403: dict},
+        tags=["Reporting"],
+    )
+    def get(self, request):
+        return super().get(request)
+
+
+class ReportingPayrollSummaryView(_BaseAggregateReportView):
+    report_key = ReportKey.PAYROLL_SUMMARY
+
+    @extend_schema(
+        summary="Payroll register, disbursements & accounting batch report (RPT-031)",
+        parameters=COMMON_FILTER_PARAMS,
+        responses={200: ReportingPayloadSerializer, 400: dict, 401: dict, 403: dict},
+        tags=["Reporting"],
+    )
+    def get(self, request):
+        return super().get(request)
+
+
+class ReportingFinanceExpensesView(_BaseAggregateReportView):
+    report_key = ReportKey.FINANCE_EXPENSES
+
+    @extend_schema(
+        summary="Finance expenses & cost-centre lifecycle report (RPT-012)",
+        parameters=COMMON_FILTER_PARAMS,
+        responses={200: ReportingPayloadSerializer, 400: dict, 401: dict, 403: dict},
+        tags=["Reporting"],
+    )
+    def get(self, request):
+        return super().get(request)
+
+
+class ReportingNursingMarView(_BaseAggregateReportView):
+    report_key = ReportKey.NURSING_MAR
+
+    @extend_schema(
+        summary="Nursing observations & medication administration report (RPT-022)",
+        parameters=COMMON_FILTER_PARAMS,
+        responses={200: ReportingPayloadSerializer, 400: dict, 401: dict, 403: dict},
+        tags=["Reporting"],
+    )
+    def get(self, request):
+        return super().get(request)
+
+
+class ReportingOtUtilizationView(_BaseAggregateReportView):
+    report_key = ReportKey.OT_UTILIZATION
+
+    @extend_schema(
+        summary="OT schedule & utilization report (RPT-024)",
+        parameters=COMMON_FILTER_PARAMS,
+        responses={200: ReportingPayloadSerializer, 400: dict, 401: dict, 403: dict},
+        tags=["Reporting"],
+    )
+    def get(self, request):
+        return super().get(request)
+
+
+class ReportingAssetMaintenanceView(_BaseAggregateReportView):
+    report_key = ReportKey.ASSET_MAINTENANCE
+
+    @extend_schema(
+        summary="Asset maintenance, breakdown & calibration report (RPT-017, RPT-033)",
+        parameters=COMMON_FILTER_PARAMS,
+        responses={200: ReportingPayloadSerializer, 400: dict, 401: dict, 403: dict},
+        tags=["Reporting"],
+    )
+    def get(self, request):
+        return super().get(request)
+
+
+class ReportingReconciliationView(_BaseAggregateReportView):
+    report_key = ReportKey.RECONCILIATION
+
+    @extend_schema(
+        summary="End-to-end source-to-report reconciliation (RPT-046)",
+        parameters=COMMON_FILTER_PARAMS,
+        responses={200: ReportingPayloadSerializer, 400: dict, 401: dict, 403: dict},
+        tags=["Reporting"],
+    )
+    def get(self, request):
+        return super().get(request)

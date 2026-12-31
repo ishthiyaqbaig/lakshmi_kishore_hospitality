@@ -1,0 +1,31 @@
+import { chromium } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import assert from "node:assert/strict";
+const output = process.argv[2];
+if (!output || !process.env.PREVIEW_PASSWORD) throw new Error("Provide output and PREVIEW_PASSWORD");
+await mkdir(output, { recursive: true });
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto("http://127.0.0.1:5210/login");
+  await page.getByRole("textbox", { name: /email or username/i }).fill("demo.inventory");
+  await page.getByRole("textbox", { name: /password/i }).fill(process.env.PREVIEW_PASSWORD);
+  await page.getByRole("button", { name: /login|sign in/i }).click();
+  await page.waitForURL("**/portal/**");
+  await page.getByRole("button", { name: "Stock Alerts", exact: true }).click();
+  await page.getByRole("heading", { name: "Stock Alerts" }).waitFor();
+  await page.getByText("Synthetic procedure masks").waitFor();
+  await page.screenshot({ path: output + "/desktop-light.png", fullPage: true });
+  await page.getByRole("button", { name: /Expired/ }).click();
+  await page.getByText("No matching alerts").waitFor();
+  await page.screenshot({ path: output + "/desktop-empty.png", fullPage: true });
+  await page.getByRole("button", { name: /Low stock/ }).click();
+  await page.getByRole("button", { name: "Dark mode" }).click();
+  await page.screenshot({ path: output + "/desktop-dark.png", fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.screenshot({ path: output + "/mobile-dark.png", fullPage: true });
+  await page.getByRole("button", { name: "Light mode" }).click();
+  await page.screenshot({ path: output + "/mobile-light.png", fullPage: true });
+  console.log("Stock Alerts, empty state, themes and mobile layout verified");
+} finally { await browser.close(); }

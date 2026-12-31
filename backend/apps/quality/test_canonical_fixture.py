@@ -33,6 +33,65 @@ from .tests import _setup_qlt_env
 
 
 class CanonicalQualityFixtureTests(TestCase):
+    def test_grievance_cross_period_resolution_drilldown(self):
+        env = _setup_qlt_env()
+        category = self._category(env, "FILTER-GRV", QualityDomainType.COMPLAINT)
+        record = self._grievance(env, category, "FILTER-G1", self._ist(1), resolved_at=self._ist(20))
+        response = env["admin_client"].get("/api/v1/quality/grievances/", {"resolved_from": "2026-12-20", "resolved_to": "2026-12-20"})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual([row["id"] for row in response.json()["data"]], [str(record.id)])
+        response = env["admin_client"].get("/api/v1/quality/grievances/", {"date_from": "2026-12-20"})
+        self.assertEqual(response.json()["data"], [])
+
+    def test_capa_ageing_boundaries_reconcile_with_analytics(self):
+        env = _setup_qlt_env()
+        category = self._category(env, "FILTER-CAPA")
+        incident = self._incident(env, category, "FILTER-CI", self._ist(1))
+        today = timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date()
+        for days in (0, 1, 7, 8, 14, 15, 30, 31):
+            self._capa(env, incident, f"FILTER-C{days}", today-timedelta(days=days))
+        self._capa(env, incident, "FILTER-TERMINAL", today-timedelta(days=31), CapaStatus.VERIFIED)
+        response = env["admin_client"].get("/api/v1/quality/indicators/")
+        self.assertEqual(response.status_code, 200, response.content)
+        counts = {row["age_bucket"]: row["count"] for row in response.json()["data"]["capas"]["ageing"]}
+        for bucket, expected in {"not_overdue": 1, "1_7_days": 2, "8_14_days": 2, "15_30_days": 2, "over_30_days": 1}.items():
+            result = env["admin_client"].get("/api/v1/quality/capas/", {"ageing": bucket, "page_size": 1})
+            self.assertEqual(result.status_code, 200, result.content)
+            self.assertEqual(result.json()["meta"]["pagination"]["count"], expected)
+            self.assertEqual(counts[bucket], expected)
+
+    def test_operational_incident_cross_period_filters_and_pagination(self):
+        env = _setup_qlt_env()
+        category = self._category(env, "FILTER-INC")
+        old = self._incident(env, category, "FILTER-OLD", self._ist(1), closed_at=self._ist(20))
+        new = self._incident(env, category, "FILTER-NEW", self._ist(20))
+        client = env["admin_client"]
+        for query, expected in [
+            ({"date_from": "2026-12-20", "date_to": "2026-12-20"}, [str(new.id)]),
+            ({"closed_from": "2026-12-20", "closed_to": "2026-12-20"}, [str(old.id)]),
+            ({"category_id": str(category.id), "department_id": str(env["opd_dept"].id), "page_size": 1}, [str(new.id)]),
+        ]:
+            response = client.get("/api/v1/quality/incidents/", query)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual([row["id"] for row in response.json()["data"]], expected)
+        response = client.get("/api/v1/quality/incidents/", {"category_id": str(category.id), "page_size": 1, "page": 2})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["id"] for row in response.json()["data"]], [str(old.id)])
+
+    def test_operational_invalid_filters_fail_closed(self):
+        env = _setup_qlt_env()
+        for endpoint, query in [
+            ("incidents", {"severity": "unknown"}),
+            ("incidents", {"date_from": "2026-12-31", "date_to": "2026-12-01"}),
+            ("incidents", {"closed_from": "invalid"}),
+            ("grievances", {"priority": "unknown"}),
+            ("infections", {"status": "unknown"}),
+            ("capas", {"ageing": "no_deadline"}),
+            ("capas", {"severity": "moderate"}),
+        ]:
+            response = env["admin_client"].get(f"/api/v1/quality/{endpoint}/", query)
+            self.assertEqual(response.status_code, 400, response.content)
+
     @staticmethod
     def _ist(day: int) -> datetime:
         return datetime(2026, 12, day, 10, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
@@ -283,40 +342,40 @@ class CanonicalQualityFixtureTests(TestCase):
 
     def test_capa_future_deadlines_are_not_overdue(self):
         env, incident = self._capa_env()
-        self._capa(env, incident, "CAPA-FIX-FUT-1", datetime(2026, 12, 28).date())
+        self._capa(env, incident, "CAPA-FIX-FUT-1", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)))
         ageing = {row["age_bucket"]: row["count"] for row in self._capa_analytics(env)["ageing"]}
         self.assertEqual(ageing, {"not_overdue": 1})
 
     def test_capa_due_today_is_not_overdue(self):
         env, incident = self._capa_env()
-        self._capa(env, incident, "CAPA-FIX-TODAY", datetime(2026, 12, 27).date())
+        self._capa(env, incident, "CAPA-FIX-TODAY", timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date())
         ageing = {row["age_bucket"]: row["count"] for row in self._capa_analytics(env)["ageing"]}
         self.assertEqual(ageing, {"not_overdue": 1})
 
     def test_capa_first_overdue_bucket_boundaries(self):
         env, incident = self._capa_env()
         for i, days in enumerate((1, 7)):
-            self._capa(env, incident, f"CAPA-FIX-17-{i}", (datetime(2026, 12, 27) - timedelta(days=days)).date())
+            self._capa(env, incident, f"CAPA-FIX-17-{i}", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=days)))
         ageing = {row["age_bucket"]: row["count"] for row in self._capa_analytics(env)["ageing"]}
         self.assertEqual(ageing, {"1_7_days": 2})
 
     def test_capa_second_overdue_bucket_boundaries(self):
         env, incident = self._capa_env()
         for i, days in enumerate((8, 14)):
-            self._capa(env, incident, f"CAPA-FIX-814-{i}", (datetime(2026, 12, 27) - timedelta(days=days)).date())
+            self._capa(env, incident, f"CAPA-FIX-814-{i}", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=days)))
         ageing = {row["age_bucket"]: row["count"] for row in self._capa_analytics(env)["ageing"]}
         self.assertEqual(ageing, {"8_14_days": 2})
 
     def test_capa_third_overdue_bucket_boundaries(self):
         env, incident = self._capa_env()
         for i, days in enumerate((15, 30)):
-            self._capa(env, incident, f"CAPA-FIX-1530-{i}", (datetime(2026, 12, 27) - timedelta(days=days)).date())
+            self._capa(env, incident, f"CAPA-FIX-1530-{i}", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=days)))
         ageing = {row["age_bucket"]: row["count"] for row in self._capa_analytics(env)["ageing"]}
         self.assertEqual(ageing, {"15_30_days": 2})
 
     def test_capa_extended_overdue_bucket(self):
         env, incident = self._capa_env()
-        self._capa(env, incident, "CAPA-FIX-OVER30", datetime(2026, 11, 26).date())
+        self._capa(env, incident, "CAPA-FIX-OVER30", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=31)))
         ageing = {row["age_bucket"]: row["count"] for row in self._capa_analytics(env)["ageing"]}
         self.assertEqual(ageing, {"over_30_days": 1})
 
@@ -332,14 +391,14 @@ class CanonicalQualityFixtureTests(TestCase):
     def test_capa_ageing_reconciles_outstanding_population(self):
         env, incident = self._capa_env()
         for i, due in enumerate((28, 29, 30)):
-            self._capa(env, incident, f"CAPA-FIX-R-N-{i}", datetime(2026, 12, due).date())
+            self._capa(env, incident, f"CAPA-FIX-R-N-{i}", timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=due - 28))
         for i, days in enumerate((1, 7)):
-            self._capa(env, incident, f"CAPA-FIX-R-17-{i}", (datetime(2026, 12, 27) - timedelta(days=days)).date())
+            self._capa(env, incident, f"CAPA-FIX-R-17-{i}", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=days)))
         for i, days in enumerate((8, 14)):
-            self._capa(env, incident, f"CAPA-FIX-R-814-{i}", (datetime(2026, 12, 27) - timedelta(days=days)).date())
+            self._capa(env, incident, f"CAPA-FIX-R-814-{i}", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=days)))
         for i, days in enumerate((15, 30)):
-            self._capa(env, incident, f"CAPA-FIX-R-1530-{i}", (datetime(2026, 12, 27) - timedelta(days=days)).date())
-        self._capa(env, incident, "CAPA-FIX-R-OVER", datetime(2026, 11, 26).date())
+            self._capa(env, incident, f"CAPA-FIX-R-1530-{i}", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=days)))
+        self._capa(env, incident, "CAPA-FIX-R-OVER", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=31)))
         self._capa(env, incident, "CAPA-FIX-R-VERIFIED", datetime(2026, 11, 1).date(), CapaStatus.VERIFIED)
         data = self._capa_analytics(env)
         ageing = {row["age_bucket"]: row["count"] for row in data["ageing"]}
@@ -389,7 +448,9 @@ class CanonicalQualityFixtureTests(TestCase):
         env, _ = self._priority_env()
         category = self._category(env, "FIX-PRIORITY-G", QualityDomainType.COMPLAINT)
         self._grievance(env, category, "GRV-FIX-PRIORITY-OPEN", self._ist(1))
-        self._grievance(env, category, "GRV-FIX-PRIORITY-CLOSED", self._ist(2), resolved_at=self._ist(3))
+        closed = self._grievance(env, category, "GRV-FIX-PRIORITY-CLOSED", self._ist(2), resolved_at=self._ist(3))
+        closed.status = GrievanceStatus.CLOSED
+        closed.save(update_fields=["status"])
         self.assertEqual(self._priority(env)["unresolved_grievances"], 1)
 
     def test_infection_reports_requiring_review_excludes_closed(self):
@@ -491,10 +552,10 @@ class CanonicalQualityFixtureTests(TestCase):
         self.assertEqual(payload["capas"]["total"], 0)
         self.assertEqual(payload["recent_activity"], [])
 
-    def test_quality_measurements_are_explicitly_unconfigured(self):
+    def test_quality_measurements_require_measurement_permission(self):
         env = _setup_qlt_env()
         measurements = self._all_analytics(env)["quality_measurements"]
-        self.assertEqual(measurements, {"status": "unconfigured", "measurements": []})
+        self.assertEqual(measurements, {"status": "restricted"})
 
     def test_valid_reporting_period_preserves_event_and_current_state_semantics(self):
         env, incident = self._priority_env()
@@ -548,3 +609,52 @@ class CanonicalQualityFixtureTests(TestCase):
         data = self._all_analytics(env)["incidents"]
         self.assertEqual(data["total"], 1)
 
+
+    def test_record_lookup_preserves_reporter_confidentiality(self):
+        env, incident = self._priority_env()
+        client = env["nur1_client"]
+        response = client.get("/api/v1/quality/incidents/", {"record_id": str(incident.id)})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"], [])
+        incident.reported_by = env["nur1_user"]
+        incident.save(update_fields=["reported_by"])
+        response = client.get("/api/v1/quality/incidents/", {"record_id": str(incident.id)})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual([row["id"] for row in response.json()["data"]], [str(incident.id)])
+
+    def test_analytics_without_resource_permission_excludes_records_and_history(self):
+        from apps.iam.models import RolePermission, PermissionAction
+        env, incident = self._priority_env()
+        self._history(env, incident, "hidden", at=self._ist(5))
+        RolePermission.objects.filter(role=env["admin_grant"].user_role.role,
+            permission__module_code="FR-QLT", permission__resource_code="incident",
+            permission__action=PermissionAction.VIEW).delete()
+        report = self._all_analytics(env)
+        self.assertEqual(report["incidents"]["total"], 0)
+        self.assertEqual(report["recent_activity"], [])
+        response = env["admin_client"].get("/api/v1/quality/incidents/", {"record_id": str(incident.id)})
+        self.assertEqual(response.status_code, 403)
+
+    def test_recent_activity_period_uses_history_date_not_record_date(self):
+        env, incident = self._priority_env()
+        incident.occurred_at = self._ist(1) - timedelta(days=60)
+        incident.save(update_fields=["occurred_at"])
+        included = self._history(env, incident, "included", at=self._ist(5))
+        self._history(env, incident, "excluded", at=self._ist(1) - timedelta(days=1))
+        report = self._all_analytics(env)
+        self.assertEqual(report["incidents"]["total"], 0)
+        self.assertEqual([row["id"] for row in report["recent_activity"]], [str(included.id)])
+
+    def test_current_priority_rejects_dates_and_matches_older_record_lookup(self):
+        env, incident = self._priority_env()
+        incident.severity = QualitySeverity.CRITICAL_SENTINEL
+        incident.occurred_at = self._ist(1) - timedelta(days=60)
+        incident.save(update_fields=["severity", "occurred_at"])
+        client = env["admin_client"]
+        response = client.get("/api/v1/quality/incidents/", {"priority": "critical_unresolved"})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["meta"]["pagination"]["count"], self._priority(env)["critical_unresolved_incidents"])
+        for endpoint, query in [("incidents", {"priority": "critical_unresolved"}),
+                                ("capas", {"ageing": "1_7_days"})]:
+            response = client.get(f"/api/v1/quality/{endpoint}/", {**query, "date_from": "2026-12-01"})
+            self.assertEqual(response.status_code, 400, response.content)

@@ -1,5 +1,6 @@
 import uuid
 
+from apps.finance.migration_compat import make_compatible
 import django.db.models.deletion
 from django.db import migrations, models
 
@@ -306,3 +307,6 @@ class Migration(migrations.Migration):
         migrations.RunSQL(APPEND_ONLY_GUARD_SQL, REVERSE_APPEND_ONLY_GUARD_SQL),
         migrations.RunSQL(POLICY_SCOPE_GUARD_SQL, REVERSE_POLICY_SCOPE_GUARD_SQL),
     ]
+
+    # The independent 0021 expense branch can be applied before this one.
+    operations = [make_compatible(operation) for operation in operations]

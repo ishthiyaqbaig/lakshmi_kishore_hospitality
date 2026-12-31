@@ -30,8 +30,12 @@ from apps.integration.models import InboxStatus, IntegrationInbox, IntegrationOu
 from apps.patients.models import Patient
 
 from .models import (
+    BillingAdjustmentNote,
+    BillingAdjustmentNoteStatus,
+    BillingAdjustmentNoteType,
     BillingChargeRequest,
     BillingChargeStatus,
+    BillingPackage,
     Invoice,
     InvoiceItem,
     InvoiceStatus,
@@ -1128,8 +1132,19 @@ def consume_billing_charge_requested_event(
                                     unit_price=tariff.unit_price,
                                     discount_amount=cleaned["discount_amount"],
                                     tax_code=cleaned["tax_code"] or tariff.service.tax_code,
-                                    tax_amount=Decimal("0.00"),
-                                    net_amount=net_amount,
+                                    tax_amount=_resolve_charge_tax_amount(
+                                        hospital_id=tariff.hospital_id,
+                                        tax_code=cleaned["tax_code"] or tariff.service.tax_code,
+                                        taxable_amount=net_amount,
+                                    ),
+                                    net_amount=(
+                                        net_amount
+                                        + _resolve_charge_tax_amount(
+                                            hospital_id=tariff.hospital_id,
+                                            tax_code=cleaned["tax_code"] or tariff.service.tax_code,
+                                            taxable_amount=net_amount,
+                                        )
+                                    ).quantize(Decimal("0.01")),
                                     currency="INR",
                                     status=BillingChargeStatus.PENDING,
                                     performed_at=cleaned["performed_at"],
@@ -1439,8 +1454,19 @@ def create_manual_charge(
                 unit_price=tariff.unit_price,
                 discount_amount=discount_amount,
                 tax_code=tariff.service.tax_code,
-                tax_amount=Decimal("0.00"),
-                net_amount=net_amount,
+                tax_amount=_resolve_charge_tax_amount(
+                    hospital_id=tariff.hospital_id,
+                    tax_code=tariff.service.tax_code,
+                    taxable_amount=net_amount,
+                ),
+                net_amount=(
+                    net_amount
+                    + _resolve_charge_tax_amount(
+                        hospital_id=tariff.hospital_id,
+                        tax_code=tariff.service.tax_code,
+                        taxable_amount=net_amount,
+                    )
+                ).quantize(Decimal("0.01")),
                 currency="INR",
                 status=BillingChargeStatus.PENDING,
                 performed_at=performed_at,
@@ -2825,3 +2851,191 @@ def recalculate_draft(invoice, items):
         ]
     )
 
+
+def _resolve_charge_tax_amount(*, hospital_id, tax_code: str, taxable_amount: Decimal) -> Decimal:
+    clean_code = (tax_code or "").strip()
+    if not clean_code:
+        return Decimal("0.00")
+    from apps.finance.tax_engine import calculate_tax_amount
+
+    res = calculate_tax_amount(
+        hospital_id=hospital_id,
+        tax_code=clean_code,
+        taxable_amount=taxable_amount,
+    )
+    return Decimal(res["tax_amount"])
+
+
+@transaction.atomic
+def approve_billing_package(*, hospital_id, package_id, actor_user, request=None) -> BillingPackage:
+    pkg = BillingPackage.objects.select_for_update().filter(id=package_id, hospital_id=hospital_id).first()
+    if pkg is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="BillingPackage not found.", status_code=404)
+    if not pkg.is_hospital_approved:
+        pkg.is_hospital_approved = True
+        pkg.approved_by_id = actor_user.id
+        pkg.approved_at = timezone.now()
+        pkg.save(update_fields=["is_hospital_approved", "approved_by_id", "approved_at", "updated_at"])
+        record_audit_event(
+            request=request,
+            actor_user=actor_user,
+            action="billing.package.approved",
+            module_code="FR-BIL",
+            resource_type="BillingPackage",
+            resource_id=pkg.id,
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={"code": pkg.code, "package_price": str(pkg.package_price)},
+        )
+    return pkg
+
+
+@transaction.atomic
+def apply_billing_package_to_invoice(
+    *, hospital_id, invoice_id, package_id, actor_user, request=None
+) -> Invoice:
+    invoice = Invoice.objects.select_for_update().filter(id=invoice_id, hospital_id=hospital_id).first()
+    if invoice is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Invoice not found.", status_code=404)
+    if invoice.status != InvoiceStatus.DRAFT:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="Packages can only be applied to draft invoices.",
+            status_code=400,
+        )
+    pkg = BillingPackage.objects.filter(id=package_id, hospital_id=hospital_id, is_active=True).first()
+    if pkg is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="BillingPackage not found.", status_code=404)
+    if not pkg.is_hospital_approved:
+        raise NextCareApiError(
+            code="POLICY_APPROVAL_REQUIRED",
+            message=f"BillingPackage '{pkg.code}' requires hospital approval before application.",
+            status_code=409,
+        )
+    tax_amt = _resolve_charge_tax_amount(
+        hospital_id=hospital_id, tax_code=pkg.tax_code, taxable_amount=pkg.package_price
+    )
+    next_line = (
+        InvoiceItem.objects.filter(invoice=invoice).aggregate(m=Max("line_number"))["m"] or 0
+    ) + 1
+    net_line = (pkg.package_price + tax_amt).quantize(Decimal("0.01"))
+    InvoiceItem.objects.create(
+        invoice=invoice,
+        line_number=next_line,
+        description=f"Package {pkg.code}: {pkg.name}",
+        quantity=Decimal("1.000"),
+        unit_price=pkg.package_price,
+        discount_amount=Decimal("0.00"),
+        tax_code=pkg.tax_code,
+        tax_amount=tax_amt,
+        net_amount=net_line,
+        is_active=True,
+    )
+    invoice.gross_amount = (invoice.gross_amount + pkg.package_price).quantize(Decimal("0.01"))
+    invoice.tax_amount = (invoice.tax_amount + tax_amt).quantize(Decimal("0.01"))
+    invoice.net_amount = (invoice.net_amount + net_line).quantize(Decimal("0.01"))
+    invoice.balance_due = max(Decimal("0.00"), (invoice.net_amount - invoice.paid_amount).quantize(Decimal("0.01")))
+    invoice.save(update_fields=["gross_amount", "tax_amount", "net_amount", "balance_due", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor_user,
+        action="billing.package.applied",
+        module_code="FR-BIL",
+        resource_type="Invoice",
+        resource_id=invoice.id,
+        outcome=AuditOutcome.SUCCESS,
+        after_snapshot={"package_code": pkg.code, "package_price": str(pkg.package_price)},
+    )
+    return invoice
+
+
+@transaction.atomic
+def create_adjustment_note(
+    *, hospital_id, invoice_id, note_type: str, amount: Decimal, reason: str, actor_user, request=None
+) -> BillingAdjustmentNote:
+    invoice = Invoice.objects.select_for_update().filter(id=invoice_id, hospital_id=hospital_id).first()
+    if invoice is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Invoice not found.", status_code=404)
+    if invoice.status not in (
+        InvoiceStatus.FINAL,
+        InvoiceStatus.PART_PAID,
+        InvoiceStatus.PAID,
+        InvoiceStatus.ADJUSTED,
+    ):
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="Adjustment notes apply only to finalized, part-paid, paid, or adjusted invoices.",
+            status_code=400,
+        )
+    if note_type == BillingAdjustmentNoteType.CREDIT and amount > invoice.net_amount:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="Credit note amount cannot exceed invoice net_amount.",
+            status_code=400,
+        )
+    note_num, _, _ = allocate_sequence_number("BIL_ADJ_NOTE", default_prefix="BILADJ", default_padding=6)
+    note = BillingAdjustmentNote.objects.create(
+        hospital_id=hospital_id,
+        invoice=invoice,
+        note_number=note_num,
+        note_type=note_type,
+        amount=amount,
+        reason=reason.strip(),
+        status=BillingAdjustmentNoteStatus.DRAFT,
+        created_by_id=actor_user.id,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor_user,
+        action="billing.adjustment_note.created",
+        module_code="FR-BIL",
+        resource_type="BillingAdjustmentNote",
+        resource_id=note.id,
+        outcome=AuditOutcome.SUCCESS,
+        after_snapshot={"note_number": note.note_number, "note_type": note_type, "amount": str(amount)},
+    )
+    return note
+
+
+@transaction.atomic
+def approve_adjustment_note(*, hospital_id, note_id, actor_user, request=None) -> BillingAdjustmentNote:
+    note = (
+        BillingAdjustmentNote.objects.select_for_update()
+        .select_related("invoice")
+        .filter(id=note_id, hospital_id=hospital_id)
+        .first()
+    )
+    if note is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="BillingAdjustmentNote not found.", status_code=404)
+    if note.status != BillingAdjustmentNoteStatus.DRAFT:
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Only draft adjustment notes can be approved.", status_code=400)
+    if str(note.created_by_id) == str(actor_user.id):
+        raise NextCareApiError(
+            code="MAKER_CHECKER_VIOLATION",
+            message="Creator cannot approve their own credit/debit adjustment note.",
+            status_code=403,
+        )
+    invoice = Invoice.objects.select_for_update().get(id=note.invoice_id)
+    delta = -note.amount if note.note_type == BillingAdjustmentNoteType.CREDIT else note.amount
+    new_net = (invoice.net_amount + delta).quantize(Decimal("0.01"))
+    if new_net < Decimal("0.00"):
+        raise NextCareApiError(code="VALIDATION_ERROR", message="Adjustment would make invoice net_amount negative.", status_code=400)
+    invoice.net_amount = new_net
+    invoice.balance_due = max(Decimal("0.00"), (new_net - invoice.paid_amount).quantize(Decimal("0.01")))
+    invoice.status = InvoiceStatus.ADJUSTED
+    invoice.save(update_fields=["net_amount", "balance_due", "status", "updated_at"])
+
+    note.status = BillingAdjustmentNoteStatus.APPROVED
+    note.approved_by_id = actor_user.id
+    note.approved_at = timezone.now()
+    note.save(update_fields=["status", "approved_by_id", "approved_at", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor_user,
+        action="billing.adjustment_note.approved",
+        module_code="FR-BIL",
+        resource_type="BillingAdjustmentNote",
+        resource_id=note.id,
+        outcome=AuditOutcome.SUCCESS,
+        after_snapshot={"note_number": note.note_number, "invoice_net_amount": str(invoice.net_amount), "invoice_balance_due": str(invoice.balance_due)},
+    )
+    return note

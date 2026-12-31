@@ -1,9 +1,18 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render as renderUi, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ReactElement } from "react";
+import { AuthContext } from "@/features/iam/authContextHelpers";
 import { findPortalBySlug } from "@/features/iam/portals";
 
 import { AdministrationWorkspace } from "./AdministrationWorkspace";
+
+function render(ui: ReactElement) {
+  return renderUi(<AuthContext.Provider value={{loading: false, user: null, activeWorkspace: null, grants: [],
+    refreshSession: vi.fn(), loginToPortal: vi.fn(), unifiedLogin: vi.fn(), switchWorkspace: vi.fn(), logout: vi.fn()}}>
+    {ui}
+  </AuthContext.Provider>);
+}
 
 function jsonResponse(body: unknown, status = 200) {
   return Promise.resolve(
@@ -267,14 +276,17 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     });
   }
 
-  it("renders live Overview metrics and UHID sequence status", async () => {
+  it("renders live Overview metrics and document numbering status", async () => {
     mockBaselineFetch();
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Overview" />);
 
     await waitFor(() => {
-      expect(screen.getByText(/UHID sequence \(NC, FY 2026-27\) current value: 1004/)).toBeInTheDocument();
+      expect(screen.getByText("Departments")).toBeInTheDocument();
     });
-    expect(screen.getByText(/Shared UHID/)).toBeInTheDocument();
+    render(<AdministrationWorkspace portal={adminPortal} activeTab="Configuration" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Document numbering" }));
+    const row = await screen.findByRole("row", { name: /UHID.*NC.*2026-27.*1,004/ });
+    expect(row).toBeInTheDocument();
   });
 
   it("creates department and resolves both free (0.00) and missing (422) tariffs", async () => {
@@ -316,10 +328,9 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     mockBaselineFetch();
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Accounts" />);
 
-    await waitFor(() => {
-      expect(screen.getByText("Hospital Administrator")).toBeInTheDocument();
-    });
-    expect(screen.getByText("master_data")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Roles & access" }));
+    expect(await screen.findByText("Hospital Administrator")).toBeInTheDocument();
+    expect(await screen.findByText(/FR-ADM · master_data · configure/)).toBeInTheDocument();
   });
 
   it("shows empty state when department search yields no matches", async () => {
@@ -378,10 +389,11 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     render(<AdministrationWorkspace portal={adminPortal} activeTab="Accounts" />);
 
     expect(await screen.findByRole("heading", { name: "Create staff account" })).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByRole("option", { name: "Pharmacy" })).toBeInTheDocument();
-    });
-    expect(screen.queryByRole("option", { name: "Patient Portal" })).not.toBeInTheDocument();
+    await waitFor(() => expect(document.getElementById("account-workspace")).toHaveTextContent("Pharmacy"));
+    fireEvent.click(document.getElementById("account-workspace")!);
+    expect(await screen.findByRole("checkbox", { name: "Pharmacy" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Patient Portal" })).not.toBeInTheDocument();
+    fireEvent.click(document.getElementById("account-workspace")!);
 
     fireEvent.change(screen.getByLabelText(/^Username/i), { target: { value: "staff.phm1" } });
     fireEvent.change(screen.getByLabelText(/^First name/i), { target: { value: "Priya" } });
@@ -389,13 +401,15 @@ describe("AdministrationWorkspace (Portal 0)", () => {
     fireEvent.change(screen.getByLabelText(/^Email/i), { target: { value: "priya.rao@example.com" } });
     fireEvent.change(screen.getByLabelText(/^Phone/i), { target: { value: "9876543210" } });
     fireEvent.change(screen.getByLabelText(/^Initial password/i), { target: { value: "StrongPass1234" } });
-    fireEvent.change(screen.getByLabelText(/^Department/i), { target: { value: "dept-1" } });
+    fireEvent.click(document.getElementById("account-department")!);
+    fireEvent.click(screen.getByRole("checkbox", { name: /General Medicine/ }));
+    fireEvent.click(document.getElementById("account-department")!);
 
     fireEvent.click(screen.getByRole("button", { name: "Create account and grant access" }));
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent(
-        "Created staff.phm1. The account can now sign in to its assigned workspace.",
+        "Created staff.phm1. Share the initial password securely",
       );
     });
     expect(screen.getByText("staff.phm1")).toBeInTheDocument();

@@ -1,0 +1,61 @@
+name: nextcare-quality-preview
+services:
+  preview-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nextcare_quality_preview
+      POSTGRES_USER: quality_preview
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes: [quality_preview_data:/var/lib/postgresql/data]
+    networks: [preview]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U quality_preview -d nextcare_quality_preview"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  api-web:
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+    command: gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 2
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.quality_preview
+      NEXTCARE_QUALITY_PREVIEW: isolated
+    secrets: [db_password, django_secret, admin_password, department_password, verifier_password]
+    volumes: [./docs/quality-preview:/preview-output]
+    networks: [preview]
+    depends_on:
+      preview-db: {condition: service_healthy}
+  frontend:
+    build:
+      context: .
+      dockerfile: infra/docker/quality-preview-frontend.Dockerfile
+    environment:
+      VITE_API_MODE: real
+      VITE_API_BASE_URL: /api/v1
+      VITE_DEV_PROXY_TARGET: http://api-web:8000
+    networks: [preview]
+  nginx:
+    image: nginx:1.27-alpine
+    ports: ["127.0.0.1:8088:80"]
+    volumes: [./infra/nginx/quality-preview.conf:/etc/nginx/conf.d/default.conf:ro]
+    networks: [preview, preview-entry]
+    depends_on: [api-web, frontend]
+networks:
+  preview-entry: {}
+  preview:
+    internal: true
+volumes:
+  quality_preview_data:
+secrets:
+  db_password:
+    file: ./private_data/quality-preview/db_password.txt
+  django_secret:
+    file: ./private_data/quality-preview/django_secret.txt
+  admin_password:
+    file: ./private_data/quality-preview/admin_password.txt
+  department_password:
+    file: ./private_data/quality-preview/department_password.txt
+  verifier_password:
+    file: ./private_data/quality-preview/verifier_password.txt

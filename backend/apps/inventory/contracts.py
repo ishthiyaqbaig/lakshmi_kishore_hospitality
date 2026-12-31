@@ -42,12 +42,37 @@ from .services import (
 )
 
 FR_INV_DEFERRED_DEPENDENCIES = (
-    "FR-PHM dispensing mutations remain deferred: the Pharmacy workspace is implemented in "
-    "apps.prescriptions.pharmacy, but finalized-prescription reservation and issue calls are not yet wired. "
-    "Authorized returns call reverse_pharmacy_issue_contract using the committed movement ID.",
-    "FR-AST / FR-CSSD (Developer D): equipment maintenance spares and sterile pack cycle integration "
-    "remain outside FR-INV scope.",
+    "FR-AST / FR-CSSD: equipment maintenance spares and sterile pack cycle lifecycles "
+    "are intentionally modeled in their respective canonical modules.",
 )
+
+
+DEFAULT_INVENTORY_GL_POLICY: dict[str, str] = {
+    "stock_asset_account": "INVENTORY_STOCK_ASSET",
+    "consumption_expense_account": "INVENTORY_COGS_CONSUMPTION",
+    "adjustment_variance_account": "INVENTORY_ADJUSTMENT_VARIANCE",
+    "disposal_loss_account": "INVENTORY_LOSS_AND_DISPOSAL",
+    "grn_clearing_account": "INVENTORY_GRN_CLEARING",
+}
+
+
+def get_default_inventory_gl_policy(*, hospital_id: uuid.UUID) -> dict[str, Any]:
+    """Return hospital-configured Inventory GL account mapping or safe default policy."""
+    _resolve_active_hospital(hospital_id)
+    now = timezone.now()
+    cfg = (
+        SystemConfiguration.objects.filter(
+            config_key="inventory.gl_account_mapping",
+            is_active=True,
+            effective_from__lte=now,
+        )
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gt=now))
+        .first()
+    )
+    if cfg is not None and isinstance(cfg.config_value, dict):
+        merged = {**DEFAULT_INVENTORY_GL_POLICY, **{k: str(v) for k, v in cfg.config_value.items() if v}}
+        return {"source": "system_configuration", "symbolic_only": True, "requires_chart_validation": True, "accounts": merged}
+    return {"source": "default_policy", "symbolic_only": True, "requires_chart_validation": True, "accounts": dict(DEFAULT_INVENTORY_GL_POLICY)}
 
 
 def _resolve_active_hospital(hospital_id: uuid.UUID) -> HospitalProfile:
@@ -615,6 +640,116 @@ def consume_stock_for_ot(
         }
 
 
+def consume_stock_for_department(
+    *,
+    hospital_id: uuid.UUID,
+    store_id: uuid.UUID,
+    item_code: str,
+    quantity: Decimal,
+    source_module: str,
+    reference_type: str,
+    reference_id: uuid.UUID | None,
+    reference_number: str,
+    reason: str,
+    actor_user_id: uuid.UUID,
+    correlation_id: uuid.UUID,
+) -> dict[str, Any]:
+    """FEFO-backed departmental consumption contract (e.g. FR-DIE, FR-HSK, clinical units)."""
+    if quantity <= QTY_ZERO:
+        raise NextCareApiError(
+            code="INVALID_QUANTITY",
+            message="Consumption quantity must be positive.",
+            status_code=400,
+        )
+    _resolve_active_hospital(hospital_id)
+    actor_user = _resolve_contract_actor(actor_user_id)
+    store = (
+        Store.objects.filter(id=store_id, is_active=True)
+        .filter(Q(hospital_id=hospital_id) | Q(hospital__isnull=True))
+        .first()
+    )
+    if store is None:
+        raise NextCareApiError(code="STORE_NOT_FOUND", message="Active store was not found.", status_code=404)
+    item = InventoryItem.objects.filter(item_code__iexact=item_code.strip(), is_active=True).first()
+    if item is None:
+        raise NextCareApiError(code="INVENTORY_ITEM_NOT_FOUND", message="Active inventory item was not found.", status_code=404)
+
+    now = timezone.now()
+    with transaction.atomic():
+        _lock_store_pair([store.id])
+        plan = _select_fefo_batches_locked(store=store, item=item, required_quantity=quantity)
+        movements: list[StockMovement] = []
+        for batch, take in plan:
+            batch.quantity_on_hand = batch.quantity_on_hand - take
+            batch.save(update_fields=["quantity_on_hand"])
+            mov = _record_batch_movement(
+                batch=batch,
+                store=store,
+                item=item,
+                movement_type=StockMovementType.CONSUMPTION,
+                quantity_delta=-take,
+                actor_user=actor_user,
+                correlation_id=correlation_id,
+                source_module=source_module,
+                reference_type=reference_type,
+                reference_id=reference_id,
+                reference_number=reference_number,
+                reason=reason or f"{source_module} consumption",
+                occurred_at=now,
+            )
+            movements.append(mov)
+
+        record_audit_event(
+            actor_user=actor_user,
+            action="inventory.contract.department_consumed",
+            module_code="FR-INV",
+            resource_type="StockMovement",
+            resource_id=movements[0].id,
+            after_snapshot={
+                "source_module": source_module,
+                "reference_number": reference_number,
+                "item_code": item.item_code,
+                "quantity": str(quantity),
+                "movement_numbers": [m.movement_number for m in movements],
+            },
+        )
+        _emit_outbox_safe_commit(
+            event_type="inventory.stock_consumed.v1",
+            aggregate_type="StockMovement",
+            aggregate_id=movements[0].id,
+            payload={
+                "event_id": str(uuid.uuid4()),
+                "hospital_id": str(hospital_id),
+                "store_id": str(store.id),
+                "movement_ids": [str(m.id) for m in movements],
+                "movement_numbers": [m.movement_number for m in movements],
+                "source_module": source_module,
+                "reference_number": reference_number,
+                "item_code": item.item_code,
+                "quantity": format(quantity, "f"),
+                "total_value_inr": format(sum((abs(m.total_value) for m in movements), Decimal("0.00")), "f"),
+                "default_gl_policy": get_default_inventory_gl_policy(hospital_id=hospital_id)["accounts"],
+                "occurred_at": now.isoformat(),
+                "correlation_id": str(correlation_id),
+            },
+            correlation_id=correlation_id,
+            occurred_at=now,
+        )
+        _maybe_emit_low_stock_alert(
+            store=store,
+            item=item,
+            actor_user=actor_user,
+            correlation_id=correlation_id,
+            trigger_movement_number=movements[0].movement_number,
+            occurred_at=now,
+        )
+        return {
+            "movement_numbers": [m.movement_number for m in movements],
+            "item_code": item.item_code,
+            "consumed_quantity": format(quantity, "f"),
+        }
+
+
 # ---------------------------------------------------------------------------
 # INT-04C: Procurement GRN Intake Contract (FR-PRO — Fail-Closed if Deferred)
 # ---------------------------------------------------------------------------
@@ -915,5 +1050,6 @@ def get_inventory_valuation_and_alert_summary(
         "near_expiry_batches_count": near_expiry,
         "quarantined_batches_count": quarantined,
         "valuation": valuation,
+        "gl_policy": get_default_inventory_gl_policy(hospital_id=hospital.id),
         "deferred_dependencies": list(FR_INV_DEFERRED_DEPENDENCIES),
     }

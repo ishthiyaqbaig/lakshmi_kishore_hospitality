@@ -31,6 +31,8 @@ import { FinanceControlsWorkspace } from "./FinanceControlsWorkspace";
 import { FinanceReviewWorkspace } from "./FinanceReviewWorkspace";
 import { FinanceExpenseDraftWorkspace } from "./FinanceExpenseDraftWorkspace";
 import { FinanceExpenseCategoryWorkspace } from "./FinanceExpenseCategoryWorkspace";
+import { FinanceSubledgerPanel } from "./FinanceSubledgerPanel";
+import { InventoryEventReview } from "./InventoryEventReview";
 import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
 import { FinanceOpeningBalanceWorkspace } from "./FinanceOpeningBalanceWorkspace";
 import { FinanceSubledgerPanel } from "./FinanceSubledgerPanel";
@@ -673,17 +675,17 @@ export function FinanceAccountingWorkspace({
       setCostCentres(c);
       setBankAccounts(b);
       setBankStatementLines(sl);
-      setPostingMappings(pm);
+      setPostingMappings(postingMappingsResult.status === "fulfilled" ? postingMappingsResult.value : []);
       if (!ledgerAccount && a.length) setLedgerAccount(a[0].id);
       if (!selectedBankAccount && b.length) setSelectedBankAccount(b[0].id);
       if ([accountsResult, yearsResult, periodsResult, journalsResult].some(
         (result) => result.status === "rejected",
       )) {
         setError("Some core finance records could not be loaded. Check this account’s Finance view access and retry.");
-      } else if ([costCentresResult, bankAccountsResult, statementLinesResult].some(
+      } else if ([costCentresResult, bankAccountsResult, statementLinesResult, postingMappingsResult].some(
         (result) => result.status === "rejected",
       )) {
-        setNotice("Core finance records loaded. Some cost centre or bank sections are unavailable for this account.");
+        setNotice("Core finance records loaded. Some cost centre, bank or posting mapping sections are unavailable for this account.");
       }
     } catch {
       setError("Finance records could not be loaded. Check access and retry.");
@@ -2612,7 +2614,6 @@ export function FinanceAccountingWorkspace({
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
-          canSubmit={allowed(permissions, "voucher", "submit")}
           canViewBankAccounts={allowed(permissions, "bank_account", "view")}
           canApprove={allowed(permissions, "journal_entry", "approve")}
           canReject={allowed(permissions, "journal_entry", "reject")}
@@ -2723,14 +2724,51 @@ export function FinanceAccountingWorkspace({
         />
       )}
 
+      {activeSection === "Accounts Receivable" && !loading && (
+        <FinanceSubledgerPanel
+          side="ar"
+          canViewInvoices={allowed(permissions, "ar_invoice", "view")}
+          canViewParties={allowed(permissions, "debtor_account", "view")}
+          canCreateParty={allowed(permissions, "debtor_account", "create")}
+          canCreate={allowed(permissions, "ar_invoice", "create")}
+          canApprove={allowed(permissions, "ar_invoice", "approve")}
+          canReport={allowed(permissions, "report", "view")}
+          canAllocate={allowed(permissions, "receipt_allocation", "allocate")}
+          canSubmit={allowed(permissions, "ar_invoice", "submit")}
+          canReject={allowed(permissions, "ar_invoice", "reject")}
+          canPost={allowed(permissions, "ar_invoice", "release")}
+          canCancel={allowed(permissions, "ar_invoice", "cancel")}
+          canReverseAllocation={allowed(permissions, "subledger_allocation", "reverse")}
+        />
+      )}
+      {activeSection === "Accounts Payable" && !loading && (
+        <FinanceSubledgerPanel
+          side="ap"
+          canViewInvoices={allowed(permissions, "ap_invoice", "view")}
+          canViewParties={allowed(permissions, "supplier_invoice", "view")}
+          canCreateParty={false}
+          canCreate={allowed(permissions, "ap_invoice", "create")}
+          canApprove={allowed(permissions, "ap_invoice", "approve")}
+          canReport={allowed(permissions, "report", "view")}
+          canAllocate={allowed(permissions, "payment_allocation", "allocate")}
+          canSubmit={allowed(permissions, "ap_invoice", "submit")}
+          canReject={allowed(permissions, "ap_invoice", "reject")}
+          canPost={allowed(permissions, "ap_invoice", "release")}
+          canCancel={allowed(permissions, "ap_invoice", "cancel")}
+          canReverseAllocation={allowed(permissions, "subledger_allocation", "reverse")}
+        />
+      )}
       {activeSection === "Posting Mappings" && !loading && (
         <div className="space-y-4">
+          {allowed(permissions, "report", "view") && <InventoryEventReview />}
           <Card className="space-y-3">
             <h3 className="font-semibold">Finance posting mappings</h3>
             <p className="text-sm text-muted">
               Configure mappings only from Finance-approved account values and
               the exact component keys published by each source workflow.
               Mappings are hospital-scoped and audited.
+              For FR-INV, save stock_consumed or stock_disposed as inactive
+              until Finance approves activation. For supplier invoices use FR-FIN and ap_invoice.
             </p>
             {allowed(permissions, "account", "configure") ? (
               <form
@@ -2742,6 +2780,13 @@ export function FinanceAccountingWorkspace({
                   Source system
                   <select
                     name="source_system"
+                    onChange={(event) => {
+                      const active = event.currentTarget.form?.elements.namedItem("is_active");
+                      if (active instanceof HTMLInputElement) {
+                        active.disabled = event.currentTarget.value === "FR-INV";
+                        if (active.disabled) active.checked = false;
+                      }
+                    }}
                     className="mt-1 w-full rounded border p-2"
                     defaultValue={
                       editingPostingMapping?.source_system ?? "FR-BIL"
@@ -2751,6 +2796,8 @@ export function FinanceAccountingWorkspace({
                       "FR-BIL",
                       "FR-PAY",
                       "FR-PRO",
+                      "FR-FIN",
+                      "FR-INV",
                       "FR-PRL",
                       "FR-INS",
                       "FR-GOV",
@@ -2763,11 +2810,18 @@ export function FinanceAccountingWorkspace({
                   Exact component key
                   <input
                     name="component"
+                    list="finance-mapping-components"
                     className="mt-1 w-full rounded border p-2"
                     maxLength={80}
                     required
                     defaultValue={editingPostingMapping?.component ?? ""}
                   />
+                  <datalist id="finance-mapping-components">
+                    <option value="stock_consumed" />
+                    <option value="stock_disposed" />
+                    <option value="ap_invoice" />
+                    <option value="ar_invoice" />
+                  </datalist>
                 </label>
                 <label className="text-sm">
                   Debit account

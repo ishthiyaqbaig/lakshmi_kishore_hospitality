@@ -1,7 +1,10 @@
 from uuid import UUID
+from datetime import date, datetime, time, timedelta
 
 from django.db.models import Q
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
@@ -42,6 +45,8 @@ from .models import (
 )
 from .serializers import (
     BatchLifecycleActionSerializer,
+    DepartmentIssueRequestApproveSerializer,
+    DepartmentIssueRequestCancelSerializer,
     DepartmentIssueRequestCreateSerializer,
     DepartmentIssueRequestRejectSerializer,
     DepartmentIssueRequestSerializer,
@@ -81,14 +86,19 @@ from .serializers import (
 )
 from .services import (
     activate_scheduled_verification_op,
+    approve_department_issue_request_op,
     assert_store_operator_access,
     assign_store_operator,
     batch_lifecycle_action_op,
+    has_scoped_permission,
+    IST_ZONE,
     build_inventory_alerts,
     build_inventory_overview,
     build_stock_valuation,
     build_transfer_reconciliation,
+    cancel_department_issue_request_op,
     create_category,
+    ISSUE_REQUEST_APPROVED,
     create_department_issue_request_op,
     create_inventory_item,
     create_physical_verification_op,
@@ -748,6 +758,18 @@ class StockReservationReleaseView(APIView):
 
 
 class DepartmentIssueRequestListCreateView(APIView):
+    def get_permission_department_id(self, request):
+        if request.method == "POST":
+            data = request.data
+            return data.get("requesting_department_id") if hasattr(data, "get") else None
+        from apps.iam.services import active_grants_for_user
+
+        session = getattr(request, "auth", None)
+        user = getattr(request, "user", None)
+        if session is None or user is None or not user.is_authenticated:
+            return None
+        grant = active_grants_for_user(user).filter(id=session.active_grant_id).first()
+        return grant.user_role.department_id if grant else None
     permission_classes = [PortalPermission]
     allowed_workspaces = (
         "supply-chain",
@@ -790,7 +812,7 @@ class DepartmentIssueRequestListCreateView(APIView):
             allowed_role_codes=self.allowed_role_codes,
             audit_resource_type="DepartmentIssueRequest",
         )
-        qs = DepartmentIssueRequest.objects.all()
+        qs = DepartmentIssueRequest.objects.filter(store__hospital=actor.hospital)
         if actor.role_code == "R-13":
             qs = scope_store_queryset_for_actor(
                 qs, actor=actor, store_field="store", request=request,
@@ -803,12 +825,14 @@ class DepartmentIssueRequestListCreateView(APIView):
         store_id = _uuid_filter(request, "store_id")
         if store_id:
             store_obj = get_object_or_404(Store, id=store_id)
+            if store_obj.hospital_id != actor.hospital.id:
+                raise PermissionDenied("Store belongs to a different hospital.")
             if actor.role_code == "R-13":
                 assert_store_operator_access(request=request, actor=actor, store=store_obj)
             qs = qs.filter(store_id=store_id)
         st = request.query_params.get("status")
         if st:
-            if st not in IssueRequestStatus.values:
+            if st not in (*IssueRequestStatus.values, ISSUE_REQUEST_APPROVED):
                 raise ValidationError({"status": "Unsupported issue request status."})
             qs = qs.filter(status=st)
         return paginate_queryset(qs, request, DepartmentIssueRequestSerializer)
@@ -825,6 +849,77 @@ class DepartmentIssueRequestListCreateView(APIView):
         serializer.is_valid(raise_exception=True)
         code, data = create_department_issue_request_op(
             request=request, data=dict(serializer.validated_data)
+        )
+        return api_success(data, request=request, status=code)
+
+
+class DepartmentIssueRequestApproveView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain",)
+    required_permissions = [
+        ("FR-INV", "issue_request", PermissionAction.APPROVE),
+        ("FR-INV", "stock", PermissionAction.UPDATE),
+    ]
+    allowed_role_codes = ("R-01", "R-02", "R-13")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "DepartmentIssueRequest"
+
+    @extend_schema(
+        operation_id="api_v1_inventory_requests_approve",
+        summary="Approve a submitted departmental requisition",
+        request=DepartmentIssueRequestApproveSerializer,
+        responses={200: DepartmentIssueRequestSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Inventory"],
+    )
+    def post(self, request, issue_request_id):
+        serializer = DepartmentIssueRequestApproveSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        code, data = approve_department_issue_request_op(
+            request=request,
+            issue_request_id=issue_request_id,
+            note=serializer.validated_data.get("note", ""),
+        )
+        return api_success(data, request=request, status=code)
+
+
+class DepartmentIssueRequestCancelView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = (
+        "supply-chain",
+        "doctor",
+        "nursing",
+        "pharmacy",
+        "operation-theatre",
+        "icu",
+        "emergency",
+        "maternity",
+        "ipd",
+        "laboratory",
+        "radiology",
+    )
+    required_permissions = [
+        ("FR-INV", "issue_request", PermissionAction.CANCEL),
+        ("FR-INV", "issue_request", PermissionAction.UPDATE),
+        ("FR-INV", "stock", PermissionAction.UPDATE),
+    ]
+    allowed_role_codes = ("R-01", "R-02", "R-03", "R-04", "R-06", "R-07", "R-08", "R-09", "R-13")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "DepartmentIssueRequest"
+
+    @extend_schema(
+        operation_id="api_v1_inventory_requests_cancel",
+        summary="Cancel a submitted or approved departmental requisition",
+        request=DepartmentIssueRequestCancelSerializer,
+        responses={200: DepartmentIssueRequestSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Inventory"],
+    )
+    def post(self, request, issue_request_id):
+        serializer = DepartmentIssueRequestCancelSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        code, data = cancel_department_issue_request_op(
+            request=request,
+            issue_request_id=issue_request_id,
+            reason=serializer.validated_data.get("reason", ""),
         )
         return api_success(data, request=request, status=code)
 
@@ -948,7 +1043,7 @@ class StockTransferListCreateView(APIView):
             allowed_role_codes=("R-01", "R-13", "R-15", "R-16"),
             audit_resource_type="StockTransfer",
         )
-        qs = StockTransfer.objects.all()
+        qs = StockTransfer.objects.filter(source_store__hospital=actor.hospital, destination_store__hospital=actor.hospital)
         src_id = _uuid_filter(request, "source_store_id")
         dst_id = _uuid_filter(request, "destination_store_id")
         if actor.role_code == "R-13":
@@ -1041,7 +1136,7 @@ class StockTransferDiscrepancyListView(APIView):
     @extend_schema(responses={200: dict, 403: dict}, tags=["Inventory"])
     def get(self, request):
         actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
-        qs = StockTransferDiscrepancy.objects.select_related("transfer__destination_store")
+        qs = StockTransferDiscrepancy.objects.select_related("transfer__destination_store").filter(transfer__source_store__hospital=actor.hospital, transfer__destination_store__hospital=actor.hospital)
         if actor.role_code == "R-13":
             ids = StoreUserAssignment.objects.filter(user=actor.user, is_active=True, revoked_at__isnull=True, can_view=True).values_list("store_id", flat=True)
             qs = qs.filter(transfer__destination_store_id__in=ids)
@@ -1194,6 +1289,38 @@ class StockBatchDisposeView(_BaseStockBatchLifecycleView):
         return self._handle(request, batch_id)
 
 
+def filter_inventory_movements(qs, request):
+    item_id = _uuid_filter(request, "item_id")
+    batch_id = _uuid_filter(request, "batch_id")
+    if item_id:
+        qs = qs.filter(inventory_item_id=item_id)
+    if batch_id:
+        qs = qs.filter(stock_batch_id=batch_id)
+    category = request.query_params.get("category")
+    if category and category != "all":
+        qs = qs.filter(inventory_item__category=category)
+    mtype = request.query_params.get("movement_type")
+    if mtype:
+        if mtype not in StockMovementType.values:
+            raise ValidationError({"movement_type": "Unsupported movement_type."})
+        qs = qs.filter(movement_type=mtype)
+    for name in ("date_from", "date_to"):
+        raw = (request.query_params.get(name) or "").strip()
+        if raw:
+            try:
+                day = date.fromisoformat(raw)
+                if name == "date_to":
+                    day += timedelta(days=1)
+                bound = datetime.combine(day, time.min, tzinfo=IST_ZONE)
+            except (ValueError, OverflowError) as exc:
+                raise ValidationError({name: "Use YYYY-MM-DD format."}) from exc
+            qs = qs.filter(**{("occurred_at__gte" if name == "date_from" else "occurred_at__lt"): bound})
+    search = (request.query_params.get("search") or "").strip()
+    if search:
+        qs = qs.filter(Q(movement_number__icontains=search) | Q(reference_number__icontains=search) | Q(reason__icontains=search) | Q(source_module__icontains=search))
+    return qs
+
+
 class StockMovementListView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("supply-chain",)
@@ -1220,13 +1347,17 @@ class StockMovementListView(APIView):
                 OpenApiParameter.QUERY,
                 enum=StockMovementType.values,
             ),
+            OpenApiParameter("date_from", OpenApiTypes.DATE, OpenApiParameter.QUERY),
+            OpenApiParameter("date_to", OpenApiTypes.DATE, OpenApiParameter.QUERY),
+            OpenApiParameter("search", OpenApiTypes.STR, OpenApiParameter.QUERY),
+            OpenApiParameter("ordering", OpenApiTypes.STR, OpenApiParameter.QUERY),
         ],
         responses={200: StockMovementSerializer(many=True), 400: dict, 401: dict, 403: dict},
         tags=["Inventory"],
     )
     def get(self, request):
         actor = resolve_inventory_actor(
-            request,
+            request, require_all=True,
             required_permissions=[
                 ("FR-INV", "movement", PermissionAction.VIEW),
                 ("FR-INV", "batches", PermissionAction.VIEW),
@@ -1246,18 +1377,13 @@ class StockMovementListView(APIView):
             store_obj = get_object_or_404(Store, id=store_id)
             assert_store_operator_access(request=request, actor=actor, store=store_obj)
             qs = qs.filter(store_id=store_id)
-        item_id = _uuid_filter(request, "item_id")
-        if item_id:
-            qs = qs.filter(inventory_item_id=item_id)
-        batch_id = _uuid_filter(request, "batch_id")
-        if batch_id:
-            qs = qs.filter(stock_batch_id=batch_id)
-        mtype = request.query_params.get("movement_type")
-        if mtype:
-            if mtype not in StockMovementType.values:
-                raise ValidationError({"movement_type": "Unsupported movement_type."})
-            qs = qs.filter(movement_type=mtype)
-        return paginate_queryset(qs, request, StockMovementSerializer)
+        qs = filter_inventory_movements(qs, request)
+        ordering = parse_ordering_param(
+            request,
+            allowed=("occurred_at", "-occurred_at", "movement_number", "-movement_number", "total_value", "-total_value"),
+            default="-occurred_at",
+        )
+        return paginate_queryset(qs.order_by(ordering, "-id"), request, StockMovementSerializer)
 
 
 class PhysicalVerificationListCreateView(APIView):
@@ -1537,7 +1663,7 @@ class InventoryAlertsView(APIView):
     )
     def get(self, request):
         actor = resolve_inventory_actor(
-            request,
+            request, require_all=True,
             required_permissions=[
                 ("FR-INV", "alerts", PermissionAction.VIEW),
                 ("FR-INV", "batches", PermissionAction.VIEW),
@@ -1554,7 +1680,13 @@ class InventoryAlertsView(APIView):
                 raise ValueError
         except ValueError as exc:
             raise ValidationError({"expiry_window_days": "Must be an integer between 0 and 365."}) from exc
-        data = build_inventory_alerts(actor=actor, store_id=store_id, expiry_window_days=days)
+        alert_type = request.query_params.get("alert_type")
+        allowed = {"low_stock": "low_stock_items", "maximum": "maximum_level_breaches", "expired": "expired_batches", "expiring": "near_expiry_batches", "quarantined": "quarantined_batches"}
+        if alert_type and alert_type not in allowed:
+            raise ValidationError({"alert_type": "Unsupported alert type."})
+        data = build_inventory_alerts(actor=actor, store_id=store_id, expiry_window_days=days, category=request.query_params.get("category"))
+        if alert_type:
+            data = {"as_of_date": data["as_of_date"], "alert_type": alert_type, "results": data[allowed[alert_type]]}
         return api_success(data, request=request)
 
 
@@ -1567,14 +1699,41 @@ class InventoryOverviewView(APIView):
     audit_resource_type = "InventoryOverview"
     @extend_schema(operation_id="api_v1_inventory_overview", summary="Authorized inventory overview and operational action queue", parameters=[OpenApiParameter("store", OpenApiTypes.STR, OpenApiParameter.QUERY), OpenApiParameter("category", OpenApiTypes.STR, OpenApiParameter.QUERY), OpenApiParameter("period", OpenApiTypes.STR, OpenApiParameter.QUERY, enum=["7d", "30d", "90d", "365d"])], responses={200: dict}, tags=["Inventory"])
     def get(self, request):
-        actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_workspaces=self.allowed_workspaces, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
+        actor = resolve_inventory_actor(request, require_all=True, required_permissions=self.required_permissions, allowed_workspaces=self.allowed_workspaces, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
         raw_store, raw_category, raw_period = request.query_params.get("store", "all"), request.query_params.get("category", "all"), request.query_params.get("period", "30d")
         if raw_period not in {"7d", "30d", "90d", "365d"}:
             raise ValidationError({"period": "Use 7d, 30d, 90d, or 365d."})
         store_id = None if raw_store == "all" else _uuid_filter(request, "store")
         if raw_store != "all" and store_id is None:
             raise ValidationError({"store": "Use all or a store UUID."})
-        return api_success(build_inventory_overview(actor=actor, store_id=store_id, category=None if raw_category == "all" else raw_category, period_days=int(raw_period[:-1])), request=request)
+        detail = request.query_params.get("detail")
+        if detail:
+            extra = {
+                "active_items": None, "valuation": "valuation",
+                **{f"health:{key}": None for key in ("healthy", "low_stock", "out_of_stock", "unclassified")},
+                **{f"expiry:{key}": None for key in ("expired", "0_30_days", "31_60_days", "61_90_days")},
+                "queue:requests": "issue_request", "queue:transfers": "stock",
+                "queue:adjustments": "adjustment", "queue:verifications": "verification",
+                "queue:quarantine": None,
+            }
+            if detail not in extra and not detail.startswith(("category:", "movement:", "movement-id:")):
+                raise ValidationError({"detail": "Unsupported dashboard detail."})
+            resource = "valuation" if detail.startswith("category:") else "movement" if detail.startswith(("movement:", "movement-id:")) else extra.get(detail)
+            if resource:
+                resolve_inventory_actor(request, require_all=True, required_permissions=[("FR-INV", resource, PermissionAction.VIEW)], allowed_workspaces=self.allowed_workspaces, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
+        resources = {resource for resource in ("valuation", "movement", "issue_request", "stock", "adjustment", "verification")
+                     if has_scoped_permission(actor.user, actor.grant, module_code="FR-INV", resource_code=resource, action=PermissionAction.VIEW)}
+        data = build_inventory_overview(actor=actor, store_id=store_id, category=None if raw_category == "all" else raw_category, period_days=int(raw_period[:-1]), detail=detail, resources=resources)
+        if detail:
+            try:
+                page = int(request.query_params.get("page", "1"))
+                if page < 1:
+                    raise ValueError
+            except ValueError as exc:
+                raise ValidationError({"page": "Use a positive integer."}) from exc
+            rows = data.pop("rows")
+            data.update(count=len(rows), results=rows[(page - 1) * 50:page * 50], page=page)
+        return api_success(data, request=request)
 
 
 class InventoryValuationView(APIView):
@@ -1597,7 +1756,7 @@ class InventoryValuationView(APIView):
     )
     def get(self, request):
         actor = resolve_inventory_actor(
-            request,
+            request, require_all=True,
             required_permissions=[
                 ("FR-INV", "valuation", PermissionAction.VIEW),
                 ("FR-INV", "batches", PermissionAction.VIEW),
@@ -1607,7 +1766,7 @@ class InventoryValuationView(APIView):
             audit_resource_type="InventoryValuation",
         )
         store_id = _uuid_filter(request, "store_id")
-        data = build_stock_valuation(actor=actor, store_id=store_id)
+        data = build_stock_valuation(actor=actor, store_id=store_id, category=request.query_params.get("category"))
         return api_success(data, request=request)
 
 
@@ -1631,7 +1790,7 @@ class InventoryReconciliationView(APIView):
     )
     def get(self, request):
         actor = resolve_inventory_actor(
-            request,
+            request, require_all=True,
             required_permissions=[
                 ("FR-INV", "reconciliation", PermissionAction.VIEW),
                 ("FR-INV", "movement", PermissionAction.VIEW),
@@ -1649,5 +1808,103 @@ class TransferReconciliationView(InventoryReconciliationView):
     audit_resource_type = "InventoryTransferReconciliation"
     @extend_schema(operation_id="api_v1_inventory_transfers_reconciliation", summary="Reconcile in-transit and unresolved transfer quantities and valuation", parameters=[OpenApiParameter("store_id", OpenApiTypes.UUID, OpenApiParameter.QUERY)], responses={200: dict}, tags=["Inventory"])
     def get(self, request):
-        actor = resolve_inventory_actor(request, required_permissions=self.required_permissions, allowed_workspaces=self.allowed_workspaces, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
+        actor = resolve_inventory_actor(request, require_all=True, required_permissions=self.required_permissions, allowed_workspaces=self.allowed_workspaces, allowed_role_codes=self.allowed_role_codes, audit_resource_type=self.audit_resource_type)
         return api_success(build_transfer_reconciliation(actor=actor, store_id=_uuid_filter(request, "store_id")), request=request)
+
+
+class InventoryExportView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = ("supply-chain", "management", "finance")
+    required_permissions = [
+        ("FR-INV", "report", PermissionAction.EXPORT),
+        ("FR-INV", "stock", PermissionAction.EXPORT),
+        ("FR-INV", "movement", PermissionAction.VIEW),
+        ("FR-INV", "valuation", PermissionAction.VIEW),
+    ]
+    allowed_role_codes = ("R-01", "R-02", "R-11", "R-13", "R-15", "R-16")
+    audit_module_code = "FR-INV"
+    audit_resource_type = "InventoryReport"
+
+    @extend_schema(
+        operation_id="api_v1_inventory_report_export",
+        summary="Export authorized Inventory report (movements, batches, valuation, reconciliation) as PDF or Excel",
+        parameters=[
+            OpenApiParameter("file_type", OpenApiTypes.STR, OpenApiParameter.QUERY, enum=["pdf", "xlsx"]),
+            OpenApiParameter("store_id", OpenApiTypes.UUID, OpenApiParameter.QUERY),
+        ],
+        responses={200: OpenApiTypes.BINARY, 400: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Inventory"],
+    )
+    def get(self, request, resource: str):
+        if resource not in ("movements", "batches", "valuation", "reconciliation"):
+            raise ValidationError({"resource": "Unsupported inventory export resource."})
+        fmt = request.query_params.get("file_type", "pdf")
+        if fmt not in ("pdf", "xlsx"):
+            raise ValidationError({"file_type": "file_type must be pdf or xlsx."})
+        actor = resolve_inventory_actor(
+            request, require_all=True,
+            required_permissions=self.required_permissions,
+            allowed_workspaces=self.allowed_workspaces,
+            allowed_role_codes=self.allowed_role_codes,
+            audit_resource_type=self.audit_resource_type,
+        )
+        store_id = _uuid_filter(request, "store_id")
+        if store_id:
+            assert_store_operator_access(actor=actor, store=get_object_or_404(Store, id=store_id))
+        if resource == "movements":
+            qs = scope_store_queryset_for_actor(StockMovement.objects.select_related("store", "inventory_item").all(), actor=actor, store_field="store", request=request, allow_hospital_read=True)
+            if store_id:
+                assert_store_operator_access(actor=actor, store=get_object_or_404(Store, id=store_id))
+                qs = qs.filter(store_id=store_id)
+            qs = filter_inventory_movements(qs, request)
+            if qs.count() > 10000:
+                raise ValidationError("Narrow the report to at most 10,000 records.")
+            headers = ["Movement #", "Type", "Store", "Item", "Qty Delta", "Unit Cost", "Total Value", "Occurred At"]
+            rows = [[m.movement_number, m.movement_type, m.store.store_code, m.inventory_item.item_code, str(m.quantity_delta), str(m.unit_cost), str(m.total_value), m.occurred_at.isoformat()] for m in qs.order_by("-occurred_at", "-id")]
+        elif resource == "batches":
+            qs = scope_store_queryset_for_actor(StockBatch.objects.select_related("store", "inventory_item").all(), actor=actor, store_field="store", request=request, allow_hospital_read=True)
+            if store_id:
+                qs = qs.filter(store_id=store_id)
+            if qs.count() > 10000:
+                raise ValidationError("Narrow the report to at most 10,000 records.")
+            headers = ["Store", "Item", "Batch #", "Status", "Expiry", "On Hand", "Reserved", "Available", "Unit Cost"]
+            rows = [[b.store.store_code, b.inventory_item.item_code, b.batch_number or "", b.status, b.expiry_date.isoformat() if b.expiry_date else "", str(b.quantity_on_hand), str(b.reserved_quantity), str(b.available_quantity), str(b.unit_cost)] for b in qs.order_by("store__store_code", "inventory_item__item_code")]
+        elif resource == "valuation":
+            val = build_stock_valuation(actor=actor, store_id=store_id, category=request.query_params.get("category"))
+            headers = ["Store Code", "Store Name", "Total Value (INR)", "Reserved Value (INR)", "Available Value (INR)"]
+            rows = [[r["store_code"], r["store_name"], r["total_value_inr"], r["reserved_value_inr"], r["available_value_inr"]] for r in val["by_store"]]
+        else:
+            rec = reconcile_stock_ledger(actor=actor, store_id=store_id)
+            headers = ["Batch ID", "Store", "Item", "Batch QOH", "Ledger QOH", "Batch Reserved", "Ledger Reserved"]
+            rows = [[m["batch_id"], m["store_code"], m["item_code"], m["batch_qoh"], m["ledger_qoh"], m["batch_reserved"], m["ledger_reserved"]] for m in rec["mismatched_batches"]]
+            if not rows:
+                rows = [["ALL", "ALL", f"Matched {rec['matched_batches']} / {rec['total_batches']}", "-", "-", "-", "-"]]
+
+        from apps.reporting.exports import build_reporting_pdf, build_reporting_xlsx
+        import uuid as _uuid
+
+        ref = str(_uuid.uuid4())
+        hospital_name = actor.hospital.hospital_name if actor.hospital else "NextCare Hospital"
+        kwargs = dict(
+            hospital_name=hospital_name,
+            report_title=f"Inventory {resource.title()} Report",
+            export_reference=ref,
+            metadata_rows=[("Filters", request.query_params.urlencode() or "None"), ("Row count", str(len(rows)))],
+            sections=[{"title": f"Inventory {resource}", "headers": headers, "rows": rows}],
+            privacy_notice="Confidential. Authorized hospital use only.",
+        )
+        data = build_reporting_pdf(**kwargs, hospital_lines=[]) if fmt == "pdf" else build_reporting_xlsx(**kwargs)
+        record_audit_event(
+            request=request,
+            actor_user=actor.user,
+            actor_role_code=actor.role_code,
+            action="inventory.report.exported",
+            module_code="FR-INV",
+            resource_type="InventoryReport",
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={"resource": resource, "format": fmt, "count": len(rows), "reference": ref},
+        )
+        response = HttpResponse(data, content_type="application/pdf" if fmt == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        response["Content-Disposition"] = f'attachment; filename="inventory-{resource}.{fmt}"'
+        response["Cache-Control"] = "no-store"
+        return response

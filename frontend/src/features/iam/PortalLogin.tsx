@@ -213,7 +213,7 @@ export function PortalLogin() {
   const { slug } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, activeWorkspace, loginToPortal, unifiedLogin } = useAuth();
+  const { loading, user, activeWorkspace, grants, loginToPortal, unifiedLogin, refreshSession } = useAuth();
   const { lang, dark, controls } = usePreferences();
   const copy = loginCopy[lang];
   const modal = modalCopy[lang];
@@ -231,6 +231,8 @@ export function PortalLogin() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [mfaCode, setMfaCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -274,12 +276,27 @@ export function PortalLogin() {
 
   if (slug && !portal) return <Navigate to="/login" replace />;
   if (portal && !portal.requiresGrant) return <Navigate to="/public" replace />;
-  if (portal && user && activeWorkspace?.slug === portal.slug)
+  // Session identity and grants arrive in separate requests. Wait for both
+  // before redirecting, otherwise WorkspaceView sends us straight back here.
+  if (portal && !loading && user && activeWorkspace?.slug === portal.slug
+    && grants.some(grant => grant.workspace_slug === portal.slug && grant.grant_id === activeWorkspace.grant_id))
     return <Navigate to={`/portal/${portal.slug}`} replace />;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setErrorMsg(null);
+    if (mfaRequired) {
+      setSubmitting(true);
+      try {
+        const response = await apiRequest<{ active_workspace: { slug: string } }>("/auth/mfa/login/", {
+          method: "POST", body: JSON.stringify({ code: mfaCode }),
+        });
+        await refreshSession();
+        navigate("/portal/" + response.data.active_workspace.slug);
+      } catch (error) { setErrorMsg(extractApiErrorMessage(error)); }
+      finally { setSubmitting(false); }
+      return;
+    }
     if (!identifier.trim() || !password) {
       setErrorMsg("Enter your email or username and password.");
       return;
@@ -304,7 +321,10 @@ export function PortalLogin() {
         navigate(`/portal/${workspace.slug}`);
       }
     } catch (error) {
-      setErrorMsg(extractApiErrorMessage(error));
+      if ((error as { error?: { code?: string } })?.error?.code === "MFA_REQUIRED") {
+        setMfaRequired(true);
+        setPassword("");
+      } else setErrorMsg(extractApiErrorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -515,6 +535,9 @@ export function PortalLogin() {
                   </button>
                 </section>
               )}
+              {mfaRequired ? <label className="block text-sm font-extrabold text-[#d4eaff]">Authenticator or recovery code
+                <input autoComplete="one-time-code" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} className="mt-2 w-full rounded-lg border border-[#a8c1d4] bg-transparent px-4 py-3 text-white" />
+              </label> : <>
               <label className="block text-sm font-extrabold text-[#d4eaff]">
                 {copy.email}
                 <input
@@ -551,6 +574,7 @@ export function PortalLogin() {
                   </button>
                 </span>
               </label>
+              </>}
               {errorMsg ? (
                 <p role="alert" className="auth-login__error">
                   {errorMsg}
@@ -566,7 +590,7 @@ export function PortalLogin() {
                 disabled={submitting}
                 className="flex w-full items-center justify-center gap-4 rounded-lg bg-[#398b90] px-4 py-4 text-xl font-extrabold text-white transition hover:bg-[#45a0a5] disabled:opacity-60"
               >
-                {submitting ? "Logging in…" : copy.login}
+                {submitting ? "Logging in..." : mfaRequired ? "Verify and log in" : copy.login}
                 <span className="rounded-full bg-white/15 px-3 py-0.5">→</span>
               </button>
               <div className="flex justify-between text-sm font-extrabold text-[#3ca2a7]">

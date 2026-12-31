@@ -735,3 +735,68 @@ class SettlementClearance(ClaimSettleView):
         from apps.insurance.reversals import authorize
 
         return authorize(request, "FR-INS", settlement_id)
+
+
+class InsuranceClaimsReportView(APIView):
+    """Hospital-scoped insurance claims summary & status breakdown report (INS-014)."""
+
+    permission_classes = [InsurancePortalPermission]
+    audit_resource_type = "InsuranceClaim"
+    required_permissions = [("FR-INS", "report", PermissionAction.VIEW)]
+    allowed_workspaces = INS_READ_WORKSPACES
+    allowed_role_codes = ("R-01", "R-02", "R-05", "R-10", "R-11", "R-15")
+
+    @extend_schema(
+        summary="Get hospital-scoped insurance claims report (INS-014)",
+        responses={200: dict, 403: dict},
+        tags=["Insurance & TPA"],
+    )
+    def get(self, request):
+        from decimal import Decimal
+
+        from django.db.models import Count, DecimalField, Sum
+        from django.db.models.functions import Coalesce
+
+        from apps.billing.access import request_hospital_id
+
+        from .models import InsuranceClaim
+
+        hospital_id = request_hospital_id(request)
+        qs = InsuranceClaim.objects.filter(hospital_id=hospital_id)
+        out_field = DecimalField(max_digits=14, decimal_places=2)
+        zero = Decimal("0.00")
+        totals = qs.aggregate(
+            total_claims=Count("id"),
+            claimed_amount=Coalesce(Sum("claimed_amount"), zero, output_field=out_field),
+            approved_amount=Coalesce(Sum("approved_amount"), zero, output_field=out_field),
+            settled_amount=Coalesce(Sum("settled_amount"), zero, output_field=out_field),
+            receivable_amount=Coalesce(Sum("receivable_amount"), zero, output_field=out_field),
+        )
+        by_status = [
+            {
+                "status": r["status"],
+                "count": int(r["c"]),
+                "claimed_amount": str(Decimal(r["claimed"]).quantize(Decimal("0.01"))),
+                "receivable_amount": str(Decimal(r["receivable"]).quantize(Decimal("0.01"))),
+            }
+            for r in qs.values("status")
+            .annotate(
+                c=Count("id"),
+                claimed=Coalesce(Sum("claimed_amount"), zero, output_field=out_field),
+                receivable=Coalesce(Sum("receivable_amount"), zero, output_field=out_field),
+            )
+            .order_by("status")
+        ]
+        return api_success(
+            {
+                "hospital_id": str(hospital_id),
+                "total_claims": int(totals["total_claims"]),
+                "claimed_amount": str(Decimal(totals["claimed_amount"]).quantize(Decimal("0.01"))),
+                "approved_amount": str(Decimal(totals["approved_amount"]).quantize(Decimal("0.01"))),
+                "settled_amount": str(Decimal(totals["settled_amount"]).quantize(Decimal("0.01"))),
+                "receivable_amount": str(Decimal(totals["receivable_amount"]).quantize(Decimal("0.01"))),
+                "by_status": by_status,
+                "insurer_receivables": list_insurer_receivables_report(request),
+            },
+            request=request,
+        )

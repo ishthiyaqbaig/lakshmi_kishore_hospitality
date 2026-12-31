@@ -154,6 +154,15 @@ class QualityGrievanceCollectionView(APIView):
     @extend_schema(
         summary="List scoped quality grievances and complaints",
         parameters=[
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="state", type=OpenApiTypes.STR, enum=["open", "closed"]),
+            OpenApiParameter(name="category_id", type=OpenApiTypes.UUID),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="resolved_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="resolved_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="priority", type=OpenApiTypes.STR, enum=["unresolved"], description="Current state, independent of reporting dates."),
             OpenApiParameter(name="status", required=False, type=OpenApiTypes.STR, enum=GrievanceStatus.values),
             OpenApiParameter(name="severity", required=False, type=OpenApiTypes.STR, enum=QualitySeverity.values),
             OpenApiParameter(name="page", required=False, type=OpenApiTypes.INT),
@@ -292,6 +301,15 @@ class QualityIncidentCollectionView(APIView):
     @extend_schema(
         summary="List confidential quality/patient-safety incidents within authorized scope",
         parameters=[
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="state", type=OpenApiTypes.STR, enum=["open", "closed"]),
+            OpenApiParameter(name="category_id", type=OpenApiTypes.UUID),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="closed_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="closed_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="priority", type=OpenApiTypes.STR, enum=["critical_unresolved"], description="Current state, independent of reporting dates."),
             OpenApiParameter(name="status", required=False, type=OpenApiTypes.STR, enum=IncidentStatus.values),
             OpenApiParameter(name="severity", required=False, type=OpenApiTypes.STR, enum=QualitySeverity.values),
             OpenApiParameter(name="incident_domain", required=False, type=OpenApiTypes.STR, enum=IncidentDomain.values),
@@ -419,6 +437,13 @@ class InfectionControlCollectionView(APIView):
     @extend_schema(
         summary="List infection-control & HAI surveillance records",
         parameters=[
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="state", type=OpenApiTypes.STR, enum=["open", "closed"]),
+            OpenApiParameter(name="category_id", type=OpenApiTypes.UUID),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="priority", type=OpenApiTypes.STR, enum=["review"], description="Current state, independent of reporting dates."),
             OpenApiParameter(name="status", required=False, type=OpenApiTypes.STR, enum=InfectionControlStatus.values),
             OpenApiParameter(name="infection_type", required=False, type=OpenApiTypes.STR, enum=InfectionType.values),
             OpenApiParameter(name="page", required=False, type=OpenApiTypes.INT),
@@ -485,6 +510,13 @@ class QualityCapaCollectionView(APIView):
     @extend_schema(
         summary="List CAPA actions",
         parameters=[
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="state", type=OpenApiTypes.STR, enum=["open", "closed"]),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="priority", type=OpenApiTypes.STR, enum=["overdue","awaiting_verification"], description="Current state, independent of reporting dates."),
+            OpenApiParameter(name="ageing", type=OpenApiTypes.STR, enum=["not_overdue", "1_7_days", "8_14_days", "15_30_days", "over_30_days"]),
             OpenApiParameter(name="status", required=False, type=OpenApiTypes.STR, enum=CapaStatus.values),
             OpenApiParameter(name="incident_id", required=False, type=OpenApiTypes.UUID),
             OpenApiParameter(name="page", required=False, type=OpenApiTypes.INT),
@@ -599,7 +631,10 @@ class QualityAuditRunCollectionView(APIView):
     @extend_schema(
         summary="List completed quality audit checklist runs",
         parameters=[
-            OpenApiParameter(name="department_id", required=False, type=OpenApiTypes.UUID),
+            OpenApiParameter(name="department_id", type=OpenApiTypes.STR, description="Authorized department UUID; hospital-scoped callers may use unassigned for records without a department."),
+            OpenApiParameter(name="record_id", type=OpenApiTypes.UUID, description="Exact record lookup within the same authorized queryset."),
+            OpenApiParameter(name="date_from", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
+            OpenApiParameter(name="date_to", type=OpenApiTypes.DATE, description="Inclusive Asia/Kolkata date boundary; not combinable with priority or ageing."),
             OpenApiParameter(name="page", required=False, type=OpenApiTypes.INT),
             OpenApiParameter(name="page_size", required=False, type=OpenApiTypes.INT),
         ],
@@ -647,3 +682,65 @@ class QualityIndicatorReportView(APIView):
     )
     def get(self, request):
         return api_success(get_quality_indicators(request), request=request)
+
+
+
+class QualityAuditTemplateLifecycleView(APIView):
+    """Activate or retire a quality audit checklist template without altering historical runs."""
+
+    permission_classes = [QualityPortalPermission]
+    audit_resource_type = "QualityAuditTemplate"
+    required_permissions = [("FR-QLT", "audit_checklist", PermissionAction.CONFIGURE)]
+    allowed_workspaces = QLT_CORE_WORKSPACES
+    allowed_role_codes = QLT_CORE_ROLE_CODES
+
+    @extend_schema(
+        summary="Activate or retire a quality audit checklist template",
+        responses={200: QualityAuditTemplateSerializer, 400: dict, 403: dict, 404: dict},
+        tags=["Quality"],
+    )
+    def post(self, request, template_id: str, action_name: str):
+        from django.db import transaction
+        from apps.audit.models import AuditOutcome
+        from apps.common.audit import record_audit_event
+        from apps.common.exceptions import NextCareApiError
+        from .models import QualityAuditTemplate
+        from .services import parse_uuid_or_404, resolve_quality_actor_context
+
+        if action_name not in {"activate", "retire"}:
+            raise NextCareApiError(
+                code="INVALID_TEMPLATE_ACTION",
+                message="Supported template actions are activate and retire.",
+                status_code=400,
+            )
+        actor = resolve_quality_actor_context(
+            request, required_permissions=[("FR-QLT", "audit_checklist", PermissionAction.CONFIGURE)]
+        )
+        tpl_uuid = parse_uuid_or_404(template_id, "QualityAuditTemplate")
+        with transaction.atomic():
+            tpl = (
+                QualityAuditTemplate.objects.select_for_update()
+                .filter(id=tpl_uuid, hospital=actor.hospital)
+                .first()
+            )
+            if tpl is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND", message="Checklist template not found.", status_code=404
+                )
+            before_active = tpl.is_active
+            tpl.is_active = action_name == "activate"
+            tpl.updated_by = actor.user
+            tpl.save(update_fields=["is_active", "updated_by", "updated_at"])
+            record_audit_event(
+                request=request,
+                actor_user=actor.user,
+                actor_role_code=actor.role_code,
+                action=f"qlt.audit_template.{action_name}",
+                module_code="FR-QLT",
+                resource_type="QualityAuditTemplate",
+                resource_id=tpl.id,
+                outcome=AuditOutcome.SUCCESS,
+                before_snapshot={"is_active": before_active},
+                after_snapshot={"is_active": tpl.is_active, "version": tpl.version},
+            )
+        return api_success(QualityAuditTemplateSerializer(tpl).data, request=request)

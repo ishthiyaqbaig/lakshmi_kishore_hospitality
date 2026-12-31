@@ -1295,6 +1295,11 @@ export function FinanceExpenseDraftWorkspace({
               <p>
                 Accounting settlement reflects the journal. Confirm bank payment separately.
               </p>
+              {selected.status === "approved" && !selected.accounting_journal_id && (
+                <p aria-label="Payment provider integration placeholder" className="text-muted">
+                  Payments/Integration owner must connect an authorized provider adapter to initiate external bank transfers. Accounting journals do not initiate transfers.
+                </p>
+              )}
               {selected.payment_status && (
                 <p>
                   Accounting settlement: {selected.payment_status === "paid" ? "posted" : selected.payment_status}

@@ -5,22 +5,27 @@ from .models import SystemBackupRun, SystemBackupSchedule, SystemRestoreRequest
 
 class SystemBackupRunSerializer(serializers.ModelSerializer):
     document_count = serializers.SerializerMethodField()
+    file_storage_status = serializers.SerializerMethodField()
 
     def get_document_count(self, obj) -> int:
         return len(obj.document_manifest)
 
+    def get_file_storage_status(self, obj) -> str:
+        if obj.status == "failed":
+            return "failed"
+        if obj.status != "succeeded":
+            return obj.status
+        return "archived" if len(obj.document_manifest) > 0 else "empty_or_unconfigured"
+
     class Meta:
         model = SystemBackupRun
         fields = (
-            "id", "trigger", "status", "source_database", "byte_size", "sha256", "document_count", "retention_expires_at",
+            "id", "trigger", "status", "source_database", "storage_alias", "object_name",
+            "byte_size", "sha256", "document_count", "file_storage_status", "retention_expires_at",
             "last_verified_at", "verification_status", "started_at", "completed_at",
             "failure_code", "created_at",
         )
-        read_only_fields = (
-            "id", "trigger", "status", "source_database", "byte_size", "sha256", "document_count",
-            "retention_expires_at", "last_verified_at", "verification_status", "started_at",
-            "completed_at", "failure_code", "created_at",
-        )
+        read_only_fields = fields
 
 
 class SystemBackupScheduleSerializer(serializers.ModelSerializer):
