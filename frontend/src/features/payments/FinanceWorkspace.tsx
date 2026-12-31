@@ -106,12 +106,34 @@ function getTodayIstDateString(): string {
   }).format(new Date());
 }
 
-export function FinanceWorkspace({
+export function FinanceWorkspace(props: FinanceWorkspaceProps) {
+  const auth = useContext(AuthContext);
+  const permissions = auth?.user?.effective_permissions ?? [];
+  const canPay = (resource: string, action = "view") => permissions.some(
+    p => p.module_code === "FR-PAY" && p.resource_code === resource && p.action === action,
+  );
+  if (props.activeTab === "Expenses") {
+    if (!permissions.some(p => p.module_code === "FR-FIN" &&
+      ["expense_draft", "expense_approval"].includes(p.resource_code))) {
+      return <p role="alert">Expense access is required.</p>;
+    }
+    return <FinanceAccountingWorkspace permissions={permissions} initialSection="Expense Drafts" />;
+  }
+  if (props.activeTab === "Accounting" || (!canPay("payment") && props.activeTab === "Overview")) {
+    return <FinanceAccountingWorkspace permissions={permissions} />;
+  }
+  if (!canPay("payment")) return <p role="alert">Payment viewing access is required.</p>;
+  return <CollectionsWorkspace {...props} canRefund={canPay("refund")}
+    approve={canPay("refund", "approve")} reject={canPay("refund", "reject")} />;
+}
+
+function CollectionsWorkspace({
+  canRefund, approve, reject,
   portal,
   activeTab,
   language,
   onNavigateTab,
-}: FinanceWorkspaceProps) {
+}: FinanceWorkspaceProps & { canRefund: boolean; approve: boolean; reject: boolean }) {
   const { language: ctxLang } = useI18n();
   const lang = language ?? ctxLang;
   const ft = FINANCE_TEXT[lang];
@@ -197,12 +219,12 @@ export function FinanceWorkspace({
     const [summaryRes, recentRes, pendingRefRes] = await Promise.all([
       getCollectionsSummary(),
       listPaymentsPage({ page_size: "10" }),
-      listRefundsPage({ status: "requested", page_size: "50" }),
+      canRefund ? listRefundsPage({ status: "requested", page_size: "50" }) : { items: [] },
     ]);
     setTodaySummary(summaryRes);
     setRecentPayments(recentRes.items);
     setPendingRefunds(pendingRefRes.items);
-  }, []);
+  }, [canRefund]);
 
   const fetchLedgerData = useCallback(async () => {
     const seq = ++ledgerReqSeqRef.current;
@@ -231,6 +253,7 @@ export function FinanceWorkspace({
   }, [debouncedSearch, fromDate, methodFilter, statusFilter, toDate]);
 
   const fetchLedgerRefunds = useCallback(async () => {
+    if (!canRefund) return;
     const seq = ++refundsReqSeqRef.current;
     try {
       const page = await listRefundsPage({
@@ -244,7 +267,7 @@ export function FinanceWorkspace({
       if (seq !== refundsReqSeqRef.current) return;
       setError(extractApiErrorMessage(err));
     }
-  }, [debouncedRefundSearch, refundStatusFilter]);
+  }, [canRefund, debouncedRefundSearch, refundStatusFilter]);
 
   const fetchReportRange = useCallback(
     async (fromVal: string, toVal: string) => {
@@ -448,7 +471,7 @@ export function FinanceWorkspace({
   }
 
   function renderRefundDecisionActions(refund: RefundRecord) {
-    if (refund.status !== "requested") return null;
+    if (refund.status !== "requested" || (!approve && !reject)) return null;
     const isSelfRequester =
       currentUserId !== null && refund.requested_by_id === currentUserId;
     if (isSelfRequester) {
@@ -474,19 +497,12 @@ export function FinanceWorkspace({
         }}
       >
         <option value="">More actions</option>
-        <option value="approve">Approve refund</option>
-        <option value="reject">Reject refund</option>
+        {approve && <option value="approve">Approve refund</option>}
+        {reject && <option value="reject">Reject refund</option>}
       </select>
     );
   }
 
-  if (activeTab === "Accounting") {
-    return (
-      <FinanceAccountingWorkspace
-        permissions={authCtx?.user?.effective_permissions ?? []}
-      />
-    );
-  }
 
   if (initialLoading) {
     return (
@@ -893,24 +909,7 @@ export function FinanceWorkspace({
         </div>
       )}
 
-      {activeTab === "Expenses" && (
-        <div className="space-y-4">
-          <Card className="space-y-2" role="status">
-            <h2 className="text-lg font-semibold">Expenses API unavailable</h2>
-            <p className="text-sm text-muted">
-              This backend does not expose an expense workflow. No sample totals
-              or actions are shown in the live workspace.
-            </p>
-            <Button
-              type="button"
-              disabled
-              title="No supported expense API is available"
-            >
-              Add expense unavailable
-            </Button>
-          </Card>
-        </div>
-      )}
+
       <ConfirmDialog
         open={pendingApproveRefund !== null}
         title={

@@ -2064,6 +2064,12 @@ def settle_insurance_claim(
                 status_code=422,
             )
         invoice = _invoice_for_claim(actor, locked, for_update=True)
+        from apps.insurance.contracts import payer_note_balance
+
+        adjusted = payer_note_balance(invoice, locked)
+        if adjusted is None or settled_amt + tds_amt > adjusted:
+            raise NextCareApiError(code="PAYER_ADJUSTMENT_REVIEW", status_code=409,
+                                   message="Reconcile approved payer notes before settlement.")
         if invoice.status not in (InvoiceStatus.FINAL, InvoiceStatus.PART_PAID):
             raise NextCareApiError(
                 code="INVOICE_NOT_ELIGIBLE_FOR_SETTLEMENT",

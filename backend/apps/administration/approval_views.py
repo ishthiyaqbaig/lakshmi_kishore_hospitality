@@ -46,8 +46,29 @@ class ApprovalPolicyView(APIView):
 
 
 class ApprovalPolicyTransitionView(ApprovalPolicyView):
-    permission_map = {"POST": [("FR-ADM", "master_data", PermissionAction.VIEW)]}
+    permission_map = {"POST": [("FR-PRO", "approval_policies", PermissionAction.VIEW)]}
 
     def post(self, request, version_id, action):
+        from apps.iam.permissions import check_portal_permission
+
+        if action == "activate":
+            check_portal_permission(
+                request,
+                required_permissions=[("FR-PRO", "approval_policies", PermissionAction.APPROVE)],
+                allowed_workspaces=("administration",),
+                audit_module_code="FR-ADM",
+                audit_resource_type="DepartmentalApprovalVersion",
+            )
+        elif action == "deactivate":
+            check_portal_permission(
+                request,
+                required_permissions=[
+                    ("FR-ADM", "master_data", PermissionAction.CONFIGURE),
+                    ("FR-PRO", "approval_policies", PermissionAction.CONFIGURE),
+                ],
+                allowed_workspaces=("administration",),
+                audit_module_code="FR-ADM",
+                audit_resource_type="DepartmentalApprovalVersion",
+            )
         row = transition(request, version_id, action)
         return api_success(describe(row), request=request)

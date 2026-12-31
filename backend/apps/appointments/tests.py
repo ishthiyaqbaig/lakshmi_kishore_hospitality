@@ -40,6 +40,8 @@ from apps.iam.services import hash_session_token
 from apps.integration.models import IntegrationOutbox
 from apps.patients.models import IdentityStatus, Patient, PatientType
 
+IST_ZONE = ZoneInfo("Asia/Kolkata")
+
 
 def test_pre_registration_appointment_cannot_cross_clinical_boundary():
     class DepartmentStub:
@@ -51,8 +53,6 @@ def test_pre_registration_appointment_cannot_cross_clinical_boundary():
 
     with pytest.raises(Exception, match="Clinical patient verification is required"):
         require_clinical_patient_for_appointment(AppointmentStub())
-
-IST_ZONE = ZoneInfo("Asia/Kolkata")
 
 
 def _attach_session(client: APIClient, user: User, grant: WorkspaceGrant) -> UserSession:

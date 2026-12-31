@@ -43,6 +43,32 @@ class FinanceAttachmentScannerUnavailable(RuntimeError):
     pass
 
 
+def scan_with_clamav(binary_file, attachment):
+    """Opt-in local scanner adapter. Only a positive clean response releases evidence."""
+    import subprocess
+    from pathlib import Path
+
+    executable = Path(getattr(settings, "FINANCE_CLAMSCAN_PATH", ""))
+    if not executable.is_absolute() or not executable.is_file():
+        raise FinanceAttachmentScannerUnavailable("An absolute clamscan path is required.")
+    content = binary_file.read(MAX_FINANCE_ATTACHMENT_BYTES + 1)
+    if (not content or len(content) > MAX_FINANCE_ATTACHMENT_BYTES
+            or hashlib.sha256(content).hexdigest() != attachment.sha256_checksum):
+        raise FinanceAttachmentScannerUnavailable("Attachment size or digest mismatch.")
+    try:
+        result = subprocess.run(
+            [str(executable), "--no-summary", "--alert-exceeds-max=yes", "--alert-encrypted=yes", "-"],
+            input=content, capture_output=True, timeout=60, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise FinanceAttachmentScannerUnavailable("Scanner unavailable.") from exc
+    if result.returncode == 1:
+        return "infected"
+    if result.returncode == 0 and not result.stderr.strip() and result.stdout.strip() == b"stdin: OK":
+        return "clean"
+    raise FinanceAttachmentScannerUnavailable("No conclusive scan verdict.")
+
+
 def _safe_original_filename(uploaded_file):
     name = str(getattr(uploaded_file, "name", "") or "attachment")
     name = name.replace("\\", "/").rsplit("/", 1)[-1]
@@ -93,10 +119,10 @@ def _validate_attachment(uploaded_file, *, evidence_label="journal attachment"):
 
 
 def _enqueue_attachment_scan(attachment_id):
-    from .tasks import scan_finance_attachment_task
+    from .tasks import scan_finance_journal_attachment_task
 
     try:
-        scan_finance_attachment_task.delay(str(attachment_id))
+        scan_finance_journal_attachment_task.delay(str(attachment_id))
     except Exception:
         # The file stays quarantined and cannot be downloaded if the broker or
         # scanner worker is unavailable. A later explicit task run can retry it.
@@ -219,9 +245,9 @@ def scan_journal_attachment(*, attachment_id):
 
 
 def _enqueue_expense_evidence_scan(evidence_id):
-    from .tasks import scan_finance_expense_evidence_task
-
     try:
+        from .tasks import scan_finance_expense_evidence_task
+
         scan_finance_expense_evidence_task.delay(str(evidence_id))
     except Exception:
         logger.exception(

@@ -1293,3 +1293,29 @@ def test_qlt_seed_demo_idempotency():
             "QLT_AUDIT_RUN",
         ]
     ).count() == 5
+
+
+
+@pytest.mark.django_db
+def test_qlt_audit_template_retire_and_activate():
+    env = _setup_qlt_env()
+    admin = env["admin_client"]
+    tpl = _data(
+        admin.post(
+            "/api/v1/quality/checklists/templates/",
+            {
+                "checklist_code": "QLT_RETIRE_TEST",
+                "title": "Template Retirement Test",
+                "audit_domain": "patient_safety",
+                "items": [{"item_code": "PS-01", "question": "Bed rails up", "weight": 100, "is_critical": True}],
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"qlt-tpl-ret-{uuid.uuid4()}",
+        )
+    )
+    ret = admin.post(f"/api/v1/quality/checklists/templates/{tpl['id']}/retire/", {}, format="json")
+    assert ret.status_code == 200
+    assert _data(ret)["is_active"] is False
+    act = admin.post(f"/api/v1/quality/checklists/templates/{tpl['id']}/activate/", {}, format="json")
+    assert act.status_code == 200
+    assert _data(act)["is_active"] is True

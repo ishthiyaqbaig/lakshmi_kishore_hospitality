@@ -20,11 +20,11 @@ from django.db.models import (
     Window,
 )
 from django.db.models.functions import Coalesce, Greatest, TruncMonth
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
-from rest_framework import serializers, status
+from rest_framework import status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -41,6 +41,7 @@ from apps.iam.permissions import PortalPermission
 from apps.iam.services import active_grants_for_user
 
 from .attachment_services import upload_expense_evidence, upload_journal_attachment
+from .billing_intake import posted_effects, posted_voucher_refunds, recognized_amount
 from .models import (
     DebtorAccount,
     FinanceAccount,
@@ -53,12 +54,17 @@ from .models import (
     FinanceCostCentre,
     FinanceExpenseApprovalAuthority,
     FinanceExpenseApprovalStage,
+    FinanceExpenseAuthorityRequest,
+    FinanceExpenseAuthorityRequestStatus,
+    FinanceExpenseAuthorityReview,
     FinanceExpenseCategory,
     FinanceExpenseDecision,
     FinanceExpenseDraft,
     FinanceExpenseDraftStatus,
     FinanceExpenseEvidence,
     FinanceExpenseEvidencePolicy,
+    FinanceExpensePayout,
+    FinanceExpensePayoutStatus,
     FinanceFinancialAdjustment,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
@@ -73,6 +79,7 @@ from .models import (
     FinancePostingMapping,
     FinanceReceiptVoucher,
     FinanceReceiptVoucherStatus,
+    FinanceTaxConfiguration,
     FinanceVoucher,
     FinanceVoucherStatus,
     FinanceVoucherType,
@@ -87,11 +94,14 @@ from .models import (
     SubledgerInvoiceLine,
     SubledgerStatus,
 )
+from .policy_bindings import mapping_authorized, matching_mapping_release
 from .serializers import (
     FinanceAccountPatchSerializer,
     FinanceAccountSerializer,
     FinanceActiveStateSerializer,
     FinanceAdjustmentCreateSerializer,
+    FinanceAuthorityDecisionSerializer,
+    FinanceAuthorityRequestSerializer,
     FinanceBankAccountSerializer,
     FinanceBankStatementLineSerializer,
     FinanceBankStatementMatchSerializer,
@@ -102,12 +112,18 @@ from .serializers import (
     FinanceExpenseApprovalAttemptSerializer,
     FinanceExpenseApprovalAuthorityPatchSerializer,
     FinanceExpenseApprovalAuthoritySerializer,
+    FinanceExpenseAuthorityDecisionSerializer,
+    FinanceExpenseAuthorityRequestCreateSerializer,
+    FinanceExpenseAuthorityRequestSerializer,
     FinanceExpenseCategorySerializer,
     FinanceExpenseDecisionRequestSerializer,
     FinanceExpenseDraftSerializer,
     FinanceExpenseEvidencePolicySerializer,
     FinanceExpenseEvidenceSerializer,
     FinanceExpenseEvidenceUploadSerializer,
+    FinanceExpensePayoutReconcileSerializer,
+    FinanceExpensePayoutSerializer,
+    FinanceExpensePayoutUpdateSerializer,
     FinanceFinancialAdjustmentInputSerializer,
     FinanceFinancialAdjustmentSerializer,
     FinanceJournalAttachmentSerializer,
@@ -127,11 +143,14 @@ from .serializers import (
     FinancePostingMappingSerializer,
     FinanceProcurementApImportSerializer,
     FinanceReceiptVoucherSerializer,
+    FinanceTaxCalculateSerializer,
+    FinanceTaxConfigurationSerializer,
     FinanceVoucherInputSerializer,
     FinanceVoucherRejectSerializer,
     FinanceVoucherSerializer,
     FinanceVoucherSubmitSerializer,
     FinancialPeriodPatchSerializer,
+    FinancialPeriodReopenSerializer,
     FinancialPeriodSerializer,
     FiscalYearSerializer,
     JournalEntryCreateSerializer,
@@ -158,9 +177,11 @@ from .services import (
     create_petty_cash_transaction,
     create_receipt_voucher_draft,
     decide_expense,
+    decide_expense_authority_request,
     decide_finance_voucher,
     decide_petty_cash_reconciliation,
     decide_petty_cash_transaction,
+    effective_authorities,
     import_bank_statement,
     import_procurement_ap_handoff,
     match_bank_statement_line,
@@ -171,11 +192,12 @@ from .services import (
     post_petty_cash_movement,
     post_petty_cash_transaction,
     reconcile_bank_statement_line,
+    reconcile_expense_payout,
     reject_journal_entry,
-    reopen_financial_period,
+    request_expense_authority_change,
+    request_expense_payout,
     require_procurement_contract,
     reverse_journal_entry,
-    scoped_ap_handoffs,
     submit_approved_expense_for_payment,
     submit_expense,
     submit_finance_draft_voucher,
@@ -188,6 +210,7 @@ from .services import (
     update_contra_voucher_draft,
     update_draft_journal_entry,
     update_expense_draft,
+    update_expense_payout,
     update_payment_voucher_draft,
     update_receipt_voucher_draft,
     verify_ap_acknowledgement,
@@ -236,6 +259,15 @@ def _posted_invoice_outstanding(*, model, invoice_field, hospital_id):
         .values("total")[:1]
     )
     zero = Value(Decimal("0.00"), output_field=money)
+    if model is ReceivableInvoice:
+        rows = list(model.objects.filter(hospital_id=hospital_id,
+            journal_entry__status=JournalEntryStatus.POSTED,
+            status__in=[SubledgerStatus.POSTED, SubledgerStatus.PARTIAL, SubledgerStatus.PAID]
+        ).annotate(active_allocations=Coalesce(Subquery(allocation_totals, output_field=money), zero,
+                                               output_field=money)))
+        effects = posted_effects(rows)
+        return sum((max(Decimal("0.00"), row.amount + effects[row.pk] - row.active_allocations)
+                    for row in rows), Decimal("0.00"))
     return (
         model.objects.filter(
             hospital_id=hospital_id,
@@ -349,9 +381,22 @@ def _signed_movement_expression():
     )
 
 
+def _opening_cutoff(request, hospital_id):
+    start, end = _get_date_filters(request)
+    for key, model in (("period_id", FinancialPeriod), ("fiscal_year_id", FiscalYear)):
+        if request.query_params.get(key):
+            scope = model.objects.filter(hospital_id=hospital_id, pk=request.query_params[key]).first()
+            if not scope:
+                raise NotFound("Financial date scope was not found.")
+            if (start and start > scope.ends_on) or (end and end < scope.starts_on):
+                raise ValidationError("Dates do not overlap the selected financial scope.")
+            start = max(start or scope.starts_on, scope.starts_on)
+    return start
+
+
 def _posted_lines_for_request(request, hospital_id):
     qs = JournalLine.objects.filter(
-        entry__hospital_id=hospital_id, entry__status=JournalEntryStatus.POSTED
+        entry__hospital_id=hospital_id, account__hospital_id=hospital_id, entry__status=JournalEntryStatus.POSTED
     )
     period_id = request.query_params.get("period_id")
     period = None
@@ -385,7 +430,23 @@ def _posted_lines_for_request(request, hospital_id):
 
 
 def _finance_audit_queryset(hospital_id):
+    from .models import (
+        FinanceAuthorityApplication,
+        FinanceExpensePayout,
+        FinancePolicyProposal,
+        FinanceReopenRequest,
+        FinanceTaxException,
+        FinanceTaxSnapshot,
+    )
+
     scopes = {
+        "FinanceReopenRequest": FinanceReopenRequest.objects.filter(period__hospital_id=hospital_id).values("id"),
+        "FinanceAuthorityApplication": FinanceAuthorityApplication.objects.filter(request__hospital_id=hospital_id).values("id"),
+        **{model.__name__: model.objects.filter(hospital_id=hospital_id).values("id")
+           for model in (FinancePolicyProposal, FinanceExpensePayout, FinanceTaxException, FinanceTaxSnapshot,
+                         FinanceExpenseAuthorityRequest, FinanceVoucher,
+                         FinanceFinancialAdjustment, FinancePettyCashFund, FinancePettyCashMovement,
+                         FinancePettyCashCustodianAssignment, PayableInvoice, ReceivableInvoice)},
         "FinanceAccount": FinanceAccount.objects.filter(hospital_id=hospital_id).values(
             "id"
         ),
@@ -806,14 +867,22 @@ class FinanceDashboardView(FinanceScopedView):
         )
 
 
+def _statement_scope(request):
+    return {key: request.query_params.get(key) for key in
+            ("from", "to", "period_id", "fiscal_year_id", "department_id")}
+
+
 class ProfitAndLossView(FinanceScopedView):
     required_permissions = [("FR-FIN", "report", PermissionAction.VIEW)]
 
     @extend_schema(responses={200: dict})
     def get(self, request):
+        from .close_controls import statement_controls
+
+        hospital = self.hospital_id(request)
+        lines = _posted_lines_for_request(request, hospital)
         rows = (
-            _posted_lines_for_request(request, self.hospital_id(request))
-            .values(
+            lines.values(
                 "account_id", "account__code", "account__name", "account__account_type"
             )
             .filter(account__account_type__in=["revenue", "expense"])
@@ -861,7 +930,8 @@ class ProfitAndLossView(FinanceScopedView):
                 "accounts": accounts,
                 "source": "posted_journal_lines",
                 "includes_opening_balances": False,
-                "complete": False,
+                **statement_controls(hospital, "profit_loss", _statement_scope(request),
+                                     accounts, lines, []),
             },
             request=request,
         )
@@ -877,13 +947,47 @@ class CashFlowMovementView(FinanceScopedView):
         hospital_id = self.hospital_id(request)
         bank_accounts = list(
             FinanceBankAccount.objects.filter(
-                hospital_id=hospital_id, is_active=True
+                hospital_id=hospital_id, is_active=True, finance_account__hospital_id=hospital_id
             ).select_related("finance_account").order_by("code", "id")
         )
+        from .close_controls import statement_controls
+        from .configuration import binding
+
+        config = binding(hospital_id, "reporting")
+        codes = config.get("cash_codes", [])
+        if not isinstance(codes, list) or not all(isinstance(c, str) and c.strip() for c in codes):
+            raise ValidationError("Invalid cash ledger scope.")
+        cash = list(FinanceAccount.objects.filter(hospital_id=hospital_id, code__in=codes,
+                    account_type="asset", is_postable=True).order_by("code"))
+        if len(cash) != len(codes):
+            raise ValidationError("Cash ledger scope has duplicate or unavailable accounts.")
         account_ids = {bank.finance_account_id for bank in bank_accounts}
+        account_ids.update(account.pk for account in cash)
         lines = _posted_lines_for_request(request, hospital_id).filter(
             account_id__in=account_ids
         )
+        # Compute independent cumulative totals from posted history only.
+        # A scoped period may omit legacy postings outside that period's ID.
+        start = _opening_cutoff(request, hospital_id)
+        _, end = _get_date_filters(request)
+        for key, model in (("period_id", FinancialPeriod), ("fiscal_year_id", FiscalYear)):
+            if request.query_params.get(key):
+                scope = model.objects.get(pk=request.query_params[key], hospital_id=hospital_id)
+                end = min(end or scope.ends_on, scope.ends_on)
+        history = JournalLine.objects.filter(
+            entry__hospital_id=hospital_id, entry__status=JournalEntryStatus.POSTED,
+            account_id__in=account_ids,
+        )
+        if end:
+            history = history.filter(entry__entry_date__lte=end)
+        prior = Q(entry__entry_date__lt=start) if start else Q(pk__isnull=True)
+        net = F("debit") - F("credit")
+        cumulative = {
+            row["account_id"]: row for row in history.values("account_id").annotate(
+                before=Sum(net, filter=prior, default=Decimal("0.00")),
+                through=Sum(net, default=Decimal("0.00")),
+            )
+        }
         rows = {
             row["account_id"]: row
             for row in lines.values(
@@ -901,15 +1005,25 @@ class CashFlowMovementView(FinanceScopedView):
         }
         accounts = []
         total_movement = Decimal("0.00")
+        total_before = total_through = Decimal("0.00")
         account_groups = {}
         for bank in bank_accounts:
             account_groups.setdefault(bank.finance_account_id, {"account": bank.finance_account, "banks": []})["banks"].append(bank)
+        for account in cash:
+            account_groups.setdefault(account.pk, {"account": account, "banks": []})
         for account_id, group in account_groups.items():
             account = group["account"]
             row = rows.get(account_id)
             movement = (row["debit"] - row["credit"]) if row else Decimal("0.00")
             total_movement += movement
+            prior_net = cumulative.get(account_id, {}).get("before", Decimal("0.00"))
+            closing_net = cumulative.get(account_id, {}).get("through", Decimal("0.00"))
+            total_before += prior_net
+            total_through += closing_net
             accounts.append({
+                "prior_posted_net": f"{prior_net:.2f}",
+                "closing_posted_net": f"{closing_net:.2f}",
+                "ledger_difference": f"{closing_net - prior_net - movement:.2f}",
                 "bank_account_ids": [str(bank.id) for bank in group["banks"]],
                 "bank_codes": [bank.code for bank in group["banks"]],
                 "bank_names": [bank.name for bank in group["banks"]],
@@ -917,24 +1031,41 @@ class CashFlowMovementView(FinanceScopedView):
                 "account_name": account.name,
                 "code": account.code,
                 "name": account.name,
-                "type": "configured_bank_account",
+                "type": "configured_bank_account" if group["banks"] else "configured_cash_account",
                 "amount": f"{movement:.2f}",
                 "debit_movement": f"{row['debit'] if row else Decimal('0.00'):.2f}",
                 "credit_movement": f"{row['credit'] if row else Decimal('0.00'):.2f}",
                 "net_movement": f"{movement:.2f}",
             })
+        from .close_controls import cash_categories
+
+        categories, unresolved = cash_categories(hospital_id, lines)
+        issues = []
+        if not account_ids or config.get("cash_scope_verified") is not True:
+            issues.append("Cash and bank account coverage awaits confirmation.")
+        if unresolved:
+            issues.append("Some cash movements lack a unique approved classification.")
+        if any(Decimal(row["ledger_difference"]) for row in accounts):
+            issues.append("Opening plus movement differs from closing posted balances.")
+        if not start or not end:
+            issues.append("Select a bounded reporting period.")
+        controls = statement_controls(hospital_id, "cash_flow", _statement_scope(request),
+            [*accounts, categories], history, issues, opening=True)
         return api_success({
             "from": request.query_params.get("from"),
             "to": request.query_params.get("to"),
-            "source": "posted_journal_lines_for_configured_bank_accounts",
-            "cash_accounts_included": False,
-            "opening_balances_included": False,
-            "complete": False,
-            "completeness_reasons": [
-                "Only explicitly configured bank-linked ledger accounts are included.",
-                "Cash and petty-cash accounts require approved classifications and mappings.",
-                "Opening balances are not configured, so this is period movement rather than a complete cash-flow statement.",
-            ],
+            "source": "posted_journal_lines_for_configured_cash_and_bank_accounts" if cash else "posted_journal_lines_for_configured_bank_accounts",
+            "prior_posted_net": f"{total_before:.2f}",
+            "closing_posted_net": f"{total_through:.2f}",
+            "ledger_difference": f"{total_through - total_before - total_movement:.2f}",
+            "cash_accounts_included": bool(cash),
+            "classifications_complete": unresolved == 0 and bool(rows),
+            "classified_movements": categories,
+            "unclassified_lines": unresolved,
+            "unclassified_net_movement": categories["unclassified"],
+            "unreconciled_amount": None,
+            "opening_balances_included": controls["opening_balances_complete"],
+            **controls,
             "net_movement": f"{total_movement:.2f}",
             "accounts": accounts,
         }, request=request)
@@ -952,39 +1083,50 @@ class DepartmentRevenueExpenseView(FinanceScopedView):
         lines = _posted_lines_for_request(request, hospital_id).filter(
             account__account_type__in=["revenue", "expense"]
         )
+        from .close_controls import statement_controls
+        from .configuration import binding
+
+        allocations = binding(hospital_id, "reporting").get("department_allocations", {})
+        if not isinstance(allocations, dict):
+            raise ValidationError("Invalid attribution configuration.")
+        centres = {str(c.pk): c.department for c in FinanceCostCentre.objects.filter(
+            hospital_id=hospital_id, department__hospital_id=hospital_id,
+        ).select_related("department")} if allocations else {}
+        selected = None
         if department_id:
-            department = Department.objects.filter(
-                id=department_id, hospital_id=hospital_id
-            ).first()
-            if department is None:
+            selected = Department.objects.filter(id=department_id, hospital_id=hospital_id).first()
+            if selected is None:
                 raise NotFound("Department was not found.")
-            lines = lines.filter(cost_centre__department_id=department.id)
-
-        rows = (
-            lines.filter(
-                Q(cost_centre__isnull=True) | Q(cost_centre__hospital_id=hospital_id)
-            )
-            .values(
-                "cost_centre__department_id",
-                "cost_centre__department__code",
-                "cost_centre__department__name",
-                "account__account_type",
-            )
-            .annotate(
-                debit=Coalesce(
-                    Sum("debit"),
-                    Value(Decimal("0.00")),
-                    output_field=DecimalField(max_digits=18, decimal_places=2),
-                ),
-                credit=Coalesce(
-                    Sum("credit"),
-                    Value(Decimal("0.00")),
-                    output_field=DecimalField(max_digits=18, decimal_places=2),
-                ),
-            )
-            .order_by("cost_centre__department__code", "account__account_type")
+        lines = lines.filter(
+            Q(cost_centre__isnull=True) | (Q(cost_centre__hospital_id=hospital_id) &
+                (Q(cost_centre__department__isnull=True) | Q(cost_centre__department__hospital_id=hospital_id)))
         )
+        missing_count = 0
+        applied = 0
+        missing_lines = []
 
+        def attributed_lines():
+            nonlocal applied, missing_count
+            for item in lines.order_by("pk").values(
+                "pk", "cost_centre__department_id", "cost_centre__department__code",
+                "cost_centre__department__name", "account__account_type", "debit", "credit",
+            ).iterator():
+                if item["cost_centre__department_id"] is None:
+                    centre = centres.get(str(allocations.get(str(item["pk"]))))
+                    if centre:
+                        item.update(cost_centre__department_id=centre.pk,
+                                    cost_centre__department__code=centre.code,
+                                    cost_centre__department__name=centre.name)
+                        if not selected or selected.pk == centre.pk:
+                            applied += 1
+                    elif not selected:
+                        missing_count += 1
+                        if len(missing_lines) < 100:
+                            missing_lines.append(str(item["pk"]))
+                if not selected or item["cost_centre__department_id"] == selected.pk:
+                    yield item
+
+        rows = attributed_lines()
         total_revenue = Decimal("0.00")
         total_expenses = Decimal("0.00")
         unattributed_revenue = Decimal("0.00")
@@ -1029,6 +1171,9 @@ class DepartmentRevenueExpenseView(FinanceScopedView):
 
         attributed_revenue = total_revenue - unattributed_revenue
         attributed_expenses = total_expenses - unattributed_expenses
+        controls = statement_controls(hospital_id, "department", _statement_scope(request),
+            list(departments.values()), lines,
+            [f"{missing_count} journal lines still need department attribution."] if missing_count else [])
         return api_success(
             {
                 "from": request.query_params.get("from"),
@@ -1038,14 +1183,15 @@ class DepartmentRevenueExpenseView(FinanceScopedView):
                 "department_filter_id": department_id,
                 "source": "posted_journal_lines",
                 "classification_source": "FinanceAccount.account_type",
-                "attribution_source": "JournalLine.cost_centre.department",
+                "attribution_source": "JournalLine.cost_centre.department and reviewed line allocations",
                 "includes_opening_balances": False,
-                "complete": False,
-                "completeness_reasons": [
-                    "Finance account classification and department attribution policy approval is pending.",
-                    "Journal movement without a department is reported as unattributed and is not allocated.",
-                ],
-                "reconciles_to_posted_movement": True,
+                "allocated_lines": applied,
+                "missing_lines": missing_lines,
+                "reconciles_to_posted_movement": (
+                    sum(Decimal(item["revenue"]) for item in departments.values()) == attributed_revenue
+                    and sum(Decimal(item["expenses"]) for item in departments.values()) == attributed_expenses
+                ),
+                **controls,
                 "totals": {
                     "revenue": f"{total_revenue:.2f}",
                     "expenses": f"{total_expenses:.2f}",
@@ -1072,7 +1218,8 @@ class BalanceSheetView(FinanceScopedView):
     def get(self, request):
         hospital_id = self.hospital_id(request)
         lines = JournalLine.objects.filter(
-            entry__hospital_id=hospital_id, entry__status=JournalEntryStatus.POSTED
+            entry__hospital_id=hospital_id, account__hospital_id=hospital_id,
+            entry__status=JournalEntryStatus.POSTED
         )
         start, end = _get_date_filters(request)
         period_id = request.query_params.get("period_id")
@@ -1097,6 +1244,15 @@ class BalanceSheetView(FinanceScopedView):
                     "fiscal_year_id": "Selected period does not belong to the selected fiscal year."
                 }
             )
+        cutoff = request.query_params.get("as_of_date")
+        if cutoff is not None:
+            try:
+                requested = date.fromisoformat(cutoff)
+            except ValueError as exc:
+                raise ValidationError({"as_of_date": "Use YYYY-MM-DD."}) from exc
+            if (end and requested != end) or (start and requested < start):
+                raise ValidationError({"as_of_date": "Conflicting report dates."})
+            end = requested
         as_of = (
             end
             or start
@@ -1109,11 +1265,11 @@ class BalanceSheetView(FinanceScopedView):
             )
         )
         lines = lines.filter(entry__entry_date__lte=as_of)
+        opening_count = lines.filter(entry__source_system="FR-FIN-OPENING").values("entry_id").distinct().count()
         rows = (
             lines.values(
                 "account_id", "account__code", "account__name", "account__account_type"
             )
-            .filter(account__account_type__in=["asset", "liability", "equity"])
             .annotate(
                 debit=Coalesce(
                     Sum("debit"),
@@ -1133,9 +1289,17 @@ class BalanceSheetView(FinanceScopedView):
             "liability": Decimal("0.00"),
             "equity": Decimal("0.00"),
         }
+        from .close_controls import statement_controls
+
+        unclosed_result = Decimal("0.00")
         accounts = []
         for row in rows:
             kind = row["account__account_type"]
+            if kind in {"revenue", "expense"}:
+                unclosed_result += row["credit"] - row["debit"]
+                continue
+            if kind not in totals:
+                continue
             amount = (
                 row["debit"] - row["credit"]
                 if kind == "asset"
@@ -1158,10 +1322,17 @@ class BalanceSheetView(FinanceScopedView):
                 "liabilities": f"{totals['liability']:.2f}",
                 "equity": f"{totals['equity']:.2f}",
                 "difference": f"{totals['asset'] - totals['liability'] - totals['equity']:.2f}",
+                "cumulative_net_result": f"{unclosed_result:.2f}",
+                "ledger_difference": f"{totals['asset'] - totals['liability'] - totals['equity'] - unclosed_result:.2f}",
                 "accounts": accounts,
                 "source": "posted_journal_lines",
-                "opening_balances_complete": False,
-                "complete": False,
+                "posted_opening_journals": opening_count,
+                **statement_controls(hospital_id, "balance_sheet", {"as_of": as_of.isoformat()},
+                    accounts, JournalLine.objects.filter(entry__hospital_id=hospital_id,
+                        entry__status="posted", entry__entry_date__lte=as_of),
+                    ["Assets differ from liabilities, equity and cumulative result."]
+                    if totals["asset"] != totals["liability"] + totals["equity"] + unclosed_result else [],
+                    opening=True),
             },
             request=request,
         )
@@ -1807,9 +1978,11 @@ class FinanceExpenseApprovalAuthorityListCreateView(FinanceScopedView):
         return api_success(FinanceExpenseApprovalAuthoritySerializer(rows, many=True).data, request=request)
 
     @transaction.atomic
-    @extend_schema(request=FinanceExpenseApprovalAuthoritySerializer, responses={201: FinanceExpenseApprovalAuthoritySerializer}, tags=["Finance"])
+    @extend_schema(request=FinanceExpenseApprovalAuthoritySerializer, responses={201: FinanceAuthorityRequestSerializer}, tags=["Finance"])
     def post(self, request):
         hospital_id = self.hospital_id(request)
+        if set(request.data) - {"approver_id", "stage", "department_id", "maximum_amount"}:
+            raise ValidationError("Submit only the nominee, stage, department and limit.")
         serializer = FinanceExpenseApprovalAuthoritySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -1825,52 +1998,118 @@ class FinanceExpenseApprovalAuthorityListCreateView(FinanceScopedView):
                 raise ValidationError({"department_id": "Department approver assignment must use an active department in this hospital."})
         else:
             department = None
-        try:
-            authority = FinanceExpenseApprovalAuthority.objects.create(
-                hospital_id=hospital_id, approver=approver, stage=data["stage"],
-                department=department, maximum_amount=data["maximum_amount"],
-                is_active=data.get("is_active", True), created_by_id=request.user.id,
-                updated_by_id=request.user.id,
-            )
-        except IntegrityError as exc:
-            raise ValidationError({"approver_id": "An active authority assignment for this approver and stage already exists."}) from exc
-        record_audit_event(
-            request=request, actor_user=request.user, action="finance.expense_approval_authority.created",
-            module_code="FR-FIN", resource_type="FinanceExpenseApprovalAuthority", resource_id=authority.id,
-            after_snapshot={"approver_id": str(approver.id), "stage": authority.stage,
-                "department_id": str(department.id) if department else None,
-                "maximum_amount": str(authority.maximum_amount), "is_active": authority.is_active},
-        )
-        return api_success(FinanceExpenseApprovalAuthoritySerializer(authority).data, request=request, status=status.HTTP_201_CREATED)
+        if not data.get("is_active", True):
+            raise ValidationError("Submit a nomination without an activation override.")
+        return _request_authority(request, hospital_id, approver, department, data["stage"],
+                                  data["maximum_amount"], "nominate")
+
+
+def _request_authority(request, hospital, approver, department, stage, amount, action, authority=None):
+    User.objects.select_for_update().get(pk=approver.pk)
+    if amount <= 0 or approver.pk == request.user.pk:
+        raise ValidationError("A positive limit and a different nominee are required.")
+    if not active_grants_for_user(approver).filter(user_role__department__hospital_id=hospital).exists():
+        raise ValidationError("Nominee needs active access in this hospital.")
+    scope = dict(hospital_id=hospital, approver=approver, stage=stage, department=department)
+    if authority is None and FinanceExpenseApprovalAuthority.objects.filter(**scope).exists():
+        raise ValidationError("Request a change to the existing authority.")
+    if FinanceExpenseAuthorityRequest.objects.filter(**scope, status="pending").exists():
+        raise ValidationError("A request is already pending.")
+    row = FinanceExpenseAuthorityRequest.objects.create(
+        **scope, action=action, maximum_amount=amount, authority=authority,
+        requested_by_id=request.user.pk, created_by_id=request.user.pk, updated_by_id=request.user.pk,
+    )
+    return _authority_response(request, row, 201)
+
+
+def _authority_response(request, row, code):
+    data = FinanceAuthorityRequestSerializer(row).data
+    record_audit_event(
+        request=request, actor_user=request.user, module_code="FR-FIN",
+        action=f"finance.expense_authority.{row.status}",
+        resource_type="FinanceExpenseAuthorityRequest", resource_id=row.pk,
+        after_snapshot={key: str(value) if key in {"authority", "department", "approver"}
+                        and value is not None else value for key, value in data.items()},
+    )
+    return api_success(data, request=request, status=code)
 
 
 class FinanceExpenseApprovalAuthorityDetailView(FinanceScopedView):
     permission_map = {"PATCH": [("FR-FIN", "expense_approval_authority", PermissionAction.CONFIGURE)]}
 
     @transaction.atomic
-    @extend_schema(request=FinanceExpenseApprovalAuthorityPatchSerializer, responses={200: FinanceExpenseApprovalAuthoritySerializer}, tags=["Finance"])
+    @extend_schema(request=FinanceExpenseApprovalAuthorityPatchSerializer, responses={201: FinanceAuthorityRequestSerializer})
     def patch(self, request, authority_id):
-        authority = FinanceExpenseApprovalAuthority.objects.filter(
-            id=authority_id, hospital_id=self.hospital_id(request)
+        hospital = self.hospital_id(request)
+        row = FinanceExpenseApprovalAuthority.objects.select_for_update().filter(
+            hospital_id=hospital, pk=authority_id
         ).first()
-        if authority is None:
+        if not row:
             raise NotFound("Expense approval authority was not found.")
         serializer = FinanceExpenseApprovalAuthorityPatchSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         changes = serializer.validated_data
-        before = {"maximum_amount": str(authority.maximum_amount), "is_active": authority.is_active}
-        if "maximum_amount" in changes:
-            authority.maximum_amount = changes["maximum_amount"]
-        if "is_active" in changes:
-            authority.is_active = changes["is_active"]
-        authority.updated_by_id = request.user.id
-        authority.save(update_fields=["maximum_amount", "is_active", "updated_by_id", "updated_at"])
-        record_audit_event(
-            request=request, actor_user=request.user, action="finance.expense_approval_authority.updated",
-            module_code="FR-FIN", resource_type="FinanceExpenseApprovalAuthority", resource_id=authority.id,
-            before_snapshot=before, after_snapshot={"maximum_amount": str(authority.maximum_amount), "is_active": authority.is_active},
+        if len(changes) != 1 or set(request.data) != set(changes):
+            raise ValidationError("Request one change at a time.")
+        key, value = next(iter(changes.items()))
+        if getattr(row, key) == value:
+            raise ValidationError("The requested value is already in effect.")
+        action = "change_limit" if key == "maximum_amount" else ("reactivate" if value else "revoke")
+        return _request_authority(request, hospital, row.approver, row.department, row.stage,
+                                  changes.get("maximum_amount", row.maximum_amount), action, row)
+
+
+class FinanceAuthorityHistoryView(FinanceScopedView):
+    permission_map = {"GET": [("FR-FIN", "expense_approval_authority", PermissionAction.VIEW)]}
+
+    @extend_schema(responses={200: FinanceAuthorityRequestSerializer(many=True)})
+    def get(self, request):
+        rows = FinanceExpenseAuthorityRequest.objects.filter(hospital_id=self.hospital_id(request))
+        return api_success(FinanceAuthorityRequestSerializer(rows, many=True).data, request=request)
+
+
+class FinanceAuthorityReviewView(FinanceScopedView):
+    permission_map = {"POST": [("FR-FIN", "expense_authority_review", PermissionAction.APPROVE)]}
+    decision = "approved"
+
+    @transaction.atomic
+    @extend_schema(request=FinanceAuthorityDecisionSerializer, responses={200: FinanceAuthorityRequestSerializer})
+    def post(self, request, request_id):
+        from django.db import connection
+
+        row = FinanceExpenseAuthorityRequest.objects.select_for_update().filter(
+            pk=request_id, hospital_id=self.hospital_id(request)
+        ).first()
+        if not row:
+            raise NotFound("Authority request was not found.")
+        if request.user.pk in {row.approver_id, row.requested_by_id}:
+            raise PermissionDenied("Independent review is required.")
+        if row.status != "pending":
+            raise ValidationError("Request has already been reviewed.")
+        payload = FinanceAuthorityDecisionSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        reason = payload.validated_data.get("reason", "")
+        if self.decision == "rejected" and not reason:
+            raise ValidationError({"reason": "A rejection reason is required."})
+        row.status = self.decision
+        row.reviewed_by_id = row.updated_by_id = request.user.pk
+        row.reviewed_at = timezone.now()
+        row.review_reason = reason
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT set_config('nextcare.finance.expense_authority_review', %s, true)",
+                           [f"{row.pk}:{row.status}"])
+        row.save()
+        FinanceExpenseAuthorityReview.objects.create(
+            request=row, decision=row.status, reviewer_id=request.user.pk, reason=reason,
+            reviewed_at=row.reviewed_at, created_by_id=request.user.pk, updated_by_id=request.user.pk,
         )
-        return api_success(FinanceExpenseApprovalAuthoritySerializer(authority).data, request=request)
+        # FIN-022: an independent decision alone does not authorize activation.
+        return _authority_response(request, row, 200)
+
+
+class FinanceAuthorityRejectView(FinanceAuthorityReviewView):
+    permission_map = {"POST": [("FR-FIN", "expense_authority_review", PermissionAction.REJECT)]}
+    decision = "rejected"
 
 
 class FinanceExpenseApprovalQueueView(FinanceScopedView):
@@ -1879,7 +2118,7 @@ class FinanceExpenseApprovalQueueView(FinanceScopedView):
     @extend_schema(responses={200: dict}, tags=["Finance"])
     def get(self, request):
         hospital_id = self.hospital_id(request)
-        authorities = FinanceExpenseApprovalAuthority.objects.filter(
+        authorities = effective_authorities().filter(
             hospital_id=hospital_id, approver_id=request.user.id, is_active=True
         )
         department_authorities = list(authorities.filter(stage=FinanceExpenseApprovalStage.DEPARTMENT).values("department_id", "maximum_amount"))
@@ -1914,13 +2153,17 @@ class FinanceExpenseSubmitView(FinanceScopedView):
 
 
 class FinanceExpenseSubmitWithEvidenceExceptionView(FinanceScopedView):
-    permission_map = {"POST": [
-        ("FR-FIN", "expense_approval", PermissionAction.SUBMIT),
-        ("FR-FIN", "expense_evidence_exception", PermissionAction.APPROVE),
-    ]}
+    permission_map = {"POST": [("FR-FIN", "expense_approval", PermissionAction.SUBMIT)]}
 
     @extend_schema(request=FinanceEvidenceExceptionRequestSerializer, responses={200: FinanceExpenseDraftSerializer}, tags=["Finance"])
     def post(self, request, expense_id):
+        from apps.iam.permissions import check_portal_permission
+
+        # PortalPermission treats entries in a list as alternatives. Require both.
+        check_portal_permission(
+            request, required_permissions=[("FR-FIN", "expense_evidence_exception", PermissionAction.APPROVE)],
+            allowed_workspaces=self.allowed_workspaces, audit_module_code="FR-FIN",
+        )
         serializer = FinanceEvidenceExceptionRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         reason = serializer.validated_data.get("reason", "").strip()
@@ -2640,6 +2883,11 @@ class JournalEntryListCreateView(FinanceScopedView):
         request=JournalEntryCreateSerializer, responses={201: JournalEntrySerializer}
     )
     def post(self, request):
+        if "billing_event" in request.data:
+            from .billing_intake import prepare_journal
+
+            entry = prepare_journal(self.hospital_id(request), request)
+            return api_success(JournalEntrySerializer(entry).data, request=request)
         serializer = JournalEntryCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         if serializer.validated_data.get("source_system") == "FR-FIN-ADJUSTMENT":
@@ -3080,6 +3328,19 @@ class TrialBalanceView(FinanceScopedView):
                     {"account_type": "Unsupported account classification."}
                 )
             qs = qs.filter(account__account_type=account_type)
+        cutoff = _opening_cutoff(request, hospital_id)
+        movement = Q()
+        opening = Q(pk__isnull=True)
+        if cutoff:
+            prior = JournalLine.objects.filter(
+                entry__hospital_id=hospital_id, entry__status=JournalEntryStatus.POSTED,
+                entry__entry_date__lt=cutoff,
+            )
+            if account_type:
+                prior = prior.filter(account__account_type=account_type)
+            qs = qs | prior
+            movement = Q(entry__entry_date__gte=cutoff)
+            opening = Q(entry__entry_date__lt=cutoff)
         rows = (
             qs.values(
                 "account_id",
@@ -3089,13 +3350,14 @@ class TrialBalanceView(FinanceScopedView):
                 "account__normal_balance",
             )
             .annotate(
+                opening=Sum(F("debit") - F("credit"), filter=opening, default=Decimal("0.00")),
                 debit=Coalesce(
-                    Sum("debit"),
+                    Sum("debit", filter=movement),
                     Value(Decimal("0.00")),
                     output_field=DecimalField(max_digits=18, decimal_places=2),
                 ),
                 credit=Coalesce(
-                    Sum("credit"),
+                    Sum("credit", filter=movement),
                     Value(Decimal("0.00")),
                     output_field=DecimalField(max_digits=18, decimal_places=2),
                 ),
@@ -3111,7 +3373,9 @@ class TrialBalanceView(FinanceScopedView):
                 not row["account__normal_balance"]
                 and row["account__account_type"] in {"asset", "expense"}
             )
-            normal_balance = debit - credit if normal_debit else credit - debit
+            initial = row["opening"]
+            closing = initial + debit - credit
+            normal_balance = closing if normal_debit else -closing
             debit_balance = (
                 max(normal_balance, Decimal("0.00"))
                 if normal_debit
@@ -3129,6 +3393,8 @@ class TrialBalanceView(FinanceScopedView):
                     "account_id": row["account_id"],
                     "account_code": row["account__code"],
                     "account_name": row["account__name"],
+                    "opening_debit": f"{max(initial, 0):.2f}",
+                    "opening_credit": f"{max(-initial, 0):.2f}",
                     "debit": f"{debit:.2f}",
                     "credit": f"{credit:.2f}",
                     "debit_balance": f"{debit_balance:.2f}",
@@ -3161,6 +3427,8 @@ class TrialBalanceExportView(TrialBalanceView):
             [
                 "Account code",
                 "Account name",
+                "Opening debit",
+                "Opening credit",
                 "Debit",
                 "Credit",
                 "Debit balance",
@@ -3170,8 +3438,10 @@ class TrialBalanceExportView(TrialBalanceView):
         for row in data["accounts"]:
             writer.writerow(
                 [
-                    row["account_code"],
-                    row["account_name"],
+                    *[("'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value)
+                      for value in (row["account_code"], row["account_name"])],
+                    row["opening_debit"],
+                    row["opening_credit"],
                     row["debit"],
                     row["credit"],
                     row["debit_balance"],
@@ -3179,7 +3449,7 @@ class TrialBalanceExportView(TrialBalanceView):
                 ]
             )
         writer.writerow(
-            ["TOTAL", "", "", "", data["total_debit"], data["total_credit"]]
+            ["TOTAL", "", "", "", "", "", data["total_debit"], data["total_credit"]]
         )
         writer.writerow(
             ["Difference", data["difference"], "Balanced", str(data["is_balanced"])]
@@ -3195,6 +3465,26 @@ class GeneralLedgerView(FinanceScopedView):
     audit_resource_type = "GeneralLedger"
     required_permissions = [("FR-FIN", "report", PermissionAction.VIEW)]
 
+    @staticmethod
+    def _csv(lines, opening_balance):
+        output = StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["Date", "Journal", "Source", "Reference", "Reversal of",
+                         "Description", "Debit", "Credit", "Running balance", "Journal ID", "Line ID"])
+        yield output.getvalue()
+        for line in lines.iterator(chunk_size=500):
+            output.seek(0)
+            output.truncate()
+            entry = line.entry
+            values = [entry.entry_date, entry.entry_number, entry.source_system,
+                      entry.source_reference, entry.reversal_of_id, line.description or entry.description]
+            writer.writerow([
+                *[("'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@"))
+                   else value) for value in values],
+                line.debit, line.credit, f"{opening_balance + line.running:.2f}", entry.pk, line.pk,
+            ])
+            yield output.getvalue()
+
     @extend_schema(responses={200: dict})
     def get(self, request, account_id):
         hospital_id = self.hospital_id(request)
@@ -3208,6 +3498,7 @@ class GeneralLedgerView(FinanceScopedView):
             entry__hospital_id=hospital_id,
             entry__status=JournalEntryStatus.POSTED,
         ).select_related("entry")
+        history = qs
         period_id = request.query_params.get("period_id")
         if period_id:
             if not FinancialPeriod.objects.filter(
@@ -3224,16 +3515,18 @@ class GeneralLedgerView(FinanceScopedView):
             qs = qs.filter(entry__period__fiscal_year_id=fiscal_year_id)
         start_date, end_date = _get_date_filters(request)
         opening_balance = Decimal("0.00")
+        start_date = _opening_cutoff(request, hospital_id)
         if start_date:
             signed_movement = _signed_movement_expression()
-            opening_balance = qs.filter(entry__entry_date__lt=start_date).annotate(
+            opening_balance = history.filter(entry__entry_date__lt=start_date).annotate(
                 movement=signed_movement
             ).aggregate(total=Sum("movement"))["total"] or Decimal("0.00")
             qs = qs.filter(entry__entry_date__gte=start_date)
         if end_date:
             qs = qs.filter(entry__entry_date__lte=end_date)
         qs = qs.annotate(movement=_signed_movement_expression())
-        total_movement = qs.aggregate(total=Sum("movement"))["total"] or Decimal("0.00")
+        totals = qs.aggregate(total=Sum("movement"), debit=Sum("debit"), credit=Sum("credit"))
+        total_movement = totals["total"] or Decimal("0.00")
         all_windowed_lines = qs.annotate(
             running=Window(
                 expression=Sum("movement"),
@@ -3257,6 +3550,24 @@ class GeneralLedgerView(FinanceScopedView):
             )
         else:
             qs = all_windowed_lines
+        if request.query_params.get("export") == "csv":
+            from apps.iam.permissions import check_portal_permission
+
+            check_portal_permission(
+                request, required_permissions=[("FR-FIN", "report", PermissionAction.EXPORT)],
+                allowed_workspaces=self.allowed_workspaces, audit_module_code="FR-FIN",
+            )
+            record_audit_event(
+                request=request, actor_user=request.user, module_code="FR-FIN",
+                resource_type="FinanceAccount", resource_id=account.id,
+                action="finance.ledger.export_requested",
+                after_snapshot={"start": str(start_date or ""), "end": str(end_date or ""),
+                                "period": period_id, "year": fiscal_year_id, "reference": journal_reference},
+            )
+            response = StreamingHttpResponse(self._csv(qs, opening_balance), content_type="text/csv; charset=utf-8")
+            response["Content-Disposition"] = f'attachment; filename="ledger-{account.pk}.csv"'
+            response["Cache-Control"] = "private, no-store"
+            return response
         page = NextCarePageNumberPagination()
         page_rows = page.paginate_queryset(qs, request, view=self)
         rows = [
@@ -3264,6 +3575,9 @@ class GeneralLedgerView(FinanceScopedView):
                 "line_id": line.id,
                 "entry_id": line.entry_id,
                 "entry_number": line.entry.entry_number,
+                "source_system": line.entry.source_system,
+                "source_reference": line.entry.source_reference,
+                "reversal_of": line.entry.reversal_of_id,
                 "entry_date": line.entry.entry_date.isoformat(),
                 "description": line.description or line.entry.description,
                 "debit": f"{line.debit:.2f}",
@@ -3284,6 +3598,8 @@ class GeneralLedgerView(FinanceScopedView):
             {
                 "account": FinanceAccountSerializer(account).data,
                 "opening_balance": f"{opening_balance:.2f}",
+                "total_debit": f"{totals['debit'] or 0:.2f}",
+                "total_credit": f"{totals['credit'] or 0:.2f}",
                 "entries": rows,
                 "closing_balance": f"{opening_balance + total_movement:.2f}",
             },
@@ -3590,7 +3906,7 @@ class FinancePettyCashFundDetailView(
     def get(self, request, fund_id):
         fund = FinancePettyCashFund.objects.select_related("ledger_account", "cost_centre").filter(
             id=fund_id, hospital_id=self.hospital_id(request)
-        ).select_related("ledger_account", "cost_centre").first()
+        ).first()
         if fund is None:
             raise NotFound("Petty cash fund was not found.")
         return api_success(FinancePettyCashFundSerializer(fund).data, request=request)
@@ -3719,7 +4035,7 @@ class FinancePettyCashCustodianView(FinanceScopedView):
             if FinancePettyCashCustodianAssignment.objects.filter(fund=fund, revoked_at__isnull=True).exists():
                 raise ValidationError({"fund_id": "Revoke the current custodian before assigning another."})
             assignment = FinancePettyCashCustodianAssignment.objects.create(
-                hospital_id=fund.hospital_id,
+                hospital_id=hospital_id,
                 fund=fund,
                 custodian=custodian,
                 assigned_by_id=request.user.id,
@@ -3779,6 +4095,7 @@ class FinancePettyCashTransactionListCreateView(FinanceScopedView):
         "POST": [("FR-FIN", "petty_cash_transaction", PermissionAction.CREATE)],
     }
 
+    @extend_schema(responses={200: FinancePettyCashTransactionSerializer(many=True)}, tags=["Finance"])
     def get(self, request):
         qs = FinancePettyCashTransaction.objects.filter(
             hospital_id=self.hospital_id(request)
@@ -3829,9 +4146,11 @@ class FinancePettyCashTransactionDetailView(FinanceScopedView):
             raise NotFound("Petty-cash transaction was not found.")
         return row
 
+    @extend_schema(responses={200: FinancePettyCashTransactionSerializer}, tags=["Finance"])
     def get(self, request, transaction_id):
         return api_success(FinancePettyCashTransactionSerializer(self.get_object(request, transaction_id)).data, request=request)
 
+    @extend_schema(request=FinancePettyCashTransactionSerializer, responses={200: FinancePettyCashTransactionSerializer}, tags=["Finance"])
     def patch(self, request, transaction_id):
         row = self.get_object(request, transaction_id)
         if row.status != FinancePettyCashTransactionStatus.DRAFT:
@@ -3855,6 +4174,7 @@ class FinancePettyCashTransactionDetailView(FinanceScopedView):
 class FinancePettyCashTransactionActionView(FinanceScopedView):
     permission_map = {"POST": []}
 
+    @extend_schema(request=OpenApiTypes.OBJECT, responses={200: FinancePettyCashTransactionSerializer}, tags=["Finance"])
     def post(self, request, transaction_id, action):
         permission_action = {
             "submit": PermissionAction.SUBMIT,
@@ -3895,6 +4215,7 @@ class FinancePettyCashReconciliationListCreateView(FinanceScopedView):
         "POST": [("FR-FIN", "petty_cash_reconciliation", PermissionAction.CREATE)],
     }
 
+    @extend_schema(responses={200: FinancePettyCashReconciliationSerializer(many=True)}, tags=["Finance"])
     def get(self, request):
         qs = FinancePettyCashReconciliation.objects.filter(
             hospital_id=self.hospital_id(request)
@@ -3920,6 +4241,7 @@ class FinancePettyCashReconciliationListCreateView(FinanceScopedView):
 class FinancePettyCashReconciliationDetailView(FinanceScopedView):
     permission_map = {"POST": []}
 
+    @extend_schema(request=FinancePettyCashReconciliationDecisionSerializer, responses={200: FinancePettyCashReconciliationSerializer}, tags=["Finance"])
     def post(self, request, reconciliation_id, action):
         if action not in ("approve", "reject"):
             raise NotFound("Petty-cash reconciliation action was not found.")
@@ -4083,6 +4405,7 @@ class FinanceCostCentreDetailView(FinanceScopedView):
             before = {
                 "code": cost_centre.code,
                 "name": cost_centre.name,
+                "department": str(cost_centre.department_id) if cost_centre.department_id else None,
                 "is_active": cost_centre.is_active,
             }
             cost_centre = serializer.save(updated_by_id=request.user.id)
@@ -4097,6 +4420,7 @@ class FinanceCostCentreDetailView(FinanceScopedView):
                 after_snapshot={
                     "code": cost_centre.code,
                     "name": cost_centre.name,
+                    "department": str(cost_centre.department_id) if cost_centre.department_id else None,
                     "is_active": cost_centre.is_active,
                 },
             )
@@ -4267,6 +4591,7 @@ class FinanceBankStatementImportListCreateView(FinanceScopedView):
             {
                 "id": row.id,
                 "original_filename": row.original_filename,
+                "column_mapping": row.column_mapping,
                 "imported_at": row.imported_at,
                 "row_count": row.row_count,
                 "imported_count": row.imported_count,
@@ -4292,6 +4617,12 @@ class FinanceBankStatementImportListCreateView(FinanceScopedView):
         if upload is None:
             raise ValidationError({"file": "Upload a UTF-8 CSV statement file."})
         batch, created = import_bank_statement(
+            column_mapping={
+                **{key: request.data.get("column_" + key, "")
+                   for key in ("date", "reference", "description", "debit", "credit")},
+                "delimiter": request.data.get("delimiter", "comma"),
+                "date_format": request.data.get("date_format", "iso"),
+            },
             hospital_id=self.hospital_id(request),
             bank_account_id=bank_account_id,
             actor=request.user,
@@ -4357,6 +4688,8 @@ class FinanceBankStatementMatchView(FinanceScopedView):
         serializer = FinanceBankStatementMatchSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         line = match_bank_statement_line(
+            previous_line_id=serializer.validated_data.get("previous_line_id"),
+            reason=serializer.validated_data.get("reason", ""),
             hospital_id=self.hospital_id(request),
             statement_line_id=statement_line_id,
             journal_line_id=serializer.validated_data["journal_line_id"],
@@ -4379,6 +4712,7 @@ class FinanceBankStatementReconcileView(FinanceScopedView):
         serializer = FinanceBankStatementReconcileSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         line = reconcile_bank_statement_line(
+            expected_line_id=serializer.validated_data.get("expected_line_id"),
             hospital_id=self.hospital_id(request),
             statement_line_id=statement_line_id,
             actor=request.user,
@@ -4437,6 +4771,12 @@ class FinancePostingMappingView(FinanceScopedView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         with transaction.atomic():
+            enabled = data.get("is_active", False)
+            if enabled and not mapping_authorized(FinancePostingMapping(
+                hospital_id=hospital_id, source_system=data["source_system"],component=data["component"],
+                debit_account=data["debit_account"],credit_account=data["credit_account"],is_active=True,
+            )):
+                raise ValidationError("An active, independently released policy must match this account pair.")
             mapping, created = (
                 FinancePostingMapping.objects.select_for_update().get_or_create(
                     hospital_id=hospital_id,
@@ -4445,7 +4785,7 @@ class FinancePostingMappingView(FinanceScopedView):
                     defaults={
                         "debit_account": data["debit_account"],
                         "credit_account": data["credit_account"],
-                        "is_active": data.get("is_active", True),
+                        "is_active": enabled,
                         "created_by_id": request.user.id,
                         "updated_by_id": request.user.id,
                     },
@@ -4454,7 +4794,7 @@ class FinancePostingMappingView(FinanceScopedView):
             if not created:
                 mapping.debit_account = data["debit_account"]
                 mapping.credit_account = data["credit_account"]
-                mapping.is_active = data.get("is_active", True)
+                mapping.is_active = enabled
                 mapping.updated_by_id = request.user.id
                 mapping.save(
                     update_fields=[
@@ -4502,24 +4842,33 @@ class FinancialPeriodCloseView(FinanceScopedView):
         return api_success(FinancialPeriodSerializer(period).data, request=request)
 
 
-class FinancialPeriodReopenRequestSerializer(serializers.Serializer):
-    reason = serializers.CharField(max_length=1000)
-
-
 class FinancialPeriodReopenView(FinanceScopedView):
     audit_resource_type = "FinancialPeriod"
     permission_map = {"POST": [("FR-FIN", "period", PermissionAction.CONFIGURE)]}
 
-    @extend_schema(request=FinancialPeriodReopenRequestSerializer, responses={200: FinancialPeriodSerializer})
+    @transaction.atomic
+    @extend_schema(request=FinancialPeriodReopenSerializer, responses={201: dict})
     def post(self, request, period_id):
-        reason = str(request.data.get("reason", "")).strip()
-        if not reason or len(reason) > 1000:
-            raise ValidationError({"reason": "Provide a reason of 1 to 1000 characters."})
-        period = reopen_financial_period(
-            hospital_id=self.hospital_id(request), period_id=period_id,
-            actor=request.user, request=request, reason=reason,
+        from .models import FinanceReopenRequest
+        from .reviews import ReopenSerializer, audit
+
+        payload = FinancialPeriodReopenSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        period = FinancialPeriod.objects.select_for_update().filter(
+            hospital_id=self.hospital_id(request), pk=period_id
+        ).first()
+        if not period:
+            raise NotFound()
+        if period.status != "closed" or not period.closed_at:
+            raise ValidationError("A recorded period closure is required.")
+        if FinanceReopenRequest.objects.filter(period=period, decision="pending").exists():
+            raise ValidationError("Reopening is already pending.")
+        row = FinanceReopenRequest.objects.create(
+            period=period, closed_at=period.closed_at, reason=payload.validated_data["reason"],
+            created_by_id=request.user.pk, updated_by_id=request.user.pk,
         )
-        return api_success(FinancialPeriodSerializer(period).data, request=request)
+        audit(request, row, "period.reopen.requested", period=str(period.pk), reason=row.reason)
+        return api_success(ReopenSerializer(row).data, request=request, status=201)
 
 class FinanceVoucherListCreateView(FinanceScopedView):
     audit_resource_type = "FinanceVoucher"
@@ -4532,7 +4881,13 @@ class FinanceVoucherListCreateView(FinanceScopedView):
     def get(self, request):
         qs = FinanceVoucher.objects.filter(
             hospital_id=self.hospital_id(request)
-        ).select_related("period", "debit_account", "credit_account", "journal_entry")
+        ).select_related("period", "debit_account", "credit_account", "journal_entry__reversal_entry")
+        if "journal_entry_id" in request.query_params:
+            from rest_framework.serializers import UUIDField
+
+            journal_id = UUIDField().run_validation(request.query_params["journal_entry_id"])
+            qs = qs.filter(journal_entry_id=journal_id, journal_entry__hospital_id=self.hospital_id(request),
+                           journal_entry__status=JournalEntryStatus.POSTED, status=FinanceVoucherStatus.POSTED)
         voucher_type = request.query_params.get("voucher_type")
         if voucher_type:
             if voucher_type not in FinanceVoucherType.values:
@@ -4593,11 +4948,18 @@ class FinanceVoucherPostView(FinanceScopedView):
         return api_success(FinanceVoucherSerializer(voucher).data, request=request)
 
 
+
+
+
+
+
+
 class FinanceDraftVoucherActionView(FinanceScopedView):
     """Route receipt/payment/contra drafts through the journal maker-checker lifecycle."""
 
     permission_map = {"POST": []}
 
+    @extend_schema(request=OpenApiTypes.OBJECT, responses={200: FinanceVoucherSerializer}, tags=["Finance"])
     def post(self, request, voucher_type, voucher_id, action):
         if voucher_type not in {"receipt", "payment", "contra"} or action not in {"submit", "approve", "reject", "post"}:
             raise NotFound("Finance voucher action was not found.")
@@ -4663,6 +5025,7 @@ class SpecializedVoucherSubmitView(FinanceScopedView):
     voucher_kind = ""
 
     @extend_schema(request=SpecializedVoucherSubmitSerializer, responses={200: FinanceVoucherSerializer}, tags=["Finance"])
+    @transaction.atomic
     def post(self, request, voucher_id):
         serializer = SpecializedVoucherSubmitSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -4671,6 +5034,11 @@ class SpecializedVoucherSubmitView(FinanceScopedView):
             voucher_id=voucher_id, actor=request.user, request=request,
             data=serializer.validated_data,
         )
+        if voucher.status == FinanceVoucherStatus.DRAFT:
+            voucher = submit_finance_voucher(
+                hospital_id=self.hospital_id(request), voucher_id=voucher.pk,
+                actor=request.user, request=request,
+            )
         return api_success(FinanceVoucherSerializer(voucher).data, request=request)
 
 
@@ -4695,7 +5063,7 @@ class FinancePettyCashMovementListCreateView(FinancePettyCashPermissionScopeMixi
 
     @extend_schema(responses={200: FinancePettyCashMovementSerializer(many=True)}, tags=["Finance"])
     def get(self, request):
-        qs = FinancePettyCashMovement.objects.filter(hospital_id=self.hospital_id(request)).select_related("fund", "period", "counterpart_account", "journal_entry")
+        qs = FinancePettyCashMovement.objects.filter(hospital_id=self.hospital_id(request)).select_related("fund", "period", "counterpart_account", "journal_entry__reversal_entry")
         department_id = self.get_permission_department_id(request)
         if department_id is not None:
             qs = qs.filter(fund__cost_centre__department_id=department_id)
@@ -4737,6 +5105,7 @@ class FinancePettyCashMovementActionView(FinancePettyCashPermissionScopeMixin, F
             raise NotFound("Petty cash movement was not found.")
         return movement
 
+    @extend_schema(request=OpenApiTypes.OBJECT, responses={200: FinancePettyCashMovementSerializer}, tags=["Finance"])
     def post(self, request, movement_id):
         movement = self._get_movement(request, movement_id)
         reason = ""
@@ -4782,6 +5151,7 @@ class FinanceFinancialAdjustmentListCreateView(FinanceScopedView):
     audit_resource_type = "FinanceFinancialAdjustment"
     permission_map = {"GET": [("FR-FIN", "financial_adjustment", PermissionAction.VIEW)], "POST": [("FR-FIN", "financial_adjustment", PermissionAction.CREATE)]}
 
+    @extend_schema(responses={200: FinanceFinancialAdjustmentSerializer(many=True)}, tags=["Finance"])
     def get(self, request):
         qs = FinanceFinancialAdjustment.objects.filter(hospital_id=self.hospital_id(request)).select_related("original_journal", "adjustment_journal")
         return api_success(FinanceFinancialAdjustmentSerializer(qs[:200], many=True).data, request=request)
@@ -4799,6 +5169,7 @@ class FinanceFinancialAdjustmentActionView(FinanceScopedView):
     action = ""
     permission_map = {}
 
+    @extend_schema(request=OpenApiTypes.OBJECT, responses={200: FinanceFinancialAdjustmentSerializer}, tags=["Finance"])
     def post(self, request, adjustment_id):
         adjustment = FinanceFinancialAdjustment.objects.select_related("adjustment_journal").filter(id=adjustment_id, hospital_id=self.hospital_id(request)).first()
         if adjustment is None:
@@ -4863,13 +5234,13 @@ class FinanceSubledgerView(FinanceScopedView):
         if method == "POST":
             if resource == "ar/accounts":
                 return [("FR-FIN", "debtor_account", PermissionAction.CREATE)]
-            if resource == "ar/invoices":
+            if resource in ("ar/invoices", "ar/import-billing"):
                 return [("FR-FIN", "ar_invoice", PermissionAction.CREATE)]
             if resource == "ap/invoices":
                 return [("FR-FIN", "ap_invoice", PermissionAction.CREATE)]
             if resource == "ap/import-procurement":
                 return [("FR-FIN", "ap_invoice", PermissionAction.CREATE)]
-            if resource == "ar/approve":
+            if resource in ("ar/approve", "ar/billing-changes"):
                 return [("FR-FIN", "ar_invoice", PermissionAction.APPROVE)]
             if resource == "ar/post":
                 return [("FR-FIN", "ar_invoice", PermissionAction.RELEASE)]
@@ -4913,6 +5284,8 @@ class FinanceSubledgerView(FinanceScopedView):
         hid = self.hospital_id(request)
         if resource == "ap/procurement-handoffs":
             from apps.procurement.models import ApHandoffStatus
+
+            from .services import scoped_ap_handoffs
 
             pending = scoped_ap_handoffs(hid).filter(
                 status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION,
@@ -5043,6 +5416,36 @@ class FinanceSubledgerView(FinanceScopedView):
                 ),
                 request=request,
             )
+        if resource == "ar/invoices" and request.query_params.get("changes") == "1":
+            from .billing_intake import queue
+
+            return api_success(queue(hid, request), request=request)
+        if resource == "ar/invoices" and request.query_params.get("billing_queue") == "1":
+            from apps.billing.models import Invoice as BillingInvoice
+            from apps.integration.models import IntegrationOutbox
+
+            sources = IntegrationOutbox.objects.filter(
+                aggregate_type="billing_invoice", event_type="billing.invoice.finalized.v1",
+                payload__hospital_id=str(hid), status__in=["pending", "dead"],
+            ).exclude(last_error_code="CANCELLED_BEFORE_DELIVERY")
+            try:
+                offset = int(request.query_params.get("offset", "0"))
+                if not 0 <= offset <= 10000000:
+                    raise ValueError
+            except ValueError:
+                raise ValidationError("Invalid queue offset.") from None
+            invoices = BillingInvoice.objects.filter(
+                hospital_id=hid, pk__in=sources.values("aggregate_id"),
+                status__in=["final", "paid", "part_paid"],
+            ).order_by("billing_date", "id")[offset:offset + 25]
+            results = [{"id": str(inv.pk), "number": inv.invoice_number,
+                        "amount": str(inv.net_amount), "currency": inv.currency,
+                        "eligible": inv.net_amount > 0} for inv in invoices]
+            record_audit_event(request=request, actor_user=request.user,
+                               action="finance.billing.queue_viewed", module_code="FR-FIN",
+                               resource_type="HospitalProfile", resource_id=hid,
+                               after_snapshot={"count": len(results)})
+            return api_success(results, request=request)
         if resource == "ar/invoices":
             rows = (
                 ReceivableInvoice.objects.filter(hospital_id=hid)
@@ -5056,7 +5459,7 @@ class FinanceSubledgerView(FinanceScopedView):
             return api_success(
                 list(
                     Supplier.objects.filter(is_active=True)
-                    .filter(Q(hospital_id=hid) | Q(hospital__isnull=True))
+                    .filter(hospital_id=hid)
                     .values(
                         "id",
                         "supplier_code",
@@ -5073,7 +5476,7 @@ class FinanceSubledgerView(FinanceScopedView):
 
             supplier = (
                 Supplier.objects.filter(id=resource.rsplit("/", 1)[-1], is_active=True)
-                .filter(Q(hospital_id=hid) | Q(hospital__isnull=True))
+                .filter(hospital_id=hid)
                 .first()
             )
             if supplier is None:
@@ -5095,6 +5498,7 @@ class FinanceSubledgerView(FinanceScopedView):
             rows = (
                 PayableInvoice.objects.filter(hospital_id=hid)
                 .select_related("supplier")
+                .prefetch_related("payment_plans")
                 .order_by("due_date", "invoice_number")
             )
             return self._invoice_list(request, rows, "payable")
@@ -5248,6 +5652,7 @@ class FinanceSubledgerView(FinanceScopedView):
         elif invoice_status:
             invoices = invoices.filter(status=invoice_status)
         rows = []
+        effects = posted_effects(invoices, as_of)
         for inv in invoices:
             allocated = SubledgerAllocation.objects.filter(
                 hospital_id=hospital_id,
@@ -5260,7 +5665,7 @@ class FinanceSubledgerView(FinanceScopedView):
             ).filter(
                 Q(reversed_at__isnull=True) | Q(reversed_at__date__gt=as_of)
             ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-            outstanding = max(Decimal("0.00"), inv.amount - allocated)
+            outstanding = max(Decimal("0.00"), inv.amount + effects[inv.pk] - allocated)
             if outstanding <= 0:
                 continue
             days_past_due = (as_of - inv.due_date).days
@@ -5288,6 +5693,7 @@ class FinanceSubledgerView(FinanceScopedView):
                     "due_date": inv.due_date.isoformat(),
                     "status": inv.status,
                     "amount": str(inv.amount),
+                    "posted_adjustments": str(effects[inv.pk]),
                     "paid_amount": str(allocated),
                     "outstanding": str(outstanding),
                     "age_bucket": bucket,
@@ -5414,7 +5820,7 @@ class FinanceSubledgerView(FinanceScopedView):
 
             party = (
                 Supplier.objects.filter(id=party_id, is_active=True)
-                .filter(Q(hospital_id=hospital_id) | Q(hospital__isnull=True))
+                .filter(hospital_id=hospital_id)
                 .first()
             )
         if party is None:
@@ -5430,6 +5836,7 @@ class FinanceSubledgerView(FinanceScopedView):
             ],
         ).filter(invoice_date__lte=end)
         events = []
+        posted_effects(invoices, end, statement=events)
         for inv in invoices:
             events.append(
                 {
@@ -5559,7 +5966,8 @@ class FinanceSubledgerView(FinanceScopedView):
             else:
                 allocations = allocations.filter(reversed_at__isnull=True)
             allocated = allocations.aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-            remaining = voucher.amount - allocated
+            refunded = posted_voucher_refunds(voucher, as_of)
+            remaining = voucher.amount - refunded - allocated
             if remaining > 0:
                 rows.append(
                     {
@@ -5569,6 +5977,7 @@ class FinanceSubledgerView(FinanceScopedView):
                         "counterparty": voucher.counterparty,
                         "amount": str(voucher.amount),
                         "allocated": str(allocated),
+                        "refunded": str(refunded),
                         "unallocated": str(remaining),
                     }
                 )
@@ -5588,7 +5997,7 @@ class FinanceSubledgerView(FinanceScopedView):
             )
             .first()
         )
-        if mapping is None:
+        if not mapping_authorized(mapping):
             raise ValidationError(
                 {
                     "mapping": f"Configure FR-FIN/{component} mapping before reconciliation."
@@ -5625,6 +6034,7 @@ class FinanceSubledgerView(FinanceScopedView):
             invoice_date__lte=as_of,
         )
         subledger = Decimal("0.00")
+        effects = posted_effects(invoices, as_of)
         for inv in invoices:
             paid = SubledgerAllocation.objects.filter(
                 hospital_id=hospital_id,
@@ -5637,7 +6047,7 @@ class FinanceSubledgerView(FinanceScopedView):
             ).filter(
                 Q(reversed_at__isnull=True) | Q(reversed_at__date__gt=as_of)
             ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-            subledger += max(Decimal("0.00"), inv.amount - paid)
+            subledger += max(Decimal("0.00"), inv.amount + effects[inv.pk] - paid)
         voucher_type = (
             FinanceVoucherType.RECEIPT
             if side == "receivable"
@@ -5677,7 +6087,7 @@ class FinanceSubledgerView(FinanceScopedView):
             ).filter(
                 Q(reversed_at__isnull=True) | Q(reversed_at__date__gt=as_of)
             ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-            unallocated += max(Decimal("0.00"), voucher.amount - allocated)
+            unallocated += max(Decimal("0.00"), voucher.amount - posted_voucher_refunds(voucher, as_of) - allocated)
         subledger -= unallocated
         difference = gl_balance - subledger
         return api_success(
@@ -5709,7 +6119,8 @@ class FinanceSubledgerView(FinanceScopedView):
             voucher__journal_entry__status=JournalEntryStatus.POSTED,
             voucher__journal_entry__reversal_entry__isnull=True,
         ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-        outstanding = max(Decimal("0.00"), obj.amount - allocations)
+        adjusted = recognized_amount(obj)
+        outstanding = max(Decimal("0.00"), adjusted - allocations)
         current_status = (
             SubledgerStatus.OVERDUE
             if outstanding
@@ -5727,10 +6138,14 @@ class FinanceSubledgerView(FinanceScopedView):
             "description": obj.description,
             "amount": str(obj.amount),
             "currency": obj.currency,
+            "posted_adjustments": str(adjusted - obj.amount),
             "paid_amount": str(allocations),
             "outstanding": str(outstanding),
             "status": current_status,
             "source_system": obj.source_system,
+            "source_reference": obj.source_reference,
+            **({"planned_payment_date": plan.planned_date if (plan := obj.payment_plans.first())
+                else obj.planned_payment_date} if side == "payable" else {}),
             "journal_entry": str(obj.journal_entry_id)
             if obj.journal_entry_id
             else None,
@@ -5742,6 +6157,10 @@ class FinanceSubledgerView(FinanceScopedView):
         responses={200: OpenApiTypes.OBJECT, 201: OpenApiTypes.OBJECT},
     )
     def post(self, request, resource):
+        return self.apply_command(request, resource, request.data)
+
+    @transaction.atomic
+    def apply_command(self, request, resource, data):
         self._check_route_permission(request, resource)
         from django.utils import timezone
 
@@ -5750,7 +6169,6 @@ class FinanceSubledgerView(FinanceScopedView):
         from .services import create_journal_entry, post_journal_entry
 
         hid = self.hospital_id(request)
-        data = request.data
         if resource == "ar/accounts":
             if not data.get("code") or not data.get("name"):
                 raise ValidationError({"account": "Debtor code and name are required."})
@@ -5783,66 +6201,27 @@ class FinanceSubledgerView(FinanceScopedView):
                 request=request,
                 status=status.HTTP_201_CREATED,
             )
-        if resource == "ar/invoices":
-            input_serializer = SubledgerInvoiceInputSerializer(data=data)
-            input_serializer.is_valid(raise_exception=True)
-            data = input_serializer.validated_data
-            debtor = DebtorAccount.objects.filter(
-                id=data["party_id"], hospital_id=hid, is_active=True
-            ).first()
-            if debtor is None:
-                raise ValidationError(
-                    {"party_id": "Active hospital debtor is required."}
-                )
-            if ReceivableInvoice.objects.filter(
-                hospital_id=hid, invoice_number=data["invoice_number"]
-            ).exists():
-                raise ValidationError(
-                    {
-                        "invoice_number": "Invoice number already exists in this hospital."
-                    }
-                )
-            obj = ReceivableInvoice.objects.create(
-                hospital_id=hid,
-                debtor=debtor,
-                invoice_number=data["invoice_number"],
-                invoice_date=data["invoice_date"],
-                due_date=data["due_date"],
-                description=data["description"],
-                amount=data["amount"],
-                source_system=data.get("source_system", "manual_demo"),
-                source_reference=data.get("source_reference", ""),
-                status=SubledgerStatus.DRAFT,
-                created_by_id=request.user.id,
-                updated_by_id=request.user.id,
-            )
-            for line_number, line in enumerate(data["lines"], start=1):
-                line_total = (line["quantity"] * line["unit_price"]).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
-                )
-                SubledgerInvoiceLine.objects.create(
-                    receivable_invoice=obj,
-                    line_number=line_number,
-                    description=line["description"],
-                    quantity=line["quantity"],
-                    unit_price=line["unit_price"],
-                    line_total=line_total,
-                    created_by_id=request.user.id,
-                    updated_by_id=request.user.id,
-                )
-            record_audit_event(
-                request=request,
-                actor_user=request.user,
-                action="finance.receivable.created",
-                module_code="FR-FIN",
-                resource_type="ReceivableInvoice",
-                resource_id=obj.id,
-                after_snapshot={
-                    "invoice_number": obj.invoice_number,
-                    "amount": str(obj.amount),
-                    "source_system": obj.source_system,
-                },
-            )
+        if resource == "ar/billing-changes":
+            from .billing_intake import decide
+            from .governance import permission
+
+            permission(request, "ar_invoice", "view")
+            return api_success(decide(hid, request), request=request)
+        if resource in ("ar/invoices", "ar/import-billing"):
+            from .source_controls import create_receivable, import_final_invoice
+
+            if resource == "ar/import-billing":
+                from .governance import permission
+
+                permission(request, "ar_invoice", "view")
+                obj, created = import_final_invoice(hid, data.get("billing_id"), request.user, request)
+                if not created:
+                    return api_success(self._invoice_data(obj, "receivable"), request=request)
+            else:
+                input_serializer = SubledgerInvoiceInputSerializer(data=data)
+                input_serializer.is_valid(raise_exception=True)
+                data = input_serializer.validated_data
+                obj = create_receivable(hid, data, request.user, request)
             return api_success(
                 self._invoice_data(obj, "receivable"),
                 request=request,
@@ -5864,11 +6243,16 @@ class FinanceSubledgerView(FinanceScopedView):
             input_serializer = SubledgerInvoiceInputSerializer(data=data)
             input_serializer.is_valid(raise_exception=True)
             data = input_serializer.validated_data
-            if data.get("source_system") == "FR-PRO":
+            from rest_framework.serializers import DateField
+
+            planned = DateField(allow_null=True).run_validation(request.data.get("planned_payment_date"))
+            if planned and planned < data["invoice_date"]:
+                raise ValidationError({"planned_payment_date": "Payment cannot precede the invoice."})
+            if data.get("source_system", "").upper() == "FR-PRO":
                 raise ValidationError({"source_system": "FR-PRO source references can only be created through the verified Procurement handoff import."})
             supplier = (
-                Supplier.objects.filter(id=data["party_id"], is_active=True)
-                .filter(Q(hospital_id=hid) | Q(hospital__isnull=True))
+                Supplier.objects.select_for_update().filter(id=data["party_id"], is_active=True)
+                .filter(hospital_id=hid)
                 .first()
             )
             if supplier is None:
@@ -5888,6 +6272,7 @@ class FinanceSubledgerView(FinanceScopedView):
                     }
                 )
             obj = PayableInvoice.objects.create(
+                planned_payment_date=planned,
                 hospital_id=hid,
                 supplier=supplier,
                 invoice_number=data["invoice_number"],
@@ -5923,6 +6308,8 @@ class FinanceSubledgerView(FinanceScopedView):
                 resource_type="PayableInvoice",
                 resource_id=obj.id,
                 after_snapshot={
+                    "planned_payment_date": planned.isoformat() if planned else None,
+                    "source_reference": obj.source_reference,
                     "invoice_number": obj.invoice_number,
                     "amount": str(obj.amount),
                     "source_system": obj.source_system,
@@ -5950,6 +6337,13 @@ class FinanceSubledgerView(FinanceScopedView):
             )
             if obj is None:
                 raise NotFound("Invoice not found in this hospital.")
+            if not obj.journal_entry_id and resource in ("ar/approve","ar/post","ap/approve","ap/post"):
+                from .source_controls import check_billing, supplier_ready
+
+                if side == "payable":
+                    supplier_ready(obj)
+                elif obj.source_system == "FR-BIL":
+                    check_billing(obj)
             if resource == "ap/submit":
                 if obj.status != SubledgerStatus.DRAFT:
                     raise ValidationError(
@@ -5976,7 +6370,9 @@ class FinanceSubledgerView(FinanceScopedView):
                             "invoice_id": "The invoice creator cannot reject their own invoice."
                         }
                     )
-                if not data.get("reason", "").strip():
+                if obj.status != SubledgerStatus.SUBMITTED or obj.journal_entry_id:
+                    raise ValidationError({"status": "Only submitted supplier invoices can be rejected."})
+                if not isinstance(data.get("reason"), str) or not data["reason"].strip():
                     raise ValidationError({"reason": "Rejection reason is required."})
                 obj.status, obj.rejection_reason = (
                     SubledgerStatus.REJECTED,
@@ -6079,7 +6475,8 @@ class FinanceSubledgerView(FinanceScopedView):
                 )
                 .first()
             )
-            if mapping is None:
+            mapping_release = matching_mapping_release(mapping, obj.invoice_date)
+            if mapping_release is None:
                 raise ValidationError(
                     {
                         "mapping": f"Configure FR-FIN/{component} posting mapping before posting."
@@ -6114,6 +6511,8 @@ class FinanceSubledgerView(FinanceScopedView):
                         "mapping": "AP mapping must debit expense/asset and credit liability."
                     }
                 )
+            if side == "payable" and obj.source_system == "FR-PRO":
+                handoff_id = verify_ap_acknowledgement(obj)
             periods = list(FinancialPeriod.objects.select_for_update().filter(
                 hospital_id=hid,
                 status="open",
@@ -6126,6 +6525,8 @@ class FinanceSubledgerView(FinanceScopedView):
                         "period": "An open Finance period covering the invoice date is required."
                     }
                 )
+            from .tax_register import posting_lines
+
             entry = create_journal_entry(
                 hospital_id=hid,
                 actor=request.user,
@@ -6137,18 +6538,7 @@ class FinanceSubledgerView(FinanceScopedView):
                     "description": f"{component} {obj.invoice_number}",
                     "source_system": "FR-FIN-SUBLEDGER",
                     "source_reference": str(obj.id),
-                    "lines": [
-                        {
-                            "account_id": mapping.debit_account_id,
-                            "debit": obj.amount,
-                            "credit": "0.00",
-                        },
-                        {
-                            "account_id": mapping.credit_account_id,
-                            "debit": "0.00",
-                            "credit": obj.amount,
-                        },
-                    ],
+                    "lines": posting_lines(obj, side, mapping),
                 },
             )
             obj.journal_entry = post_journal_entry(
@@ -6160,11 +6550,20 @@ class FinanceSubledgerView(FinanceScopedView):
             )
             obj.status = SubledgerStatus.POSTED
             obj.save(update_fields=["journal_entry", "status", "updated_at"])
-            if handoff_id:
+            if side == "receivable" and obj.source_system == "FR-BIL":
+                from .billing_intake import journal_sync
+
+                journal_sync(obj, obj.journal_entry, request.user, request)
+                from .billing_intake import sync_recognition
+
+                sync_recognition(obj.journal_entry, request.user)
+                obj.refresh_from_db()
+            if side == "payable" and obj.source_system == "FR-PRO":
                 from apps.procurement.contracts import acknowledge_ap_posting_contract
 
                 receipt = acknowledge_ap_posting_contract(
-                    handoff_id=handoff_id, finance_reference=obj.journal_entry.entry_number,
+                    handoff_id=handoff_id,
+                    finance_reference=obj.journal_entry.entry_number,
                     actor_user_id=request.user.id,
                 )
                 if (not isinstance(receipt, dict) or receipt.get("status") != "posted"
@@ -6183,6 +6582,8 @@ class FinanceSubledgerView(FinanceScopedView):
                 after_snapshot={
                     "status": obj.status,
                     "journal_entry_id": str(obj.journal_entry_id),
+                    "mapping_policy_id": str(mapping_release.pk),
+                    "mapping_policy_version": mapping_release.version,
                 },
             )
             return api_success(self._invoice_data(obj, side), request=request)
@@ -6228,6 +6629,13 @@ class FinanceSubledgerView(FinanceScopedView):
                 )
             return api_success(self._invoice_data(invoice, side), request=request)
         if resource in ("ar/allocate", "ap/allocate"):
+            from rest_framework import serializers
+
+            amount = serializers.DecimalField(
+                max_digits=18, decimal_places=2, min_value=Decimal("0.01")
+            ).run_validation(data.get("amount"))
+            voucher_id = serializers.UUIDField().run_validation(data.get("voucher_id"))
+            invoice_id = serializers.UUIDField().run_validation(data.get("invoice_id"))
             try:
                 idempotency_key = UUID(str(data.get("idempotency_key", "")))
             except (ValueError, TypeError, AttributeError) as exc:
@@ -6248,8 +6656,11 @@ class FinanceSubledgerView(FinanceScopedView):
             with transaction.atomic():
                 voucher = (
                     FinanceVoucher.objects.select_for_update()
+                    .select_related("journal_entry")
                     .filter(
-                        id=data.get("voucher_id"),
+                        id=voucher_id,
+                        journal_entry__hospital_id=hid,
+                        journal_entry__status=JournalEntryStatus.POSTED,
                         hospital_id=hid,
                         status=FinanceVoucherStatus.POSTED,
                         voucher_type=voucher_type,
@@ -6267,9 +6678,9 @@ class FinanceSubledgerView(FinanceScopedView):
                 invoice = (
                     invoice_model.objects.select_for_update()
                     .filter(
-                        id=data.get("invoice_id"),
+                        id=invoice_id,
                         hospital_id=hid,
-                        status__in=[SubledgerStatus.POSTED, SubledgerStatus.PARTIAL],
+                        status__in=[SubledgerStatus.POSTED, SubledgerStatus.PARTIAL, SubledgerStatus.PAID],
                     )
                     .first()
                 )
@@ -6283,7 +6694,7 @@ class FinanceSubledgerView(FinanceScopedView):
                     component="ar_invoice" if side == "receivable" else "ap_invoice",
                     is_active=True,
                 ).first()
-                if control_mapping is None:
+                if not mapping_authorized(control_mapping, invoice.invoice_date):
                     raise ValidationError(
                         {
                             "mapping": "Configure the active subledger control-account mapping before allocating."
@@ -6305,7 +6716,17 @@ class FinanceSubledgerView(FinanceScopedView):
                             "voucher_id": "The posted voucher must use this subledger's mapped control account."
                         }
                     )
-                amount = Decimal(str(data.get("amount", "0")))
+                if side == "receivable":
+                    from .billing_intake import payment_voucher_link
+
+                    linked_event = payment_voucher_link(voucher, invoice, amount)
+                    if linked_event:
+                        if SubledgerAllocation.objects.filter(hospital_id=hid, voucher=voucher,
+                                reversed_at__isnull=False).exists() and str(idempotency_key) != str(linked_event):
+                            raise ValidationError("Use Billing receipt matching for a new allocation after reversal.")
+                        idempotency_key = linked_event
+                    elif invoice.source_system == "FR-BIL":
+                        raise ValidationError("A Billing invoice requires its acknowledged Payments receipt number.")
                 repeated = (
                     SubledgerAllocation.objects.select_for_update()
                     .filter(hospital_id=hid, idempotency_key=idempotency_key)
@@ -6336,15 +6757,18 @@ class FinanceSubledgerView(FinanceScopedView):
                             "amount": str(repeated.amount),
                             "invoice_id": str(invoice.id),
                             "outstanding": str(
-                                max(Decimal("0.00"), invoice.amount - paid_now)
+                                max(Decimal("0.00"), recognized_amount(invoice) - paid_now)
                             ),
                             "unallocated_voucher_amount": str(
-                                voucher.amount - used_now
+                                voucher.amount - posted_voucher_refunds(voucher) - used_now
                             ),
                             "replayed": True,
+                            "reversed": repeated.reversed_at is not None,
                         },
                         request=request,
                     )
+                adjusted = recognized_amount(invoice)
+                voucher_net = voucher.amount - posted_voucher_refunds(voucher)
                 used = SubledgerAllocation.objects.filter(
                     hospital_id=hid, voucher=voucher, reversed_at__isnull=True
                 ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
@@ -6355,8 +6779,8 @@ class FinanceSubledgerView(FinanceScopedView):
                 ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
                 if (
                     amount <= 0
-                    or amount + used > voucher.amount
-                    or amount + paid > invoice.amount
+                    or amount + used > voucher_net
+                    or amount + paid > adjusted
                 ):
                     raise ValidationError(
                         {
@@ -6409,6 +6833,8 @@ class FinanceSubledgerView(FinanceScopedView):
                     resource_type="SubledgerAllocation",
                     resource_id=alloc.id,
                     after_snapshot={
+                        "recognition_key": str(idempotency_key),
+                        "receipt_reference": voucher.reference_number,
                         "voucher_id": str(voucher.id),
                         "invoice_id": str(invoice.id),
                         "amount": str(amount),
@@ -6417,7 +6843,7 @@ class FinanceSubledgerView(FinanceScopedView):
                 paid += amount
                 invoice.status = (
                     SubledgerStatus.PAID
-                    if paid == invoice.amount
+                    if paid == adjusted
                     else SubledgerStatus.PARTIAL
                 )
                 invoice.save(update_fields=["status", "updated_at"])
@@ -6426,9 +6852,9 @@ class FinanceSubledgerView(FinanceScopedView):
                         "id": str(alloc.id),
                         "amount": str(amount),
                         "invoice_id": str(invoice.id),
-                        "outstanding": str(invoice.amount - paid),
+                        "outstanding": str(adjusted - paid),
                         "unallocated_voucher_amount": str(
-                            voucher.amount - used - amount
+                            voucher_net - used - amount
                         ),
                     },
                     request=request,
@@ -6497,7 +6923,7 @@ class FinanceSubledgerView(FinanceScopedView):
                 ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
                 invoice.status = (
                     SubledgerStatus.PAID
-                    if remaining == invoice.amount
+                    if remaining == recognized_amount(invoice)
                     else SubledgerStatus.PARTIAL
                     if remaining
                     else SubledgerStatus.POSTED
@@ -6572,3 +6998,246 @@ class FinanceVoucherRejectView(FinanceScopedView):
             reason=serializer.validated_data["reason"],
         )
         return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class FinanceExpenseAuthorityRequestListCreateView(FinanceScopedView):
+    audit_resource_type = "FinanceExpenseAuthorityRequest"
+    permission_map = {
+        "GET": [("FR-FIN", "expense_authority", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "expense_authority", PermissionAction.CREATE)],
+    }
+
+    @extend_schema(responses={200: FinanceExpenseAuthorityRequestSerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        qs = FinanceExpenseAuthorityRequest.objects.filter(
+            hospital_id=self.hospital_id(request)
+        ).order_by("-created_at", "id")
+        if status_filter := (request.query_params.get("status") or "").strip():
+            if status_filter not in FinanceExpenseAuthorityRequestStatus.values:
+                raise ValidationError({"status": "Unknown authority request status."})
+            qs = qs.filter(status=status_filter)
+        page = NextCarePageNumberPagination()
+        rows = page.paginate_queryset(qs, request, view=self)
+        return page.get_paginated_response(FinanceExpenseAuthorityRequestSerializer(rows, many=True).data)
+
+    @extend_schema(
+        request=FinanceExpenseAuthorityRequestCreateSerializer,
+        responses={201: FinanceExpenseAuthorityRequestSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request):
+        serializer = FinanceExpenseAuthorityRequestCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        req_obj = request_expense_authority_change(
+            hospital_id=self.hospital_id(request),
+            actor=request.user,
+            request=request,
+            action=serializer.validated_data["action"],
+            authority_id=serializer.validated_data.get("authority_id"),
+            stage=serializer.validated_data.get("stage"),
+            department_id=serializer.validated_data.get("department_id"),
+            approver_id=serializer.validated_data.get("approver_id"),
+            maximum_amount=serializer.validated_data.get("maximum_amount"),
+        )
+        return api_success(FinanceExpenseAuthorityRequestSerializer(req_obj).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceExpenseAuthorityRequestDecideView(FinanceScopedView):
+    audit_resource_type = "FinanceExpenseAuthorityRequest"
+    permission_map = {"POST": [("FR-FIN", "expense_authority", PermissionAction.APPROVE)]}
+
+    @extend_schema(
+        request=FinanceExpenseAuthorityDecisionSerializer,
+        responses={200: FinanceExpenseAuthorityRequestSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request, request_id):
+        serializer = FinanceExpenseAuthorityDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        req_obj = decide_expense_authority_request(
+            hospital_id=self.hospital_id(request),
+            request_id=request_id,
+            actor=request.user,
+            decision=serializer.validated_data["decision"],
+            reason=serializer.validated_data.get("reason", ""),
+            request=request,
+        )
+        return api_success(FinanceExpenseAuthorityRequestSerializer(req_obj).data, request=request)
+
+
+class FinanceExpensePayoutListCreateView(FinanceScopedView):
+    audit_resource_type = "FinanceExpensePayout"
+    permission_map = {
+        "GET": [("FR-FIN", "expense_payment", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "expense_payment", PermissionAction.CREATE)],
+    }
+
+    @extend_schema(responses={200: FinanceExpensePayoutSerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        qs = FinanceExpensePayout.objects.filter(
+            hospital_id=self.hospital_id(request)
+        ).order_by("-created_at", "id")
+        if expense_id := (request.query_params.get("expense_id") or "").strip():
+            qs = qs.filter(expense_id=expense_id)
+        if status_filter := (request.query_params.get("status") or "").strip():
+            if status_filter not in FinanceExpensePayoutStatus.values:
+                raise ValidationError({"status": "Unknown payout status."})
+            qs = qs.filter(status=status_filter)
+        page = NextCarePageNumberPagination()
+        rows = page.paginate_queryset(qs, request, view=self)
+        return page.get_paginated_response(FinanceExpensePayoutSerializer(rows, many=True).data)
+
+    @extend_schema(responses={201: FinanceExpensePayoutSerializer}, tags=["Finance"])
+    def post(self, request, expense_id=None):
+        target_expense_id = expense_id or request.data.get("expense_id")
+        if not target_expense_id:
+            raise ValidationError({"expense_id": "expense_id is required."})
+        payout = request_expense_payout(
+            hospital_id=self.hospital_id(request),
+            expense_id=target_expense_id,
+            actor=request.user,
+            request=request,
+        )
+        return api_success(FinanceExpensePayoutSerializer(payout).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceExpensePayoutUpdateView(FinanceScopedView):
+    audit_resource_type = "FinanceExpensePayout"
+    permission_map = {"POST": [("FR-FIN", "expense_payment", PermissionAction.UPDATE)]}
+
+    @extend_schema(
+        request=FinanceExpensePayoutUpdateSerializer,
+        responses={200: FinanceExpensePayoutSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request, payout_id):
+        serializer = FinanceExpensePayoutUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payout = update_expense_payout(
+            hospital_id=self.hospital_id(request),
+            payout_id=payout_id,
+            actor=request.user,
+            status=serializer.validated_data["status"],
+            request=request,
+            provider_reference=serializer.validated_data.get("provider_reference", ""),
+            failure_reason=serializer.validated_data.get("failure_reason", ""),
+        )
+        return api_success(FinanceExpensePayoutSerializer(payout).data, request=request)
+
+
+class FinanceExpensePayoutReconcileView(FinanceScopedView):
+    audit_resource_type = "FinanceExpensePayout"
+    permission_map = {"POST": [("FR-FIN", "expense_payment", PermissionAction.UPDATE)]}
+
+    @extend_schema(
+        request=FinanceExpensePayoutReconcileSerializer,
+        responses={200: FinanceExpensePayoutSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request, payout_id):
+        serializer = FinanceExpensePayoutReconcileSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payout = reconcile_expense_payout(
+            hospital_id=self.hospital_id(request),
+            payout_id=payout_id,
+            statement_line_id=serializer.validated_data["bank_statement_line_id"],
+            actor=request.user,
+            request=request,
+        )
+        return api_success(FinanceExpensePayoutSerializer(payout).data, request=request)
+
+
+class FinanceTaxConfigurationListCreateView(FinanceScopedView):
+    audit_resource_type = "FinanceTaxConfiguration"
+    permission_map = {
+        "GET": [("FR-FIN", "account", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "account", PermissionAction.CONFIGURE)],
+    }
+
+    @extend_schema(responses={200: FinanceTaxConfigurationSerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        qs = FinanceTaxConfiguration.objects.filter(hospital_id=self.hospital_id(request)).order_by("tax_code", "-effective_from")
+        return api_success(FinanceTaxConfigurationSerializer(qs, many=True).data, request=request)
+
+    @extend_schema(request=FinanceTaxConfigurationSerializer, responses={201: FinanceTaxConfigurationSerializer}, tags=["Finance"])
+    def post(self, request):
+        serializer = FinanceTaxConfigurationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        v = serializer.validated_data
+        cfg = FinanceTaxConfiguration.objects.create(
+            hospital_id=self.hospital_id(request),
+            tax_code=v["tax_code"].strip(),
+            tax_name=v["tax_name"].strip(),
+            tax_category=v.get("tax_category", "gst"),
+            rate_percent=v["rate_percent"],
+            effective_from=v["effective_from"],
+            effective_to=v.get("effective_to"),
+            is_active=v.get("is_active", True),
+            is_hospital_approved=False,
+            output_tax_account_id=v.get("output_tax_account_id"),
+            input_tax_account_id=v.get("input_tax_account_id"),
+            created_by_id=request.user.id,
+            updated_by_id=request.user.id,
+        )
+        return api_success(FinanceTaxConfigurationSerializer(cfg).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceTaxConfigurationApproveView(FinanceScopedView):
+    audit_resource_type = "FinanceTaxConfiguration"
+    permission_map = {"POST": [("FR-FIN", "account", PermissionAction.CONFIGURE)]}
+
+    @extend_schema(responses={200: FinanceTaxConfigurationSerializer}, tags=["Finance"])
+    def post(self, request, config_id):
+        from .tax_engine import approve_tax_configuration
+
+        cfg = approve_tax_configuration(
+            hospital_id=self.hospital_id(request),
+            config_id=config_id,
+            actor=request.user,
+            request=request,
+        )
+        return api_success(FinanceTaxConfigurationSerializer(cfg).data, request=request)
+
+
+class FinanceTaxCalculateView(FinanceScopedView):
+    audit_resource_type = "FinanceTaxConfiguration"
+    permission_map = {"POST": [("FR-FIN", "account", PermissionAction.VIEW)]}
+
+    @extend_schema(request=FinanceTaxCalculateSerializer, responses={200: dict}, tags=["Finance"])
+    def post(self, request):
+        from .tax_engine import calculate_tax_amount
+
+        serializer = FinanceTaxCalculateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = calculate_tax_amount(
+            hospital_id=self.hospital_id(request),
+            tax_code=serializer.validated_data["tax_code"],
+            taxable_amount=serializer.validated_data["taxable_amount"],
+            on_date=serializer.validated_data.get("on_date"),
+        )
+        return api_success(result, request=request)
+
+
+class FinanceStatutoryTaxReportView(FinanceScopedView):
+    audit_resource_type = "FinanceTaxTransaction"
+    permission_map = {"GET": [("FR-FIN", "report", PermissionAction.VIEW)]}
+
+    @extend_schema(responses={200: dict}, tags=["Finance"])
+    def get(self, request):
+        from .tax_engine import build_statutory_tax_summary
+
+        today = timezone.localdate()
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        start_date = date.fromisoformat(raw_from) if raw_from else today.replace(day=1)
+        end_date = date.fromisoformat(raw_to) if raw_to else today
+        if start_date > end_date:
+            raise ValidationError({"date_from": "date_from cannot be after date_to."})
+        return api_success(
+            build_statutory_tax_summary(
+                hospital_id=self.hospital_id(request),
+                start_date=start_date,
+                end_date=end_date,
+            ),
+            request=request,
+        )

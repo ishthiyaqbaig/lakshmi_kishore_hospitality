@@ -1,3 +1,4 @@
+import { BillingControls, EpisodeSummary, CashDesk, BalanceRegister, ClinicalImport, InvoiceReviews, ReleasesPanel, TaxReview } from "./BillingOperations";
 import {
   useCallback,
   useEffect,
@@ -65,18 +66,21 @@ import {
 } from "@/features/payments/paymentUtils";
 
 import {
+  appendBillingCharge, draftCandidates, releaseDraftLine, type DraftCandidate,
   cancelBillingInvoice,
   createBillingCharge,
   createDraftBillingInvoice,
   downloadBillingInvoicePdf,
   finalizeBillingInvoice,
   generateIdempotencyKey,
+  getBillingFinanceHandoff,
   getBillingInvoiceDetail,
   listBillingChargesPage,
   listBillingInvoicesPage,
   listRejectedReconciliationPage,
   replayRejectedInbox,
   type BillingChargeRequest,
+  type BillingFinanceHandoff,
   type BillingInvoice,
   type BillingInvoiceType,
   type RejectedInboxItem,
@@ -166,6 +170,15 @@ export function BillingWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [draftReason, setDraftReason] = useState("");
+  const [options, setOptions] = useState<{invoice:string; offset:number; rows:DraftCandidate[]}>();
+  async function loadCandidates(invoice:string, offset:number) {
+    try {
+      setOptions({invoice, offset, rows:await draftCandidates(invoice, offset)});
+    } catch (err) { setError(extractApiErrorMessage(err)); }
+  }
+  const [appending, setAppending] = useState(false);
+  const appendKeys = useRef(new Map<string, string>());
   const [charges, setCharges] = useState<BillingChargeRequest[]>([]);
   const [pendingAssemblyCharges, setPendingAssemblyCharges] = useState<
     BillingChargeRequest[]
@@ -174,6 +187,8 @@ export function BillingWorkspace({
   const [invoices, setInvoices] = useState<BillingInvoice[]>([]);
   const [services, setServices] = useState<AdminServiceCatalogItem[]>([]);
   const [selectedInvoice, setSelectedInvoice] = useState<BillingInvoice | null>(null);
+  const [financeHandoff, setFinanceHandoff] = useState<BillingFinanceHandoff | null>(null);
+  const [financeHandoffLoading, setFinanceHandoffLoading] = useState(false);
 
   // Authoritative dashboard-wide KPI counts (unfiltered across pagination pages)
   const [pendingKpiCount, setPendingKpiCount] = useState(0);
@@ -194,16 +209,16 @@ export function BillingWorkspace({
   const chargesReqSeqRef = useRef(0);
   const rejectedReqSeqRef = useRef(0);
   const invoicesReqSeqRef = useRef(0);
+  const financeHandoffReqSeqRef = useRef(0);
   const summaryReqSeqRef = useRef(0);
 
   // Manual Charge Creation Form
   const [patientId, setPatientId] = useState("");
-  const [sourceModule, setSourceModule] = useState("FR-BIL");
+  const sourceModule = "FR-BIL";
   const [sourceRecordId, setSourceRecordId] = useState("");
   const [chargeKey, setChargeKey] = useState("");
   const [serviceCode, setServiceCode] = useState("");
   const [quantity, setQuantity] = useState("1.000");
-  const [discountAmount, setDiscountAmount] = useState("0.00");
   const [description, setDescription] = useState("");
   const [chargeIdemKey, setChargeIdemKey] = useState(() =>
     generateIdempotencyKey("ui-chg"),
@@ -552,7 +567,7 @@ export function BillingWorkspace({
         charge_key: chargeKey,
         service_code: serviceCode.trim(),
         quantity: quantity.trim(),
-        discount_amount: discountAmount.trim() || "0.00",
+        discount_amount: "0.00",
         description: description.trim(),
       }),
     [
@@ -562,7 +577,6 @@ export function BillingWorkspace({
       chargeKey,
       serviceCode,
       quantity,
-      discountAmount,
       description,
     ],
   );
@@ -615,7 +629,7 @@ export function BillingWorkspace({
           charge_key: chargeKey,
           service_code: serviceCode.trim(),
           quantity: quantity.trim(),
-          discount_amount: discountAmount.trim() || "0.00",
+          discount_amount: "0.00",
           description: description.trim() || undefined,
           performed_at: effectivePerformedAt,
         },
@@ -702,12 +716,23 @@ export function BillingWorkspace({
     setNotice(null);
     setCreatingInvoice(true);
 
-    const fingerprint = JSON.stringify({
+    const encounters = new Set(selectedCharges.map(c => c.encounter_id).filter(Boolean));
+    const admissions = new Set(selectedCharges.map(c => c.admission_id).filter(Boolean));
+    const combined = encounters.size > 1 || admissions.size > 1;
+    if (selectedCharges.some(c => c.patient_id !== selectedPatientId || c.currency !== selectedCharges[0].currency)) {
+      setCreatingInvoice(false);
+      setError("Select charges for one patient and currency.");
+      return;
+    }
+    const draft = {
       patient_id: selectedPatientId,
       invoice_type: invoiceType,
-      charge_request_ids: selectedCharges.map((c) => c.id),
-      encounter_id: selectedCharges[0].encounter_id,
-    });
+      charge_request_ids: selectedCharges.map(c => c.id),
+      consolidation_reason: draftReason.trim(),
+      encounter_id: combined ? null : [...encounters][0] ?? null,
+      admission_id: combined ? null : [...admissions][0] ?? null,
+    };
+    const fingerprint = JSON.stringify(draft);
     const effectiveKey =
       invoiceAttempt && invoiceAttempt.fingerprint === fingerprint
         ? invoiceAttempt.key
@@ -715,16 +740,9 @@ export function BillingWorkspace({
     setInvoiceAttempt({ key: effectiveKey, fingerprint });
 
     try {
-      const created = await createDraftBillingInvoice(
-        {
-          patient_id: selectedPatientId,
-          invoice_type: invoiceType,
-          charge_request_ids: selectedCharges.map((c) => c.id),
-          encounter_id: selectedCharges[0].encounter_id,
-        },
-        effectiveKey,
-      );
+      const created = await createDraftBillingInvoice(draft, effectiveKey);
       setInvoiceAttempt(null);
+      setDraftReason("");
       setSelectedChargeIds([]);
       setSelectedInvoice(created);
       setNotice(
@@ -751,12 +769,64 @@ export function BillingWorkspace({
     }
   }
 
+  async function refreshFinanceHandoff(invoiceId: string) {
+    const seq = ++financeHandoffReqSeqRef.current;
+    setFinanceHandoffLoading(true);
+    setFinanceHandoff(null);
+    try {
+      const result = await getBillingFinanceHandoff(invoiceId);
+      if (seq === financeHandoffReqSeqRef.current) setFinanceHandoff(result);
+    } catch (err) {
+      if (seq === financeHandoffReqSeqRef.current) {
+        setError(extractApiErrorMessage(err));
+      }
+    } finally {
+      if (seq === financeHandoffReqSeqRef.current) setFinanceHandoffLoading(false);
+    }
+  }
+
+  async function appendToDraft(event: FormEvent<HTMLFormElement>, invoice: BillingInvoice) {
+    event.preventDefault();
+    const charge = String(new FormData(event.currentTarget).get("charge") ?? "");
+    if (appending || !charge || invoice.status !== "draft") return;
+    const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
+    const operation = invoice.id + "/" + charge + "/" + reason;
+    const key = appendKeys.current.get(operation) ?? generateIdempotencyKey("ui-item");
+    appendKeys.current.set(operation, key);
+    setAppending(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (charge.startsWith("release/")) {
+        await releaseDraftLine(invoice.id, charge.slice(8), reason);
+      } else {
+        await appendBillingCharge(invoice.id, charge, key, reason);
+      }
+      setOptions(undefined);
+      appendKeys.current.delete(operation);
+      setSelectedChargeIds(ids => ids.filter(id => id !== charge));
+      setNotice("Draft updated. Review the recalculated pricing before finalization.");
+      setSelectedInvoice(current => current?.id === invoice.id ? null : current);
+      const updated = await getBillingInvoiceDetail(invoice.id);
+      setSelectedInvoice(current => current ?? updated);
+      await reloadAllBilling();
+    } catch (err) {
+      setError(extractApiErrorMessage(err));
+    } finally {
+      setAppending(false);
+    }
+  }
+
   async function handleInspectInvoice(invoiceId: string) {
     setError(null);
+    financeHandoffReqSeqRef.current += 1;
+    setFinanceHandoff(null);
+    setFinanceHandoffLoading(false);
     try {
       const detail = await getBillingInvoiceDetail(invoiceId);
       setSelectedInvoice(detail);
       if (detail.status !== "draft" && detail.status !== "cancelled") {
+        void refreshFinanceHandoff(detail.id);
         await fetchPaymentsForInvoice(detail.id);
       } else {
         setInvoicePayments([]);
@@ -1062,7 +1132,7 @@ export function BillingWorkspace({
     setFinalizeAttemptMap((prev) => ({ ...prev, [target.id]: idemKey }));
 
     try {
-      const updated = await finalizeBillingInvoice(target.id, idemKey);
+      const updated = await finalizeBillingInvoice(target.id, idemKey, target.pricing?.revision);
       setPendingFinalizeInvoice(null);
       setFinalizeAttemptMap((prev) => {
         const next = { ...prev };
@@ -1070,6 +1140,7 @@ export function BillingWorkspace({
         return next;
       });
       setSelectedInvoice(updated);
+      void refreshFinanceHandoff(updated.id);
       setNotice(
         `Invoice ${updated.invoice_number} finalized (Net INR ${updated.net_amount}).`,
       );
@@ -1413,7 +1484,7 @@ export function BillingWorkspace({
                     id="bill-source-module"
                     name="source_module"
                     value={sourceModule}
-                    onChange={(e) => setSourceModule(e.target.value)}
+                    readOnly
                     className={INPUT_CLASS}
                     required
                   />
@@ -1492,15 +1563,7 @@ export function BillingWorkspace({
                   />
                 </FormField>
 
-                <FormField label="Discount (INR)" id="bill-discount">
-                  <input
-                    id="bill-discount"
-                    name="discount_amount"
-                    value={discountAmount}
-                    onChange={(e) => setDiscountAmount(e.target.value)}
-                    className={INPUT_CLASS}
-                  />
-                </FormField>
+                <p className="text-sm text-muted">Approved packages and concessions appear during invoice pricing review.</p>
 
                 <FormField label="Idempotency-Key" id="bill-idem-key" required>
                   <input
@@ -1669,6 +1732,10 @@ export function BillingWorkspace({
 
       {activeTab === "Invoices" && (
         <div className="space-y-5">
+          <CashDesk />
+          <BillingControls />
+          <TaxReview />
+          <ClinicalImport refresh={reloadAllBilling} />
           {initialLoading ? (
             <LoadingState message="Loading draft invoices and pending charges..." />
           ) : (
@@ -1683,6 +1750,8 @@ export function BillingWorkspace({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <input className={SELECT_CLASS} placeholder="Reason for combining episodes" maxLength={300}
+                      value={draftReason} onChange={e => setDraftReason(e.target.value)} />
                     <label htmlFor="draft-inv-type" className="text-xs text-muted">
                       Invoice Type
                     </label>
@@ -1712,6 +1781,21 @@ export function BillingWorkspace({
                   </div>
                 </div>
 
+                {(new Set(selectedCharges.map(c => c.encounter_id).filter(Boolean)).size > 1 ||
+                  new Set(selectedCharges.map(c => c.admission_id).filter(Boolean)).size > 1) && (
+                  <details className="rounded border p-3 text-sm">
+                    <summary>Multiple episodes selected · approved consolidation required</summary>
+                    <p>Use the consolidations group and key {[...selectedCharges.map(c => c.id)].sort()[0]}.
+                      Include the authorized from and until dates with these values.</p>
+                    <pre className="overflow-auto whitespace-pre-wrap break-all">{JSON.stringify({
+                      patient: selectedPatientId,
+                      charges: Object.fromEntries(selectedCharges.map(c => [c.id, {
+                        encounter: c.encounter_id ?? null, admission: c.admission_id ?? null,
+                        payer: c.payer_category, currency: c.currency,
+                      }])),
+                    }, null, 2)}</pre>
+                  </details>
+                )}
                 {pendingAssemblyCharges.length === 0 ? (
                   <EmptyState
                     title="No pending charges available"
@@ -1832,6 +1916,11 @@ export function BillingWorkspace({
                         render: (inv) => inv.invoice_type,
                       },
                       {
+                        key: "billing_date",
+                        header: "Billing Date",
+                        render: (inv) => inv.billing_date ?? "—",
+                      },
+                      {
                         key: "net",
                         header: "Net Amount",
                         render: (inv) => <CurrencyDisplay amount={inv.net_amount} />,
@@ -1879,7 +1968,7 @@ export function BillingWorkspace({
                           ? "Generating PDF..."
                           : "Download PDF"}
                       </Button>
-                      {isInvoicePayable(selectedInvoice.status, selectedInvoice.balance_due) && (
+                      {selectedInvoice.settlement?.reconciled !== false && isInvoicePayable(selectedInvoice.status, selectedInvoice.balance_due) && (
                         <Button
                           type="button"
                           onClick={() => openPaymentModal(selectedInvoice)}
@@ -1892,6 +1981,7 @@ export function BillingWorkspace({
                           <Button
                             type="button"
                             disabled={
+                              appending || !selectedInvoice.pricing?.ready ||
                               finalizingInvoiceId === selectedInvoice.id ||
                               cancellingInvoiceId === selectedInvoice.id
                             }
@@ -1922,6 +2012,31 @@ export function BillingWorkspace({
                       )}
                     </div>
                   </div>
+                  {selectedInvoice.status === "draft" && (
+                    <form key={selectedInvoice.id} className="space-y-2 rounded border p-3"
+                      onSubmit={event => void appendToDraft(event, selectedInvoice)}>
+                      <Button type="button" disabled={appending} onClick={() => void loadCandidates(selectedInvoice.id, 0)}>
+                        View patient charges and eligibility
+                      </Button>
+                      {options?.invoice === selectedInvoice.id && <>
+                        {options.rows.map(c => <p key={c.id} className="text-sm">{c.description} / {c.episode} / {c.performed} / {c.currency} {c.amount} / {c.reason || "Eligible"}</p>)}
+                        {options.offset > 0 && <Button type="button" onClick={() => void loadCandidates(selectedInvoice.id, options.offset-50)}>Previous charges</Button>}
+                        {options.rows.length === 50 && <Button type="button" onClick={() => void loadCandidates(selectedInvoice.id, options.offset+50)}>Next charges</Button>}
+                      </>}
+                      <select name="charge" required defaultValue="" className="block w-full rounded border p-2">
+                        <option value="">Select a draft change</option>
+                        {options?.invoice === selectedInvoice.id && options.rows.filter(c => !c.reason).map(c =>
+                          <option key={c.id} value={c.id}>Add {c.description} / {c.amount} / {c.episode}</option>)}
+                        {selectedInvoice.items?.filter(i => i.is_active !== false).map(i =>
+                          <option key={i.id} value={"release/"+i.id}>Release line {i.line_number} / {i.description}</option>)}
+                      </select>
+                      <input required name="reason" maxLength={300} placeholder="Reason for draft change" className={SELECT_CLASS}/>
+                      <p className="text-sm">Released charges need new authorization before rebilling. Combining episodes requires approval for the updated selection.</p>
+                      <Button type="submit" disabled={appending || !!finalizingInvoiceId || !!cancellingInvoiceId}>
+                        {appending ? "Updating..." : "Apply draft change"}
+                      </Button>
+                    </form>
+                  )}
                   <div className="flex flex-wrap gap-6 text-sm">
                     <div>
                       Gross: <CurrencyDisplay amount={selectedInvoice.gross_amount} />
@@ -1947,10 +2062,108 @@ export function BillingWorkspace({
                       Finalized invoice values are locked and immutable. Adjustments or post-finalization cancellations require the approved credit-note / refund workflow.
                     </p>
                   )}
+                  {(selectedInvoice.status === "final" ||
+                    selectedInvoice.status === "part_paid" ||
+                    selectedInvoice.status === "paid" ||
+                    selectedInvoice.status === "adjusted") && (
+                    <div className="rounded-lg border border-line bg-canvas p-3 text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong>Finance GL handoff</strong>
+                        {financeHandoffLoading ? (
+                          <span className="text-muted">Checking status…</span>
+                        ) : financeHandoff ? (
+                          <StatusBadge
+                            label={financeHandoff.state.replaceAll("_", " ")}
+                            tone={financeHandoff.finance_acknowledged ? "ok" : "warn"}
+                          />
+                        ) : (
+                          <StatusBadge label="status unavailable" tone="warn" />
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs text-muted">
+                        {financeHandoff?.message ??
+                          "Finance acknowledgement is not inferred from invoice finalization."}
+                      </p>
+                      {financeHandoff?.ledger_match && (
+                        <p>Finance reconciliation / {financeHandoff.ledger_match.replaceAll("_", " ")}</p>
+                      )}
+                      {financeHandoff?.balance_review_required && (
+                        <p>Review approved balance entries separately with Finance.</p>
+                      )}
+                      <Button type="button" variant="secondary" disabled={financeHandoffLoading}
+                        onClick={() => void refreshFinanceHandoff(selectedInvoice.id)}>Refresh Finance status</Button>
+                      {financeHandoff?.event && (
+                        <p className="mt-1 break-all font-mono text-xs text-muted">
+                          {financeHandoff.event.event_type} · v{financeHandoff.event.schema_version} · {financeHandoff.event.event_id}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {selectedInvoice.status === "cancelled" && (
                     <p className="text-xs text-muted">
                       Cancelled draft invoice{selectedInvoice.cancel_reason ? ` — Reason: ${selectedInvoice.cancel_reason}` : ""}. Linked charges were released for re-billing.
                     </p>
+                  )}
+                  {selectedInvoice.status === "draft" && (
+                    <section aria-label="Invoice pricing" className="space-y-2 text-sm">
+                      {selectedInvoice.pricing?.ready && selectedInvoice.pricing.net && selectedInvoice.pricing.tax ? (
+                        <p>Calculated tax <CurrencyDisplay amount={selectedInvoice.pricing.tax} /> /
+                          Total on finalization <CurrencyDisplay amount={selectedInvoice.pricing.net} /></p>
+                      ) : (
+                        <p role="alert">{selectedInvoice.pricing?.message ?? "Pricing review required."} Draft amounts are provisional.</p>
+                      )}
+                      <Button type="button" variant="secondary" onClick={() => void handleInspectInvoice(selectedInvoice.id)}>
+                        Refresh pricing
+                      </Button>
+                    </section>
+                  )}
+                  {selectedInvoice.corrections?.map(link => (
+                    <button key={link.invoice_id} type="button" className="block underline"
+                      onClick={() => void handleInspectInvoice(link.invoice_id)}>
+                      Related invoice {link.number} ({link.status})
+                    </button>
+                  ))}
+                  {selectedInvoice.pricing?.breakdown?.map(part => (
+                    <p key={JSON.stringify(part)}>{part.component} / {part.rate}% / {part.treatment} / {part.amount}</p>
+                  ))}
+                  <ReleasesPanel key={"release-" + selectedInvoice.id} invoice={selectedInvoice}
+                    refresh={() => handleInspectInvoice(selectedInvoice.id)} />
+                  {Object.entries(selectedInvoice.pricing?.packages ?? {}).map(([ref, item]) =>
+                    <p key={ref}>Package {ref} / Actual charges {item.actual} / Package price {item.price} / Difference {item.difference}</p>)}
+                  {selectedInvoice.settlement && <p>Patient due {selectedInvoice.settlement.patient_due ?? "Under review"} / Approved payer due {selectedInvoice.settlement.payer_due}</p>}
+                  {selectedInvoice.settlement?.claims?.map(c => <article key={c.claim} className="rounded border p-3 text-sm">
+                    <strong>{c.payer} / {c.reference} / Claim {c.claim} / {c.status}</strong>
+                    <p>Eligibility {c.eligibility ?? "unverified"} / Preauthorization {c.authorization ?? "unavailable"} {c.preapproved}</p>
+                    <p className="break-all">Claim {c.id} / version {c.version} / Invoice {selectedInvoice.id}</p>
+                    {c.settlement && <p className="break-all">{c.source} settlement {c.settlement} / Journal {c.journal ?? "Pending"} / Offset {c.offset ?? "None"}</p>}
+                    <p>Claimed {c.claimed} / Approved {c.approved} / Patient contribution {c.contribution} / Disallowed {c.disallowed}</p>
+                    <p>Settled {c.settled} / Payer receivable {c.receivable}</p>
+                  </article>)}
+                  <EpisodeSummary key={"episode-" + selectedInvoice.id} invoice={selectedInvoice} open={async id => {
+                    await reloadAllBilling();
+                    await handleInspectInvoice(id);
+                  }}/>
+                  <InvoiceReviews key={selectedInvoice.id} invoice={selectedInvoice} refresh={async () => {
+                    await handleInspectInvoice(selectedInvoice.id);
+                    await reloadAllBilling();
+                  }} />
+                  {selectedInvoice.settlement && (
+                    <BalanceRegister invoiceId={selectedInvoice.id} key={selectedInvoice.id} refresh={async () => {
+                      await handleInspectInvoice(selectedInvoice.id);
+                      await reloadAllBilling();
+                    }} />
+                  )}
+                  {selectedInvoice.settlement && (
+                    <section aria-label="Payment reconciliation" className="space-y-2 text-sm">
+                      <p>Advance applied {selectedInvoice.settlement.advance} / Credits {selectedInvoice.settlement.credit} / Debits {selectedInvoice.settlement.debit}</p>
+                      <p>Collected <CurrencyDisplay amount={selectedInvoice.settlement.collected} /> /
+                        Refunded <CurrencyDisplay amount={selectedInvoice.settlement.refunded} /> /
+                        Net paid <CurrencyDisplay amount={selectedInvoice.settlement.paid} /> /
+                        Insurance and scheme credits <CurrencyDisplay amount={selectedInvoice.settlement.payer_credit} /></p>
+                      {!selectedInvoice.settlement.reconciled && (
+                        <p role="alert">Payment history shows <CurrencyDisplay amount={selectedInvoice.settlement.outstanding} /> outstanding. Reconcile the balance before collecting payment.</p>
+                      )}
+                    </section>
                   )}
                   {selectedInvoice.items && selectedInvoice.items.length > 0 && (
                     <DataTable
@@ -1964,6 +2177,25 @@ export function BillingWorkspace({
                           key: "service",
                           header: "Service",
                           render: (it) => `${it.service_code} — ${it.description}`,
+                        },
+                        {
+                          key: "pricing",
+                          header: "Payer / tax treatment",
+                          render: (it) => {
+                            const line = selectedInvoice.pricing?.lines?.[it.id];
+                            if (!line) return "Unavailable";
+                            const allocation = line.allocation;
+                            return <div>
+                              <div>{line.payer} / {line.treatment} / {line.basis} / {line.tax}</div>
+                              {line.reverse_tax && line.reverse_tax !== "0.00" && <div>Reverse charge {line.reverse_tax}</div>}
+                              {line.withheld && line.withheld !== "0.00" && <div>Calculated withholding {line.withheld} / Payable {line.payable}</div>}
+                              {allocation && <div>
+                                {allocation.kind} {allocation.package_id} {allocation.version} ({allocation.reference})
+                                {" "}Discount <CurrencyDisplay amount={line.discount} />
+                              </div>}
+                              <div>Calculated net <CurrencyDisplay amount={line.net} /></div>
+                            </div>;
+                          },
                         },
                         {
                           key: "qty",
@@ -1981,7 +2213,7 @@ export function BillingWorkspace({
                           render: (it) => <CurrencyDisplay amount={it.net_amount} />,
                         },
                       ]}
-                      rows={selectedInvoice.items}
+                      rows={selectedInvoice.items.filter(item => item.is_active !== false || selectedInvoice.status === "cancelled")}
                       rowKey={(it) => it.id}
                     />
                   )}
@@ -2253,7 +2485,7 @@ export function BillingWorkspace({
         }
         message={
           pendingFinalizeInvoice
-            ? `Finalizing locks financial amounts (Net INR ${pendingFinalizeInvoice.net_amount}) permanently. This action cannot be undone without a credit note.`
+            ? `Finalizing locks financial amounts (Net INR ${pendingFinalizeInvoice.pricing?.net ?? pendingFinalizeInvoice.net_amount}) permanently. This action cannot be undone without a credit note.`
             : ""
         }
         confirmLabel={

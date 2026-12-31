@@ -806,6 +806,9 @@ def test_billing_records_and_mutations_are_isolated_by_hospital_and_audited():
     other_items_url = f"/api/v1/billing/invoices/{invoice_b.id}/items/"
     assert client_a.get(other_invoice_url).status_code == 404
     assert client_a.get(other_items_url).status_code == 404
+    assert client_a.get(
+        f"/api/v1/billing/invoices/{invoice_b.id}/finance-handoff/"
+    ).status_code == 404
     assert (
         client_a.get(
             f"/api/v1/billing/invoices/{invoice_b.id}/history/"

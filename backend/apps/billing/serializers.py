@@ -5,7 +5,15 @@ from rest_framework import serializers
 
 from apps.integration.models import IntegrationInbox
 
-from .models import BillingChargeRequest, Invoice, InvoiceItem, InvoiceType
+from .models import (
+    BillingAdjustmentNote,
+    BillingAdjustmentNoteType,
+    BillingChargeRequest,
+    BillingPackage,
+    Invoice,
+    InvoiceItem,
+    InvoiceType,
+)
 from .services import ConsumerRejectionError, validate_canonical_charge_key
 
 
@@ -148,13 +156,14 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
 
 
 class InvoiceItemAddSerializer(serializers.Serializer):
+    consolidation_reason = serializers.CharField(required=False, allow_blank=True, max_length=300)
     """Attach one already-priced pending charge to an existing draft invoice."""
 
     charge_request_id = serializers.UUIDField()
 
     def to_internal_value(self, data):
         if isinstance(data, dict):
-            unknown_fields = set(data) - {"charge_request_id"}
+            unknown_fields = set(data) - {"charge_request_id", "consolidation_reason"}
             if unknown_fields:
                 raise serializers.ValidationError(
                     {
@@ -174,6 +183,7 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             "patient_id",
             "encounter_id",
             "admission_id",
+            "billing_date",
             "invoice_type",
             "gross_amount",
             "discount_amount",
@@ -192,13 +202,51 @@ class InvoiceListSerializer(serializers.ModelSerializer):
 
 
 class InvoiceDetailSerializer(InvoiceListSerializer):
+    corrections = serializers.SerializerMethodField()
+
+    def get_corrections(self, invoice) -> list[dict]:
+        if not invoice.hospital_id:
+            return []
+        links = InvoiceItem.objects.filter(
+            invoice__hospital_id=invoice.hospital_id, invoice__patient_id=invoice.patient_id,
+            charge_request_id__in=invoice.items.filter(
+                charge_request_id__isnull=False
+            ).values("charge_request_id"),
+        ).exclude(invoice=invoice)
+        if invoice.status == "cancelled" and invoice.cancelled_at:
+            links = links.filter(invoice__created_at__gte=invoice.cancelled_at)
+        else:
+            links = links.filter(invoice__status="cancelled", invoice__cancelled_at__lte=invoice.created_at)
+        return [{"invoice_id": str(key), "number": number, "status": status}
+                for key, number, status in links.order_by("invoice_id").values_list(
+                    "invoice_id", "invoice__invoice_number", "invoice__status"
+                ).distinct()]
+
+    pricing = serializers.SerializerMethodField()
+    settlement = serializers.SerializerMethodField()
+
+    def get_pricing(self, invoice) -> dict | None:
+        from .pricing import review
+
+        if invoice.status != "draft":
+            return invoice.pricing_snapshot or None
+        return review(invoice, list(invoice.items.filter(is_active=True).select_related(
+            "charge_request__tariff"
+        )))
+
+    def get_settlement(self, invoice) -> dict:
+        from .settlement import invoice_settlement
+
+        return invoice_settlement(invoice)
+
     items = InvoiceItemSerializer(many=True, read_only=True)
 
     class Meta(InvoiceListSerializer.Meta):
-        fields = InvoiceListSerializer.Meta.fields + ("items",)
+        fields = InvoiceListSerializer.Meta.fields + ("items", "settlement", "pricing", "corrections")
 
 
 class InvoiceCreateSerializer(serializers.Serializer):
+    consolidation_reason = serializers.CharField(required=False, allow_blank=True, max_length=300)
     patient_id = serializers.UUIDField()
     invoice_type = serializers.ChoiceField(choices=InvoiceType.choices)
     charge_request_ids = serializers.ListField(
@@ -211,7 +259,7 @@ class InvoiceCreateSerializer(serializers.Serializer):
 
 
 class InvoiceFinalizeSerializer(serializers.Serializer):
-    """Empty payload placeholder for OpenAPI request schema clarity."""
+    pricing_revision = serializers.CharField(max_length=64, required=False)
 
 
 class InvoiceCancelSerializer(serializers.Serializer):
@@ -220,3 +268,52 @@ class InvoiceCancelSerializer(serializers.Serializer):
         allow_blank=False,
         trim_whitespace=True,
     )
+
+
+class BillingPackageSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BillingPackage
+        fields = [
+            "id",
+            "code",
+            "name",
+            "department_id",
+            "package_price",
+            "tax_code",
+            "effective_from",
+            "effective_to",
+            "is_active",
+            "is_hospital_approved",
+            "approved_by_id",
+            "approved_at",
+            "created_at",
+        ]
+        read_only_fields = ["id", "is_hospital_approved", "approved_by_id", "approved_at", "created_at"]
+
+
+class BillingAdjustmentNoteSerializer(serializers.ModelSerializer):
+    invoice_id = serializers.UUIDField(read_only=True)
+
+    class Meta:
+        model = BillingAdjustmentNote
+        fields = [
+            "id",
+            "invoice_id",
+            "note_number",
+            "note_type",
+            "amount",
+            "reason",
+            "status",
+            "created_by_id",
+            "approved_by_id",
+            "approved_at",
+            "rejection_reason",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class BillingAdjustmentNoteCreateSerializer(serializers.Serializer):
+    note_type = serializers.ChoiceField(choices=BillingAdjustmentNoteType.choices)
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
+    reason = serializers.CharField(max_length=500, allow_blank=False, trim_whitespace=True)

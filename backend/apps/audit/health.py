@@ -117,11 +117,41 @@ class SystemConfigurationHistoryView(SystemAccess):
     required_permissions = [("FR-SYS", "audit", PermissionAction.VIEW)]
 
     def get(self, request):
-        rows = AuditEvent.objects.filter(module_code="FR-SYS", action="sys.configuration.changed",
-            resource_type="SystemConfiguration").order_by("-event_time")[:100]
-        return api_success([{"id": str(r.id), "time": r.event_time, "actor_id": r.actor_user_id,
-            "reason": r.reason, "before": r.before_snapshot, "after": r.after_snapshot}
-            for r in rows if (r.after_snapshot or {}).get("key") in CONFIG_KEYS], request=request)
+        from django.utils.dateparse import parse_date
+
+        rows = (
+            AuditEvent.objects.select_related("actor_user")
+            .filter(
+                module_code="FR-SYS",
+                action="sys.configuration.changed",
+                resource_type="SystemConfiguration",
+            )
+            .order_by("-event_time")
+        )
+        key_filter = (request.query_params.get("key") or "").strip()
+        date_from = parse_date((request.query_params.get("date_from") or "").strip())
+        date_to = parse_date((request.query_params.get("date_to") or "").strip())
+        if date_from:
+            rows = rows.filter(event_time__date__gte=date_from)
+        if date_to:
+            rows = rows.filter(event_time__date__lte=date_to)
+        return api_success(
+            [
+                {
+                    "id": str(r.id),
+                    "time": r.event_time,
+                    "actor_id": r.actor_user_id,
+                    "actor_username": r.actor_user.username if r.actor_user_id else None,
+                    "reason": r.reason,
+                    "before": r.before_snapshot,
+                    "after": r.after_snapshot,
+                }
+                for r in rows[:100]
+                if (r.after_snapshot or {}).get("key") in CONFIG_KEYS
+                and (not key_filter or (r.after_snapshot or {}).get("key") == key_filter)
+            ],
+            request=request,
+        )
 
 
 class SystemConfigurationRollbackView(SystemAccess):

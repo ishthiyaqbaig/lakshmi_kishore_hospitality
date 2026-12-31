@@ -13,7 +13,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
 
 from apps.audit.models import AuditOutcome
-from apps.billing.access import billing_permission_department
+from apps.billing.access import billing_permission_department, request_hospital_id
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import execute_idempotent_operation
@@ -133,7 +133,7 @@ class PaymentListCreateView(APIView):
         queryset = (
             Payment.objects.select_related("invoice", "recorded_by")
             .prefetch_related("refunds")
-            .all()
+            .filter(invoice__hospital_id=request_hospital_id(request))
         )
 
         invoice_uuid = _parse_uuid_param(
@@ -292,7 +292,7 @@ class PaymentDetailView(APIView):
         payment = (
             Payment.objects.select_related("invoice", "recorded_by")
             .prefetch_related("refunds")
-            .filter(id=payment_id)
+            .filter(id=payment_id, invoice__hospital_id=request_hospital_id(request))
             .first()
         )
         if payment is None:
@@ -335,7 +335,7 @@ class PaymentReceiptPdfView(APIView):
     def get(self, request, payment_id):
         payment = (
             Payment.objects.select_related("invoice", "recorded_by")
-            .filter(id=payment_id)
+            .filter(id=payment_id, invoice__hospital_id=request_hospital_id(request))
             .first()
         )
         if payment is None:
@@ -450,7 +450,7 @@ class RefundListCreateView(APIView):
             "approved_by",
             "rejected_by",
             "completed_by",
-        ).all()
+        ).filter(invoice__hospital_id=request_hospital_id(request))
 
         refund_number = (request.query_params.get("refund_number") or "").strip()
         if refund_number:
@@ -610,7 +610,7 @@ class RefundDetailView(APIView):
                 "rejected_by",
                 "completed_by",
             )
-            .filter(id=refund_id)
+            .filter(id=refund_id, invoice__hospital_id=request_hospital_id(request))
             .first()
         )
         if refund is None:
@@ -874,7 +874,7 @@ class RefundAcknowledgementPdfView(APIView):
                 "rejected_by",
                 "completed_by",
             )
-            .filter(id=refund_id)
+            .filter(id=refund_id, invoice__hospital_id=request_hospital_id(request))
             .first()
         )
         if refund is None:
@@ -910,3 +910,117 @@ class RefundAcknowledgementPdfView(APIView):
         response["Content-Disposition"] = f'{disposition}; filename="{refund.refund_number}.pdf"'
         response["Cache-Control"] = "no-store"
         return response
+
+
+class SplitPaymentCreateView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-PAY", "payment", PermissionAction.CREATE)]}
+    allowed_workspaces = ("billing",)
+    allowed_role_codes = ("R-10",)
+    audit_module_code = "FR-PAY"
+    audit_resource_type = "Payment"
+
+    def post(self, request):
+        from .serializers import SplitPaymentCreateSerializer
+        from .services import record_split_payments
+
+        serializer = SplitPaymentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payments = record_split_payments(
+            invoice_id=serializer.validated_data["invoice_id"],
+            tenders=serializer.validated_data["tenders"],
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(PaymentSerializer(payments, many=True).data, request=request, status=201)
+
+
+class PaymentReverseView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-PAY", "refund", PermissionAction.APPROVE)]}
+    allowed_workspaces = ("billing", "finance")
+    allowed_role_codes = ("R-10", "R-11")
+    audit_module_code = "FR-PAY"
+    audit_resource_type = "Payment"
+
+    def post(self, request, payment_id):
+        from .serializers import PaymentReverseSerializer
+        from .services import reverse_payment
+
+        serializer = PaymentReverseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        pmt = reverse_payment(
+            hospital_id=request_hospital_id(request),
+            payment_id=payment_id,
+            reason=serializer.validated_data["reason"],
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(PaymentSerializer(pmt).data, request=request)
+
+
+class AdvanceDepositListCreateView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {
+        "GET": [("FR-PAY", "payment", PermissionAction.VIEW)],
+        "POST": [("FR-PAY", "payment", PermissionAction.CREATE)],
+    }
+    allowed_workspaces_map = {"GET": ("billing", "finance"), "POST": ("billing",)}
+    allowed_role_codes_map = {"GET": ("R-10", "R-11", "R-15"), "POST": ("R-10",)}
+    audit_module_code = "FR-PAY"
+    audit_resource_type = "PatientAdvanceDeposit"
+
+    def get(self, request):
+        from .models import PatientAdvanceDeposit
+        from .serializers import AdvanceDepositSerializer
+
+        qs = PatientAdvanceDeposit.objects.filter(hospital_id=request_hospital_id(request)).order_by("-received_at")
+        if pid := _parse_uuid_param(request.query_params.get("patient_id"), name="patient_id"):
+            qs = qs.filter(patient_id=pid)
+        return api_success(AdvanceDepositSerializer(qs, many=True).data, request=request)
+
+    def post(self, request):
+        from .serializers import (
+            AdvanceDepositCreateSerializer,
+            AdvanceDepositSerializer,
+        )
+        from .services import record_advance_deposit
+
+        serializer = AdvanceDepositCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        dep = record_advance_deposit(
+            hospital_id=request_hospital_id(request),
+            patient_id=serializer.validated_data["patient_id"],
+            payment_method=serializer.validated_data["payment_method"],
+            amount=serializer.validated_data["amount"],
+            transaction_reference=serializer.validated_data.get("transaction_reference", ""),
+            notes=serializer.validated_data.get("notes", ""),
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(AdvanceDepositSerializer(dep).data, request=request, status=201)
+
+
+class AdvanceDepositApplyView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-PAY", "payment", PermissionAction.CREATE)]}
+    allowed_workspaces = ("billing",)
+    allowed_role_codes = ("R-10",)
+    audit_module_code = "FR-PAY"
+    audit_resource_type = "PatientAdvanceDeposit"
+
+    def post(self, request, advance_id):
+        from .serializers import AdvanceApplySerializer
+        from .services import apply_advance_to_invoice
+
+        serializer = AdvanceApplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        res = apply_advance_to_invoice(
+            hospital_id=request_hospital_id(request),
+            advance_id=advance_id,
+            invoice_id=serializer.validated_data["invoice_id"],
+            amount=serializer.validated_data["amount"],
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(res, request=request)

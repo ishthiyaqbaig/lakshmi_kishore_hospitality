@@ -27,7 +27,6 @@ class IamConstantsTests(SimpleTestCase):
                 self.assertTrue(portal["requires_grant"])
 
 
-
 class PatientEnrollmentChallengeModelTests(TestCase):
     def test_otp_is_stored_as_hash_field_and_purpose_is_explicit(self):
         challenge = PatientEnrollmentChallenge.objects.create(

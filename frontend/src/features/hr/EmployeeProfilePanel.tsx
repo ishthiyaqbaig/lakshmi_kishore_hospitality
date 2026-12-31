@@ -10,8 +10,10 @@ import {
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { apiRequest } from "@/lib/api/client";
 
 import {
+  approveLeaveRecord,
   createCredential,
   createEmergencyContact,
   createLeaveRecord,
@@ -30,6 +32,7 @@ import {
   fetchQualifications,
   fetchTrainingRecords,
   transitionLifecycle,
+  rejectLeaveRecord,
   updateEmployee,
   uploadEmployeeDocument,
   verifyCredential,
@@ -128,6 +131,7 @@ export function EmployeeProfilePanel({
   const [leaveEnd, setLeaveEnd] = useState("");
   const [leaveDays, setLeaveDays] = useState("1.0");
   const [leaveReason, setLeaveReason] = useState("");
+  const [doctorOptions, setDoctorOptions] = useState<Array<{ id: string; full_name?: string; registration_number?: string }>>([]);
 
   const [trProgram, setTrProgram] = useState("");
   const [trStart, setTrStart] = useState("");
@@ -173,6 +177,13 @@ export function EmployeeProfilePanel({
       setTrainings(trs);
       setReviews(revs);
       setContacts(ecs);
+      apiRequest<Array<{ id: string; full_name?: string; registration_number?: string }>>(
+        "/appointments/doctors/?page_size=100",
+      )
+        .then((res: { data?: Array<{ id: string; full_name?: string; registration_number?: string }> }) =>
+          setDoctorOptions(Array.isArray(res.data) ? res.data : []),
+        )
+        .catch(() => setDoctorOptions([]));
     } catch (err) {
       setError(extractHrError(err));
     } finally {
@@ -517,8 +528,23 @@ export function EmployeeProfilePanel({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-muted" htmlFor="hr-edit-doctor">
-                Linked DoctorProfile UUID (optional)
+                Linked DoctorProfile (optional)
               </label>
+              {doctorOptions.length > 0 && (
+                <select
+                  className={`${HR_INPUT_CLASS} mb-1`}
+                  aria-label="Select DoctorProfile"
+                  value={editDoctorId}
+                  onChange={(e) => setEditDoctorId(e.target.value)}
+                >
+                  <option value="">-- Unlinked / Custom UUID --</option>
+                  {doctorOptions.map((doc) => (
+                    <option key={doc.id} value={doc.id}>
+                      {doc.full_name || doc.id} {doc.registration_number ? `(${doc.registration_number})` : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
               <input
                 className={HR_INPUT_CLASS}
                 id="hr-edit-doctor"
@@ -912,7 +938,45 @@ export function EmployeeProfilePanel({
                     {l.end_date} • {l.days_count}d)
                     {l.reason && <span className="ml-2 text-xs text-muted">{l.reason}</span>}
                   </div>
-                  <StatusBadge label={l.status} />
+                  <div className="flex items-center gap-2">
+                    <StatusBadge label={l.status} />
+                    {l.status === "recorded" && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          className="px-2 py-0.5 text-xs"
+                          onClick={async () => {
+                            try {
+                              await approveLeaveRecord(l.id);
+                              setFeedback("Leave record approved.");
+                              await loadAll();
+                            } catch (err) {
+                              setError(extractHrError(err));
+                            }
+                          }}
+                        >
+                          Approve
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          className="px-2 py-0.5 text-xs"
+                          onClick={async () => {
+                            try {
+                              await rejectLeaveRecord(l.id, "Returned by HR reviewer");
+                              setFeedback("Leave record rejected.");
+                              await loadAll();
+                            } catch (err) {
+                              setError(extractHrError(err));
+                            }
+                          }}
+                        >
+                          Reject
+                        </Button>
+                      </>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>

@@ -12,7 +12,21 @@ parsed = urlparse(test_database_url)
 ci_service = os.environ.get("GITHUB_ACTIONS") == "true" and parsed.hostname == "127.0.0.1"
 if (parsed.hostname != "postgres-test" and not ci_service) or (parsed.path or "").lstrip("/") != "nextcare_test":
     raise RuntimeError("TEST_DATABASE_URL must target the dedicated isolated test service")
-DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": "nextcare_test", "USER": parsed.username or "nextcare_test_runner", "PASSWORD": parsed.password or "", "HOST": parsed.hostname, "PORT": parsed.port or "5432", "TEST": {"NAME": "nextcare_test_run"}}}
+test_db_hostaddr = os.environ.get("NEXTCARE_TEST_DB_HOSTADDR", "").strip()
+if test_db_hostaddr and test_db_hostaddr not in {"127.0.0.1", "::1"}:
+    raise RuntimeError("NEXTCARE_TEST_DB_HOSTADDR may only select an explicit loopback address")
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "nextcare_test",
+        "USER": parsed.username or "nextcare_test_runner",
+        "PASSWORD": parsed.password or "",
+        "HOST": parsed.hostname,
+        "PORT": parsed.port or "5432",
+        "TEST": {"NAME": "nextcare_test_run"},
+        "OPTIONS": {"hostaddr": test_db_hostaddr} if test_db_hostaddr else {},
+    }
+}
 
 DEBUG = False
 PASSWORD_HASHERS = [

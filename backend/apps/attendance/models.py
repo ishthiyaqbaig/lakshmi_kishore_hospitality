@@ -159,7 +159,14 @@ class ShiftAssignment(DecoupledAuditableModel):
 
 
 class HolidayCalendar(DecoupledAuditableModel):
-    holiday_date = models.DateField(unique=True)
+    hospital = models.ForeignKey(
+        "administration.HospitalProfile",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="attendance_holidays",
+    )
+    holiday_date = models.DateField()
     name = models.CharField(max_length=160)
     holiday_type = models.CharField(
         max_length=24, choices=HolidayType.choices, default=HolidayType.PUBLIC
@@ -170,6 +177,12 @@ class HolidayCalendar(DecoupledAuditableModel):
     class Meta:
         db_table = "att_holidays"
         ordering = ["holiday_date"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "holiday_date"],
+                name="uq_att_holiday_hospital_date",
+            )
+        ]
 
     def __str__(self) -> str:
         return f"{self.holiday_date} - {self.name}"

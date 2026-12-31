@@ -1,3 +1,4 @@
+import { PayerClearance } from "../billing/PayerClearance";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { EmptyState, ErrorState, LoadingState } from "@/components/shared/StateViews";
 import { StatusBadge } from "@/components/shared/StatusBadge";
@@ -103,6 +104,7 @@ export function InsuranceWorkspace({ activeTab, language, onNavigateTab }: { act
   if (error && claims === null) return <ErrorState message={t.error} onRetry={() => void load()} />;
 
   return <div className="space-y-4">
+    <PayerClearance module="insurance"/>
     <Card className="flex flex-wrap items-center justify-between gap-3 border-indigo-300 bg-indigo-50 text-indigo-950 dark:bg-indigo-950 dark:text-indigo-100">
       <div><p className="text-xs font-bold tracking-wide">{t.notice}</p><p className="mt-1 text-sm">{t.noticeBody}</p></div>
       <Button variant="secondary" onClick={() => void load()}>{t.refresh}</Button>

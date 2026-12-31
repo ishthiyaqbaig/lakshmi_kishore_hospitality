@@ -12,8 +12,10 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { fetchEmployees } from "@/features/hr/api";
 import type { V4PortalMeta } from "@/features/iam/portals";
+import { apiRequest } from "@/lib/api/client";
 
 import {
+  createDeductionAdvance,
   createPayrollPeriod,
   createPayrollProfile,
   createPayrollRun,
@@ -33,6 +35,7 @@ import {
   fetchSalaryStructures,
   fetchStatutoryConfigs,
   getPayrollRegisterCsvUrl,
+  updatePayrollProfile,
   getPayslipPdfUrl,
   recordPayrollPayment,
   runPayrollAction,
@@ -90,6 +93,13 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
   const [periodStart, setPeriodStart] = useState("2026-04-01");
   const [periodEnd, setPeriodEnd] = useState("2026-04-30");
   const [newRunPeriodId, setNewRunPeriodId] = useState("");
+  const [isAdjustmentRun, setIsAdjustmentRun] = useState(false);
+  const [advEmployeeId, setAdvEmployeeId] = useState("");
+  const [advType, setAdvType] = useState("salary_advance");
+  const [advTitle, setAdvTitle] = useState("");
+  const [advTotal, setAdvTotal] = useState("");
+  const [advInstallment, setAdvInstallment] = useState("");
+  const [advStartDate, setAdvStartDate] = useState(new Date().toISOString().slice(0, 10));
   const [compCode, setCompCode] = useState("");
   const [compName, setCompName] = useState("");
   const [compType, setCompType] = useState<"earning" | "deduction">("earning");
@@ -208,7 +218,10 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
     if (!newRunPeriodId) return;
     setFeedback(null);
     try {
-      const created = await createPayrollRun({ period_id: newRunPeriodId });
+      const created = await createPayrollRun({
+        period_id: newRunPeriodId,
+        is_adjustment_run: isAdjustmentRun,
+      });
       setSelectedRunId(created.id);
       setFeedback(`Created payroll run ${created.run_number}.`);
       await loadAll();
@@ -486,6 +499,14 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
                     </option>
                   ))}
                 </select>
+                <label className="flex items-center gap-1.5 text-xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={isAdjustmentRun}
+                    onChange={(e) => setIsAdjustmentRun(e.target.checked)}
+                  />
+                  Adjustment run
+                </label>
                 <Button type="submit" disabled={!newRunPeriodId}>
                   New Run
                 </Button>
@@ -549,13 +570,23 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
                             </Button>
                           ) : null}
                           {run.status === "under_review" ? (
-                            <Button
-                              type="button"
-                              className="px-2.5 py-1 text-xs"
-                              onClick={() => setPendingApproveRunId(run.id)}
-                            >
-                              Approve
-                            </Button>
+                            <>
+                              <Button
+                                type="button"
+                                className="px-2.5 py-1 text-xs"
+                                onClick={() => setPendingApproveRunId(run.id)}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                className="px-2.5 py-1 text-xs"
+                                onClick={() => void handleRunAction(run.id, "reject")}
+                              >
+                                Reject
+                              </Button>
+                            </>
                           ) : null}
                           <a
                             href={getPayrollRegisterCsvUrl(run.id)}
@@ -764,7 +795,19 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
                       <div className="font-medium">{p.employee_name} ({p.employee_code})</div>
                       <div className="text-xs text-muted">{p.payroll_code} • {p.payment_mode} • {p.tax_regime} regime</div>
                     </div>
-                    <StatusBadge label={p.is_payroll_eligible ? "Eligible" : "Ineligible"} tone={p.is_payroll_eligible ? "ok" : "neutral"} />
+                    <div className="flex items-center gap-2">
+                      <StatusBadge label={p.is_payroll_eligible ? "Eligible" : "Ineligible"} tone={p.is_payroll_eligible ? "ok" : "neutral"} />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="px-2 py-0.5 text-xs"
+                        onClick={() => {
+                          void updatePayrollProfile(p.id, { is_payroll_eligible: !p.is_payroll_eligible }).then(() => loadAll());
+                        }}
+                      >
+                        {p.is_payroll_eligible ? "Disable" : "Enable"}
+                      </Button>
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -919,6 +962,84 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-ink">
               <Wallet className="h-4 w-4 text-teal" /> Staff Loans & Salary Advances
             </h3>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setFeedback(null);
+                try {
+                  await createDeductionAdvance({
+                    employee: advEmployeeId,
+                    deduction_type: advType,
+                    title: advTitle.trim(),
+                    total_amount: advTotal,
+                    installment_amount: advInstallment,
+                    start_date: advStartDate,
+                  });
+                  setAdvTitle("");
+                  setAdvTotal("");
+                  setAdvInstallment("");
+                  setFeedback("Deduction / advance recorded.");
+                  await loadAll();
+                } catch (err) {
+                  setError(extractPayrollError(err));
+                }
+              }}
+              className="mb-4 grid gap-2 sm:grid-cols-2"
+            >
+              <select
+                className={INPUT_CLASS}
+                value={advEmployeeId}
+                onChange={(e) => setAdvEmployeeId(e.target.value)}
+                required
+              >
+                <option value="">Select employee</option>
+                {hrEmployees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.employee_code} — {emp.full_name}
+                  </option>
+                ))}
+              </select>
+              <select
+                className={INPUT_CLASS}
+                value={advType}
+                onChange={(e) => setAdvType(e.target.value)}
+              >
+                <option value="salary_advance">Salary Advance</option>
+                <option value="loan">Staff Loan</option>
+                <option value="other">Other Deduction</option>
+              </select>
+              <input
+                className={INPUT_CLASS}
+                placeholder="Description / Title"
+                value={advTitle}
+                onChange={(e) => setAdvTitle(e.target.value)}
+                required
+              />
+              <input
+                className={INPUT_CLASS}
+                placeholder="Total Amount (INR)"
+                value={advTotal}
+                onChange={(e) => setAdvTotal(e.target.value)}
+                required
+              />
+              <input
+                className={INPUT_CLASS}
+                placeholder="Monthly Installment (INR)"
+                value={advInstallment}
+                onChange={(e) => setAdvInstallment(e.target.value)}
+                required
+              />
+              <input
+                className={INPUT_CLASS}
+                type="date"
+                value={advStartDate}
+                onChange={(e) => setAdvStartDate(e.target.value)}
+                required
+              />
+              <Button type="submit" className="sm:col-span-2">
+                Add Advance / Deduction
+              </Button>
+            </form>
             {advances.length === 0 ? (
               <EmptyState title="No advances" description="No active staff loans or salary advances." />
             ) : (
@@ -953,8 +1074,30 @@ export function PayrollWorkspace({ portal }: { portal: V4PortalMeta }) {
                       <span className="font-medium">{b.batch_reference} ({b.run_number})</span>
                       <StatusBadge label={b.status} tone={statusTone(b.status)} />
                     </div>
-                    <div className="text-xs text-muted">
-                      Debit ₹{b.total_debit} • Credit ₹{b.total_credit}
+                    <div className="mt-1 flex items-center justify-between text-xs text-muted">
+                      <span>Debit ₹{b.total_debit} • Credit ₹{b.total_credit}</span>
+                      {b.status === "ready_for_posting" && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          className="px-2 py-0.5 text-xs"
+                          onClick={async () => {
+                            setFeedback(null);
+                            try {
+                              await apiRequest(`/finance/payroll-batches/${b.id}/post/`, {
+                                method: "POST",
+                                body: JSON.stringify({}),
+                              });
+                              setFeedback(`Posted batch ${b.batch_reference} to Finance GL.`);
+                              await loadAll();
+                            } catch (err) {
+                              setError(extractPayrollError(err));
+                            }
+                          }}
+                        >
+                          Post to Finance
+                        </Button>
+                      )}
                     </div>
                   </li>
                 ))}
