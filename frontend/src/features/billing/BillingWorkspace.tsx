@@ -66,6 +66,7 @@ import {
 } from "@/features/payments/paymentUtils";
 
 import {
+  appendBillingCharge,
   cancelBillingInvoice,
   createBillingCharge,
   createDraftBillingInvoice,
@@ -169,6 +170,8 @@ export function BillingWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [appending, setAppending] = useState(false);
+  const appendKeys = useRef(new Map<string, string>());
   const [charges, setCharges] = useState<BillingChargeRequest[]>([]);
   const [pendingAssemblyCharges, setPendingAssemblyCharges] = useState<
     BillingChargeRequest[]
@@ -770,6 +773,32 @@ export function BillingWorkspace({
       }
     } finally {
       if (seq === financeHandoffReqSeqRef.current) setFinanceHandoffLoading(false);
+    }
+  }
+
+  async function appendToDraft(event: FormEvent<HTMLFormElement>, invoice: BillingInvoice) {
+    event.preventDefault();
+    const charge = String(new FormData(event.currentTarget).get("charge") ?? "");
+    if (appending || !charge || invoice.status !== "draft") return;
+    const operation = invoice.id + "/" + charge;
+    const key = appendKeys.current.get(operation) ?? generateIdempotencyKey("ui-item");
+    appendKeys.current.set(operation, key);
+    setAppending(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await appendBillingCharge(invoice.id, charge, key);
+      appendKeys.current.delete(operation);
+      setSelectedChargeIds(ids => ids.filter(id => id !== charge));
+      setNotice("Charge added. Review the updated pricing before finalization.");
+      setSelectedInvoice(current => current?.id === invoice.id ? null : current);
+      const updated = await getBillingInvoiceDetail(invoice.id);
+      setSelectedInvoice(current => current ?? updated);
+      await reloadAllBilling();
+    } catch (err) {
+      setError(extractApiErrorMessage(err));
+    } finally {
+      setAppending(false);
     }
   }
 
@@ -1935,7 +1964,7 @@ export function BillingWorkspace({
                           <Button
                             type="button"
                             disabled={
-                              !selectedInvoice.pricing?.ready ||
+                              appending || !selectedInvoice.pricing?.ready ||
                               finalizingInvoiceId === selectedInvoice.id ||
                               cancellingInvoiceId === selectedInvoice.id
                             }
@@ -1966,6 +1995,23 @@ export function BillingWorkspace({
                       )}
                     </div>
                   </div>
+                  {selectedInvoice.status === "draft" && (
+                    <form key={selectedInvoice.id} className="space-y-2 rounded border p-3"
+                      onSubmit={event => void appendToDraft(event, selectedInvoice)}>
+                      <label>Pending charge for this patient
+                        <select name="charge" required defaultValue="" className="block w-full rounded border p-2">
+                          <option value="">Select from loaded charges</option>
+                          {charges.filter(c => c.status === "pending" && c.patient_id === selectedInvoice.patient_id
+                            && c.currency === selectedInvoice.currency).map(c =>
+                            <option key={c.id} value={c.id}>{c.service_code} / {c.description} / {c.net_amount} / {c.admission_id ?? c.encounter_id ?? c.id}</option>)}
+                        </select>
+                      </label>
+                      <p className="text-sm">Combining episodes requires an active release for the entire updated charge list.</p>
+                      <Button type="submit" disabled={appending || !!finalizingInvoiceId || !!cancellingInvoiceId}>
+                        {appending ? "Adding charge..." : "Add charge to draft"}
+                      </Button>
+                    </form>
+                  )}
                   <div className="flex flex-wrap gap-6 text-sm">
                     <div>
                       Gross: <CurrencyDisplay amount={selectedInvoice.gross_amount} />

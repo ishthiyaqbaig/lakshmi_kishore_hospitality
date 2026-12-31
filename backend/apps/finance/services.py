@@ -409,6 +409,10 @@ def consume_settlement_outbox(outbox_id):
                         "event": "Settlement event does not match its persisted source record."
                     }
                 )
+            from .reconcile_accounts import settlement_source
+
+            if not settlement_source(event, settlement, amounts):
+                raise ValidationError("Settlement event differs from the hospital source.")
             entry_ref = str(settlement.id)
             existing = JournalEntry.objects.select_for_update().filter(
                 hospital_id=settlement.hospital_id,
@@ -418,7 +422,11 @@ def consume_settlement_outbox(outbox_id):
             if existing:
                 from .source_controls import verify_settlement
 
+                from .reconcile_accounts import settlement_matches
+
                 verify_settlement(existing, settlement, amounts)
+                if not settlement_matches(existing, amounts):
+                    raise ValidationError("Reconcile existing settlement accounts before acknowledgement.")
                 digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
                 receipt, _ = IntegrationInbox.objects.select_for_update().get_or_create(
                     consumer_name="FR-FIN", event_id=event.event_id,

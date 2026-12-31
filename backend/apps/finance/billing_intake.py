@@ -248,8 +248,7 @@ def journal_sync(ar, journal, actor, request, *, reversal=False):
 
 
 def journal_plan(hospital, key):
-    from .models import FinancePostingMapping, JournalEntry
-    from .policy_bindings import mapping_authorized
+    from .models import JournalEntry
 
     event = get_object_or_404(events(hospital).select_for_update(), event_id=key)
     receipt = get_object_or_404(IntegrationInbox, event_id=key, consumer_name=CONSUMER,
@@ -305,6 +304,13 @@ def journal_plan(hospital, key):
             raise ValidationError("Use the linked Finance reversal workflow for the original journal.")
         if hasattr(journal, "reversal_entry"):
             raise ValidationError("Original payment journal has a reversal.")
+    return component_plan(hospital, key, data, terms, day, lock=True)
+
+
+def component_plan(hospital, key, data, terms, day, *, lock=False):
+    from .models import FinancePostingMapping
+    from .policy_bindings import mapping_authorized
+
     components = terms.get("components")
     if not isinstance(components, dict) or not components:
         raise ValidationError("Approved posting components required.")
@@ -312,8 +318,12 @@ def journal_plan(hospital, key):
     total = Decimal("0.00")
     for component, raw in sorted(components.items()):
         amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01")).run_validation(raw)
-        mapping = FinancePostingMapping.objects.select_for_update().filter(
-            hospital_id=hospital, source_system=data["source_system"], component=component, is_active=True).first()
+        mappings = FinancePostingMapping.objects.select_related("debit_account", "credit_account")
+        if lock:
+            mappings = mappings.select_for_update(of=("self",))
+        candidates = list(mappings.filter(
+            hospital_id=hospital, source_system=data["source_system"], component=component, is_active=True)[:2])
+        mapping = candidates[0] if len(candidates) == 1 else None
         if not mapping or not mapping_authorized(mapping, day) or mapping.debit_account_id == mapping.credit_account_id:
             raise ValidationError("Active, authorized Finance account pair required.")
         total += amount

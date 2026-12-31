@@ -335,6 +335,14 @@ export async function createDraftBillingInvoice(
   return res.data;
 }
 
+export async function appendBillingCharge(invoiceId: string, chargeId: string, key: string) {
+  await apiRequest<unknown>(`/billing/invoices/${invoiceId}/items/`, {
+    method: "POST",
+    headers: { "Idempotency-Key": key },
+    body: JSON.stringify({ charge_request_id: chargeId }),
+  });
+}
+
 export async function finalizeBillingInvoice(
   invoiceId: string,
   idempotencyKey: string,

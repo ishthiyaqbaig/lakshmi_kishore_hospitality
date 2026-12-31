@@ -223,6 +223,10 @@ class ReconciliationExceptions(FinanceScopedView):
                 elif not row.posted:
                     issues.append("Missing or unposted journal in this hospital")
                 else:
+                    from .reconcile_accounts import subledger_matches
+
+                    if not subledger_matches(row, side):
+                        issues.append("Check invoice account lines, tax splits and released mappings")
                     if row.debits != row.amount or row.credits != row.amount:
                         issues.append("Journal line totals differ from invoice")
                     if row.journal_source != "FR-FIN-SUBLEDGER" or row.journal_reference != str(row.pk):

@@ -2080,97 +2080,107 @@ def add_charge_to_draft_invoice(
             {charge.admission_id} if charge.admission_id is not None else set()
         )
 
-        if invoice.encounter_id is not None and any(
-            value != invoice.encounter_id for value in candidate_encounter_ids
-        ):
-            raise NextCareApiError(
-                code="VALIDATION_ERROR",
-                message="A charge linked to another encounter cannot be added to this invoice.",
-                status_code=400,
-                field_errors={
-                    "charge_request_id": [
-                        "Charge belongs to a different encounter."
-                    ]
-                },
-            )
-        if invoice.admission_id is not None and any(
-            value != invoice.admission_id for value in candidate_admission_ids
-        ):
-            raise NextCareApiError(
-                code="VALIDATION_ERROR",
-                message="A charge linked to another admission cannot be added to this invoice.",
-                status_code=400,
-                field_errors={
-                    "charge_request_id": [
-                        "Charge belongs to a different admission."
-                    ]
-                },
-            )
+        combined = None
         if len(candidate_encounter_ids) > 1 or len(candidate_admission_ids) > 1:
-            raise NextCareApiError(
-                code="BILLING_CONSOLIDATION_CONTEXT_AMBIGUOUS",
-                message="Charges from multiple encounters or admissions require an authorized consolidation workflow.",
-                status_code=409,
-                field_errors={
-                    "charge_request_id": [
-                        "Select a charge from the invoice patient episode."
-                    ]
-                },
-            )
+            from .consolidation import context
 
-        resolved_encounter_id = invoice.encounter_id or next(
-            iter(candidate_encounter_ids), None
-        )
-        if resolved_encounter_id is not None and not Encounter.objects.filter(
-            id=resolved_encounter_id,
-            patient_id=invoice.patient_id,
-            department__hospital_id=invoice.hospital_id,
-        ).exists():
-            raise NextCareApiError(
-                code="BILLING_CONTEXT_INVALID",
-                message="The charge encounter does not belong to this invoice patient and hospital.",
-                status_code=404,
-            )
-
-        resolved_admission_id = invoice.admission_id or next(
-            iter(candidate_admission_ids), None
-        )
-        if resolved_admission_id is not None:
-            admission_encounter_id = (
-                Admission.objects.filter(
-                    id=resolved_admission_id,
-                    patient_id=invoice.patient_id,
-                    hospital_id=invoice.hospital_id,
-                )
-                .values_list("encounter_id", flat=True)
-                .first()
-            )
-            if admission_encounter_id is None:
-                raise NextCareApiError(
-                    code="BILLING_CONTEXT_INVALID",
-                    message="The charge admission does not belong to this invoice patient and hospital.",
-                    status_code=404,
-                )
-            if (
-                resolved_encounter_id is not None
-                and resolved_encounter_id != admission_encounter_id
+            active_ids = list(InvoiceItem.objects.select_for_update().filter(
+                invoice=invoice, is_active=True).values_list("charge_request_id", flat=True))
+            existing = list(BillingChargeRequest.objects.select_for_update().filter(
+                pk__in=active_ids, hospital_id=invoice.hospital_id, patient_id=invoice.patient_id,
+                currency=invoice.currency, status=BillingChargeStatus.INVOICED,
+                is_reversed=False).order_by("pk"))
+            if (len(existing) != len(active_ids)
+                    or (invoice.encounter_id and invoice.encounter_id not in existing_encounter_ids)
+                    or (invoice.admission_id and invoice.admission_id not in existing_admission_ids)):
+                raise NextCareApiError(code="BILLING_CONTEXT_INVALID",
+                    message="Reconcile existing draft lines and episode links first.", status_code=409)
+            combined = context(invoice.hospital_id, invoice.patient_id, [*existing, charge])
+            if not combined:
+                raise NextCareApiError(code="BILLING_CONSOLIDATION_CONTEXT_AMBIGUOUS",
+                    message="Missing release for the combined draft.", status_code=409)
+            invoice.encounter_id = invoice.admission_id = None
+            invoice.save(update_fields=["encounter_id", "admission_id", "updated_at"])
+        else:
+            if invoice.encounter_id is not None and any(
+                value != invoice.encounter_id for value in candidate_encounter_ids
             ):
                 raise NextCareApiError(
-                    code="BILLING_CONTEXT_INVALID",
-                    message="The selected admission and encounter do not describe the same patient episode.",
-                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message="A charge linked to another encounter cannot be added to this invoice.",
+                    status_code=400,
+                    field_errors={
+                        "charge_request_id": [
+                            "Charge belongs to a different encounter."
+                        ]
+                    },
                 )
-            resolved_encounter_id = admission_encounter_id
+            if invoice.admission_id is not None and any(
+                value != invoice.admission_id for value in candidate_admission_ids
+            ):
+                raise NextCareApiError(
+                    code="VALIDATION_ERROR",
+                    message="A charge linked to another admission cannot be added to this invoice.",
+                    status_code=400,
+                    field_errors={
+                        "charge_request_id": [
+                            "Charge belongs to a different admission."
+                        ]
+                    },
+                )
+            resolved_encounter_id = invoice.encounter_id or next(
+                iter(candidate_encounter_ids), None
+            )
+            if resolved_encounter_id is not None and not Encounter.objects.filter(
+                id=resolved_encounter_id,
+                patient_id=invoice.patient_id,
+                department__hospital_id=invoice.hospital_id,
+            ).exists():
+                raise NextCareApiError(
+                    code="BILLING_CONTEXT_INVALID",
+                    message="The charge encounter does not belong to this invoice patient and hospital.",
+                    status_code=404,
+                )
 
-        invoice_fields_to_update = []
-        if invoice.encounter_id is None and resolved_encounter_id is not None:
-            invoice.encounter_id = resolved_encounter_id
-            invoice_fields_to_update.append("encounter_id")
-        if invoice.admission_id is None and resolved_admission_id is not None:
-            invoice.admission_id = resolved_admission_id
-            invoice_fields_to_update.append("admission_id")
-        if invoice_fields_to_update:
-            invoice.save(update_fields=[*invoice_fields_to_update, "updated_at"])
+            resolved_admission_id = invoice.admission_id or next(
+                iter(candidate_admission_ids), None
+            )
+            if resolved_admission_id is not None:
+                admission_encounter_id = (
+                    Admission.objects.filter(
+                        id=resolved_admission_id,
+                        patient_id=invoice.patient_id,
+                        hospital_id=invoice.hospital_id,
+                    )
+                    .values_list("encounter_id", flat=True)
+                    .first()
+                )
+                if admission_encounter_id is None:
+                    raise NextCareApiError(
+                        code="BILLING_CONTEXT_INVALID",
+                        message="The charge admission does not belong to this invoice patient and hospital.",
+                        status_code=404,
+                    )
+                if (
+                    resolved_encounter_id is not None
+                    and resolved_encounter_id != admission_encounter_id
+                ):
+                    raise NextCareApiError(
+                        code="BILLING_CONTEXT_INVALID",
+                        message="The selected admission and encounter do not describe the same patient episode.",
+                        status_code=422,
+                    )
+                resolved_encounter_id = admission_encounter_id
+
+            invoice_fields_to_update = []
+            if invoice.encounter_id is None and resolved_encounter_id is not None:
+                invoice.encounter_id = resolved_encounter_id
+                invoice_fields_to_update.append("encounter_id")
+            if invoice.admission_id is None and resolved_admission_id is not None:
+                invoice.admission_id = resolved_admission_id
+                invoice_fields_to_update.append("admission_id")
+            if invoice_fields_to_update:
+                invoice.save(update_fields=[*invoice_fields_to_update, "updated_at"])
 
         if charge.status == BillingChargeStatus.INVOICED or InvoiceItem.objects.filter(
             charge_request=charge, is_active=True
@@ -2265,6 +2275,7 @@ def add_charge_to_draft_invoice(
             outcome=AuditOutcome.SUCCESS,
             before_snapshot={"invoice_totals": previous_totals},
             after_snapshot={
+                "consolidation": combined,
                 "invoice_id": str(invoice.id),
                 "charge_request_id": str(charge.id),
                 "line_number": item.line_number,

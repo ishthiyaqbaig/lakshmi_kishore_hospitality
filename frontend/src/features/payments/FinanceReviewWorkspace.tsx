@@ -3,6 +3,17 @@ import { extractApiErrorMessage } from "@/features/administration/api";
 import { apiRequest, apiRequestLive } from "@/lib/api/client";
 import { Decisions, TaxPanel } from "./FinanceGovernance";
 
+const bindingFields = {
+  billing: "Invoice ID / contract, debtor_id, number, currency, amount, due_date, gross_with_separate_settlements. Automatic intake additionally requires automatic, grant and schedule.",
+  billing_journals: "Event ID / digest, date, kind, currency and components keyed by mapping name.",
+  limits: "Finance user ID / approval policy ID / exact policy terms, from, until, maximum and optional delegated_by.",
+  settlements: "Expense ID / contract, lookup, provider_reference and journal_id. Provider verification is separate.",
+  corrections: "Return movement ID / reference, advance and amount. Or petty cash journal ID / reference, source, amount, date and reason. Provider returns require external evidence.",
+  tax_inputs: "ar, ap or credit / source ID / contract and tax register inputs. Invoice sources require system, reference, invoice and line or classification details. Independent legal review required.",
+  reporting: "Use cash_codes, cash_scope_verified, department_allocations and statements.",
+  routing: "financial_adjustment / reference and ordered steps with after_seconds and principals.",
+};
+
 const terms = {
   binding: ["category", "revision", "digest"],
   tax: ["jurisdiction", "category", "basis", "calculation_reference"],
@@ -256,7 +267,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
             }
             void send(path, {
               kind,
-              name: values.get("name"),
+              name: values.get(kind === "binding" ? "category" : "name"),
               owner_reference: values.get("owner_reference"),
               effective_from: values.get("effective_from"),
               effective_until: values.get("effective_until") || null,
@@ -288,8 +299,8 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
             </select>
           </label>
           {kind === "binding" && <div className="col-span-full space-y-2">
-            <p>Use the category as the name and the external reference as the owner reference.
-              Copy the exact revision and digest from the approved deployment file.</p>
+            <p>Choose an operational category and supply the documented owner reference.
+              For external releases copy the exact revision and digest. For inline revisions enter the full configuration below.</p>
             <button type="button" className={button} disabled={busy} onClick={async () => {
               setCatalog(null);
               setError("");
@@ -306,7 +317,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
               {" "}· {String(item.records)} records · digest <code>{String(item.digest)}</code>
             </p>)}
           </div>}
-          {input("name")}
+          {kind !== "binding" && input("name")}
           {replacement && (
             <button type="button" onClick={() => setReplacement(null)}>
               Start a blank proposal
@@ -315,9 +326,23 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
           {input("owner_reference")}
           {input("effective_from", "date")}
           {input("effective_until", "date", false)}
-          {terms[kind].map((k) => input(k, "text", k !== "digest"))}
+          {terms[kind].map((k) => k === "category" && kind === "binding" ? (
+            <label key={k} className="text-sm">Configuration category
+              <select name="category" required className="block w-full rounded border p-2"
+                defaultValue={String(replacement?.terms.category ?? "")}>
+                <option value="">Select a category</option>
+                {Object.keys(bindingFields).map(key => <option key={key}>{key}</option>)}
+              </select>
+            </label>
+          ) : input(k, "text", k !== "digest"))}
+          {kind === "binding" && <details className="col-span-full text-sm">
+            <summary>Configuration fields and record keys</summary>
+            {Object.entries(bindingFields).map(([key, description]) =>
+              <p key={key}><strong>{key}</strong> - {description}</p>)}
+            Use canonical IDs, decimal strings and ISO dates. Omit approval flags and verification results.
+          </details>}
           {kind === "binding" && <label className="col-span-full text-sm">
-            Optional reporting, routing or billing_journals values (JSON)
+            Complete inline revision (JSON, optional)
             <textarea name="operational" rows={6} className="block w-full rounded border p-2 font-mono"
               defaultValue={replacement?.terms.values ? JSON.stringify(replacement.terms.values, null, 2) : ""} />
             Enter the complete revision. The server derives the digest for inline values.

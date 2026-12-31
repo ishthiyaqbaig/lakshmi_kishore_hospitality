@@ -73,7 +73,8 @@ def position(invoice):
         elif event.event_type == CANCEL:
             state = "Cancellation acknowledged" if not row or row.status == "cancelled" else "Check cancellation"
         elif event.event_type == PAY and allocated_payment(event, invoice.hospital_id):
-            state = "Receipt allocated"
+            state = ("Check duplicate payment" if posted.filter(source_reference=key).exists()
+                     else "Receipt allocated")
         else:
             reverse = data.get("kind") == "reversal"
             reference = data.get("reversal_of_event_id") if reverse else key
@@ -86,7 +87,14 @@ def position(invoice):
                 if not any(e.payload.get("reversal_of_event_id") == key and accepted.get(e.event_id) == digest(e)
                            for e in changes):
                     match = match.none()
-            state = "Posted" if match.count() == 1 else "Check posting"
+            from .reconcile_accounts import billing_matches
+
+            candidates = list(match[:2])
+            original = next((e for e in changes if str(e.event_id) == reference), None)
+            valid = (len(candidates) == 1 and original is not None
+                     and accepted.get(original.event_id) == digest(original)
+                     and billing_matches(candidates[0], original, reverse))
+            state = "Posted" if valid else "Check posting"
         if state.startswith("Check"):
             unresolved.append(key)
         history.append({"event": key, "type": event.event_type, "state": state,
@@ -116,6 +124,35 @@ def allocate(view, request, row):
     for event in payments.order_by("event_id"):
         payment = get_object_or_404(Payment.objects.select_for_update(), pk=event.aggregate_id,
             invoice_id=row.source_reference, invoice__hospital_id=hospital)
+        direct = list(JournalEntry.objects.select_for_update().filter(
+            hospital_id=hospital, source_system="FR-FIN-BILLING", source_reference=str(event.event_id)
+        )[:2])
+        if direct:
+            from .billing_intake import payment_payload, validate_journal
+
+            if (len(direct) != 1 or direct[0].status != "posted"
+                    or direct[0].total_debit != payment.amount or direct[0].total_credit != payment.amount
+                    or JournalEntry.objects.filter(reversal_of=direct[0]).exists()
+                    or payment.status not in ("completed", "refunded") or payment.currency != row.currency
+                    or payment_payload(payment.invoice, payment) != event.payload
+                    or payment.refunds.filter(status__in=["requested", "approved"]).exists()):
+                raise ValidationError("Resolve the direct payment posting before allocating receipts.")
+            # Includes acknowledgement, component accounts and competing receipt checks.
+            validate_journal(direct[0])
+            remaining = payment.amount
+            for refund in payment.refunds.select_for_update().filter(status="completed").order_by("pk"):
+                payload = payment_payload(payment.invoice, refund)
+                journal = get_object_or_404(JournalEntry.objects.select_for_update(), hospital_id=hospital,
+                    source_system="FR-FIN-BILLING", source_reference=payload["event_id"], status="posted")
+                if (journal.total_debit != refund.amount or journal.total_credit != refund.amount
+                        or JournalEntry.objects.filter(reversal_of=journal).exists()
+                        or not events(hospital).filter(event_id=payload["event_id"], payload=payload).exists()):
+                    raise ValidationError("Reconcile the directly posted refund before allocating receipts.")
+                validate_journal(journal)
+                remaining -= refund.amount
+            if remaining < 0 or (payment.status == "refunded" and remaining != 0):
+                raise ValidationError("Payment and completed refund totals disagree.")
+            continue
         amount = payment.amount - sum(r.amount for r in payment.refunds.filter(status="completed"))
         if amount == 0:
             if SubledgerAllocation.objects.filter(hospital_id=hospital, receivable_invoice=row,
@@ -224,16 +261,19 @@ def integration_findings(hospital):
     from .models import JournalEntry
     from .source_controls import verify_settlement
 
+    from .reconcile_accounts import orphan_findings, payroll_matches, settlement_matches, settlement_source
+
     ledger = JournalEntry.objects.filter(hospital_id=hospital)
+    yield from orphan_findings(hospital, ledger)
     for batch in PayrollAccountingBatch.objects.filter(hospital_id=hospital).iterator():
         entries = ledger.filter(source_system="FR-PRL", source_reference=batch.batch_reference)
         if (batch.status == "posted" and batch.total_debit == batch.total_credit
                 and entries.count() == 1 and entries.filter(status="posted", total_debit=batch.total_debit,
                     total_credit=batch.total_credit, entry_number=batch.external_finance_reference,
-                    reversal_entry__isnull=True).exists()):
+                    reversal_entry__isnull=True).exists() and payroll_matches(entries.first(), batch)):
             continue
         yield {"id": str(batch.pk), "name": batch.batch_reference, "source": "FR-PRL",
-               "status": batch.status, "reason": "Check payroll journal totals and posting acknowledgement",
+               "status": batch.status, "reason": "Check payroll accounts, totals and posting acknowledgement",
                "retry": "payroll" if batch.status == "ready_for_posting" and not entries.exists() else None}
 
     for model, source, deduction, event_name in (
@@ -244,6 +284,9 @@ def integration_findings(hospital):
             event = IntegrationOutbox.objects.filter(event_id=row.outbox_event_id, event_type=event_name,
                 payload__settlement_id=str(row.pk), payload__source_module=source).first()
             entries = list(ledger.filter(source_system=source, source_reference=str(row.pk))[:2])
+            amounts = {field: getattr(row, field) for field in ("settled_amount", deduction, "disallowed_amount")}
+            if event and not settlement_source(event, row, amounts):
+                event = None
             issue = "Missing or conflicting settlement event"
             if event:
                 issue = "Posting or receipt missing"
@@ -253,17 +296,17 @@ def integration_findings(hospital):
                         event_id=event.event_id, event_type=event_name, payload_sha256=digest_value,
                         idempotency_key=f"{source}:{row.pk}").exists()
                     try:
-                        verify_settlement(entries[0], row, {field: getattr(row, field) for field in
-                            ("settled_amount", deduction, "disallowed_amount")})
-                        if receipt:
+                        verify_settlement(entries[0], row, amounts)
+                        if receipt and settlement_matches(entries[0], amounts):
                             continue
+                        issue = "Check settlement acknowledgement and released account pairs"
                     except ValidationError:
                         issue = "Settlement components or reversal require review"
             yield {"id": str(row.pk), "name": row.settlement_number, "source": source,
                    "status": row.finance_posting_status, "reason": issue,
                    "attempts": event.attempt_count if event else None,
                    "error": event.last_error_code if event else None,
-                   "retry": source if event and event.status == "pending" and len(entries) <= 1 else None}
+                   "retry": source if event and event.status in ("pending", "dead") and len(entries) <= 1 else None}
 
     for invoice in invoices(hospital).iterator():
         try:
@@ -298,7 +341,18 @@ class SettlementRetry(FinanceScopedView):
         event = get_object_or_404(IntegrationOutbox.objects.select_for_update(),
             event_type="ins.claim.settled.v1" if source == "FR-INS" else "gov.claim.settled.v1",
             event_id=row.outbox_event_id, payload__settlement_id=str(row.pk), payload__source_module=source,
-            status="pending")
+            schema_version=1, status__in=["pending", "dead"])
+        if event.payload.get("hospital_id", str(hospital)) != str(hospital):
+            raise ValidationError("Settlement event scope conflict.")
+        prior = event.status
+        previous_error = event.last_error_code
+        if prior == "dead":
+            event.status = "pending"
+            event.save(update_fields=["status"])
         result = consume_settlement_outbox(event.pk)
-        audit(request, row, "settlement.retry", event=str(event.event_id), result=result)
+        if prior == "dead" and result == "pending":
+            # Preserve quarantine on failed manual retries, including updated diagnostics.
+            IntegrationOutbox.objects.filter(pk=event.pk, status="pending").update(status="dead")
+            result = "dead"
+        audit(request, row, "settlement.retry", prior=prior, previous_error=previous_error, event=str(event.event_id), result=result)
         return api_success({"status": result}, request=request)

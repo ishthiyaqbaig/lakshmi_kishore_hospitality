@@ -90,6 +90,14 @@ def binding(hospital, category):
     item = proposal_values(hospital, row)
     if item["reference"]!=row.owner_reference or fingerprint(item)!=row.terms["digest"]:
         raise ValidationError("Configuration changed after review.")
+    if "values" in row.terms and category in ("billing", "limits", "tax_inputs", "corrections"):
+        # Approval is derived exclusively from the unique, active, digest-checked revision.
+        def approved(records):
+            return {key: {**spec, "approved": True} for key, spec in records.items()}
+
+        if category in ("limits", "tax_inputs"):
+            return {key: approved(records) for key, records in item["values"].items()}
+        return approved(item["values"])
     if category == "billing_journals" and "values" in row.terms:
         return {key: {**spec, "approved": True, "approval_reference": row.owner_reference}
                 for key, spec in item["values"].items()}
@@ -110,6 +118,8 @@ def validate_binding(hospital, row):
     item = proposal_values(hospital, row)
     if item["reference"]!=row.owner_reference or fingerprint(item)!=row.terms["digest"]:
         raise ValidationError("The proposal must reference the reviewed configuration exactly.")
+    if "values" in row.terms and category in OPERATIONAL:
+        validate_records(hospital, category, item["values"])
     if getattr(settings,SOURCES[category],{}).get(str(hospital)):
         raise ValidationError("Resolve conflicting deployment configuration before release.")
 
@@ -134,7 +144,9 @@ def operational_values(category, reference, values):
     try:
         if not isinstance(values, dict) or not values or len(json.dumps(values)) > 64000:
             raise ValueError
-        if category == "routing":
+        if category in OPERATIONAL:
+            validate_records(None, category, values)
+        elif category == "routing":
             if set(values) != {"financial_adjustment"}:
                 raise ValueError
             route = values["financial_adjustment"]
@@ -184,7 +196,7 @@ def operational_values(category, reference, values):
         else:
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:
-        raise ValidationError("Invalid reporting, journal or adjustment routing configuration.") from exc
+        raise ValidationError("Invalid operational configuration.") from exc
     return {"reference": reference, "values": values}
 
 
@@ -224,3 +236,151 @@ def proposal_values(hospital, row):
                     cost_centre__department__isnull=True).count() != len(links)):
             raise ValidationError("Reporting configuration references unavailable ledger records.")
     return item
+
+
+OPERATIONAL = {"billing", "limits", "settlements", "corrections", "tax_inputs"}
+
+
+def validate_records(hospital, category, values):
+    """Check structure on draft and recheck hospital ownership at each release gate."""
+    from datetime import date
+    from uuid import UUID
+    import re
+
+    from django.utils import timezone
+    from apps.billing.access import hospital_id_for_grant
+    from apps.billing.models import Invoice
+    from apps.iam.models import User
+    from apps.iam.services import active_grants_for_user
+    from .models import (DebtorAccount, FinanceExpenseDraft, FinancePettyCashMovement,
+                         FinanceTaxSnapshot, JournalEntry)
+
+    def check(condition):
+        if not condition:
+            raise ValidationError(f"Invalid or unavailable {category} record in this hospital.")
+
+    def identity(key):
+        check(isinstance(key, str) and str(UUID(key)) == key)
+        return key
+
+    def text(*items):
+        check(all(isinstance(v, str) and v.strip() and len(v) <= 200 for v in items))
+
+    def principal(key):
+        identity(key)
+        if hospital:
+            actor = User.objects.filter(pk=key, is_active=True, account_state="active").first()
+            check(actor and any(str(hospital_id_for_grant(g)) == str(hospital)
+                                for g in active_grants_for_user(actor).filter(workspace__slug="finance")))
+
+    def money(value):
+        check(isinstance(value, str) and re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,2})?", value))
+
+    try:
+        for key, spec in values.items():
+            check(isinstance(spec, dict) and spec)
+            if category == "tax_inputs":
+                check(key in ("ar", "ap", "credit"))
+                for source, data in spec.items():
+                    identity(source)
+                    check(isinstance(data, dict) and "approved" not in data)
+                    text(data["contract"])
+                    common = {"contract", "lines", "amount", "gl_components", "currency"}
+                    if key == "credit":
+                        check(set(data) <= common | {"original", "date", "allocation", "credit_journal"})
+                        identity(data["original"])
+                        date.fromisoformat(data["date"])
+                        money(data["amount"])
+                        if hospital:
+                            from .tax_register import register_credit
+                            original = FinanceTaxSnapshot.objects.filter(hospital_id=hospital, pk=data["original"],
+                                credit_of__isnull=True, inputs__currency=data["currency"]).first()
+                            check(original and original.source_date <= date.fromisoformat(data["date"]) <= timezone.localdate())
+                            prior = FinanceTaxSnapshot.objects.filter(hospital_id=hospital, source_type="credit",
+                                                                      source_id=source).first()
+                            if prior:
+                                check(prior.inputs == {**data, "approved": True})
+                            else:
+                                register_credit(original.result, original.credits.filter(hospital_id=hospital)
+                                                .values_list("result", flat=True), data)
+                    else:
+                        check(set(data) <= common | {"system", "reference", "invoice", "jurisdiction", "category",
+                              "discount", "adjustment", "withholding_scope", "cumulative", "posting_splits"})
+                        text(data["system"], data["reference"], data["invoice"])
+                        if hospital:
+                            from .tax_register import invoice, resolve
+                            row = invoice(hospital, key, source)
+                            check(row and data.get("currency", row.currency) == row.currency)
+                            prior = FinanceTaxSnapshot.objects.filter(hospital_id=hospital, source_type=key,
+                                                                     source_id=source).first()
+                            if prior:
+                                check(prior.inputs == {**data, "approved": True, "currency": row.currency})
+                            else:
+                                resolve(row, key, data)
+                continue
+            identity(key)
+            if category == "limits":
+                principal(key)
+                for policy_id, grant in spec.items():
+                    identity(policy_id)
+                    check(isinstance(grant, dict) and set(grant) <= {"terms", "from", "until", "maximum", "delegated_by"})
+                    money(grant["maximum"])
+                    check(date.fromisoformat(grant["from"]) <= date.fromisoformat(grant["until"]))
+                    if hospital:
+                        check(FinancePolicyProposal.objects.filter(hospital_id=hospital, kind="approval",
+                              pk=policy_id, terms=grant["terms"]).exists())
+                    if "delegated_by" in grant:
+                        parent = identity(grant["delegated_by"])
+                        base = values[parent][policy_id]
+                        from decimal import Decimal
+                        check(parent != key and "delegated_by" not in base and grant["terms"]["delegation"] == key
+                              and base["from"] <= grant["from"] <= grant["until"] <= base["until"]
+                              and Decimal(grant["maximum"]) <= Decimal(base["maximum"]))
+            elif category == "billing":
+                fields = {"contract", "debtor_id", "number", "currency", "amount", "due_date",
+                          "gross_with_separate_settlements"}
+                if spec.get("automatic") is True:
+                    fields.update({"automatic", "grant", "schedule"})
+                    identity(spec["grant"])
+                    text(spec["schedule"])
+                check(set(spec) == fields and type(spec["gross_with_separate_settlements"]) is bool)
+                text(spec["contract"], spec["number"], spec["currency"])
+                identity(spec["debtor_id"])
+                money(spec["amount"])
+                due = date.fromisoformat(spec["due_date"])
+                if hospital:
+                    bill = Invoice.objects.filter(hospital_id=hospital, pk=key, finalized_at__isnull=False,
+                        invoice_number=spec["number"], currency=spec["currency"], net_amount__gt=0).first()
+                    check(bill and str(bill.net_amount) == spec["amount"] and due >= timezone.localdate(bill.finalized_at)
+                          and DebtorAccount.objects.filter(hospital_id=hospital, pk=spec["debtor_id"], is_active=True).exists())
+            elif category == "settlements":
+                check(set(spec) == {"contract", "lookup", "provider_reference", "journal_id"})
+                text(spec["contract"], spec["lookup"], spec["provider_reference"])
+                identity(spec["journal_id"])
+                if hospital:
+                    expense = FinanceExpenseDraft.objects.filter(hospital_id=hospital, pk=key, status="approved").first()
+                    check(expense and JournalEntry.objects.filter(hospital_id=hospital, status="posted",
+                        pk=spec["journal_id"], source_system="FR-FIN-EXPENSE", source_reference="expense:" + key,
+                        total_debit=expense.amount, total_credit=expense.amount, reversal_entry__isnull=True).exists())
+            elif category == "corrections":
+                text(spec["reference"])
+                money(spec["amount"])
+                if "advance" in spec:
+                    check(set(spec) == {"reference", "advance", "amount"} and identity(spec["advance"]) != key)
+                    if hospital:
+                        cash = FinancePettyCashMovement.objects.filter(hospital_id=hospital, status="posted")
+                        row = cash.filter(pk=key, movement_type="return").first()
+                        check(row and str(row.amount) == spec["amount"] and cash.filter(
+                            pk=spec["advance"], movement_type="issue", fund_id=row.fund_id, custodian_assignment_id=row.custodian_assignment_id).exists())
+                else:
+                    check(set(spec) == {"reference", "amount", "date", "reason", "source"})
+                    text(spec["reason"])
+                    identity(spec["source"])
+                    day = date.fromisoformat(spec["date"])
+                    if hospital:
+                        movement = FinancePettyCashMovement.objects.filter(hospital_id=hospital, pk=spec["source"],
+                            journal_entry_id=key, journal_entry__hospital_id=hospital, journal_entry__entry_date__lte=day,
+                            status="posted").first()
+                        check(movement and str(movement.amount) == spec["amount"])
+    except (KeyError, TypeError, AttributeError, ArithmeticError, ValueError) as exc:
+        raise ValidationError(f"Invalid {category} record shape or source reference.") from exc
