@@ -1,4 +1,9 @@
-param([switch]$PreflightOnly, [switch]$UpgradePath)
+param(
+    [switch]$PreflightOnly,
+    [switch]$LintOnly,
+    [switch]$UpgradePath,
+    [string]$PytestExpression = ''
+)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -29,8 +34,8 @@ $suffix = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $networkName = "nextcare-break-glass-test-net-$suffix"
 $dbContainer = "nextcare-break-glass-test-db-$suffix"
 $runnerContainer = "nextcare-break-glass-test-runner-$suffix"
-$imageTag = 'nextcare-backend-test:enrollment-20f10381'
-$expectedImageId = 'sha256:79a1f2cfb61bd2d840549bc813ccbcdf46f1fcb8bd11f074d7c61f464835500b'
+$imageTag = 'nextcare-backend-test:enrollment-reconciled-3eeeff7'
+$expectedImageId = 'sha256:6df1aeb2ebff42ed6e886ff1e248031b065329d74c2282e7991c077ea8f868bd'
 $dbName = 'nextcare_test'
 $dbUser = 'nextcare_test_runner'
 $dbPassword = [guid]::NewGuid().ToString('N')
@@ -99,11 +104,23 @@ echo '[STAGE] Applying migrations to disposable PostgreSQL only'
 python manage.py migrate --noinput
 echo '[STAGE] Verifying disposable database migration state'
 python manage.py migrate --check
+echo '[STAGE] Targeted IAM/PAT Enrollment Ruff checks'
+python -m ruff check --no-cache apps/iam/services.py apps/iam/serializers.py apps/iam/views.py apps/iam/urls.py apps/iam/test_restricted_patient_access.py apps/patients/enrollment_serializers.py apps/patients/enrollment_views.py apps/patients/urls.py apps/patients/tests.py apps/patients/test_enrollment_acceptance.py apps/patients/test_patient_portal_provisioning.py apps/telemedicine/tests.py
 echo '[STAGE] Focused IAM, Enrollment, PAT, appointment, TEL, and Break-Glass regressions'
-python -u -m pytest apps/iam/test_restricted_patient_access.py apps/iam/test_patient_enrollment_http.py apps/iam/test_patient_username_allocation.py apps/iam/test_security_integration.py apps/iam/test_break_glass.py apps/patients/tests.py apps/patients/test_patient_enrollment_api.py apps/patients/test_patient_enrollment_foundation.py apps/patients/test_first_visit_verification.py apps/patients/test_first_visit_linkage.py apps/patients/test_enrollment_acceptance.py apps/patients/test_portal.py apps/appointments/test_preregistration_booking.py apps/appointments/test_concurrency.py apps/telemedicine/tests.py -vv -s --tb=short --durations=10
+python -u -m pytest apps/iam/test_restricted_patient_access.py apps/iam/test_patient_enrollment_http.py apps/iam/test_patient_username_allocation.py apps/iam/test_security_integration.py apps/iam/test_break_glass.py apps/patients/tests.py apps/patients/test_patient_enrollment_api.py apps/patients/test_patient_enrollment_foundation.py apps/patients/test_first_visit_verification.py apps/patients/test_first_visit_linkage.py apps/patients/test_enrollment_acceptance.py apps/patients/test_patient_portal_provisioning.py apps/patients/test_portal.py apps/appointments/test_preregistration_booking.py apps/appointments/test_concurrency.py apps/telemedicine/tests.py -vv -s --tb=short --durations=10
 '@
 $runnerScript = $runnerScript.Replace("`r`n", "`n")
-if ($PreflightOnly) {
+if ($LintOnly) {
+    if ($PreflightOnly -or $UpgradePath -or -not [string]::IsNullOrWhiteSpace($PytestExpression)) {
+        throw 'LintOnly cannot be combined with another runner mode.'
+    }
+    $runnerScript = @'
+set -eu
+python -m ruff check --no-cache --diff apps/iam/services.py apps/iam/serializers.py apps/iam/views.py apps/iam/urls.py apps/iam/test_restricted_patient_access.py apps/patients/enrollment_serializers.py apps/patients/enrollment_views.py apps/patients/urls.py apps/patients/tests.py apps/patients/test_enrollment_acceptance.py apps/patients/test_patient_portal_provisioning.py apps/telemedicine/tests.py
+'@
+    $runnerScript = $runnerScript.Replace("`r`n", "`n")
+}
+elseif ($PreflightOnly) {
     $runnerScript = @'
 set -eu
 echo '[STAGE] Django system check'
@@ -112,6 +129,8 @@ echo '[STAGE] Inspecting the migration plan without applying migrations'
 python manage.py migrate --plan
 echo '[STAGE] Checking for model-to-migration drift'
 python manage.py makemigrations --check --dry-run
+echo '[STAGE] Targeted IAM/PAT Enrollment Ruff checks'
+python -m ruff check --no-cache --diff apps/iam/services.py apps/iam/serializers.py apps/iam/views.py apps/iam/urls.py apps/iam/test_restricted_patient_access.py apps/patients/enrollment_serializers.py apps/patients/enrollment_views.py apps/patients/urls.py apps/patients/test_enrollment_acceptance.py apps/patients/test_patient_portal_provisioning.py
 '@
     $runnerScript = $runnerScript.Replace("`r`n", "`n")
 }
@@ -126,15 +145,13 @@ echo '[STAGE] Apply IAM migrations through the pre-access-class state'
 python manage.py migrate iam 0010_enrollment_delivery_state --noinput
 echo '[STAGE] Simulate an already-present access_class column and constraint in disposable PostgreSQL'
 python - <<'PY'
-import os
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.test")
 import django
 django.setup()
 from django.db import connection
 with connection.cursor() as cursor:
-    cursor.execute("ALTER TABLE iam_workspace_grants ADD COLUMN access_class varchar(16) NOT NULL DEFAULT 'clinical'")
-    cursor.execute("ALTER TABLE iam_workspace_grants ADD CONSTRAINT ck_iam_grant_access_class CHECK (access_class IN ('clinical', 'restricted'))")
-print("Disposable pre-existing access_class schema installed.")
+    cursor.execute('ALTER TABLE iam_workspace_grants ADD COLUMN access_class varchar(16) NOT NULL DEFAULT $$clinical$$')
+    cursor.execute('ALTER TABLE iam_workspace_grants ADD CONSTRAINT ck_iam_grant_access_class CHECK (access_class IN ($$clinical$$, $$restricted$$))')
+print('Disposable pre-existing access_class schema installed.')
 PY
 echo '[STAGE] Inspecting upgrade migration plan'
 python manage.py migrate --plan
@@ -142,10 +159,21 @@ echo '[STAGE] Applying remaining migrations to disposable PostgreSQL only'
 python manage.py migrate --noinput
 echo '[STAGE] Verifying disposable database migration state'
 python manage.py migrate --check
+echo '[STAGE] Targeted IAM/PAT Enrollment Ruff checks'
+python -m ruff check --no-cache --output-format concise apps/iam/services.py apps/iam/serializers.py apps/iam/views.py apps/iam/urls.py apps/iam/test_restricted_patient_access.py apps/patients/enrollment_serializers.py apps/patients/enrollment_views.py apps/patients/urls.py apps/patients/tests.py apps/patients/test_enrollment_acceptance.py apps/patients/test_patient_portal_provisioning.py apps/telemedicine/tests.py
 echo '[STAGE] Focused IAM, Enrollment, PAT, appointment, TEL, and Break-Glass regressions'
-python -u -m pytest apps/iam/test_restricted_patient_access.py apps/iam/test_patient_enrollment_http.py apps/iam/test_patient_username_allocation.py apps/iam/test_security_integration.py apps/iam/test_break_glass.py apps/patients/tests.py apps/patients/test_patient_enrollment_api.py apps/patients/test_patient_enrollment_foundation.py apps/patients/test_first_visit_verification.py apps/patients/test_first_visit_linkage.py apps/patients/test_enrollment_acceptance.py apps/patients/test_portal.py apps/appointments/test_preregistration_booking.py apps/appointments/test_concurrency.py apps/telemedicine/tests.py -vv -s --tb=short --durations=10
+python -u -m pytest apps/iam/test_restricted_patient_access.py apps/iam/test_patient_enrollment_http.py apps/iam/test_patient_username_allocation.py apps/iam/test_security_integration.py apps/iam/test_break_glass.py apps/patients/tests.py apps/patients/test_patient_enrollment_api.py apps/patients/test_patient_enrollment_foundation.py apps/patients/test_first_visit_verification.py apps/patients/test_first_visit_linkage.py apps/patients/test_enrollment_acceptance.py apps/patients/test_patient_portal_provisioning.py apps/patients/test_portal.py apps/appointments/test_preregistration_booking.py apps/appointments/test_concurrency.py apps/telemedicine/tests.py -vv -s --tb=short --durations=10
 '@
     $runnerScript = $runnerScript.Replace("`r`n", "`n")
+}
+
+if (-not [string]::IsNullOrWhiteSpace($PytestExpression)) {
+    if ($PreflightOnly) { throw 'A pytest expression cannot be combined with -PreflightOnly.' }
+    if ($PytestExpression -notmatch '^[A-Za-z0-9_ -]+$') {
+        throw 'Pytest expression may contain only test-name characters, spaces and the word "or".'
+    }
+    $runnerScript = $runnerScript.Replace('--tb=short', '--tb=long')
+    $runnerScript = $runnerScript.Replace('--durations=10', "--durations=10 -k `"$PytestExpression`"")
 }
 
 function Get-DockerContainerLogsSafely {
