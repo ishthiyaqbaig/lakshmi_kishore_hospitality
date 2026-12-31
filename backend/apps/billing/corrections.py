@@ -148,7 +148,7 @@ def reversal_clearance(ar, actor):
     from .models import BillingReview
 
     if ar.source_system != "FR-BIL":
-        raise ValidationError("Use the source invoice correction workflow.")
+        raise ValidationError("Use the source invoice credit or cancellation workflow.")
     invoice = Invoice.objects.select_for_update().get(pk=ar.source_reference, hospital_id=ar.hospital_id)
     review = BillingReview.objects.select_for_update().filter(hospital_id=ar.hospital_id,
         invoice=invoice, kind="cancel", decision="approved",

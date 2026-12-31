@@ -641,6 +641,7 @@ describe("BillingWorkspace (Portal 14)", () => {
       id: "inv-a2-1",
       pricing: { ready: true, net: "500.00" },
       invoice_number: "INV-2026-001050",
+      pricing: {ready:true, revision:"synthetic-reviewed-revision", net:"500.00"},
       patient_id: sampleCharge.patient_id,
       encounter_id: null,
       admission_id: null,
@@ -679,6 +680,7 @@ describe("BillingWorkspace (Portal 14)", () => {
     await waitFor(() => {
       expect(mockApi.finalizeBillingInvoice).toHaveBeenCalledTimes(1);
     });
+    expect(mockApi.finalizeBillingInvoice.mock.calls[0][2]).toBe("synthetic-reviewed-revision");
     expect(mockApi.finalizeBillingInvoice.mock.calls[0][0]).toBe("inv-a2-1");
     expect(mockApi.finalizeBillingInvoice.mock.calls[0][1]).toMatch(/^ui-inv-fin-/);
     expect(

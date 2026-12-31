@@ -41,15 +41,22 @@ from apps.patients.models import Patient
 from apps.payments.models import Payment, Refund
 
 
-def _seed_invoice_item_context():
+@pytest.fixture(autouse=True)
+def isolated_tariffs(settings):
+    settings.BILLING_TAX_BINDINGS = {}
+    settings.BILLING_POLICY = {}
+    settings.BILLING_FINANCIAL_AUTHORITIES = {}
+
+
+def _seed_invoice_item_context(suffix=""):
     """Build only the IAM and tariff records these endpoint tests need."""
     now = timezone.now()
     hospital, _ = HospitalProfile.objects.get_or_create(
-        hospital_code="INV-ITEM-TEST",
+        hospital_code="INV-ITEM-TEST" + suffix,
         defaults={"hospital_name": "Invoice Item Test Hospital"},
     )
     department, _ = Department.objects.get_or_create(
-        code="INV-ITEM-TEST",
+        code="INV-ITEM-TEST" + suffix,
         defaults={"hospital": hospital, "name": "Invoice Item Test", "is_clinical": False},
     )
     workspace, _ = Workspace.objects.get_or_create(
@@ -74,7 +81,7 @@ def _seed_invoice_item_context():
             module_code="FR-BIL", resource_code=resource, action=action
         )
         RolePermission.objects.get_or_create(
-            role=role, permission=permission, scope_type=ScopeType.DEPARTMENT
+            role=role, permission=permission, scope_type=ScopeType.HOSPITAL
         )
 
     password = "Local-Test-Password-Only!"
@@ -86,7 +93,7 @@ def _seed_invoice_item_context():
         ("invoice-item-reception", reception_role),
     ):
         user = User.objects.create_user(
-            username=username,
+            username=username + suffix,
             password=password,
             first_name="Invoice Item",
             last_name=username,
@@ -105,7 +112,7 @@ def _seed_invoice_item_context():
         client = APIClient()
         login = client.post(
             "/api/v1/auth/login/",
-            {"username": username, "password": password, "workspace_slug": "billing"},
+            {"username": username + suffix, "password": password, "workspace_slug": "billing"},
             format="json",
         )
         assert login.status_code == 200, login.content
@@ -119,14 +126,38 @@ def _seed_invoice_item_context():
         department=department,
         is_active=True,
     )
-    Tariff.objects.create(
+    from django.conf import settings
+
+    service.tax_code = "SYN"
+    service.save(update_fields=["tax_code"])
+    tariff = Tariff.objects.create(
+        effective_to=now + timezone.timedelta(days=1),
         service=service,
         payer_category="SELF_PAY",
         unit_price=Decimal("450.00"),
         effective_from=now - timezone.timedelta(days=1),
         is_active=True,
     )
+    settings.BILLING_POLICY[str(hospital.pk)] = {"tariffs": {str(tariff.pk): {
+        "approved": True, "approval": "fixture", "version": "1", "unit": "test",
+        "price": "450.00", "service": service_code, "department": str(department.pk),
+        "payer": "SELF_PAY", "tax_code": "SYN"}}}
+    from apps.finance.tests import _synthetic_policy_release
+
+    settings.BILLING_TAX_BINDINGS[str(hospital.pk)] = {service_code: {
+        "tax_code": "SYN", "approved": True, "jurisdiction": "TEST", "category": "TEST",
+        "contract": "SYNTHETIC", "hsn_sac_required": False, "approval_reference": "fixture"}}
+    _synthetic_policy_release(hospital, "tax", {
+        "category": "TEST", "jurisdiction": "TEST", "basis": "exclusive", "calculation_reference": "fixture",
+        "rules": {"contract": "SYNTHETIC", "currency": "INR", "source": "ar", "treatment": "exempt",
+                  "withholding": None, "components": {}, "rounding": "half_up"}})
     return password, clients, users, service_code
+
+
+def _pricing(client, pk):
+    result = client.get(f"/api/v1/billing/invoices/{pk}/").data["data"]["pricing"]
+    assert result["ready"], result
+    return {"pricing_revision": result["revision"]}
 
 
 def _create_charge_and_draft(client, service_code):
@@ -150,6 +181,15 @@ def _create_pending_charge(
     encounter_id=None,
     admission_id=None,
 ):
+    from apps.opd.models import Encounter
+
+    department = ServiceCatalog.objects.get(service_code=service_code).department
+    patient, _ = Patient.objects.get_or_create(pk=patient_id, defaults={
+        "hospital": department.hospital, "uhid": uuid.uuid4().hex[:16], "patient_type": "temporary"})
+    if not encounter_id:
+        encounter, _ = Encounter.objects.get_or_create(patient=patient, department=department,
+            defaults={"encounter_number": uuid.uuid4().hex[:20]})
+        encounter_id = encounter.pk
     response = client.post(
         "/api/v1/billing/charges/",
         data={
@@ -293,15 +333,21 @@ def test_invoice_item_preserves_charge_event_traceability():
     invoice_id = draft_response.json()["data"]["id"]
 
     event_id = uuid.uuid4()
-    source_record_id = uuid.uuid4()
+    from .services import configure_outpatient_payer_selection
+
+    source_record_id = uuid.UUID(initial_charge["encounter_id"])
+    configure_outpatient_payer_selection(
+        hospital_id=HospitalProfile.objects.get(hospital_code="INV-ITEM-TEST").pk,
+        encounter_id=source_record_id, actor_user=users["invoice-item-billing"], self_pay=True,
+    )
     consume_result = consume_billing_charge_requested_event(
         {
             "event_id": str(event_id),
-            "source_module": "FR-LAB",
+            "source_module": "FR-OPD",
             "source_record_id": str(source_record_id),
-            "charge_key": "lab-panel",
+            "charge_key": "opd-consult",
             "patient_id": str(patient_id),
-            "encounter_id": None,
+            "encounter_id": initial_charge["encounter_id"],
             "admission_id": None,
             "service_code": service_code,
             "description": "Traceability regression test charge",
@@ -316,7 +362,7 @@ def test_invoice_item_preserves_charge_event_traceability():
             "correlation_id": str(uuid.uuid4()),
         }
     )
-    assert consume_result.status == "processed"
+    assert consume_result.status == "processed", consume_result.reason_code
     charge = consume_result.charge_request
     assert charge is not None
     assert charge.inbox_record.event_id == event_id
@@ -372,7 +418,7 @@ def test_invoice_history_returns_redacted_lifecycle_and_item_events():
 
     finalize_response = billing_client.post(
         f"/api/v1/billing/invoices/{draft['id']}/finalize/",
-        data={},
+        data=_pricing(billing_client, draft['id']),
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"history-finalize-{uuid.uuid4()}",
     )
@@ -469,7 +515,7 @@ def test_invoice_list_outstanding_only_filters_to_payable_positive_balances():
     )
     finalize_response = billing_client.post(
         f"/api/v1/billing/invoices/{final_id}/finalize/",
-        data={},
+        data=_pricing(billing_client, final_id),
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"outstanding-finalize-{uuid.uuid4()}",
     )
@@ -499,8 +545,13 @@ def test_invoice_item_rejects_charge_linked_to_another_encounter_or_admission():
     _, clients, _, service_code = _seed_invoice_item_context()
     billing_client = clients["invoice-item-billing"]
     patient_id = uuid.uuid4()
-    encounter_id = uuid.uuid4()
-    admission_id = uuid.uuid4()
+    from apps.opd.models import Encounter
+    department = ServiceCatalog.objects.get(service_code=service_code).department
+    patient = Patient.objects.create(pk=patient_id, hospital=department.hospital,
+        uhid=uuid.uuid4().hex[:16], patient_type="temporary")
+    encounter_id = Encounter.objects.create(patient=patient, department=department,
+        encounter_number=uuid.uuid4().hex[:20]).pk
+    admission_id = None
     base_charge = _create_pending_charge(
         billing_client,
         patient_id=patient_id,
@@ -514,7 +565,7 @@ def test_invoice_item_rejects_charge_linked_to_another_encounter_or_admission():
             "patient_id": str(patient_id),
             "invoice_type": "OTHER",
             "encounter_id": str(encounter_id),
-            "admission_id": str(admission_id),
+            "admission_id": admission_id,
             "charge_request_ids": [base_charge["id"]],
         },
         format="json",
@@ -582,7 +633,7 @@ def test_invoice_item_rejects_cross_patient_final_invoice_and_missing_tariff():
 
     finalize = billing_client.post(
         f"/api/v1/billing/invoices/{draft['id']}/finalize/",
-        data={},
+        data=_pricing(billing_client, draft['id']),
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"item-finalize-{uuid.uuid4()}",
     )
@@ -714,12 +765,20 @@ def test_billing_records_and_mutations_are_isolated_by_hospital_and_audited():
         service_category="CONSULTATION",
         department=department_b,
     )
-    Tariff.objects.create(
+    from django.conf import settings
+    service_b.tax_code = "SYN"
+    service_b.save(update_fields=["tax_code"])
+    tariff_b = Tariff.objects.create(
+        effective_to=now + timezone.timedelta(days=1),
         service=service_b,
         payer_category="SELF_PAY",
         unit_price=Decimal("125.00"),
         effective_from=now - timezone.timedelta(days=1),
     )
+    settings.BILLING_POLICY[str(hospital_b.pk)] = {"tariffs": {str(tariff_b.pk): {
+        "approved": True, "approval": "fixture", "version": "1", "unit": "test",
+        "price": "125.00", "service": service_b.service_code, "department": str(department_b.pk),
+        "payer": "SELF_PAY", "tax_code": "SYN"}}}
     patient_b = Patient.objects.create(
         hospital=hospital_b,
         uhid=f"UHID-{uuid.uuid4().hex[:12].upper()}",
@@ -969,3 +1028,88 @@ def test_billing_records_and_mutations_are_isolated_by_hospital_and_audited():
     unresolved_scope = unassigned_client.get("/api/v1/billing/invoices/")
     assert unresolved_scope.status_code == 403
     assert unresolved_scope.json()["error"]["code"] == "HOSPITAL_SCOPE_UNRESOLVED"
+
+
+def synthetic_consolidation(settings, suffix=""):
+    from apps.opd.models import Encounter
+
+    password, clients, users, code = _seed_invoice_item_context(suffix)
+    client = clients["invoice-item-billing"]
+    patient, draft = _create_charge_and_draft(client, code)
+    invoice = Invoice.objects.get(pk=draft["id"])
+    first = invoice.items.get().charge_request
+    other = Encounter.objects.create(patient_id=patient, department=first.service.department,
+                                     encounter_number=uuid.uuid4().hex[:20])
+    data = _create_pending_charge(client, patient_id=patient, encounter_id=other.pk, service_code=code)
+    second = BillingChargeRequest.objects.get(pk=data["id"])
+    charges = {str(c.pk): {"encounter": str(c.encounter_id), "admission": None,
+                           "payer": c.payer_category, "currency": c.currency} for c in (first, second)}
+    today = timezone.localdate().isoformat()
+    release = {"approval": "fixture", "approved": True, "patient": str(patient), "from": today, "until": today}
+    hospital = str(invoice.hospital_id)
+    settings.BILLING_POLICY[hospital]["consolidations"] = {min(charges): {**release, "charges": charges}}
+    url = f"/api/v1/billing/invoices/{invoice.pk}/"
+    return password, client, users, invoice, first, second, release, hospital, url
+
+
+@pytest.mark.django_db
+def test_consolidation_exact_release_and_removal(settings):
+    _, client, users, invoice, first, second, release, hospital, url = synthetic_consolidation(settings)
+    def append():
+        return client.post(url + "items/", {"charge_request_id": str(second.pk),
+            "consolidation_reason": "Synthetic combined episode"}, format="json",
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
+    assert append().status_code == 400
+    settings.BILLING_FINANCIAL_AUTHORITIES[hospital] = {str(users["invoice-item-billing"].pk):
+        {**release, "actions": ["consolidate"], "reference": "test"}}
+    options = client.get(url + "draft-charges/")
+    assert options.status_code == 200, options.content
+    assert {r["id"]: bool(r["reason"]) for r in options.data["data"]} == {str(first.pk): True, str(second.pk): False}
+    response = append()
+    assert response.status_code == 201, response.content
+    invoice.refresh_from_db()
+    assert invoice.net_amount == Decimal("1800") and not invoice.encounter_id
+    assert append().status_code >= 400
+    item = invoice.items.get(charge_request=second)
+    removal = client.post(url + "draft-charges/", {"item": str(item.pk), "reason": "Synthetic correction"}, format="json")
+    assert removal.status_code == 200, removal.content
+    invoice.refresh_from_db()
+    assert invoice.net_amount == Decimal("900") and invoice.encounter_id == first.encounter_id
+    assert append().status_code == 400
+    settings.BILLING_POLICY[hospital]["rebilling"] = {str(second.pk): {**release, "released_items": [str(item.pk)]}}
+    assert append().status_code == 201
+    assert invoice.items.filter(is_active=True).count() == 2
+    assert AuditEvent.objects.filter(resource_id=invoice.pk, action="billing.draft.line_released").count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_consolidation_only_adds_charge_once(settings):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from django.db import connections
+
+    _, client, users, invoice, _, second, release, hospital, url = synthetic_consolidation(settings)
+    settings.BILLING_FINANCIAL_AUTHORITIES[hospital] = {
+        str(users["invoice-item-billing"].pk): {**release, "actions": ["consolidate"], "reference": "test"}
+    }
+    gate = Barrier(2, timeout=15)
+
+    def append():
+        try:
+            worker = APIClient()
+            worker.cookies.update(client.cookies)
+            gate.wait()
+            return worker.post(
+                url + "items/", {"charge_request_id": str(second.pk), "consolidation_reason": "Synthetic race"},
+                format="json", HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+            ).status_code
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(append) for _ in range(2)]
+        assert sorted(job.result() for job in attempts) == [201, 409]
+    invoice.refresh_from_db()
+    assert invoice.net_amount == Decimal("1800")
+    assert invoice.items.filter(charge_request=second, is_active=True).count() == 1

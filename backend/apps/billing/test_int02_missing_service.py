@@ -106,6 +106,7 @@ def test_schema_validation_allows_opd_null_and_rejects_invalid_variants():
     )
 
     valid_int01 = _build_payload(
+        seed_episode=False,
         source_module="FR-PAT",
         charge_key="reg-card",
         service_code="REG-OPD-CARD",
@@ -120,6 +121,7 @@ def test_schema_validation_allows_opd_null_and_rejects_invalid_variants():
         validator.validate(invalid_payer_context)
 
     valid_opd_service = _build_payload(
+        seed_episode=False,
         source_module="FR-OPD",
         charge_key="opd-consult",
         service_code="CONS-OPD-GEN",
@@ -175,7 +177,8 @@ def test_int02_t01_to_t12_t14_t15_missing_service_validation_reconciliation_and_
         service_code="REG-OPD-CARD",
         idempotency_key=f"pat-reg-{pat_id}",
     )
-    int01_payload["encounter_id"] = None
+    # Explicit episode is required by the tariff contract.
+    assert int01_payload["encounter_id"]
     r_t01 = consume_billing_charge_requested_event(int01_payload)
     assert r_t01.status == "processed"
     assert r_t01.charge_request is not None
@@ -481,3 +484,9 @@ class ConcurrentInt02MissingServiceReplayPGTests(TransactionTestCase):
             ).count()
             == 1
         )
+
+
+@pytest.fixture(autouse=True)
+def scoped_contracts(settings):
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}

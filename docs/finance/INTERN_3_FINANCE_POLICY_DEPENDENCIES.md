@@ -87,3 +87,32 @@ The following settings are server-side interfaces for approved evidence. No valu
 - FINANCE_PAYOUT_EVIDENCE is indexed by hospital and approved expense UUID. It requires independently verified server evidence including verified=true, provider_reference, contract, journal_id, amount, method, submitted_at, result and either paid_at or failure_reason. Optional statement_id binds an already reconciled statement. The interface records settlement evidence only. Provider authentication and transmission remain external.
 - FINANCE_ATTACHMENT_SCANNER can point to apps.finance.attachment_services.scan_with_clamav with an operator-provided FINANCE_CLAMSCAN_PATH. An installed scanner, updated signatures and operational monitoring are prerequisites. Unknown scan responses leave evidence quarantined.
 - The new credit path supersedes the previous single-credit restriction. A partial credit needs approved allocation values for net, gross, gst, components, withheld, payable and rounding_difference. Credit journals need an explicit credit_journal binding with id and system and the credit UUID as the source reference. No proportional treatment is inferred.
+
+
+## Verification follow-up at ac71863
+
+Branch `feature/finance-hrms-integration` at `ac718633afbbab35eab74af58a45e489e79d9ebe` plus unstaged fixes. This section supersedes earlier verification counts for the scoped workflows. Only synthetic data on loopback PostgreSQL 18 was used. Hospital policies POL-001 through POL-010 remain pending. No shared Neon or production access.
+
+**FIN-022 = BLOCKED — PENDING FINANCE OWNER APPROVAL** for hospital activation. A synthetic register decision does not release operational mappings, limits or tax rules. The synthetic owner, legal reviewer, release grants and pricing permissions exist only in isolated fixtures. No production authority, tax classification or mapping was assigned.
+
+| Scope | Technical status | Verified | Remaining evidence |
+| --- | --- | --- | --- |
+| FIN-003 | IMPLEMENTED — VERIFICATION PENDING | Invoice 100 with direct receipt 40 and voucher 30 leaves 30 due. Duplicate recognition rejected. Replay returns 200. Reversing the allocation retains history and restores 60 due. Concurrent receipt allocations cannot overdraw. | Partial and failed refund scenarios, duplicate recognition in Chrome, live source acceptance |
+| FIN-021 | IMPLEMENTED — VERIFICATION PENDING | Missing AP posting visible. Unresolved evidence prevents a matched classification. A synthetic insurance settlement without a mapping stays pending with no posted journal or processed acknowledgement. Providing the synthetic mapping allows recovery and a replay leaves one journal. | Settlement test substitutes the insurance lookup. Verify real source records, authorized dead-letter recovery and orphan review through Chrome. |
+| FIN-022 | IMPLEMENTED — VERIFICATION PENDING | Each of ten register codes exercised on PostgreSQL. Separation, legal gate for POL-009, activation, suspension, retirement, replacement and rejection covered. Browser verified four-user tax proposal and snapshot replay. | Browser denial paths, multi-version history and external sign-off remain separate. |
+
+
+## Isolated regression and Chrome closure
+
+This supersedes earlier open regression and browser findings for FIN-003, FIN-021, FIN-022 and BIL-002 on `feature/finance-hrms-integration` at `ac718633afbbab35eab74af58a45e489e79d9ebe` plus local changes. See [the 37-case ledger](../intern3/BILLING_TEST_REPORT.md) for the selections and fixture changes. All 37 previously failing names passed. Unique passing results include 42 Billing, 13 Payments, 262 Finance, two selected IAM and 95 frontend tests. Other IAM and application suites are outside this count.
+
+| Requirement | Final isolated verification |
+| --- | --- |
+| BIL-002 | Chrome added and released a second encounter charge. Same-session API calls checked 1800 then 900 net, denied the wrong workspace (403), duplicate insertion (409) and post-finalization editing (409). Final status and one active item were checked directly on PostgreSQL. |
+| FIN-003 | Chrome allocated 30 beside a direct payment of 40, replayed the same allocation identity without changing the 30 outstanding, rejected a conflicting 29 and reversed the allocation. The reconciliation history displayed a rejected refund and the reversal. Partial and full cash refund processing, failed attempts and concurrency passed in backend tests. |
+| FIN-021 | Chrome found a missing AP posting and orphan journal. A persisted insurance claim settlement initially stayed pending without its mapping. After synthetic configuration, the UI retry processed it (200). A repeated session request was refused (404) and the database contained exactly one posted settlement journal. |
+| FIN-022 | The register began at 0 of 10 active. Four synthetic Finance sessions exercised submission, independent review, tax/legal review, owner decision and activation. The maker's approval attempt returned 403. Chrome showed decision history, compared active version 1 with draft version 2 and replayed the tax calculation with one stored snapshot. |
+
+Chrome used the installed browser in headless mode, local production bundle and synthetic PostgreSQL records via `FIN_POLICY_SMOKE=1` and `python finance_chrome_smoke.py`. Negative requests and revision creation used the authenticated browser context API. The remaining UI transitions were exercised via Playwright. Earlier attempts exposed an ambiguous history locator, an incorrect duplicate-response expectation and misplaced revision evidence. Final local log chrome15 passed. This verifies the listed scenarios only. No production acceptance, external integration certification or deployment permissions are implied.
+
+**FIN-022 = BLOCKED — PENDING FINANCE OWNER APPROVAL**. POL-001 through POL-010 remain pending for the hospital. No shared Neon or production data was accessed.

@@ -159,7 +159,7 @@ def setup(ledger, settings):  # noqa: F811
         "name": "Synthetic",
         "terms": terms(),
         "effective_from": day.isoformat(),
-        "owner_reference": "TEST",
+        "owner_reference": "TEST", "change_reason": "Synthetic coverage", "evidence_reference": "fixture",
     }
     payload = {"source_type": "ap", "source_id": str(invoice.pk)}
     return clients, proposal, payload, h
@@ -549,7 +549,20 @@ def test_procurement_tax_and_acknowledged_gl(setup, settings):
     ap.created_by_id = actor.pk
     ap.save()
     data = settings.FINANCE_TAX_SOURCES[str(h.pk)]["ap"][str(ap.pk)]
-    data.update(system=ap.source_system, reference=ap.source_reference)
+    from .tests import _synthetic_posting_mapping
+
+    payable = FinanceAccount.objects.create(hospital=h, code="TEST-PAY", name="Test", account_type="liability")
+    splits = [{"component": "ap_invoice", "amount": "98.00"}]
+    bindings = {}
+    for component, amount in [("gst.A", "3.00"), ("gst.B", "4.00"), ("withheld", "2.00")]:
+        account = FinanceAccount.objects.create(hospital=h, code="FIX-" + component, name=component,
+                                                account_type="asset")
+        _synthetic_posting_mapping(hospital=h, source_system="FR-FIN", component=component,
+                                   debit_account=account, credit_account=payable)
+        bindings[component] = {"account": str(account.pk), "side": "debit"}
+        splits.append({"component": component, "amount": amount})
+    data.update(system=ap.source_system, reference=ap.source_reference,
+                gl_components=bindings, posting_splits=splits)
     activate(c, p)
     assert c[0].post(REG, payload, format="json").status_code == 201
     if not FinancialPeriod.objects.filter(
@@ -571,9 +584,7 @@ def test_procurement_tax_and_acknowledged_gl(setup, settings):
         source_system="FR-FIN",
         component="ap_invoice",
         debit_account=FinanceAccount.objects.get(hospital=h, code="TEST-CASH"),
-        credit_account=FinanceAccount.objects.create(
-            hospital=h, code="TEST-PAY", name="Test", account_type="liability"
-        ),
+        credit_account=payable,
     )
     poster = _finance_dashboard_api_client(
         user=User.objects.get(username="synthetic1"),
@@ -591,7 +602,7 @@ def test_procurement_tax_and_acknowledged_gl(setup, settings):
         "kind": "mapping",
         "name": "Synthetic procurement AP mapping",
         "effective_from": ap.invoice_date.isoformat(),
-        "owner_reference": "TEST",
+        "owner_reference": "TEST", "change_reason": "Synthetic coverage", "evidence_reference": "fixture",
         "terms": {
             "source_system": mapping.source_system,
             "component": mapping.component,
@@ -607,6 +618,75 @@ def test_procurement_tax_and_acknowledged_gl(setup, settings):
     assert posted.status_code == 200, posted.data
     handoff.refresh_from_db()
     assert handoff.status == "posted"
-    assert c[0].get(REG).data["data"]["register"][0]["gl"] == "GROSS_MATCH_ONLY"
+    assert c[0].get(REG).data["data"]["register"][0]["gl"] == "COMPONENTS_MATCH"
     AccountsPayableHandoff.objects.filter(pk=handoff.pk).update(return_credit_amount=4)
     assert c[0].get(REG).data["data"]["register"][0]["source_check"] == "MISMATCH"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("code", [f"POL-{n:03}" for n in range(1, 11)])
+def test_register_separation_and_history(setup, settings, code):
+    clients, _, _, hospital = setup
+    url = BASE + "policy-register/"
+    initial = clients[0].get(url).data["data"]
+    assert len(initial) == 10 and all(r["latest"] == "PENDING" and not r["active"] for r in initial)
+    for grants in settings.FINANCE_POLICY_AUTHORITIES[str(hospital.pk)].values():
+        grants[code] = dict(grants["tax"])
+    proposal = {"kind": "register", "name": code, "owner_reference": "isolated fixture",
+                "effective_from": timezone.localdate().isoformat(),
+                "terms": {"document_reference": "fixture", "change_reason": "exercise workflow",
+                          "evidence_reference": "test only", "document_sha256": "1" * 64}}
+    act = draft(clients, proposal)
+    act(0, "submit")
+    act(0, "approve", 403)
+    act(1, "review")
+    if code == "POL-009":
+        act(3, "approve", 400)
+        act(2, "legal")
+    act(3, "approve")
+    act(3, "activate", 403)
+    act(1, "activate")
+    assert [r["code"] for r in clients[0].get(url).data["data"] if r["active"]] == [code]
+    act(1, "suspend")
+    act(1, "retire")
+    assert not any(r["active"] for r in clients[0].get(url).data["data"])
+    second = draft(clients, proposal)
+    second(0, "submit")
+    second(1, "reject")
+    rows = clients[0].get(POL).data["data"]
+    assert [(r["version"], r["lifecycle"]) for r in rows] == [(2, "REJECTED"), (1, "RETIRED")]
+    assert rows[1]["proposal_evidence"]["evidence_reference"] == "test only"
+
+
+@pytest.mark.django_db
+def test_reconciliation_evidence_without_clearance(setup, ledger):  # noqa: F811
+    clients, _, _, h = setup
+    url = BASE + "reports/reconciliation-exceptions/?integrations=1&full=1"
+    assert clients[0].get(url).status_code == 403
+    client = _finance_dashboard_api_client(user=ledger.reviewer, hospital=h, extra_permissions=[
+        ("journal_entry", "view"), ("journal_entry", "release"), ("ap_invoice", "view"), ("ar_invoice", "view")])
+    response = client.get(url)
+    assert response.status_code == 200, response.data
+    row = next(r for r in response.data["data"] if r.get("side") == "AP")
+    assert "Missing posting" in row["categories"] and row["classification"] == "Exception"
+    payload = {"revision": row["revision"], "reason": "missing source", "evidence": "test"}
+    assert client.post(url, payload, format="json").status_code == 200
+    assert client.post(url, payload, format="json").data["data"]["status"] == "already recorded"
+    again = next(r for r in client.get(url).data["data"] if r.get("side") == "AP")
+    assert len(again["reviews"]) == 1 and again["classification"] == "Exception"
+    assert not PayableInvoice.objects.get(hospital=h).journal_entry_id
+
+
+@pytest.mark.parametrize(("finding", "expected"), [
+    ({"status": "Matched", "error": "failed"}, "Failed"),
+    ({"status": "Matched", "acknowledged": False}, "Pending"),
+    ({"status": "Matched", "difference": "1.00"}, "Exception"),
+    ({"status": "Matched", "unresolved": ["event"]}, "Exception"),
+    ({"status": "Unlinked"}, "Exception"),
+    ({"status": "Conflict", "delivery": "dead"}, "Failed"),
+    ({"status": "Matched"}, "Matched"),
+])
+def test_reconciliation_does_not_clear_outstanding_evidence(finding, expected):
+    from .source_register import classify
+
+    assert classify(finding)[0] == expected

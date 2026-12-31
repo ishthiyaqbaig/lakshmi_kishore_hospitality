@@ -28,6 +28,8 @@ from apps.billing.models import (
     InvoiceItem,
     InvoiceStatus,
 )
+from apps.billing.synthetic_contracts import admission, episode, release_tariffs
+from apps.billing.test_invoice_items_api import _pricing
 from apps.billing.tests import _login_client, _seed_dev_users
 from apps.integration.models import IntegrationOutbox, OutboxStatus
 
@@ -90,6 +92,7 @@ def _seed_tariff_and_patient():
             "is_active": True,
         },
     )
+    release_tariffs(svc, free_svc)
     return svc, tariff, free_svc
 
 
@@ -99,6 +102,7 @@ def _create_charge_and_draft(bil_client: APIClient, *, service_code: str = "A2-C
         "/api/v1/billing/charges/",
         data={
             "patient_id": str(pid),
+            "encounter_id": episode(pid),
             "source_module": "FR-BIL",
             "source_record_id": str(uuid.uuid4()),
             "charge_key": f"a2-{uuid.uuid4().hex[:8]}",
@@ -138,6 +142,7 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
     assert draft["status"] == InvoiceStatus.DRAFT
     assert draft["net_amount"] == "900.00"
 
+    revision = _pricing(bil_client, inv_id)
     # Modify master tariff AFTER draft creation to confirm stored snapshot immutability
     tariff.unit_price = Decimal("999.00")
     tariff.save(update_fields=["unit_price", "updated_at"])
@@ -146,7 +151,7 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
     with patch("apps.billing.services._safe_emit_billing_realtime") as mock_ws:
         fin_resp = bil_client.post(
             f"/api/v1/billing/invoices/{inv_id}/finalize/",
-            data={},
+            data=revision,
             format="json",
             HTTP_IDEMPOTENCY_KEY=idem_key,
         )
@@ -206,12 +211,12 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
     handoff = handoff_response.json()["data"]
     assert handoff["finance_acknowledged"] is False
     assert handoff["event"]["status"] == OutboxStatus.PENDING
-    assert "Approved Finance mappings" in handoff["message"]
+    assert handoff["message"] == "Awaiting authorized Finance receivable import."
 
     # Same-key replay succeeds cleanly without extra transitions or extra audit logs
     fin_replay = bil_client.post(
         f"/api/v1/billing/invoices/{inv_id}/finalize/",
-        data={},
+        data=revision,
         format="json",
         HTTP_IDEMPOTENCY_KEY=idem_key,
     )
@@ -225,7 +230,7 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
     # Different-key repeat finalization fails cleanly with 409 INVOICE_INVALID_TRANSITION
     fin_dup = bil_client.post(
         f"/api/v1/billing/invoices/{inv_id}/finalize/",
-        data={},
+        data=revision,
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"a2-fin-dup-{uuid.uuid4()}",
     )
@@ -239,11 +244,13 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
     )
 
     # Cross-patient protection rejects mixing charges across patients cleanly
+    release_tariffs(svc)
     other_pid = uuid.uuid4()
     other_charge = bil_client.post(
         "/api/v1/billing/charges/",
         data={
             "patient_id": str(other_pid),
+            "encounter_id": episode(other_pid),
             "source_module": "FR-BIL",
             "source_record_id": str(uuid.uuid4()),
             "charge_key": f"a2-other-{uuid.uuid4().hex[:8]}",
@@ -254,10 +261,12 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"a2-other-chg-{uuid.uuid4()}",
     ).json()["data"]["id"]
+    p1_id = uuid.uuid4()
     p1_charge = bil_client.post(
         "/api/v1/billing/charges/",
         data={
-            "patient_id": str(uuid.uuid4()),
+            "patient_id": str(p1_id),
+            "encounter_id": episode(p1_id),
             "source_module": "FR-BIL",
             "source_record_id": str(uuid.uuid4()),
             "charge_key": f"a2-p1-{uuid.uuid4().hex[:8]}",
@@ -278,13 +287,13 @@ def test_invoice_finalization_idempotency_immutability_and_zero_tariff():
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"a2-cross-{uuid.uuid4()}",
     )
-    assert cross_inv.status_code == 400
+    assert cross_inv.status_code == 404
 
     # Zero-priced free service finalizes cleanly with 0.00 balance
     _, _, free_draft = _create_charge_and_draft(bil_client, service_code="A2-FREE")
     free_fin = bil_client.post(
         f"/api/v1/billing/invoices/{free_draft['id']}/finalize/",
-        data={},
+        data=_pricing(bil_client, free_draft["id"]),
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"a2-free-fin-{uuid.uuid4()}",
     )
@@ -348,7 +357,13 @@ def test_invoice_cancellation_lifecycle_charge_release_and_rejections():
     charge_obj = BillingChargeRequest.objects.get(id=charge_id)
     assert charge_obj.status == BillingChargeStatus.PENDING
 
-    # Released charge can be cleanly re-assembled into a new draft invoice
+    from django.conf import settings
+
+    today = timezone.localdate().isoformat()
+    settings.BILLING_POLICY[str(inv_obj.hospital_id)]["rebilling"] = {str(charge_id): {
+        "patient": str(inv_obj.patient_id), "released_items": [str(item_obj.pk)],
+        "from": today, "until": today, "approved": True, "approval": "synthetic rebilling",
+    }}
     re_inv_resp = bil_client.post(
         "/api/v1/billing/invoices/",
         data={
@@ -385,7 +400,7 @@ def test_invoice_cancellation_lifecycle_charge_release_and_rejections():
     assert (
         bil_client.post(
             f"/api/v1/billing/invoices/{new_inv_id}/finalize/",
-            data={},
+            data=_pricing(bil_client, new_inv_id),
             format="json",
             HTTP_IDEMPOTENCY_KEY=f"a2-fin-2-{uuid.uuid4()}",
         ).status_code
@@ -422,6 +437,7 @@ def test_invoice_aggregates_patient_encounter_and_admission_charges():
     patient_id = uuid.uuid4()
     encounter_id = uuid.uuid4()
     admission_id = uuid.uuid4()
+    admission(patient_id, encounter_id, admission_id)
     charge_ids = []
     for index, quantity in enumerate(("1.000", "2.000"), start=1):
         response = bil_client.post(
@@ -475,6 +491,7 @@ def test_invoice_rejects_charges_linked_to_a_different_encounter_or_admission():
     patient_id = uuid.uuid4()
     charge_encounter_id = uuid.uuid4()
     charge_admission_id = uuid.uuid4()
+    admission(patient_id, charge_encounter_id, charge_admission_id)
     charge_response = bil_client.post(
         "/api/v1/billing/charges/",
         data={
@@ -515,8 +532,8 @@ def test_invoice_rejects_charges_linked_to_a_different_encounter_or_admission():
             format="json",
             HTTP_IDEMPOTENCY_KEY=f"a2-scope-invoice-{uuid.uuid4()}",
         )
-        assert response.status_code == 400, response.content
-        assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert response.status_code == 404, response.content
+        assert response.json()["error"]["code"] == "BILLING_CONTEXT_INVALID"
 
     charge = BillingChargeRequest.objects.get(id=charge_id)
     assert charge.status == BillingChargeStatus.PENDING
@@ -544,7 +561,7 @@ def test_invoice_pdf_generation_authorization_and_stored_values():
     assert doc_client.get(f"/api/v1/billing/invoices/{draft_id}/pdf/").status_code == 403
     assert cashier_client.post(
         f"/api/v1/billing/invoices/{draft_id}/finalize/",
-        data={},
+        data=_pricing(bil_client, draft_id),
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"a2-rbac-fin-{uuid.uuid4()}",
     ).status_code == 403
@@ -592,7 +609,7 @@ def test_invoice_pdf_generation_authorization_and_stored_values():
     assert (
         bil_client.post(
             f"/api/v1/billing/invoices/{draft_id}/finalize/",
-            data={},
+            data=_pricing(bil_client, draft_id),
             format="json",
             HTTP_IDEMPOTENCY_KEY=f"a2-pdf-fin-{uuid.uuid4()}",
         ).status_code
@@ -600,6 +617,7 @@ def test_invoice_pdf_generation_authorization_and_stored_values():
     )
     tariff.unit_price = Decimal("1200.00")
     tariff.save(update_fields=["unit_price", "updated_at"])
+    release_tariffs(tariff.service)
 
     final_pdf_r11 = cashier_client.get(
         f"/api/v1/billing/invoices/{draft_id}/pdf/?download=1",
@@ -658,6 +676,7 @@ class ConcurrentInvoiceFinalizationPGTests(TransactionTestCase):
         _, _, draft = _create_charge_and_draft(bil_client)
         inv_id = draft["id"]
 
+        revision = _pricing(bil_client, inv_id)
         barrier = threading.Barrier(2)
         statuses: list[int] = []
         lock = threading.Lock()
@@ -668,7 +687,7 @@ class ConcurrentInvoiceFinalizationPGTests(TransactionTestCase):
                 barrier.wait(timeout=10)
                 r = c.post(
                     f"/api/v1/billing/invoices/{inv_id}/finalize/",
-                    data={},
+                    data=revision,
                     format="json",
                     HTTP_IDEMPOTENCY_KEY=f"a2-conc-{uuid.uuid4()}",
                 )
@@ -693,3 +712,9 @@ class ConcurrentInvoiceFinalizationPGTests(TransactionTestCase):
             ).count()
             == 1
         )
+
+
+@pytest.fixture(autouse=True)
+def scoped_contracts(settings):
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}

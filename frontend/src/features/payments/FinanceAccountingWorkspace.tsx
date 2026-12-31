@@ -1625,7 +1625,10 @@ export function FinanceAccountingWorkspace({
               <h3 className="font-semibold">{activeSection}</h3>
               <p role="status" className="text-sm text-amber-800">
                 {statement?.complete ? "Reconciled to the reviewed reporting scope." :
-                  statement?.completeness_reasons?.join(" ") || "Provisional until source reconciliation is confirmed."}
+                  statement?.completeness_reasons?.join(" ") ||
+                  (activeSection === "Cash Flow" && statement?.accounts?.length === 0 && !statement.includes_opening_balances
+                    ? "Cash accounts and opening balances are not included. Review the reporting scope."
+                    : "Provisional until source reconciliation is confirmed.")}
                 {statement?.control_digest && <span className="block break-all">Statement digest {statement.control_digest}</span>}
               </p>
               {statement && (

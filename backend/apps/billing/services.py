@@ -1818,8 +1818,6 @@ def create_draft_invoice(
 
         combined = context(hospital_id, patient_id, locked_charges)
         authorize(combined, hospital_id, actor_user, consolidation_reason)
-        releases = {str(c.pk): eligible(c, hospital_id, patient_id, locked_charges[0].currency)
-                    for c in locked_charges}
         if combined and (encounter_id or admission_id):
             raise NextCareApiError(code="BILLING_CONTEXT_INVALID",
                 message="A combined bill cannot be assigned to a single episode.", status_code=422)
@@ -1938,6 +1936,8 @@ def create_draft_invoice(
                 code="BILLING_TARIFF_INVALID", status_code=422,
                 message="Every charge must have a matching tariff and invoice currency.",
             )
+        releases = {str(c.pk): eligible(c, hospital_id, patient_id, locked_charges[0].currency)
+                    for c in locked_charges}
         invoice_number, _, _ = allocate_sequence_number(
             "INVOICE",
             default_prefix="INV",
@@ -2096,6 +2096,34 @@ def add_charge_to_draft_invoice(
         from .consolidation import authorize, editable, eligible, trace
 
         editable(invoice)
+        if charge.status == BillingChargeStatus.INVOICED or InvoiceItem.objects.filter(
+            charge_request=charge, is_active=True
+        ).exists():
+            raise NextCareApiError(
+                code="CHARGE_ALREADY_INVOICED",
+                message=f"Charge '{charge.id}' is already assigned to an invoice.",
+                status_code=409,
+                details={"charge_request_id": str(charge.id)},
+            )
+        if charge.status != BillingChargeStatus.PENDING or charge.is_reversed:
+            raise NextCareApiError(
+                code="VALIDATION_ERROR",
+                message=f"Charge '{charge.id}' is not available for invoicing.",
+                status_code=400,
+            )
+        if charge.currency != invoice.currency or charge.tariff_id is None or charge.tariff.service_id != charge.service_id:
+            raise NextCareApiError(
+                code="TARIFF_NOT_CONFIGURED",
+                message="Charge request has no valid server-resolved tariff.",
+                status_code=422,
+            )
+        if charge.unit_price is None or charge.unit_price < Decimal("0.00"):
+            raise NextCareApiError(
+                code="INVALID_TARIFF_CONFIG",
+                message="Charge request has an invalid tariff amount.",
+                status_code=422,
+            )
+
         rebilling = eligible(charge, invoice.hospital_id, invoice.patient_id, invoice.currency)
         existing_encounter_ids = set(
             value
@@ -2222,34 +2250,6 @@ def add_charge_to_draft_invoice(
                 invoice_fields_to_update.append("admission_id")
             if invoice_fields_to_update:
                 invoice.save(update_fields=[*invoice_fields_to_update, "updated_at"])
-
-        if charge.status == BillingChargeStatus.INVOICED or InvoiceItem.objects.filter(
-            charge_request=charge, is_active=True
-        ).exists():
-            raise NextCareApiError(
-                code="CHARGE_ALREADY_INVOICED",
-                message=f"Charge '{charge.id}' is already assigned to an invoice.",
-                status_code=409,
-                details={"charge_request_id": str(charge.id)},
-            )
-        if charge.status != BillingChargeStatus.PENDING or charge.is_reversed:
-            raise NextCareApiError(
-                code="VALIDATION_ERROR",
-                message=f"Charge '{charge.id}' is not available for invoicing.",
-                status_code=400,
-            )
-        if charge.currency != invoice.currency or charge.tariff_id is None or charge.tariff.service_id != charge.service_id:
-            raise NextCareApiError(
-                code="TARIFF_NOT_CONFIGURED",
-                message="Charge request has no valid server-resolved tariff.",
-                status_code=422,
-            )
-        if charge.unit_price is None or charge.unit_price < Decimal("0.00"):
-            raise NextCareApiError(
-                code="INVALID_TARIFF_CONFIG",
-                message="Charge request has an invalid tariff amount.",
-                status_code=422,
-            )
 
         previous_totals = {
             "gross_amount": str(invoice.gross_amount),

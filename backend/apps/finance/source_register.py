@@ -14,7 +14,11 @@ from .reviews import audit
 
 
 def classify(row):
-    if row.get("status") == "Matched":
+    if (row.get("status") == "Matched" and not row.get("error") and not row.get("unresolved")
+            and not row.get("pending_changes") and row.get("acknowledged") is not False
+            and row.get("delivery", "published") == "published"
+            and row.get("difference") in (None, "0.00", "0")
+            and not any(item.get("error") for item in row.get("history", []))):
         return "Matched", []
     reason = row.get("reason", "").lower()
     tags = []

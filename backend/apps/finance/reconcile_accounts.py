@@ -114,6 +114,7 @@ def billing_matches(entry, event, reverse):
 def settlement_source(event, row, amounts):
     data = event.payload
     return (event.schema_version == data["schema_version"] == 1 and event.aggregate_id == row.pk
+            and data["currency"] == "INR"
             and data["event_id"] == str(event.event_id) and row.outbox_event_id == event.event_id
             and row.claim.hospital_id == row.hospital_id
             and data.get("hospital_id", str(row.hospital_id)) == str(row.hospital_id)

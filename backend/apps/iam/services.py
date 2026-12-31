@@ -847,6 +847,19 @@ def is_workspace_department_authorized(
     if assigned_dept is not None and str(assigned_dept) == normalized_dept:
         return True
 
+    # Hospital-wide permission never authorizes a different hospital's channel.
+    from apps.administration.models import Department, HospitalProfile
+
+    if assigned_dept is None:
+        hospitals = list(HospitalProfile.objects.filter(is_active=True).values_list("pk", flat=True)[:2])
+        if len(hospitals) != 1:
+            return False
+        site = hospitals[0]
+    else:
+        site = grant.user_role.department.hospital_id
+    if not Department.objects.filter(pk=normalized_dept, hospital_id=site, is_active=True).exists():
+        return False
+
     domain_perms = WORKSPACE_REALTIME_PERMISSIONS.get(workspace_slug)
     if not domain_perms:
         return False

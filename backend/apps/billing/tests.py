@@ -29,6 +29,7 @@ from apps.billing.services import (
     configure_outpatient_payer_selection,
     consume_billing_charge_requested_event,
 )
+from apps.billing.synthetic_contracts import episode, release_tariffs
 from apps.common.realtime import RealtimePayloadError
 from apps.iam.management.commands.seed_demo import _resolve_dev_password
 from apps.iam.models import (
@@ -47,7 +48,12 @@ from config.asgi import application
 
 
 def _seed_dev_users(settings_root):
+    from apps.iam.models import RolePermission, ScopeType
+
     call_command("seed_demo")
+    RolePermission.objects.filter(
+        role__code="R-10", permission__module_code="FR-BIL", permission__resource_code="invoice",
+    ).update(scope_type=ScopeType.HOSPITAL)
     password = _resolve_dev_password(settings_root)
     admin_user = User.objects.get(username="demo.admin")
     now = timezone.now()
@@ -166,7 +172,8 @@ def test_fr_bil_rbac_matrix_and_denial_audit(settings):
 
     # R-10 and R-01 can read reconciliation rejected queue; R-11/R-15 denied
     assert billing_client.get("/api/v1/billing/reconciliation/rejected/").status_code == 200
-    assert admin_client.get("/api/v1/billing/reconciliation/rejected/").status_code == 200
+    admin_queue = admin_client.get("/api/v1/billing/reconciliation/rejected/")
+    assert admin_queue.status_code == 200, admin_queue.content
     assert cashier_client.get("/api/v1/billing/reconciliation/rejected/").status_code == 403
     assert auditor_client.get("/api/v1/billing/reconciliation/rejected/").status_code == 403
 
@@ -259,7 +266,9 @@ def test_manual_charge_idempotency_canonical_charge_key_and_tariffs(settings):
     now_iso = timezone.now().isoformat()
 
     # Missing & invalid Idempotency-Key
+    release_tariffs(ServiceCatalog.objects.get(service_code="CONS-OPD-GEN"), free_svc)
     base_payload = {
+        "encounter_id": episode(patient_id),
         "patient_id": patient_id,
         "source_module": "FR-BIL",
         "source_record_id": src_id,
@@ -397,7 +406,7 @@ def test_reconciliation_queue_and_api_replay_workflow(settings):
         "source_record_id": str(src_id),
         "charge_key": "reg-card",
         "patient_id": str(src_id),
-        "encounter_id": None,
+        "encounter_id": episode(src_id),
         "admission_id": None,
         "service_code": "REG-OPD-CARD",
         "description": "Synthetic Registration Fee",
@@ -419,7 +428,7 @@ def test_reconciliation_queue_and_api_replay_workflow(settings):
     list_res = admin_client.get(
         "/api/v1/billing/reconciliation/rejected/?source_module=FR-PAT"
     )
-    assert list_res.status_code == 200
+    assert list_res.status_code == 200, list_res.content
     rows = list_res.json()["data"]
     assert any(r["inbox_id"] == str(rejected.inbox.id) for r in rows)
 
@@ -442,6 +451,7 @@ def test_reconciliation_queue_and_api_replay_workflow(settings):
         effective_from=timezone.now() - timedelta(hours=1),
         is_active=True,
     )
+    release_tariffs(reg_svc, ServiceCatalog.objects.get(service_code="CONS-OPD-GEN"))
     ok_key = f"rep-ok-{uuid.uuid4()}"
     ok_replay = _json_post(
         billing_client,
@@ -531,43 +541,47 @@ def test_draft_invoice_assembly_filters_and_already_invoiced_guard(settings):
     patient_b = str(uuid.uuid4())
     enc_id = str(uuid.uuid4())
 
-    c1_res = _json_post(
-        billing_client,
-        "/api/v1/billing/charges/",
-        {
-            "patient_id": patient_a,
-            "encounter_id": enc_id,
-            "source_module": "FR-OPD",
-            "source_record_id": enc_id,
-            "charge_key": "consult",
-            "service_code": "CONS-OPD-GEN",
-            "quantity": "1.000",
-            "performed_at": timezone.now().isoformat(),
-        },
-        idempotency_key=f"inv-c1-{uuid.uuid4()}",
-    )
-    c2_res = _json_post(
-        billing_client,
-        "/api/v1/billing/charges/",
-        {
-            "patient_id": patient_a,
-            "encounter_id": enc_id,
-            "source_module": "FR-LAB",
-            "source_record_id": str(uuid.uuid4()),
-            "charge_key": "lab-cbc",
-            "service_code": "LAB-CBC",
-            "quantity": "2.000",
-            "discount_amount": "50.00",
-            "performed_at": timezone.now().isoformat(),
-        },
-        idempotency_key=f"inv-c2-{uuid.uuid4()}",
-    )
+    from apps.laboratory.models import LabOrder, LabOrderItem, LabTest, LabTestCategory
+    consult = ServiceCatalog.objects.get(service_code="CONS-OPD-GEN")
+    lab = ServiceCatalog.objects.get(service_code="LAB-CBC")
+    release_tariffs(consult, lab)
+    episode(patient_a, enc_id)
+    actor = User.objects.get(username="demo.doctor")
+    site = lab.department.hospital
+    category = LabTestCategory.objects.create(hospital=site, code="FIX", name="Test", created_by=actor)
+    test = LabTest.objects.create(hospital=site, category=category, service=lab, test_code="FIX-CBC",
+                                  test_name="Fixture", sample_type="Synthetic", created_by=actor)
+    order = LabOrder.objects.create(hospital=site, order_number="FIX", patient_id=patient_a,
+                                    encounter_id=enc_id, ordered_by=actor, created_by=actor, ordering_department=lab.department, lab_department=lab.department)
+    item = LabOrderItem.objects.create(order=order, test=test, test_code_snapshot=test.test_code,
+                                        test_name_snapshot=test.test_name, sample_type_snapshot=test.sample_type)
+    from apps.billing.test_integration_idempotency import _build_payload
+
+    # Clinical charges must originate from their actual source, never a manual impersonation.
+    first = consume_billing_charge_requested_event(_build_payload(
+        patient_id=patient_a, source_record_id=enc_id, encounter_id=enc_id,
+        charge_key="consult", service_code="CONS-OPD-GEN",
+    ))
+    second = consume_billing_charge_requested_event(_build_payload(
+        source_module="FR-LAB", patient_id=patient_a, encounter_id=enc_id, source_record_id=item.pk,
+        charge_key="lab-cbc", service_code="LAB-CBC", quantity="2.000",
+    ))
+    assert first.status == second.status == "processed", (first.reason_code, second.reason_code)
+    c1_id, c2_id = str(first.charge_request.pk), str(second.charge_request.pk)
+    denied = _json_post(billing_client, "/api/v1/billing/charges/", {
+        "patient_id": patient_a, "encounter_id": enc_id, "source_module": "FR-BIL",
+        "source_record_id": str(uuid.uuid4()), "charge_key": "discount", "service_code": "LAB-CBC",
+        "quantity": "2.000", "discount_amount": "50.00", "performed_at": timezone.now().isoformat(),
+    }, idempotency_key=f"discount-{uuid.uuid4()}")
+    assert denied.status_code == 422
+    assert denied.json()["error"]["code"] == "BILLING_DISCOUNT_APPROVAL_REQUIRED"
     other_patient_res = _json_post(
         billing_client,
         "/api/v1/billing/charges/",
         {
             "patient_id": patient_b,
-            "source_module": "FR-OPD",
+            "encounter_id": episode(patient_b),
+            "source_module": "FR-BIL",
             "source_record_id": str(uuid.uuid4()),
             "charge_key": "consult-b",
             "service_code": "CONS-OPD-GEN",
@@ -576,14 +590,10 @@ def test_draft_invoice_assembly_filters_and_already_invoiced_guard(settings):
         },
         idempotency_key=f"inv-c3-{uuid.uuid4()}",
     )
-    assert c1_res.status_code == 201
-    assert c2_res.status_code == 201
     assert other_patient_res.status_code == 201
-    c1_id = c1_res.json()["data"]["id"]
-    c2_id = c2_res.json()["data"]["id"]
     c3_id = other_patient_res.json()["data"]["id"]
 
-    # Cross-patient charge selection rejected cleanly (400)
+    # Cross-patient charge selection must not disclose another patient
     bad_patient_inv = _json_post(
         billing_client,
         "/api/v1/billing/invoices/",
@@ -594,9 +604,9 @@ def test_draft_invoice_assembly_filters_and_already_invoiced_guard(settings):
         },
         idempotency_key=f"inv-badp-{uuid.uuid4()}",
     )
-    assert bad_patient_inv.status_code == 400
+    assert bad_patient_inv.status_code == 404
 
-    # Assemble draft invoice for c1 (500.00) + c2 (2 * 350.00 - 50.00 = 650.00) -> net 1150.00
+    # Assemble draft invoice for c1 (500.00) + c2 (2 * 350.00) without the denied discount
     inv_key = f"inv-create-{uuid.uuid4()}"
     inv_payload = {
         "patient_id": patient_a,
@@ -615,9 +625,9 @@ def test_draft_invoice_assembly_filters_and_already_invoiced_guard(settings):
     assert inv["invoice_number"].startswith("INV-")
     assert inv["status"] == "draft"
     assert inv["gross_amount"] == "1200.00"
-    assert inv["discount_amount"] == "50.00"
-    assert inv["net_amount"] == "1150.00"
-    assert inv["balance_due"] == "1150.00"
+    assert inv["discount_amount"] == "0.00"
+    assert inv["net_amount"] == "1200.00"
+    assert inv["balance_due"] == "1200.00"
     assert len(inv["items"]) == 2
     assert inv["items"][0]["line_number"] == 1
     assert inv["items"][1]["line_number"] == 2
@@ -762,7 +772,10 @@ async def _drive_billing_ws(
 def test_billing_realtime_events_on_commit_scope_zero_phi_and_no_duplicates(settings):
     password = _seed_dev_users(settings.REPO_ROOT)
     dept_bil = Department.objects.get(code="BIL")
-    dept_opd = Department.objects.get(code="OPD-GEN")
+    from apps.administration.models import HospitalProfile
+
+    outside = HospitalProfile.objects.create(hospital_code="WS-OTHER", hospital_name="Outside test hospital")
+    dept_opd = Department.objects.create(code="WS-OTHER", hospital=outside, name="Outside billing scope")
     ServiceCatalog.objects.get_or_create(
         service_code="NO-TARIFF-WS",
         defaults={
@@ -813,6 +826,8 @@ def test_billing_realtime_events_on_commit_scope_zero_phi_and_no_duplicates(sett
         "quantity": "1.000",
         "performed_at": timezone.now().isoformat(),
     }
+    release_tariffs(ServiceCatalog.objects.get(service_code="CONS-OPD-GEN"))
+    charge_payload["encounter_id"] = episode(charge_payload["patient_id"])
     manual_idem_key = f"ws-manual-{uuid.uuid4()}"
 
     async def _run():
@@ -882,6 +897,7 @@ def test_billing_realtime_events_on_commit_scope_zero_phi_and_no_duplicates(sett
                 "idempotency_key": f"ws-missing-{uuid.uuid4()}",
                 "correlation_id": str(uuid.uuid4()),
             }
+            ev_missing["encounter_id"] = await sync_to_async(episode)(ev_missing["patient_id"])
             rej_res = await sync_to_async(
                 consume_billing_charge_requested_event, thread_sensitive=True
             )(ev_missing)
@@ -998,13 +1014,14 @@ def test_reconciliation_excludes_resolved_items_and_preserves_audit_lineage(sett
     src_2 = uuid.uuid4()
     pat_1 = uuid.uuid4()
 
+    release_tariffs(ServiceCatalog.objects.get(service_code="CONS-OPD-GEN"))
     ev_missing_1 = {
         "event_id": str(uuid.uuid4()),
         "source_module": "FR-PAT",
         "source_record_id": str(src_1),
         "charge_key": "reg-card",
         "patient_id": str(pat_1),
-        "encounter_id": None,
+        "encounter_id": episode(pat_1),
         "admission_id": None,
         "service_code": "MISSING-RV01-A",
         "description": "Missing Tariff Event A",
@@ -1163,3 +1180,9 @@ def test_outpatient_payer_selection_persists_explicit_self_pay_context():
     assert persisted.payer_category == "SELF_PAY"
     assert persisted.insurance_policy_id is None
     assert _event_payer_category(cleaned=context) == "SELF_PAY"
+
+
+@pytest.fixture(autouse=True)
+def scoped_contracts(settings):
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}

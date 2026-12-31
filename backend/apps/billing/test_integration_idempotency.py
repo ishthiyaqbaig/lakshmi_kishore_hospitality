@@ -26,6 +26,7 @@ from apps.billing.services import (
     consume_billing_charge_requested_event,
     replay_rejected_inbox_item,
 )
+from apps.billing.synthetic_contracts import episode, release_tariffs
 from apps.billing.tasks import (
     consume_pending_charge_outbox,
     process_billing_charge_requested_event,
@@ -44,6 +45,7 @@ def _build_payload(
     service_code: str = "CONS-OPD-GEN",
     charge_key: object = "opd-consult",
     source_module: str = "FR-OPD",
+    seed_episode: bool = True,
     source_record_id: uuid.UUID | None = None,
     patient_id: uuid.UUID | None = None,
     event_id: uuid.UUID | None = None,
@@ -56,6 +58,9 @@ def _build_payload(
     encounter_id: uuid.UUID | None = None,
 ) -> dict:
     src_id = source_record_id or uuid.uuid4()
+    patient_id = patient_id or uuid.uuid4()
+    if seed_episode:
+        encounter_id = episode(patient_id, encounter_id or src_id)
     ck_suffix = str(charge_key)[:30] if isinstance(charge_key, str) else "invalid"
     return {
         "event_id": str(event_id or uuid.uuid4()),
@@ -119,6 +124,7 @@ def _seed_service_and_tariff(
             effective_to=effective_to,
             is_active=tariff_active,
         )
+    release_tariffs(service)
     return service, tariff
 
 
@@ -274,7 +280,7 @@ def test_distinct_charge_keys_same_source_and_multi_consumer_isolation():
 
     # (6) Distinct charge_key values on same source_record_id persist independently
     p1 = _build_payload(
-        source_module="FR-LAB",
+        source_module="FR-OPD",
         source_record_id=src_id,
         patient_id=patient_id,
         charge_key="lab-cbc",
@@ -282,7 +288,7 @@ def test_distinct_charge_keys_same_source_and_multi_consumer_isolation():
         idempotency_key=f"lab-{src_id}-cbc",
     )
     p2 = _build_payload(
-        source_module="FR-LAB",
+        source_module="FR-OPD",
         source_record_id=src_id,
         patient_id=patient_id,
         charge_key="lab-lft",
@@ -425,6 +431,7 @@ def test_free_zero_tariff_vs_missing_expired_invalid_and_replay_lineage():
         effective_from=timezone.now() - timedelta(hours=1),
         is_active=True,
     )
+    release_tariffs(expired_svc)
     admin_user = User.objects.create_user(username="replay_tester", password="Synthetic#Password1")
     replayed = replay_rejected_inbox_item(
         inbox_id=rejected_res.inbox.id,
@@ -604,6 +611,7 @@ class ConcurrentBillingIdempotencyPGTests(TransactionTestCase):
             effective_from=timezone.now() - timedelta(hours=1),
             is_active=True,
         )
+        release_tariffs(svc)
         actor = User.objects.create_user(
             username="concurrent_replayer", password="Synthetic#Password1"
         )
@@ -689,6 +697,7 @@ class ConcurrentBillingIdempotencyPGTests(TransactionTestCase):
 @pytest.mark.django_db
 def test_inbox_acquisition_bounded_retry_and_unrelated_integrity_failure():
     """FIX-RV02: bounded retries on race IntegrityError; immediate fail on unrelated PG IntegrityError."""
+    _seed_service_and_tariff()
     payload = _build_payload(charge_key="rv02-bound-test")
 
     # 1. Persistent unexpected IntegrityError (no pgcode) terminates cleanly at MAX_INBOX_ACQUIRE_ATTEMPTS
@@ -754,3 +763,9 @@ def test_inbox_acquisition_bounded_retry_and_unrelated_integrity_failure():
     assert race_calls == 2
     assert res.status == "processed"
     assert BillingChargeRequest.objects.filter(charge_key="rv02-race-recover").count() == 1
+
+
+@pytest.fixture(autouse=True)
+def scoped_contracts(settings):
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}

@@ -210,7 +210,7 @@ def _synthetic_policy_release(hospital, kind, terms):
             account_state=AccountState.ACTIVE,
             is_active=True,
         )
-        for _ in range(4)
+        for _ in range(5 if kind == "tax" else 4)
     ]
     with transaction.atomic():
         proposal = FinancePolicyProposal.objects.create(
@@ -220,6 +220,7 @@ def _synthetic_policy_release(hospital, kind, terms):
         )
         for index, (action, state) in enumerate((
             ("submit", "SUBMITTED"), ("review", "UNDER_REVIEW"),
+            *([("legal", "UNDER_REVIEW")] if kind == "tax" else []),
             ("approve", "APPROVED"), ("activate", "ACTIVE"),
         )):
             append_evidence(FinancePolicyEvent(
@@ -1681,19 +1682,14 @@ def test_settlement_outbox_uses_explicit_mapping_and_replay_posts_once(ledger):
         name="Configured receivable credit",
         account_type=AccountType.ASSET,
     )
-    _synthetic_posting_mapping(
-        hospital=ledger.hospital,
-        source_system="FR-INS",
-        component="settled_amount",
-        debit_account=debit,
-        credit_account=credit,
-    )
     event_id = uuid.uuid4()
     settlement_id = uuid.uuid4()
     settlement = SimpleNamespace(
         id=settlement_id,
         hospital_id=ledger.hospital.id,
         outbox_event_id=event_id,
+        pk=settlement_id, claim_id=uuid.uuid4(),
+        claim=SimpleNamespace(hospital_id=ledger.hospital.pk, invoice_id=uuid.uuid4()),
         settlement_number="INSSET-SYNTH-1",
         settlement_date=date(2026, 4, 10),
         settled_amount=Decimal("125.00"),
@@ -1714,6 +1710,10 @@ def test_settlement_outbox_uses_explicit_mapping_and_replay_posts_once(ledger):
             "event_id": str(event_id),
             "source_module": "FR-INS",
             "settlement_id": str(settlement_id),
+            "schema_version": 1, "claim_id": str(settlement.claim_id),
+            "invoice_id": str(settlement.claim.invoice_id), "settlement_number": settlement.settlement_number,
+            "settlement_date": settlement.settlement_date.isoformat(), "settled_amount": "125.00",
+            "tds_deducted_amount": "0.00", "disallowed_amount": "0.00", "currency": "INR",
         },
         occurred_at=timezone.now(),
         available_at=timezone.now(),
@@ -1721,6 +1721,18 @@ def test_settlement_outbox_uses_explicit_mapping_and_replay_posts_once(ledger):
     )
     with patch.object(InsuranceSettlement.objects, "select_for_update") as lock:
         lock.return_value.select_related.return_value.get.return_value = settlement
+        assert consume_settlement_outbox(event.id) == "pending"
+        event.refresh_from_db()
+        assert event.status != OutboxStatus.PUBLISHED
+        assert not IntegrationInbox.objects.filter(event_id=event_id, status="processed").exists()
+        assert not JournalEntry.objects.filter(source_reference=str(settlement_id)).exists()
+        _synthetic_posting_mapping(
+            hospital=ledger.hospital,
+            source_system="FR-INS",
+            component="settled_amount",
+            debit_account=debit,
+            credit_account=credit,
+        )
         assert consume_settlement_outbox(event.id) == "processed"
 
     event.refresh_from_db()
@@ -5864,7 +5876,7 @@ def test_policy_proposals_are_scoped_versioned_and_never_activate_tax(ledger):
     reader = _finance_dashboard_api_client(user=ledger.actor, hospital=ledger.hospital)
     owner = _expense_workflow_client(ledger, ledger.reviewer, ("finance_policy", "configure"),
                                     ("finance_policy", "view"))
-    proposal = {"kind": "tax", "name": "Synthetic proposal", "owner_reference": "TEST",
+    proposal = {"kind": "tax", "change_reason":"Synthetic", "evidence_reference":"fixture", "name": "Synthetic proposal", "owner_reference": "TEST",
                 "effective_from": "2026-01-01", "terms": dict.fromkeys(
                     ["category", "jurisdiction", "basis", "calculation_reference"], "test-only")}
     assert reader.post(path, proposal, format="json").status_code == 403
@@ -9158,10 +9170,17 @@ def test_petty_cash_issue_requires_department_finance_and_separate_poster(ledger
             "maximum": "1000.00",
         }
     }
+    with pytest.raises(ValidationError, match="Insufficient posted cash"):
+        post_petty_cash_movement(movement=movement, actor=poster, request=None)
+    FinancePettyCashMovement.objects.create(
+        hospital=ledger.hospital, fund=fund, period=ledger.period, transaction_date=date(2026, 8, 1),
+        movement_type="opening_balance", amount=Decimal("20.00"), status="posted",
+        counterpart_account=advance, description="Synthetic fund fixture", created_by_id=ledger.actor.id,
+    )
     posted = post_petty_cash_movement(movement=movement, actor=poster, request=None)
     assert posted.status == "posted"
     assert posted.journal_entry.status == JournalEntryStatus.POSTED
-    assert FinancePettyCashMovement.objects.filter(fund=fund, status="posted").count() == 1
+    assert FinancePettyCashMovement.objects.filter(fund=fund, status="posted", movement_type="issue").count() == 1
     event = AuditEvent.objects.get(
         action="finance.petty_cash_movement.posted", resource_id=movement.pk
     )

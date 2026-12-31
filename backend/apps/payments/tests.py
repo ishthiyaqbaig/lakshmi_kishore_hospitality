@@ -18,6 +18,7 @@ from rest_framework.test import APIClient
 from apps.administration.models import Department, ServiceCatalog, Tariff
 from apps.audit.models import AuditEvent
 from apps.billing.models import Invoice, InvoiceStatus
+from apps.billing.synthetic_contracts import episode, release_tariffs
 from apps.billing.test_a2_invoice_lifecycle import (
     _create_charge_and_draft,
     _extract_pdf_text,
@@ -71,6 +72,28 @@ def _seed_pay_fixtures():
             "is_active": True,
         },
     )
+    from apps.iam.models import RolePermission, ScopeType, User
+    from apps.payments.models import CounterSession
+
+    release_tariffs(svc, free_svc)
+    RolePermission.objects.filter(
+        role__code__in=["R-10", "R-11"], permission__module_code="FR-PAY",
+    ).update(scope_type=ScopeType.HOSPITAL)
+    key = str(dept_bil.hospital_id)
+    ds.BILLING_POLICY[key]["refund_limits"] = {"INR": "1000.00"}
+    ds.BILLING_FINANCIAL_AUTHORITIES = {key: {}}
+    day = timezone.localdate().isoformat()
+    for username in ["demo.billing", "demo.finance"]:
+        actor = User.objects.get(username=username)
+        actions = ["counter"] if username == "demo.billing" else ["review_refund"]
+        ds.BILLING_FINANCIAL_AUTHORITIES[key][str(actor.pk)] = {
+            "approved": True, "reference": "isolated-test", "actions": actions,
+            "currency": "INR", "from": day, "until": day,
+            "limits": {"review_refund": "1000.00"}, "counters": ["TEST"],
+        }
+        if "counter" in actions:
+            CounterSession.objects.create(hospital=dept_bil.hospital, cashier=actor, counter="TEST",
+                                          currency="INR", opening=0)
     return password
 
 
@@ -82,6 +105,7 @@ def _create_finalized_invoice(
         "/api/v1/billing/charges/",
         data={
             "patient_id": str(pid),
+            "encounter_id": episode(pid),
             "source_module": "FR-BIL",
             "source_record_id": str(uuid.uuid4()),
             "charge_key": f"pay-{uuid.uuid4().hex[:8]}",
@@ -108,9 +132,11 @@ def _create_finalized_invoice(
     assert draft.status_code == 201, draft.content
     inv_id = draft.json()["data"]["id"]
 
+    from apps.billing.test_invoice_items_api import _pricing
+
     fin = bil_client.post(
         f"/api/v1/billing/invoices/{inv_id}/finalize/",
-        data={},
+        data=_pricing(bil_client, inv_id),
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"pay-fin-{uuid.uuid4()}",
     )
@@ -744,3 +770,10 @@ def test_payment_and_refund_lists_are_scoped_to_active_hospital():
     assert other_client.get(f"/api/v1/payments/{pay_id}/").status_code == 404
     assert other_client.get(f"/api/v1/payments/{pay_id}/receipt/pdf/").status_code == 404
     assert [r["id"] for r in other_client.get("/api/v1/payments/refunds/").json()["data"]] == []
+
+
+@pytest.fixture(autouse=True)
+def scoped_contracts(settings):
+    settings.BILLING_POLICY = {}
+    settings.BILLING_FINANCIAL_AUTHORITIES = {}
+    settings.BILLING_TAX_BINDINGS = {}

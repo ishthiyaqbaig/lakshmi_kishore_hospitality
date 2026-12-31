@@ -145,3 +145,67 @@ The guarded finance_chrome_smoke.py runner served the production build and API l
 - Policy Chrome observed four successful login responses, 201 proposal, five 200 decisions, 201 tax registration and 200 replay. The runner reported PASS independent review, legal, owner and release, one snapshot after replay. The synthetic payable showed 7.00 GST, 2.00 withholding and 105.00 payable. The UI correctly indicated UNPOSTED. The separate Procurement API test verified GROSS_MATCH_ONLY after acknowledgement, and a subsequent credit discrepancy produced MISMATCH. Component matching was tested with synthetic lines, not a real hospital chart.
 - The first browser assertion compared the snapshot with a bank fixture because of a reused variable. The corrected assertion compares with the supplier invoice. The first combined run had 235 passes and four failures from test assertions counting another synthetic hospital. Hospital-scoped assertions passed on the populated database. The suite then passed 239 cases and finally 240 with the additional Procurement test. Two concurrent requests returned 201 and 200 with one snapshot. Billing attempts through a second AR identity failed closed.
 - No owner or legal approval, production acceptance, provider settlement or government filing was tested or granted.
+
+
+## Verification follow-up at ac71863
+
+Branch `feature/finance-hrms-integration` at `ac718633afbbab35eab74af58a45e489e79d9ebe` plus unstaged fixes. This section supersedes earlier verification counts for the scoped workflows. Only synthetic data on loopback PostgreSQL 18 was used. Hospital policies POL-001 through POL-010 remain pending. No shared Neon or production access.
+
+| Scope | Technical status | Verified | Remaining evidence |
+| --- | --- | --- | --- |
+| FIN-003 | IMPLEMENTED — VERIFICATION PENDING | Invoice 100 with direct receipt 40 and voucher 30 leaves 30 due. Duplicate recognition rejected. Replay returns 200. Reversing the allocation retains history and restores 60 due. Concurrent receipt allocations cannot overdraw. | Partial and failed refund scenarios, duplicate recognition in Chrome, live source acceptance |
+| FIN-021 | IMPLEMENTED — VERIFICATION PENDING | Missing AP posting visible. Unresolved evidence prevents a matched classification. A synthetic insurance settlement without a mapping stays pending with no posted journal or processed acknowledgement. Providing the synthetic mapping allows recovery and a replay leaves one journal. | Settlement test substitutes the insurance lookup. Verify real source records, authorized dead-letter recovery and orphan review through Chrome. |
+| FIN-022 | IMPLEMENTED — VERIFICATION PENDING | Each of ten register codes exercised on PostgreSQL. Separation, legal gate for POL-009, activation, suspension, retirement, replacement and rejection covered. Browser verified four-user tax proposal and snapshot replay. | Browser denial paths, multi-version history and external sign-off remain separate. |
+
+### Reproducible evidence
+
+Commands below assume the project's isolated test settings, dedicated loopback test role and separate test database names. Never use a deployed database. Python 3.11.9, Django 5.2.20, pytest 8.4.2. The two backend selections are disjoint. Counts exclude intermediate reruns.
+
+| Selection | Collected | Executed | Passed | Failed | Skipped | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Finance and invoice items | 272 | 272 | 272 | 0 | 0 | 0 |
+| Other Billing and Payments | 45 | 45 | 8 | 37 | 0 | 0 |
+| Backend combined | 317 | 317 | 280 | 37 | 0 | 0 |
+| Focused frontend, 12 suites | 95 | 95 | 95 | 0 | 0 | 0 |
+
+From backend with isolated variables set and fresh temporary directories per run:
+
+```powershell
+python manage.py check
+python manage.py makemigrations --check --dry-run
+python manage.py migrate --plan
+python manage.py migrate finance 0044 --noinput
+python manage.py migrate finance 0045 --noinput
+python -m pytest apps/finance apps/billing/test_invoice_items_api.py --reuse-db --tb=short --disable-warnings --basetemp="$t/tmpfinal272" --junitxml="$t/final272.xml"
+python -m pytest apps/billing apps/payments --ignore=apps/billing/test_invoice_items_api.py --reuse-db --tb=short --disable-warnings --basetemp="$t/tmplegacy" --junitxml="$t/legacy.xml"
+$env:FIN_POLICY_SMOKE="1"
+python finance_chrome_smoke.py
+```
+
+From frontend run `npm.cmd test -- src/features/payments src/features/billing finance` and `npm.cmd run build`. TypeScript and Vite production build passed with bundle-size warning. Scoped ESLint reported zero errors and one existing hook dependency warning at OperationalModuleWorkspace.tsx line 671. Scoped Ruff passed on Python files from the target commit plus mixed receipts, invoice item tests, Payments 0008 and the Chrome runner.
+
+Initial combined backend run recorded 209 passes, 58 failures and 29 setup errors out of 296 collected. Those are historical results. Final Finance passed 262/262, Billing 18/42 and Payments 0/13. Among the 37 failures, 20 explicitly report BILLING_TARIFF_APPROVAL_REQUIRED. The others involve rejected source events, replay and rollback expectations, invoice assembly, reconciliation and realtime delivery. Some scenarios fail at setup inside the test body before reaching the intended operation. Align synthetic contracts, approved test tariffs, episode evidence and payer prerequisites before diagnosing downstream regressions. Do not weaken production validation. No all-green release claim.
+
+### Browser and database boundaries
+
+Installed headless Chrome, served locally from the production bundle via backend/finance_chrome_smoke.py and frontend/e2e/finance-policy-isolated.mjs. Four Finance sessions and one Billing session. Draft add 201, release 200, server assertion of one remaining active line and 900 net. Missing AP posting shown. Mixed AR allocation 201, reversal 200 and persisted reversed allocation. Register initially 0/10 active. Proposal 201, five decisions 200, tax snapshot 201 then 200 on replay. Database asserted separate decision actors and one snapshot. Earlier attempts exposed stale labels, a missing test host, transaction scope, overlapping synthetic account codes and an ambiguous decision input. The final run passed after fixture isolation and proposal-specific selection. These results exclude unexercised browser actions listed in the audit.
+
+Django checks clean. Finance 0045 depends on 0044_source_reversal_evidence, changes kind choices and replaces the policy guard function, with reverse SQL restoring the earlier guard. No additional policy tables. Clean test installation succeeded. Local downgrade to 0044 and forward migration to 0045 preserved a synthetic mapping proposal, its UUID, terms and four events. No claim about downgrading populated register-only states. Payments 0008 aligns UUID and self-reference migration metadata without table rewrites. Global dry run detected no changes afterward.
+
+**FIN-022 = BLOCKED — PENDING FINANCE OWNER APPROVAL** for hospital activation. A synthetic register decision does not release operational mappings, limits or tax rules. The synthetic owner, legal reviewer, release grants and pricing permissions exist only in isolated fixtures. No production authority, tax classification or mapping was assigned.
+
+
+## Isolated regression and Chrome closure
+
+This supersedes earlier open regression and browser findings for FIN-003, FIN-021, FIN-022 and BIL-002 on `feature/finance-hrms-integration` at `ac718633afbbab35eab74af58a45e489e79d9ebe` plus local changes. See [the 37-case ledger](../intern3/BILLING_TEST_REPORT.md) for the selections and fixture changes. All 37 previously failing names passed. Unique passing results include 42 Billing, 13 Payments, 262 Finance, two selected IAM and 95 frontend tests. Other IAM and application suites are outside this count.
+
+| Requirement | Final isolated verification |
+| --- | --- |
+| BIL-002 | Chrome added and released a second encounter charge. Same-session API calls checked 1800 then 900 net, denied the wrong workspace (403), duplicate insertion (409) and post-finalization editing (409). Final status and one active item were checked directly on PostgreSQL. |
+| FIN-003 | Chrome allocated 30 beside a direct payment of 40, replayed the same allocation identity without changing the 30 outstanding, rejected a conflicting 29 and reversed the allocation. The reconciliation history displayed a rejected refund and the reversal. Partial and full cash refund processing, failed attempts and concurrency passed in backend tests. |
+| FIN-021 | Chrome found a missing AP posting and orphan journal. A persisted insurance claim settlement initially stayed pending without its mapping. After synthetic configuration, the UI retry processed it (200). A repeated session request was refused (404) and the database contained exactly one posted settlement journal. |
+| FIN-022 | The register began at 0 of 10 active. Four synthetic Finance sessions exercised submission, independent review, tax/legal review, owner decision and activation. The maker's approval attempt returned 403. Chrome showed decision history, compared active version 1 with draft version 2 and replayed the tax calculation with one stored snapshot. |
+
+Chrome used the installed browser in headless mode, local production bundle and synthetic PostgreSQL records via `FIN_POLICY_SMOKE=1` and `python finance_chrome_smoke.py`. Negative requests and revision creation used the authenticated browser context API. The remaining UI transitions were exercised via Playwright. Earlier attempts exposed an ambiguous history locator, an incorrect duplicate-response expectation and misplaced revision evidence. Final local log chrome15 passed. This verifies the listed scenarios only. No production acceptance, external integration certification or deployment permissions are implied.
+
+**FIN-022 = BLOCKED — PENDING FINANCE OWNER APPROVAL**. POL-001 through POL-010 remain pending for the hospital. No shared Neon or production data was accessed.

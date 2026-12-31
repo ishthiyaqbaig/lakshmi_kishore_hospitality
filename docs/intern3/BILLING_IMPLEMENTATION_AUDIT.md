@@ -64,3 +64,32 @@ The detailed matrix is in `INTERN_3_REQUIREMENT_TRACEABILITY_MATRIX.md`. Current
 4. **Configured packages and discounts:** add usable workflows only after authorized package definitions and discount authority are configured. No values or approval limits are inferred.
 5. **Finance handoff:** add a Finance-owned consumer, durable journal acknowledgement/reference, reconciliation and recovery only after approved source, tax, account mapping and posting policies exist. The current Billing event is a durable source contract only.
 6. **Acceptance evidence:** run backend Billing tests on isolated PostgreSQL and authenticated browser workflows. The current Windows environment has no usable pytest environment and Docker Engine access was denied, so these items remain unverified.
+
+
+## Verification follow-up at ac71863
+
+Branch `feature/finance-hrms-integration` at `ac718633afbbab35eab74af58a45e489e79d9ebe` plus unstaged fixes. This section supersedes earlier verification counts for the scoped workflows. Only synthetic data on loopback PostgreSQL 18 was used. Hospital policies POL-001 through POL-010 remain pending. No shared Neon or production access.
+
+| Scope | Technical status | Verified | Remaining evidence |
+| --- | --- | --- | --- |
+| BIL-002 | IMPLEMENTED — VERIFICATION PENDING | Same-patient second encounter required an exact synthetic release and independent authority. New line doubled 900 to 1800. Release restored 900. Concurrent appends returned 201 and 409 with one active addition. API tests cover patient, hospital, episode, finalized invoice, missing tariff and audit rollback. | Multi-admission acceptance, browser negative cases, finalized correction and the broader Billing regression suite. |
+
+### Billing evidence
+
+`backend/apps/billing/services.py` checks duplicates and missing tariff data before general eligibility. `corrections.py` directs journal corrections to the invoice credit or cancellation workflow. `test_invoice_items_api.py` seeds scoped permissions, explicit payer and tariff evidence and exercises invoice item append and removal under concurrent requests. The endpoints are `/api/v1/billing/invoices/{id}/items/` and `/api/v1/billing/invoices/{id}/draft-charges/`. `frontend/src/features/billing/BillingWorkspace.test.tsx` uses current pricing and draft controls. Chrome verification uses the same synthetic consolidation fixture as the API suite.
+
+
+## Isolated regression and Chrome closure
+
+This supersedes earlier open regression and browser findings for FIN-003, FIN-021, FIN-022 and BIL-002 on `feature/finance-hrms-integration` at `ac718633afbbab35eab74af58a45e489e79d9ebe` plus local changes. See [the 37-case ledger](../intern3/BILLING_TEST_REPORT.md) for the selections and fixture changes. All 37 previously failing names passed. Unique passing results include 42 Billing, 13 Payments, 262 Finance, two selected IAM and 95 frontend tests. Other IAM and application suites are outside this count.
+
+| Requirement | Final isolated verification |
+| --- | --- |
+| BIL-002 | Chrome added and released a second encounter charge. Same-session API calls checked 1800 then 900 net, denied the wrong workspace (403), duplicate insertion (409) and post-finalization editing (409). Final status and one active item were checked directly on PostgreSQL. |
+| FIN-003 | Chrome allocated 30 beside a direct payment of 40, replayed the same allocation identity without changing the 30 outstanding, rejected a conflicting 29 and reversed the allocation. The reconciliation history displayed a rejected refund and the reversal. Partial and full cash refund processing, failed attempts and concurrency passed in backend tests. |
+| FIN-021 | Chrome found a missing AP posting and orphan journal. A persisted insurance claim settlement initially stayed pending without its mapping. After synthetic configuration, the UI retry processed it (200). A repeated session request was refused (404) and the database contained exactly one posted settlement journal. |
+| FIN-022 | The register began at 0 of 10 active. Four synthetic Finance sessions exercised submission, independent review, tax/legal review, owner decision and activation. The maker's approval attempt returned 403. Chrome showed decision history, compared active version 1 with draft version 2 and replayed the tax calculation with one stored snapshot. |
+
+Chrome used the installed browser in headless mode, local production bundle and synthetic PostgreSQL records via `FIN_POLICY_SMOKE=1` and `python finance_chrome_smoke.py`. Negative requests and revision creation used the authenticated browser context API. The remaining UI transitions were exercised via Playwright. Earlier attempts exposed an ambiguous history locator, an incorrect duplicate-response expectation and misplaced revision evidence. Final local log chrome15 passed. This verifies the listed scenarios only. No production acceptance, external integration certification or deployment permissions are implied.
+
+**FIN-022 = BLOCKED — PENDING FINANCE OWNER APPROVAL**. POL-001 through POL-010 remain pending for the hospital. No shared Neon or production data was accessed.

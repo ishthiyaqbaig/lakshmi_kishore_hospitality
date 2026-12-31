@@ -1282,6 +1282,8 @@ def post_petty_cash_movement(*, movement, actor, request):
         raise ValidationError("Custodian assignment expired after preparation.")
     if movement.status != FinancePettyCashMovementStatus.APPROVED:
         raise ValidationError({"status": "Only Finance-approved movements can post."})
+    if actor.id in {movement.created_by_id, movement.department_approved_by_id, movement.finance_approved_by_id}:
+        raise ValidationError({"poster": "Poster must be independent of preparer and approvers."})
     policy = {}
     if movement.movement_type == FinancePettyCashMovementType.ISSUE:
         mandate = approval_limit(
@@ -1292,8 +1294,6 @@ def post_petty_cash_movement(*, movement, actor, request):
             movement.transaction_date, maker=movement.created_by_id,
         )
         policy = approval_evidence(mandate)
-    if actor.id in {movement.created_by_id, movement.department_approved_by_id, movement.finance_approved_by_id}:
-        raise ValidationError({"poster": "Poster must be independent of preparer and approvers."})
     fund_account = movement.fund.ledger_account
     if not fund_account or not fund_account.is_active or not fund_account.is_postable:
         raise ValidationError({"fund": "Configure an active postable petty-cash asset account before posting."})

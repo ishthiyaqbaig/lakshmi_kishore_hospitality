@@ -351,7 +351,7 @@ def test_ref_t01_to_t05_t07_t08_t12_to_t16_t18_to_t24_refund_lifecycle_and_recon
         == 400
     )
 
-    # REF-T15: Complete partial 200.00 refund via UPI (testing refund method differs from original Cash!)
+    # Reject a different method even when a reference is present.
     comp_res = bil_client.post(
         f"/api/v1/payments/refunds/{ref1['id']}/complete/",
         data={
@@ -361,6 +361,15 @@ def test_ref_t01_to_t05_t07_t08_t12_to_t16_t18_to_t24_refund_lifecycle_and_recon
         },
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"comp1-{uuid.uuid4()}",
+    )
+    assert comp_res.status_code == 409, comp_res.content
+    assert comp_res.json()["error"]["code"] == "REFUND_SOURCE"
+    assert Refund.objects.get(pk=ref1["id"]).status == RefundStatus.APPROVED
+    assert Invoice.objects.get(pk=inv["id"]).balance_due == Decimal("0.00")
+    comp_res = bil_client.post(
+        f"/api/v1/payments/refunds/{ref1['id']}/complete/",
+        data={"completion_confirmed": True, "refund_method": "cash"},
+        format="json", HTTP_IDEMPOTENCY_KEY=f"comp-original-{uuid.uuid4()}",
     )
     assert comp_res.status_code == 200, comp_res.content
     assert comp_res.json()["data"]["status"] == RefundStatus.COMPLETED
@@ -417,7 +426,7 @@ def test_ref_t01_to_t05_t07_t08_t12_to_t16_t18_to_t24_refund_lifecycle_and_recon
         HTTP_IDEMPOTENCY_KEY=f"ref-p3-{uuid.uuid4()}",
     ).json()["data"]
 
-    for rid, method, tref in ((r_p2["id"], "cash", ""), (r_p3["id"], "card", "POS-RFD-90")):
+    for rid, method, tref in ((r_p2["id"], "cash", ""), (r_p3["id"], "cash", "")):
         assert (
             fin_client.post(
                 f"/api/v1/payments/refunds/{rid}/approve/",
@@ -462,9 +471,9 @@ def test_ref_t01_to_t05_t07_t08_t12_to_t16_t18_to_t24_refund_lifecycle_and_recon
     assert sum_after["refunded_total"] == "500.00"
     assert sum_after["net_collected"] == "0.00"
     assert sum_after["methods"]["cash"]["amount"] == "500.00"
-    assert sum_after["refund_methods"]["upi"]["amount"] == "200.00"
-    assert sum_after["refund_methods"]["cash"]["amount"] == "150.00"
-    assert sum_after["refund_methods"]["card"]["amount"] == "150.00"
+    assert sum_after["refund_methods"]["upi"]["amount"] == "0.00"
+    assert sum_after["refund_methods"]["cash"]["amount"] == "500.00"
+    assert sum_after["refund_methods"]["card"]["amount"] == "0.00"
 
     # REF-T21: Record replacement full payment 500.00 -> invoice becomes PAID again
     rep_pay = _record_full_cash_payment(bil_client, inv["id"], amount="500.00")
@@ -559,6 +568,17 @@ def test_ref_t01_full_refund_and_t10_multi_role_user_cannot_self_approve_or_reje
                 approved_by=admin_user,
             )
 
+    from django.conf import settings
+
+    from apps.payments.models import CounterSession
+
+    CounterSession.objects.create(hospital=dept_bil.hospital, cashier=dual_user,
+                                  counter="DUAL", currency="INR", opening=0)
+    settings.BILLING_FINANCIAL_AUTHORITIES[str(dept_bil.hospital_id)][str(dual_user.pk)] = {
+        "approved": True, "reference": "synthetic", "actions": ["counter", "review_refund"],
+        "currency": "INR", "counters": ["DUAL"], "limits": {"review_refund": "500.00"},
+        "from": timezone.localdate().isoformat(), "until": timezone.localdate().isoformat(),
+    }
     dual_bil = _login_client("dual.finbil", password, "billing")
     dual_fin = _login_client("dual.finbil", password, "finance")
 
@@ -612,8 +632,16 @@ def test_ref_t01_full_refund_and_t10_multi_role_user_cannot_self_approve_or_reje
         ).status_code
         == 200
     )
+    # The independent cashier has no cash. Only the collecting counter holds the tender.
+    empty_counter = bil_client.post(
+        f"/api/v1/payments/refunds/{rid}/complete/",
+        data={"completion_confirmed": True, "refund_method": "cash"},
+        format="json", HTTP_IDEMPOTENCY_KEY=f"empty-counter-{uuid.uuid4()}",
+    )
+    assert empty_counter.status_code == 409
+    assert Refund.objects.get(pk=rid).status == RefundStatus.APPROVED
     assert (
-        bil_client.post(
+        dual_bil.post(
             f"/api/v1/payments/refunds/{rid}/complete/",
             data={"completion_confirmed": True, "refund_method": "cash"},
             format="json",
@@ -739,6 +767,7 @@ class ConcurrentRefundAndRealtimePGTests(TransactionTestCase):
             incoming: asyncio.Queue = asyncio.Queue()
             await incoming.put({"type": "websocket.connect"})
             sent: list[dict] = []
+            delivered = asyncio.Event()
             accepted = False
 
             async def receive():
@@ -752,6 +781,8 @@ class ConcurrentRefundAndRealtimePGTests(TransactionTestCase):
                 elif msg_type == "websocket.send":
                     frame = json.loads(message["text"])
                     sent.append(frame)
+                    if frame.get("event_type") == "refund.status_changed" and frame.get("status") == "approved":
+                        delivered.set()
                     if frame.get("event_type") == "workspace.ws.connected":
                         ready_evt.set()
 
@@ -771,7 +802,7 @@ class ConcurrentRefundAndRealtimePGTests(TransactionTestCase):
             task = asyncio.create_task(application(scope, receive, send))
             await asyncio.wait_for(ready_evt.wait(), timeout=5.0)
             await stop_evt.wait()
-            await asyncio.sleep(0.15)
+            await asyncio.wait_for(delivered.wait(), timeout=5)
             await incoming.put({"type": "websocket.disconnect", "code": 1000})
             await asyncio.wait_for(task, timeout=3.0)
             return accepted, sent
@@ -832,3 +863,10 @@ class ConcurrentRefundAndRealtimePGTests(TransactionTestCase):
             asyncio.run(_drive())
         finally:
             connections.close_all()
+
+
+@pytest.fixture(autouse=True)
+def scoped_contracts(settings):
+    settings.BILLING_POLICY = {}
+    settings.BILLING_FINANCIAL_AUTHORITIES = {}
+    settings.BILLING_TAX_BINDINGS = {}

@@ -18,6 +18,66 @@ from django.db import connection
 from django.utils import timezone
 
 
+def seed_recovery(context, bill):
+    """Create isolated, deliberately unresolved source evidence for the browser."""
+    from uuid import uuid4
+
+    from django.utils import timezone
+
+    from apps.billing.services import _persist_finance_invoice_outbox
+    from apps.finance.services import consume_settlement_outbox, create_journal_entry
+    from apps.finance.tests import _approve_and_post_entry, _synthetic_posting_mapping
+    from apps.insurance.models import (
+        InsuranceClaim,
+        InsuranceSettlement,
+        InsurerMaster,
+        PatientInsurancePolicy,
+    )
+    from apps.integration.models import IntegrationOutbox
+    from apps.patients.models import Patient
+    from apps.payments.models import Payment, Refund
+
+    h, actor = context.hospital, context.actor
+    day = date(2026, 8, 10)
+    token = uuid4().hex[:10]
+    patient = Patient.objects.create(pk=bill.patient_id, hospital=h, uhid=token, patient_type="temporary")
+    _persist_finance_invoice_outbox(invoice=bill, items=[], correlation_id=uuid4())
+    payment = Payment.objects.get(invoice=bill, amount=40)
+    Refund.objects.create(payment=payment, invoice=bill, patient_id=patient.pk, amount=5,
+        refund_number="WEB-REF-" + token, requested_at=timezone.now(), requested_by=actor,
+        status="rejected", rejected_by=context.reviewer, rejected_at=timezone.now(),
+        rejection_reason="Synthetic decline", reason="Browser history")
+    orphan = create_journal_entry(hospital_id=h.pk, actor=actor, request=None, data={
+        "entry_date": day, "period_id": context.period.pk, "entry_number": "WEB-ORPHAN",
+        "description": "Unlinked synthetic posting", "source_system": "FR-INS",
+        "source_reference": str(uuid4()), "lines": [
+            {"account_id": context.cash.pk, "debit": "1.00"},
+            {"account_id": context.revenue.pk, "credit": "1.00"}]})
+    _approve_and_post_entry(context, orphan)
+    common = dict(hospital=h, created_by=actor, updated_by=actor)
+    insurer = InsurerMaster.objects.create(**common, insurer_code=token, name="Synthetic insurer")
+    policy = PatientInsurancePolicy.objects.create(**common, patient=patient, insurer=insurer,
+        policy_record_number=token, policy_number=token, valid_from=day, valid_to=day+timedelta(days=1))
+    claim = InsuranceClaim.objects.create(**common, patient=patient, insurer=insurer, invoice=bill,
+        policy=policy, claim_number=token, claimed_amount=10)
+    event_id = uuid4()
+    settlement = InsuranceSettlement.objects.create(hospital=h, invoice=bill, insurer=insurer, claim=claim,
+        settlement_number="WEB-REC-" + token, approved_amount_snapshot=10, settled_amount=10,
+        payment_reference=token, settlement_date=day, settled_by=actor, outbox_event_id=event_id)
+    event = IntegrationOutbox.objects.create(event_id=event_id, event_type="ins.claim.settled.v1",
+        schema_version=1, aggregate_type="InsuranceSettlement", aggregate_id=settlement.pk,
+        occurred_at=timezone.now(), available_at=timezone.now(), correlation_id=uuid4(), payload={
+            "event_id": str(event_id), "source_module": "FR-INS", "hospital_id": str(h.pk),
+            "schema_version": 1, "settlement_id": str(settlement.pk), "claim_id": str(claim.pk),
+            "invoice_id": str(bill.pk), "settlement_number": settlement.settlement_number,
+            "settlement_date": day.isoformat(), "settled_amount": "10.00",
+            "tds_deducted_amount": "0.00", "disallowed_amount": "0.00", "currency": "INR"})
+    assert consume_settlement_outbox(event.pk) == "pending"
+    _synthetic_posting_mapping(hospital=h, source_system="FR-INS", component="settled_amount",
+                               debit_account=context.cash, credit_account=context.revenue)
+    return settlement
+
+
 def main():
     if (
         __name__ != "__main__"
@@ -233,7 +293,8 @@ def main():
             ][i]
         if policy_mode:
             permissions = [("finance_policy","view"),("period","view")] + [
-                [("finance_policy","configure"),("tax_register","view"),("tax_register","create"),("ap_invoice","view")],
+                [("journal_entry", "release"), ("receipt_allocation", "allocate"), ("subledger_allocation", "reverse"),
+                 ("debtor_account", "view"), ("voucher", "view"), ("report","view"),("journal_entry","view"),("ar_invoice","view"),("finance_policy","configure"),("tax_register","view"),("tax_register","create"),("ap_invoice","view")],
                 [("policy_review","approve"),("policy_activation","release")],
                 [("policy_legal","approve")],
                 [("policy_owner","approve")],
@@ -266,6 +327,36 @@ def main():
         tax_source = PayableInvoice.objects.create(hospital=h, supplier=fixture, invoice_number="WEB-TAX",
             invoice_date=today,due_date=today,amount=Decimal("107"),status="approved")
         settings.FINANCE_POLICY_AUTHORITIES, settings.FINANCE_TAX_SOURCES = synthetic(h, users, tax_source)
+        from apps.billing.test_invoice_items_api import synthetic_consolidation
+        from apps.finance.test_mixed_receipts import mixed_receipts
+
+        context = SimpleNamespace(
+            hospital=h, actor=users[2], reviewer=users[3],
+            period=FinancialPeriod.objects.create(hospital=h, name="Mixed receipts",
+                starts_on=date(2026, 2, 1), ends_on=date(2026, 12, 31), status="open"),
+            cash=FinanceAccount.objects.create(hospital=h, code="FIX-AR", name="Test control", account_type="asset"),
+            revenue=FinanceAccount.objects.create(hospital=h, code="FIX-REV", name="Test revenue", account_type="revenue"),
+        )
+        from django.db import transaction
+
+        with transaction.atomic():
+            bill, mixed_ar, receipt, _ = mixed_receipts(context, settings)
+            recovery = seed_recovery(context, bill)
+            os.environ.update(MIX_AR=str(mixed_ar.pk), MIX_RECEIPT=str(receipt.pk),
+                              RECOVERY=str(recovery.pk), MIX_NO=bill.invoice_number)
+
+        settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, "testserver"]
+        settings.BILLING_POLICY = {}
+        settings.BILLING_TAX_BINDINGS = {}
+        settings.BILLING_FINANCIAL_AUTHORITIES = {}
+        pw, _, staff, draft, _, extra, release, site, _ = synthetic_consolidation(settings, secrets.token_hex(3))
+        clerk = staff["invoice-item-billing"]
+        settings.BILLING_FINANCIAL_AUTHORITIES[site] = {
+            str(clerk.pk): {**release, "actions": ["consolidate"], "reference": "test"}
+        }
+        os.environ["BILL_ID"] = str(draft.pk)
+        os.environ.update(BILL_USER=clerk.username, BILL_PASS=pw, BILL_NO=draft.invoice_number,
+                          BILL_EXTRA=str(extra.pk))
         os.environ.update(FIX_AP=str(tax_source.pk),FIX_DATE=today.isoformat(),FIX_TERMS=json.dumps(terms()))
     cash = FinanceAccount.objects.create(
         hospital=h, code="FIX-A", name="Synthetic asset", account_type="asset"
@@ -373,38 +464,39 @@ def main():
         ORIGINAL=original,
     ).items():
         os.environ["FIX_" + key] = str(obj.pk)
-    ar = FinanceAccount.objects.create(
-        hospital=h, code="FIX-AR", name="Synthetic receivables", account_type="asset"
-    )
-    FinancePostingMapping.objects.create(
-        hospital=h,
-        source_system="FR-FIN",
-        component="ar_invoice",
-        debit_account=ar,
-        credit_account=rev,
-    )
-    for kind, party, debit, credit in [
-        ("payment", fixture.name, control, cash),
-        ("receipt", "Synthetic customer", cash, ar),
-    ]:
-        voucher = create_finance_voucher(
-            hospital_id=h.pk,
-            actor=users[0],
-            request=None,
-            data=dict(
-                voucher_number="TEST-" + kind,
-                voucher_type=kind,
-                voucher_date=date(2026, 12, 2),
-                period_id=active.pk,
-                counterparty=party,
-                payment_mode="manual reference",
-                purpose="Synthetic settlement",
-                amount=Decimal("0.01"),
-                debit_account_id=debit.pk,
-                credit_account_id=credit.pk,
-            ),
+    if not policy_mode:
+        ar = FinanceAccount.objects.create(
+            hospital=h, code="FIX-AR", name="Synthetic receivables", account_type="asset"
         )
-        _approve_and_post_voucher(ledger, voucher)
+        FinancePostingMapping.objects.create(
+            hospital=h,
+            source_system="FR-FIN",
+            component="ar_invoice",
+            debit_account=ar,
+            credit_account=rev,
+        )
+        for kind, party, debit, credit in [
+            ("payment", fixture.name, control, cash),
+            ("receipt", "Synthetic customer", cash, ar),
+        ]:
+            voucher = create_finance_voucher(
+                hospital_id=h.pk,
+                actor=users[0],
+                request=None,
+                data=dict(
+                    voucher_number="TEST-" + kind,
+                    voucher_type=kind,
+                    voucher_date=date(2026, 12, 2),
+                    period_id=active.pk,
+                    counterparty=party,
+                    payment_mode="manual reference",
+                    purpose="Synthetic settlement",
+                    amount=Decimal("0.01"),
+                    debit_account_id=debit.pk,
+                    credit_account_id=credit.pk,
+                ),
+            )
+            _approve_and_post_voucher(ledger, voucher)
     app = get_wsgi_application()
     root = Path("../frontend/dist").resolve()
 
@@ -443,6 +535,15 @@ def main():
         result = subprocess.run(["node", f"e2e/{script}.mjs"], cwd="../frontend", timeout=240)
         server.shutdown()
         if policy_mode and result.returncode == 0:
+            recovery.refresh_from_db()
+            assert recovery.finance_posting_status == "posted"
+            assert JournalEntry.objects.filter(hospital=h, source_system="FR-INS",
+                                               source_reference=str(recovery.pk), status="posted").count() == 1
+            assert SubledgerAllocation.objects.get(receivable_invoice=mixed_ar).reversed_at
+            draft.refresh_from_db()
+            assert draft.status == "final"
+            assert draft.net_amount == 900 and draft.items.filter(is_active=True).count() == 1
+            assert draft.items.filter(charge_request=extra, is_active=False).exists()
             snap = FinanceTaxSnapshot.objects.get(hospital=h)
             assert snap.source_id == tax_source.pk and snap.result["payable"] == "105.00"
             assert list(FinancePolicyEvent.objects.filter(proposal=snap.proposal).values_list(
