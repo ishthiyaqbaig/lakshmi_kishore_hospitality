@@ -1426,7 +1426,8 @@ def test_rpt_financial_reconciliation_and_double_counting_prevention():
     )
     assert resp.status_code == 200, _err_ctx(resp)
     d = _data(resp)
-    assert d["source_status"] == ReportSourceStatus.COMPLETE
+    assert d["source_status"] == ReportSourceStatus.PARTIAL
+    assert d["finance_ledger"]["provisional_statements"]["pnl_status"] == "provisional"
     assert d["revenue"]["finalized_invoice_count"] == 3
     assert d["revenue"]["net_billed_inr"] == "2100.00"
     assert d["revenue"]["uninvoiced_pending_charges"]["net_amount_inr"] == "250.00"
@@ -1451,11 +1452,23 @@ def test_rpt_financial_reconciliation_and_double_counting_prevention():
     assert rcv["settled_claims_pending_billing_reconciliation_inr"] == "500.00"
     assert rcv["unclaimed_patient_receivables_inr"] == "600.00"
     assert rcv["net_total_receivables_inr"] == "1400.00"
+    reconciliation = fin_client.get(
+        f"/api/v1/reports/reconciliation/?date_from={target_d}&date_to={target_d}"
+    )
+    assert reconciliation.status_code == 200, _err_ctx(reconciliation)
+    totals = _data(reconciliation)["source_totals"]
+    assert totals["billing_finalized_invoices"] == 3
+    assert totals["billing_net_billed_inr"] == "2100.00"
+    assert totals["payments_gross_collected_inr"] == "200.00"
+    assert totals["payments_net_collected_inr"] == pay_svc_summary["net_collected"]
+    assert totals["receivables_net_total_inr"] == "1400.00"
+    assert totals["pending_fr_fin_settlement_postings"] == 1
+    assert _data(reconciliation)["discrepancies"]
 
-    # Expenses explicitly unavailable
-    assert d["expenses"]["status"] == "unavailable"
+    # Installed Finance with no posted expense lines must not imply zero spend.
+    assert d["expenses"]["status"] == "unmapped_or_no_posted_gl"
     assert d["expenses"]["total_expenses_inr"] is None
-    assert "FR-FIN" in d["expenses"]["missing_modules"]
+    assert d["expenses"]["posted_expense_line_count"] == 0
 
 
 @pytest.mark.django_db
@@ -1922,41 +1935,40 @@ def test_regional_report_export_uses_hospital_template_for_pdf_and_xlsx():
 @pytest.mark.django_db
 def test_rpt_doctor_status_and_ordering_filters_and_validation():
     env = _setup_rpt_env()
-    fx = env["fx"]
-    hosp = env["hosp"]
-    dept1 = fx["dept1"]
-    dept2 = fx["dept2"]
-    doc1 = fx["doc1"]
-    doc2 = fx["doc2"]
-
-    p1 = Patient.objects.create(
-        hospital=hosp,
-        uhid="UHID-FLT-001",
-        first_name="Asha",
-        last_name="Rao",
-        gender="female",
-        date_of_birth=date(1990, 5, 1),
-        phone="+919900010001",
-    )
+    doc1, doc2 = env["doc_profile_1"], env["doc_profile_2"]
+    p1, p2 = env["patient_1"], env["patient_2"]
+    target_d = date(2026, 6, 15)
+    in_win_dt = timezone.make_aware(datetime(2026, 6, 15, 10))
     Appointment.objects.create(
-        department=dept1,
-        doctor=doc1,
+        appointment_number=f"APT-RPT-1-{uuid.uuid4().hex[:6]}",
         patient=p1,
-        appointment_date=date(2026, 6, 15),
-        start_time=dt_time(10, 0),
-        end_time=dt_time(10, 15),
+        doctor=env["doc_profile_1"],
+        department=env["opd_dept"],
+        schedule=env["sched_1"],
+        service=env["svc_gen"],
+        service_code=env["svc_gen"].service_code,
+        appointment_date=target_d,
+        start_at=in_win_dt,
+        end_at=in_win_dt + timedelta(minutes=15),
+        visit_type=VisitType.NEW,
+        booking_source=BookingSource.COUNTER,
         status=AppointmentStatus.COMPLETED,
     )
     Appointment.objects.create(
-        department=dept2,
-        doctor=doc2,
-        patient=p1,
-        appointment_date=date(2026, 6, 15),
-        start_time=dt_time(11, 0),
-        end_time=dt_time(11, 15),
+        appointment_number=f"APT-RPT-2-{uuid.uuid4().hex[:6]}",
+        patient=p2,
+        doctor=env["doc_profile_2"],
+        department=env["cardio_dept"],
+        schedule=env["sched_2"],
+        service=env["svc_card"],
+        service_code=env["svc_card"].service_code,
+        appointment_date=target_d,
+        start_at=in_win_dt + timedelta(minutes=15),
+        end_at=in_win_dt + timedelta(minutes=30),
+        visit_type=VisitType.FOLLOW_UP,
+        booking_source=BookingSource.PORTAL,
         status=AppointmentStatus.CANCELLED,
     )
-
     c_admin = env["client_for"](env["adm_user"], env["adm_grant"])
     # RPT-038: doctor_id filters before aggregation
     r_doc1 = c_admin.get(
@@ -1978,11 +1990,13 @@ def test_rpt_doctor_status_and_ordering_filters_and_validation():
     assert r_bad_st.status_code == 400
 
     # RPT-041: allowlisted ordering & rejection of arbitrary ORM traversal
-    r_ord = c_admin.get(
+    _grant_perm(env["roles"]["R-02"], "FR-RPT", "patient_drilldown", PermissionAction.VIEW)
+    authorized = env["client_for"](env["dir_user"], env["dir_grant"])
+    r_ord = authorized.get(
         "/api/v1/reports/patient-drilldown/?date_from=2026-06-01&date_to=2026-06-30&ordering=uhid"
     )
     assert r_ord.status_code == 200
-    r_bad_ord = c_admin.get(
+    r_bad_ord = authorized.get(
         "/api/v1/reports/patient-drilldown/?date_from=2026-06-01&date_to=2026-06-30&ordering=hospital__id"
     )
     assert r_bad_ord.status_code == 400
@@ -2011,7 +2025,7 @@ def test_rpt_expense_lifecycle_and_finance_ledger_reporting():
     )
 
     env = _setup_rpt_env()
-    hosp = env["hosp"]
+    hosp = env["hospital"]
     c_fin = env["client_for"](env["fin_user"], env["fin_grant"])
 
     FinanceExpenseDraft.objects.create(
@@ -2025,18 +2039,16 @@ def test_rpt_expense_lifecycle_and_finance_ledger_reporting():
 
     fy = FiscalYear.objects.create(
         hospital=hosp,
-        code="FY26",
         name="FY 2026",
-        start_date=date(2026, 4, 1),
-        end_date=date(2027, 3, 31),
+        starts_on=date(2026, 4, 1),
+        ends_on=date(2027, 3, 31),
     )
     fp = FinancialPeriod.objects.create(
         hospital=hosp,
         fiscal_year=fy,
-        code="2026-06",
         name="June 2026",
-        start_date=date(2026, 6, 1),
-        end_date=date(2026, 6, 30),
+        starts_on=date(2026, 6, 1),
+        ends_on=date(2026, 6, 30),
     )
     exp_acct = FinanceAccount.objects.create(
         hospital=hosp,
@@ -2058,12 +2070,24 @@ def test_rpt_expense_lifecycle_and_finance_ledger_reporting():
         period=fp,
         entry_date=date(2026, 6, 15),
         description="Posted expense entry",
-        status=JournalEntryStatus.POSTED,
+        status=JournalEntryStatus.DRAFT,
+        created_by_id=env["fin_user"].id,
         total_debit=Decimal("1200.00"),
         total_credit=Decimal("1200.00"),
     )
     JournalLine.objects.create(entry=je, account=exp_acct, debit=Decimal("1200.00"), credit=Decimal("0.00"))
     JournalLine.objects.create(entry=je, account=cash_acct, debit=Decimal("0.00"), credit=Decimal("1200.00"))
+
+    from apps.finance.services import (
+        approve_journal_entry,
+        post_journal_entry,
+        submit_journal_entry,
+    )
+
+    args = {"hospital_id": hosp.pk, "entry_id": je.pk, "request": None}
+    submit_journal_entry(**args, actor=env["fin_user"])
+    approve_journal_entry(**args, actor=env["dir_user"])
+    post_journal_entry(**args, actor=env["fin_user"])
 
     r_exp = c_fin.get("/api/v1/reports/finance-expenses/?date_from=2026-06-01&date_to=2026-06-30")
     assert r_exp.status_code == 200
@@ -2080,3 +2104,43 @@ def test_rpt_expense_lifecycle_and_finance_ledger_reporting():
     assert tb["is_balanced"] is True
     assert tb["posted_debit_total_inr"] == "1200.00"
     assert fin_data["finance_ledger"]["provisional_statements"]["pnl_status"] == "provisional"
+
+
+@pytest.mark.django_db
+def test_rpt_scoped_maintenance_room_and_medication_sources():
+    from types import SimpleNamespace
+
+    from apps.assets.models import Asset, AssetCategory, MaintenancePlan
+    from apps.operation_theatre.models import OtRoom
+    from apps.reporting.services import (
+        build_asset_maintenance_report,
+        build_nursing_mar_report,
+        build_ot_utilization_report,
+    )
+
+    env = _setup_rpt_env()
+    hospital = env["hospital"]
+    today = timezone.now().astimezone(IST_ZONE).date()
+    start = datetime.combine(today, dt_time.min, tzinfo=IST_ZONE)
+    options = dict(actor=SimpleNamespace(hospital=hospital), department=env["opd_dept"],
+                   start_date=today, end_date=today, start_dt=start, end_dt=start + timedelta(days=1))
+    category = AssetCategory.objects.create(code="RPT-FIX", name="Report equipment")
+    for index, department in enumerate((env["opd_dept"], env["cardio_dept"])):
+        key = f"FIX-{index}"
+        asset = Asset.objects.create(category=category, name=key, asset_tag_number=key,
+                                     asset_code=key, current_department=department)
+        for offset in (-1, 0, 7, 8):
+            MaintenancePlan.objects.create(
+                asset=asset, plan_code=f"{key}-{offset}", title=key,
+                next_due_date=today + timedelta(days=offset),
+            )
+        OtRoom.objects.create(
+            hospital=hospital, department=department, room_code=key, name=key,
+            created_by=env["admin_user"], updated_by=env["admin_user"],
+        )
+    alerts = build_asset_maintenance_report(**options)
+    assert alerts["assets"]["total_assets"] == 1
+    assert alerts["maintenance_alerts"]["overdue_maintenance_plans"] == 1
+    assert alerts["maintenance_alerts"]["upcoming_maintenance_plans_7d"] == 2
+    assert build_ot_utilization_report(**options)["ot_rooms"]["active_rooms"] == 1
+    assert build_nursing_mar_report(**options)["medication_administration"] == {"total": 0, "by_status": {}}

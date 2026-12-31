@@ -128,6 +128,9 @@ def _seed_invoice_item_context(suffix=""):
     )
     from django.conf import settings
 
+    from .synthetic_contracts import release_exempt_tax
+
+    release_exempt_tax(hospital)
     service.tax_code = "SYN"
     service.save(update_fields=["tax_code"])
     tariff = Tariff.objects.create(
@@ -766,6 +769,10 @@ def test_billing_records_and_mutations_are_isolated_by_hospital_and_audited():
         department=department_b,
     )
     from django.conf import settings
+
+    from .synthetic_contracts import release_exempt_tax
+
+    release_exempt_tax(hospital_b)
     service_b.tax_code = "SYN"
     service_b.save(update_fields=["tax_code"])
     tariff_b = Tariff.objects.create(

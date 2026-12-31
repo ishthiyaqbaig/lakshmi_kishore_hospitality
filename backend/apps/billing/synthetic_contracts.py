@@ -15,10 +15,25 @@ from apps.patients.models import Patient
 from .models import OutpatientPayerSelection
 
 
-def release_tariffs(*services):
+def release_exempt_tax(site):
     if os.getenv("NEXTCARE_TEST_MODE") != "isolated" or settings.DATABASES["default"]["HOST"] != "postgres-test":
         raise RuntimeError("Isolated test database required")
+    from apps.finance.models import FinanceTaxConfiguration
+
+    FinanceTaxConfiguration.objects.get_or_create(
+        hospital=site, tax_code="SYN",
+        defaults={
+            "tax_name": "Synthetic exempt fixture", "rate_percent": 0, "tax_category": "exempt",
+            "effective_from": timezone.localdate() - timedelta(days=1),
+            "is_hospital_approved": True, "approved_at": timezone.now(),
+            "approved_by_id": uuid.uuid4(),
+        },
+    )
+
+
+def release_tariffs(*services):
     site = services[0].department.hospital
+    release_exempt_tax(site)
     key = str(site.pk)
     price = getattr(settings, "BILLING_POLICY", {}).get(key, {}).get("tariffs", {}).copy()
     tax = getattr(settings, "BILLING_TAX_BINDINGS", {}).get(key, {}).copy()

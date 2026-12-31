@@ -1,4 +1,5 @@
 from drf_spectacular.utils import extend_schema
+from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
 
 from apps.common.queries import paginate_queryset
@@ -228,7 +229,7 @@ class GovBeneficiaryExternalVerifyView(APIView):
                 request,
                 beneficiary_id=beneficiary_id,
                 error_code=exc.code,
-                error_message=str(exc.detail),
+                error_message=exc.message,
             )
             raise
         return api_success({"verified": True}, request=request)
@@ -663,7 +664,20 @@ class GovAuthorizationResubmitView(APIView):
         return api_success(GovSchemeAuthSerializer(obj).data, request=request)
 
 
+class UtilizationCSVRenderer(JSONRenderer):
+    """Allow CSV negotiation. The view streams successful exports as HttpResponse."""
+
+    format = "csv"
+    media_type = "text/csv"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        if renderer_context and renderer_context["response"].status_code >= 400:
+            renderer_context["response"]["Content-Type"] = "application/json"
+        return super().render(data, accepted_media_type, renderer_context)
+
+
 class GovSchemeUtilizationExportView(APIView):
+    renderer_classes = [JSONRenderer, UtilizationCSVRenderer]
     permission_classes = [GovSchemePortalPermission]
     audit_resource_type = "GovSchemeClaim"
     required_permissions = [("FR-GOV", "report", PermissionAction.VIEW)]

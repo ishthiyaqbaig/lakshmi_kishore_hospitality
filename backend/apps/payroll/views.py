@@ -316,7 +316,7 @@ class EmployeePayrollProfileListCreateView(APIView):
         hospital_id = request_hospital_id(request)
         qs = EmployeePayrollProfile.objects.select_related(
             "employee", "employee__department"
-        ).filter(employee__hospital_id=hospital_id)
+        ).filter(employee__department__hospital_id=hospital_id)
         q = request.query_params.get("search")
         if q:
             qs = qs.filter(
@@ -336,6 +336,8 @@ class EmployeePayrollProfileListCreateView(APIView):
     )
     def post(self, request):
         ser = EmployeePayrollProfileSerializer(data=request.data)
+        field = ser.fields["employee"]
+        field.queryset = field.queryset.filter(department__hospital_id=request_hospital_id(request))
         ser.is_valid(raise_exception=True)
         instance = EmployeePayrollProfile(
             **ser.validated_data,
@@ -375,7 +377,7 @@ class EmployeePayrollProfileDetailPatchView(APIView):
         hospital_id = request_hospital_id(request)
         obj = (
             EmployeePayrollProfile.objects.select_related("employee", "employee__department")
-            .filter(id=profile_id, employee__hospital_id=hospital_id)
+            .filter(id=profile_id, employee__department__hospital_id=hospital_id)
             .first()
         )
         if obj is None:
@@ -386,12 +388,15 @@ class EmployeePayrollProfileDetailPatchView(APIView):
         hospital_id = request_hospital_id(request)
         obj = (
             EmployeePayrollProfile.objects.select_related("employee", "employee__department")
-            .filter(id=profile_id, employee__hospital_id=hospital_id)
+            .filter(id=profile_id, employee__department__hospital_id=hospital_id)
             .first()
         )
         if obj is None:
             raise NotFound("EmployeePayrollProfile not found.")
         ser = EmployeePayrollProfileSerializer(obj, data=request.data, partial=True)
+        # A profile's historical payments cannot move to a different employee.
+        field = ser.fields["employee"]
+        field.queryset = field.queryset.filter(pk=obj.employee_id, department__hospital_id=hospital_id)
         ser.is_valid(raise_exception=True)
         for k, v in ser.validated_data.items():
             setattr(obj, k, v)

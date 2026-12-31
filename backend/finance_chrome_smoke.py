@@ -127,7 +127,6 @@ def main():
         FinancePettyCashCustodianAssignment,
         FinancePettyCashFund,
         FinancePettyCashMovement,
-        FinancePostingMapping,
         FinanceVoucher,
         FinancialPeriod,
         JournalEntry,
@@ -140,6 +139,7 @@ def main():
         _finance_dashboard_api_client,
         _posted_invoice_test_journal,
         _synthetic_expense_authority,
+        _synthetic_posting_mapping,
         create_finance_voucher,
     )
     from apps.iam.models import User
@@ -300,12 +300,19 @@ def main():
                 [("policy_owner","approve")],
             ][i]
         _finance_dashboard_api_client(user=u, hospital=h, extra_permissions=permissions)
+    if not (expense_mode or policy_mode):
+        from apps.finance.tests import _synthetic_approval_limit
+
+        _synthetic_approval_limit(settings, h, users[1], "financial_adjustment")
     os.environ["SYNTH_PASS"] = password
     fixture = Supplier.objects.create(
         hospital=h, supplier_code=secrets.token_hex(6), name="Synthetic vendor", payment_terms_days=14
     )
     order = PurchaseOrder.objects.create(supplier=fixture, created_by=users[0])
+    from apps.procurement.models import ApHandoffStatus
+
     source_invoice = SupplierInvoice.objects.create(
+        ap_handoff_status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION,
         hospital=h, supplier=fixture, purchase_order=order, invoice_number="WEB-IMPORT",
         invoice_date=date(2026, 12, 2), submitted_amount=Decimal("25.00"),
         match_status="exact_match", recorded_by=users[0],
@@ -373,7 +380,7 @@ def main():
     control = FinanceAccount.objects.create(
         hospital=h, code="FIX-L", name="Synthetic control", account_type="liability"
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=h,
         source_system="FR-FIN",
         component="ap_invoice",
@@ -444,6 +451,12 @@ def main():
         code="PC",
         name="Synthetic petty cash",
     )
+    if not (expense_mode or policy_mode):
+        FinancePettyCashMovement.objects.create(
+            hospital=h, fund=fund, period=active, transaction_date=date(2026, 12, 1),
+            movement_type="replenishment", amount=Decimal("1.00"), status="posted",
+            counterpart_account=cash, description="Synthetic prior funding", created_by_id=users[0].pk,
+        )
     custodian = FinancePettyCashCustodianAssignment.objects.create(
         hospital=h,
         fund=fund,
@@ -468,7 +481,7 @@ def main():
         ar = FinanceAccount.objects.create(
             hospital=h, code="FIX-AR", name="Synthetic receivables", account_type="asset"
         )
-        FinancePostingMapping.objects.create(
+        _synthetic_posting_mapping(
             hospital=h,
             source_system="FR-FIN",
             component="ar_invoice",
@@ -587,7 +600,7 @@ def main():
                 adjustment.adjustment_journal.status == "posted"
                 and adjustment.posted_by_id == users[2].id
             )
-            movement = FinancePettyCashMovement.objects.get(fund=fund)
+            movement = FinancePettyCashMovement.objects.get(fund=fund, movement_type="settlement")
             assert (
                 movement.status == "posted"
                 and movement.journal_entry.status == "posted"

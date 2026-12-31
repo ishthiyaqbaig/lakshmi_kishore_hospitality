@@ -639,7 +639,6 @@ describe("BillingWorkspace (Portal 14)", () => {
   it("finalizes a draft invoice via confirmation dialog and guards duplicate submit (A2-04)", async () => {
     const draftInvoice = {
       id: "inv-a2-1",
-      pricing: { ready: true, net: "500.00" },
       invoice_number: "INV-2026-001050",
       pricing: {ready:true, revision:"synthetic-reviewed-revision", net:"500.00"},
       patient_id: sampleCharge.patient_id,

@@ -5,7 +5,7 @@ import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { DashboardLanguage } from "@/lib/i18n/translations";
-import { getInsuranceClaim, listInsuranceClaims, listInsurancePreAuthorizations, runInsuranceAction } from "./api";
+import { getInsuranceClaimReconciliation, getInsuranceClaimStatusReport, getInsuranceClaim, listInsuranceClaims, listInsurancePreAuthorizations, runInsuranceAction } from "./api";
 import type { InsuranceClaim, InsurancePreAuthorization } from "./types";
 
 const COPY = {
@@ -35,6 +35,105 @@ const STATUS_COPY: Record<DashboardLanguage, Record<string, string>> = {
 };
 const labelStatus = (status: string, language: DashboardLanguage) => STATUS_COPY[language][status] ?? status.replaceAll("_", " ");
 const statusTone = (status: string) => ["approved", "settled", "closed", "partially_approved"].includes(status) ? "ok" : ["rejected", "cancelled"].includes(status) ? "error" : ["draft", "query_raised", "requested"].includes(status) ? "warn" : "neutral";
+
+function ReconcileClaim({id}: {id: string}) {
+  const [result, setResult] = useState<Awaited<ReturnType<typeof getInsuranceClaimReconciliation>>>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function load() {
+    setResult(undefined);
+    setBusy(true);
+    setFailed(false);
+    try {
+      setResult(await getInsuranceClaimReconciliation(id));
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section className="space-y-2">
+    <Button type="button" variant="secondary" disabled={busy} onClick={load}>
+      {busy ? "Reconciling..." : "Reconcile with invoice"}
+    </Button>
+    {failed && <p role="alert">Unable to reconcile this claim. Check access and retry.</p>}
+    {result && <>
+      <h4>{result.invoice_number} / {result.currency} / {result.reconciliation_status.replaceAll("_", " ")}</h4>
+      <dl className="grid gap-3 sm:grid-cols-3">
+        {Object.entries({
+          "Invoice total": result.invoice_net_amount,
+          "Invoice balance": result.invoice_balance_due,
+          "Net patient payments": result.net_patient_payments,
+          "Copay outstanding": result.copay_outstanding,
+          "Payer approved": result.approved_amount,
+          "Payer settled": result.settled_amount,
+          "TDS deducted": result.tds_deducted_amount,
+          "Disallowed": result.disallowed_amount,
+          "Insurer receivable": result.insurer_receivable_outstanding,
+          "Unreconciled": result.residual_unreconciled_balance,
+        }).map(([label, amount]) => <div key={label}><dt>{label}</dt><dd>{amount}</dd></div>)}
+      </dl>
+      {result.reconciliation_status === "shortfall_or_pending_bil_adjustment" &&
+        <p role="status">Review the shortfall with Billing before allocating a balance to the patient.</p>}
+    </>}
+  </section>;
+}
+
+function ClaimSummary() {
+  const [report, setReport] = useState<Awaited<ReturnType<typeof getInsuranceClaimStatusReport>>>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const invalid = Boolean(start || end) && (!start || !end || start > end);
+  async function refresh() {
+    setBusy(true);
+    setFailed(false);
+    setReport(undefined);
+    try {
+      setReport(await getInsuranceClaimStatusReport(start ? {expiry_from: start, expiry_to: end} : undefined));
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section className="space-y-2">
+    <fieldset disabled={busy} className="flex flex-wrap gap-3 text-sm">
+      <legend>Optional policy expiry period. Claim totals cover all dates.</legend>
+      <label>From <input type="date" value={start} onChange={e => {setStart(e.target.value); setReport(undefined);}} /></label>
+      <label>Through <input type="date" value={end} onChange={e => {setEnd(e.target.value); setReport(undefined);}} /></label>
+    </fieldset>
+    {invalid && <p role="alert">Enter both dates in chronological order.</p>}
+    <Button disabled={busy || invalid} onClick={refresh}>{busy ? "Loading..." : "Run hospital claims report"}</Button>
+    {failed && <p role="alert">Claims report unavailable. Check report access and retry.</p>}
+    {report && <div className="overflow-x-auto">
+      <p>Approved {report.approved_amount} / Settled {report.settled_amount}</p>
+      <table className="w-full text-left"><thead><tr>
+        <th>Status</th><th>Claims</th><th>Claimed</th><th>Receivable</th>
+      </tr></thead><tbody>{report.by_status.map(row => <tr key={row.status}>
+        <th scope="row">{row.status}</th><td>{row.count}</td>
+        <td>{row.claimed_amount}</td><td>{row.receivable_amount}</td>
+      </tr>)}</tbody><tfoot><tr><th>Total</th><td>{report.total_claims}</td>
+        <td>{report.claimed_amount}</td><td>{report.receivable_amount}</td></tr></tfoot></table>
+      {(["by_insurer", "by_tpa"] as const).map(group => <table key={group} className="mt-4 w-full text-left">
+        <caption>{group === "by_insurer" ? "Claims by insurer" : "Claims by TPA"}</caption>
+        <thead><tr><th>Provider</th><th>Claims</th><th>Claimed</th><th>Settled</th><th>Disallowed</th><th>Receivable</th></tr></thead>
+        <tbody>{report[group].map(row => <tr key={row.id ?? "none"}>
+          <th scope="row">{row.name}</th><td>{row.count}</td><td>{row.claimed}</td>
+          <td>{row.settled}</td><td>{row.disallowed}</td><td>{row.outstanding}</td>
+        </tr>)}</tbody>
+      </table>)}
+      {report.policy_expiries && <div className="mt-4">
+        <h3>Policy expiries by date and status</h3>
+        {!report.policy_expiries.length && <p>No policies expire in this period.</p>}
+        {report.policy_expiries.map(row => <p key={row.valid_to + row.status}>
+          {row.valid_to} / {row.status} / {row.count}
+        </p>)}
+      </div>}
+    </div>}
+  </section>;
+}
 
 export function InsuranceWorkspace({ activeTab, language, onNavigateTab }: { activeTab: string; language: DashboardLanguage; onNavigateTab: (tab: string) => void }) {
   const t = COPY[language];
@@ -111,6 +210,7 @@ export function InsuranceWorkspace({ activeTab, language, onNavigateTab }: { act
     </Card>
     {error && <p className="text-sm text-red-700" role="alert">{t.error}</p>}
     {activeTab === "Overview" ? <Card className="space-y-4">
+      <ClaimSummary key={loading ? "refresh" : "ready"} />
       <div><h2 className="text-lg font-semibold">{t.overview}</h2><p className="text-sm text-muted">{t.stale}</p></div>
       <div className="grid gap-3 sm:grid-cols-3">{[[t.open, openCount], [t.submitted, submittedCount], [t.approved, approvedCount]].map(([label, value]) => <div className="rounded-lg border border-line p-4" key={String(label)}><p className="text-sm text-muted">{label}</p><p className="mt-1 text-2xl font-semibold">{value}</p></div>)}</div>
       <div className="flex flex-wrap gap-2"><Button onClick={() => onNavigateTab("Claims")}>{t.overviewAction}</Button><Button variant="secondary" onClick={() => onNavigateTab("Authorizations")}>{t.preauthAction}</Button></div>
@@ -122,6 +222,7 @@ export function InsuranceWorkspace({ activeTab, language, onNavigateTab }: { act
         {filteredClaims.length ? <div className="overflow-x-auto"><table className="w-full min-w-[850px] text-left text-sm"><thead><tr className="border-b border-line">{[t.claimNumber, t.patient, t.insurer, t.invoice, t.amount, t.submittedAt, t.status].map((label) => <th className="p-2" key={label}>{label}</th>)}</tr></thead><tbody>{filteredClaims.map((claim) => <tr className={`border-b border-line ${selected?.id === claim.id ? "bg-canvas" : ""}`} key={claim.id}><td className="p-2"><button className="font-medium text-primary hover:underline" onClick={() => void openClaim(claim.id)}>{claim.claim_number}</button></td><td className="p-2">{claim.patient_uhid}</td><td className="p-2">{claim.insurer_code}</td><td className="p-2">{claim.invoice_number}</td><td className="p-2">{currency(claim.claimed_amount)}</td><td className="p-2">{claim.submitted_at ? new Date(claim.submitted_at).toLocaleDateString(language === "ur" ? "ur-IN" : language === "hi" ? "hi-IN" : language === "te" ? "te-IN" : "en-IN", { timeZone: "Asia/Kolkata" }) : "—"}</td><td className="p-2"><StatusBadge label={labelStatus(claim.status, language)} tone={statusTone(claim.status)} /></td></tr>)}</tbody></table></div> : <EmptyState title={t.claims} description={t.emptyClaims} />}
       </Card>
       {selected && <Card className="space-y-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-lg font-semibold">{t.details}: {selected.claim_number}</h3><p className="text-sm text-muted">{selected.patient_uhid} · {selected.insurer_code} · {selected.is_cashless ? t.careType : t.reimbursement}</p></div><StatusBadge label={labelStatus(selected.status, language)} tone={statusTone(selected.status)} /></div>
+        <ReconcileClaim key={selected.id + ":" + selected.version} id={selected.id} />
         <div className="grid gap-4 md:grid-cols-3"><div className="rounded-lg border border-line p-3"><h4 className="font-medium">{t.invoiceDependency}</h4><p className="mt-1 text-sm">{selected.invoice_number}</p><p className="mt-2 text-xs text-muted">{t.invoiceNote}</p></div><div className="rounded-lg border border-line p-3"><h4 className="font-medium">{t.preauthDependency}</h4>{selectedPreauth ? <><p className="mt-1 text-sm">{selectedPreauth.preauth_number} · {labelStatus(selectedPreauth.status, language)}</p><p className="mt-1 text-xs text-muted">{selectedPreauth.insurer_auth_reference || t.notLinked}</p></> : <p className="mt-1 text-sm text-muted">{t.notLinked}</p>}</div><div className="rounded-lg border border-line p-3"><h4 className="font-medium">{t.amount}</h4><p className="mt-1 text-lg font-semibold">{currency(selected.claimed_amount)}</p><p className="text-xs text-muted">{t.approvedAmount}: {currency(selected.approved_amount)}</p></div></div>
         <div className="grid gap-5 md:grid-cols-2"><section><h4 className="mb-2 font-medium">{t.documents}</h4>{selected.documents.length ? <ul className="space-y-2">{selected.documents.map((document) => <li className="rounded border border-line p-3 text-sm" key={document.id}><strong>{document.document_number}</strong> · {document.title}<span className="block text-xs text-muted">{document.document_category} · {document.file_name || "—"}</span></li>)}</ul> : <p className="text-sm text-muted">{t.noDocuments}</p>}</section><section><h4 className="mb-2 font-medium">{t.settlement}</h4>{selected.settlement ? <div className="space-y-1 text-sm"><p><strong>{selected.settlement.settlement_number}</strong> · {selected.settlement.settlement_date}</p><p>{t.approvedAmount}: {currency(selected.settlement.approved_amount_snapshot)}</p><p>{t.amount}: {currency(selected.settlement.settled_amount)}</p><StatusBadge label={labelStatus(selected.settlement.finance_posting_status, language)} tone={statusTone(selected.settlement.finance_posting_status)} /></div> : <p className="text-sm text-muted">{t.noSettlement}</p>}{selected.rejection_reason && <p className="mt-3 text-sm"><strong>{t.rejectionReason}:</strong> {selected.rejection_reason}</p>}</section></div>
         <div className="flex flex-wrap gap-2"><p className="w-full text-xs text-muted">Record hospital-side workflow actions only. Payer responses must be verified from the payer; this screen does not transmit data externally.</p>{selected.status === "draft" && <Button onClick={() => void act(`/insurance/claims/${selected.id}/submit/`, { notes: "Submitted through authorized hospital workflow." })}>Submit claim</Button>}{["submitted", "under_review", "resubmitted"].includes(selected.status) && <Button onClick={() => { const decision = window.prompt("Record verified payer decision: approved, query_raised, or rejected"); if (["approved", "query_raised", "rejected"].includes(decision || "")) void act(`/insurance/claims/${selected.id}/review/`, { decision, approved_amount: decision === "approved" ? selected.claimed_amount : "0.00", patient_copay_amount: "0.00", disallowed_amount: "0.00", reason_or_notes: "Operator recorded verified payer response." }); }}>Record verified payer response</Button>}{selected.status === "query_raised" && <Button variant="secondary" onClick={() => { const notes = window.prompt("Required resubmission notes"); if (notes?.trim()) void act(`/insurance/claims/${selected.id}/resubmit/`, { notes: notes.trim() }); }}>Resubmit claim</Button>}{selected.status === "approved" && !selected.settlement && <Button variant="secondary" onClick={() => { const amount = askAmount("Verified settled amount", selected.approved_amount); const reference = amount === null ? null : window.prompt("Payer remittance reference"); const settlementDate = reference ? window.prompt("Payer settlement date (YYYY-MM-DD)") : null; if (amount !== null && reference?.trim() && settlementDate?.trim()) void act(`/insurance/claims/${selected.id}/settle/`, { settled_amount: amount, tds_deducted_amount: "0.00", disallowed_amount: selected.disallowed_amount, payment_reference: reference.trim(), settlement_date: settlementDate.trim() }); }}>Record verified settlement</Button>}</div>

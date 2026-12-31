@@ -2769,7 +2769,7 @@ def update_treatment_package(
     )
     pkg_uuid = parse_uuid_or_404(package_id, "GovTreatmentPackage")
     obj = (
-        GovTreatmentPackage.objects.select_for_update()
+        GovTreatmentPackage.objects.select_for_update(of=("self",))
         .select_related("scheme_info", "linked_service")
         .filter(id=pkg_uuid, hospital=actor.hospital)
         .first()
@@ -2886,7 +2886,7 @@ def resubmit_scheme_authorization(
     )
     auth_uuid = parse_uuid_or_404(auth_id, "GovSchemeAuthorization")
     obj = (
-        GovSchemeAuthorization.objects.select_for_update()
+        GovSchemeAuthorization.objects.select_for_update(of=("self",))
         .select_related("patient", "scheme_info", "beneficiary", "package")
         .filter(id=auth_uuid, hospital=actor.hospital)
         .first()

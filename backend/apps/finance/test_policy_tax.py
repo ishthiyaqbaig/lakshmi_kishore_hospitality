@@ -530,6 +530,7 @@ def test_procurement_tax_and_acknowledged_gl(setup, settings):
         invoice_number=ap.invoice_number,
         invoice_date=ap.invoice_date,
         submitted_amount=110,
+        ap_handoff_status="pending_finance_integration",
         match_status="exact_match",
         recorded_by=actor,
     )

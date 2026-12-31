@@ -174,7 +174,13 @@ def test_payroll_approval_creates_one_accounting_batch_per_hospital():
         second_hospital.id,
     }
     assert all(batch.total_debit == batch.total_credit for batch in batches)
-    assert all(len(batch.journal_lines) == 2 for batch in batches)
+    for batch in batches:
+        lines = {line["mapping_key"]: line for line in batch.journal_lines}
+        assert len(batch.journal_lines) == 3
+        assert set(lines) == {"gross_expense", "salary_payable", "statutory_payable"}
+        assert Decimal(lines["gross_expense"]["debit"]) == batch.total_debit
+        assert Decimal(lines["statutory_payable"]["credit"]) == batch.total_debit / 10
+        assert Decimal(lines["salary_payable"]["credit"]) == batch.total_debit * Decimal("0.9")
 
 
 def _create_prl_context():
@@ -568,6 +574,41 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
     }
     assert all("account_code" not in line for line in batch.journal_lines)
 
+    # Exercise the actual attendance-derived batch, including both statutory components.
+    from apps.finance.models import (
+        AccountType,
+        FinanceAccount,
+        FinancialPeriod,
+        JournalEntry,
+    )
+    from apps.finance.services import post_payroll_accounting_batch
+    from apps.finance.tests import _synthetic_posting_mapping
+
+    site = batch.hospital
+    FinancialPeriod.objects.create(
+        hospital=site, name="Test March", starts_on=period.start_date, ends_on=period.end_date,
+    )
+    expense = FinanceAccount.objects.create(
+        hospital=site, code="TEST-PRL-D", name="Synthetic expense", account_type=AccountType.EXPENSE,
+    )
+    liability = FinanceAccount.objects.create(
+        hospital=site, code="TEST-PRL-C", name="Synthetic payable", account_type=AccountType.LIABILITY,
+    )
+    for line in batch.journal_lines:
+        _synthetic_posting_mapping(
+            hospital=site, source_system="FR-PRL", component=line["mapping_key"],
+            debit_account=expense, credit_account=liability,
+        )
+    posting = {"hospital_id": site.pk, "batch_id": batch.pk, "actor": ctx["checker"], "request": None}
+    entry = post_payroll_accounting_batch(**posting)
+    assert entry.total_debit == entry.total_credit == batch.total_debit
+    assert post_payroll_accounting_batch(**posting).pk == entry.pk
+    assert JournalEntry.objects.filter(
+        hospital=site, source_system="FR-PRL", source_reference=batch.batch_reference, status="posted",
+    ).count() == 1
+    batch.refresh_from_db()
+    assert batch.status == AccountingBatchStatus.POSTED
+
     # 6. Payment & duplicate-payment prevention
     pay_resp = checker_client.post(
         "/api/v1/payroll/payments/",
@@ -575,6 +616,34 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
         format="json",
     )
     assert pay_resp.status_code == 201, pay_resp.data
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    from apps.reporting.services import (
+        build_attendance_summary_report,
+        build_hr_summary_report,
+        build_payroll_summary_report,
+    )
+
+    def report_window(start, end):
+        return {
+            "actor": SimpleNamespace(hospital=site), "department": ctx["dept_med"],
+            "start_date": start, "end_date": end,
+            "start_dt": timezone.make_aware(datetime.combine(start, time.min)),
+            "end_dt": timezone.make_aware(datetime.combine(end + timedelta(days=1), time.min)),
+        }
+
+    march = report_window(period.start_date, period.end_date)
+    assert build_hr_summary_report(**march)["headcount"]["total_employees"] >= 1
+    assert build_attendance_summary_report(**march)["attendance"]["total_records"] == 1
+    assert build_payroll_summary_report(**march)["payroll_register"]["net_payable_inr"] == str(rec.net_pay)
+    payment = PayrollPayment.objects.get(payroll_record=rec)
+    paid = report_window(payment.payment_date, payment.payment_date)
+    disbursed = build_payroll_summary_report(**paid)["disbursements"]
+    assert disbursed["payment_count"] == 1
+    assert disbursed["total_disbursed_inr"] == str(payment.amount)
+    previous = payment.payment_date - timedelta(days=1)
+    assert build_payroll_summary_report(**report_window(previous, previous))["disbursements"]["payment_count"] == 0
     dup_pay = checker_client.post(
         "/api/v1/payroll/payments/",
         {"payroll_record_id": str(rec.id)},
@@ -668,8 +737,24 @@ def test_prl_blocks_unapproved_leave_and_enforces_self_payslip_isolation():
 @pytest.mark.django_db
 def test_payroll_records_payslip_payments_and_register_are_hospital_scoped():
     """PRL-006/010/011/013: Payroll records, payslips, payments & register must enforce hospital isolation."""
-    _create_prl_context()
+    ctx = _create_prl_context()
     maker_client = _login_client("prl_maker", "hrms")
+    EmployeePayrollProfile.objects.create(employee=ctx["emp1"], payroll_code="PRL-001")
+    structure = SalaryStructure.objects.create(
+        code="STR-GEN", name="General", effective_from=date(2026, 1, 1)
+    )
+    compensation = maker_client.post(
+        "/api/v1/payroll/compensations/",
+        {
+            "employee_id": str(ctx["emp1"].id),
+            "salary_structure_id": str(structure.id),
+            "base_monthly_salary": "30000.00",
+            "effective_from": "2026-04-01",
+        },
+        format="json",
+    )
+
+    assert compensation.status_code == 201, compensation.data
     period = PayrollPeriod.objects.create(
         code=f"2026-05-{uuid.uuid4().hex[:4]}",
         name="May 2026",
@@ -686,6 +771,7 @@ def test_payroll_records_payslip_payments_and_register_are_hospital_scoped():
     rec = PayrollEmployeeRecord.objects.filter(payroll_run_id=run_id).first()
     assert rec is not None
 
+    UserRole.objects.filter(user=ctx["maker"], role__code="PRL-MAKER").update(department=ctx["dept_med"])
     other_hospital = HospitalProfile.objects.create(
         hospital_code=f"PRL-H-{uuid.uuid4().hex[:6]}",
         hospital_name="Foreign Payroll Hospital",
@@ -704,7 +790,7 @@ def test_payroll_records_payslip_payments_and_register_are_hospital_scoped():
         is_staff=True,
         is_active=True,
     )
-    maker_role = Role.objects.get(code="PRL_MAKER")
+    maker_role = Role.objects.get(code="PRL-MAKER")
     hrms_ws = Workspace.objects.get(slug="hrms")
     ur = UserRole.objects.create(
         user=other_user,
@@ -719,7 +805,17 @@ def test_payroll_records_payslip_payments_and_register_are_hospital_scoped():
         valid_from=timezone.now(),
         approved_by=other_user,
     )
-    foreign_client = _login_client(other_user.username, "StrongPass123!", "hrms")
+    foreign_client = _login_client(other_user.username, "hrms")
+    profiles = "/api/v1/payroll/profiles/"
+    profile = EmployeePayrollProfile.objects.get(employee=ctx["emp1"])
+    assert maker_client.get(profiles, {"search": profile.payroll_code}).status_code == 200
+    assert maker_client.get(f"{profiles}{profile.pk}/").status_code == 200
+    assert foreign_client.get(f"{profiles}{profile.pk}/").status_code == 404
+    assert foreign_client.get(profiles).data["data"] == []
+    rejected = foreign_client.post(
+        profiles, {"employee": str(ctx["emp2"].pk), "payroll_code": "FOREIGN"}, format="json"
+    )
+    assert rejected.status_code == 400 and not EmployeePayrollProfile.objects.filter(payroll_code="FOREIGN").exists()
     assert foreign_client.get("/api/v1/payroll/records/").json()["data"] == []
     assert foreign_client.get(f"/api/v1/payroll/records/{rec.id}/payslip.pdf").status_code == 404
     assert foreign_client.get("/api/v1/payroll/payments/").json()["data"] == []

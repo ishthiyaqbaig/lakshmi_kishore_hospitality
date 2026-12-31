@@ -2613,6 +2613,7 @@ export function FinanceAccountingWorkspace({
 
       {activeSection === "Contra Vouchers" && !loading && (
         <FinanceContraVoucherDraftWorkspace
+          canSubmit={allowed(permissions, "voucher", "submit")}
           canView={allowed(permissions, "journal_entry", "view")}
           canCreate={allowed(permissions, "journal_entry", "create")}
           canEdit={allowed(permissions, "journal_entry", "update")}
@@ -2726,40 +2727,6 @@ export function FinanceAccountingWorkspace({
         />
       )}
 
-      {activeSection === "Accounts Receivable" && !loading && (
-        <FinanceSubledgerPanel
-          side="ar"
-          canViewInvoices={allowed(permissions, "ar_invoice", "view")}
-          canViewParties={allowed(permissions, "debtor_account", "view")}
-          canCreateParty={allowed(permissions, "debtor_account", "create")}
-          canCreate={allowed(permissions, "ar_invoice", "create")}
-          canApprove={allowed(permissions, "ar_invoice", "approve")}
-          canReport={allowed(permissions, "report", "view")}
-          canAllocate={allowed(permissions, "receipt_allocation", "allocate")}
-          canSubmit={allowed(permissions, "ar_invoice", "submit")}
-          canReject={allowed(permissions, "ar_invoice", "reject")}
-          canPost={allowed(permissions, "ar_invoice", "release")}
-          canCancel={allowed(permissions, "ar_invoice", "cancel")}
-          canReverseAllocation={allowed(permissions, "subledger_allocation", "reverse")}
-        />
-      )}
-      {activeSection === "Accounts Payable" && !loading && (
-        <FinanceSubledgerPanel
-          side="ap"
-          canViewInvoices={allowed(permissions, "ap_invoice", "view")}
-          canViewParties={allowed(permissions, "supplier_invoice", "view")}
-          canCreateParty={false}
-          canCreate={allowed(permissions, "ap_invoice", "create")}
-          canApprove={allowed(permissions, "ap_invoice", "approve")}
-          canReport={allowed(permissions, "report", "view")}
-          canAllocate={allowed(permissions, "payment_allocation", "allocate")}
-          canSubmit={allowed(permissions, "ap_invoice", "submit")}
-          canReject={allowed(permissions, "ap_invoice", "reject")}
-          canPost={allowed(permissions, "ap_invoice", "release")}
-          canCancel={allowed(permissions, "ap_invoice", "cancel")}
-          canReverseAllocation={allowed(permissions, "subledger_allocation", "reverse")}
-        />
-      )}
       {activeSection === "Posting Mappings" && !loading && (
         <div className="space-y-4">
           {allowed(permissions, "report", "view") && <InventoryEventReview />}

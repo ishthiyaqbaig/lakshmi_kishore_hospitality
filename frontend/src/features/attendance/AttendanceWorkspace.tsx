@@ -127,6 +127,7 @@ export function AttendanceWorkspace({
   const [assignmentsPage, setAssignmentsPage] = useState<PageMeta>(null);
   const [corrections, setCorrections] = useState<AttendanceCorrection[]>([]);
   const [report, setReport] = useState<AttendanceReport | null>(null);
+  const [unavailable, setUnavailable] = useState<string[]>([]);
   const [employees, setEmployees] = useState<HrEmployeeSummary[]>([]);
   const [departments, setDepartments] = useState<HrDepartment[]>([]);
 
@@ -218,8 +219,8 @@ export function AttendanceWorkspace({
           month,
           ...reportFilters,
         }),
-        fetchAllEmployees(),
-        fetchAdminDepartments(),
+        fetchAllEmployees().catch(() => null),
+        fetchAdminDepartments().catch(() => null),
         typeof fetchHolidays === "function"
           ? Promise.resolve(fetchHolidays()).catch(() => ({
               data: [] as Array<Record<string, unknown>>,
@@ -235,9 +236,13 @@ export function AttendanceWorkspace({
       setAssignmentsPage(pagination(assignmentsResponse));
       setCorrections(correctionsResponse.data);
       setReport(reportResponse.data);
-      setEmployees(employeeRows.filter((employee) => employee.is_active));
+      setUnavailable([
+        ...(employeeRows === null ? ["employee directory"] : []),
+        ...(departmentResponse === null ? ["department directory"] : []),
+      ]);
+      setEmployees((employeeRows ?? []).filter((employee) => employee.is_active));
       setDepartments(
-        departmentResponse.filter((department) => department.is_active),
+        (departmentResponse ?? []).filter((department) => department.is_active),
       );
     } catch (err) {
       setError(extractHrError(err));
@@ -676,6 +681,7 @@ export function AttendanceWorkspace({
         <StatusBadge label="HRMS · scoped access" tone="neutral" />
       </Card>
 
+      {unavailable.length > 0 && <p role="status">Unavailable lists: {unavailable.join(", ")}. Check access or refresh.</p>}
       {error && <ErrorState message={error} onRetry={() => void refresh()} />}
       {feedback && (
         <Card

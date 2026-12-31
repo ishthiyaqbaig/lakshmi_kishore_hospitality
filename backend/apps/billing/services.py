@@ -1114,6 +1114,11 @@ def consume_billing_charge_requested_event(
 
                         try:
                             with transaction.atomic():
+                                charge_tax = _resolve_charge_tax_amount(
+                                    hospital_id=charge_hospital.pk,
+                                    tax_code=cleaned["tax_code"] or tariff.service.tax_code,
+                                    taxable_amount=net_amount,
+                                )
                                 charge = BillingChargeRequest.objects.create(
                                     patient_id=cleaned["patient_id"],
                                     hospital=charge_hospital,
@@ -1132,19 +1137,8 @@ def consume_billing_charge_requested_event(
                                     unit_price=tariff.unit_price,
                                     discount_amount=cleaned["discount_amount"],
                                     tax_code=cleaned["tax_code"] or tariff.service.tax_code,
-                                    tax_amount=_resolve_charge_tax_amount(
-                                        hospital_id=tariff.hospital_id,
-                                        tax_code=cleaned["tax_code"] or tariff.service.tax_code,
-                                        taxable_amount=net_amount,
-                                    ),
-                                    net_amount=(
-                                        net_amount
-                                        + _resolve_charge_tax_amount(
-                                            hospital_id=tariff.hospital_id,
-                                            tax_code=cleaned["tax_code"] or tariff.service.tax_code,
-                                            taxable_amount=net_amount,
-                                        )
-                                    ).quantize(Decimal("0.01")),
+                                    tax_amount=charge_tax,
+                                    net_amount=(net_amount + charge_tax).quantize(Decimal("0.01")),
                                     currency="INR",
                                     status=BillingChargeStatus.PENDING,
                                     performed_at=cleaned["performed_at"],
@@ -1433,6 +1427,11 @@ def create_manual_charge(
 
     try:
         with transaction.atomic():
+            charge_tax = _resolve_charge_tax_amount(
+                hospital_id=hospital_id,
+                tax_code=tariff.service.tax_code,
+                taxable_amount=net_amount,
+            )
             charge = BillingChargeRequest.objects.create(
                 patient_id=validated_data["patient_id"],
                 hospital_id=hospital_id,
@@ -1454,19 +1453,8 @@ def create_manual_charge(
                 unit_price=tariff.unit_price,
                 discount_amount=discount_amount,
                 tax_code=tariff.service.tax_code,
-                tax_amount=_resolve_charge_tax_amount(
-                    hospital_id=tariff.hospital_id,
-                    tax_code=tariff.service.tax_code,
-                    taxable_amount=net_amount,
-                ),
-                net_amount=(
-                    net_amount
-                    + _resolve_charge_tax_amount(
-                        hospital_id=tariff.hospital_id,
-                        tax_code=tariff.service.tax_code,
-                        taxable_amount=net_amount,
-                    )
-                ).quantize(Decimal("0.01")),
+                tax_amount=charge_tax,
+                net_amount=(net_amount + charge_tax).quantize(Decimal("0.01")),
                 currency="INR",
                 status=BillingChargeStatus.PENDING,
                 performed_at=performed_at,

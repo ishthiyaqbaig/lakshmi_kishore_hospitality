@@ -1484,12 +1484,15 @@ def reverse_payment(
     request=None,
 ) -> Payment:
     """Reverse a completed payment and restore invoice paid/balance amounts (PAY-013)."""
-    payment = (
-        Payment.objects.select_for_update()
-        .select_related("invoice")
-        .filter(id=payment_id, invoice__hospital_id=hospital_id)
-        .first()
-    )
+    from .models import CounterSession
+
+    invoice_id = Payment.objects.filter(
+        pk=payment_id, invoice__hospital_id=hospital_id
+    ).values_list("invoice_id", flat=True).first()
+    if invoice_id is None:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Payment was not found.", status_code=404)
+    invoice, payments, refunds = _lock_invoice_payments_and_refunds(invoice_id)
+    payment = next((p for p in payments if str(p.pk) == str(payment_id)), None)
     if payment is None:
         raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Payment was not found.", status_code=404)
     if payment.status != PaymentStatus.COMPLETED:
@@ -1510,13 +1513,23 @@ def reverse_payment(
             message="Payment collector cannot reverse their own payment.",
             status_code=403,
         )
-    invoice = Invoice.objects.select_for_update().get(id=payment.invoice_id)
-    new_paid = max(Decimal("0.00"), (invoice.paid_amount - payment.amount).quantize(Decimal("0.01")))
-    invoice.paid_amount = new_paid
-    invoice.balance_due = max(Decimal("0.00"), (invoice.net_amount - new_paid).quantize(Decimal("0.01")))
-    if invoice.status in (InvoiceStatus.PAID, InvoiceStatus.PART_PAID):
-        invoice.status = InvoiceStatus.PART_PAID if new_paid > Decimal("0.00") else InvoiceStatus.FINAL
-    invoice.save(update_fields=["paid_amount", "balance_due", "status", "updated_at"])
+    if payment.counter_session_id and not CounterSession.objects.select_for_update().filter(
+        pk=payment.counter_session_id, hospital_id=hospital_id, closed=None
+    ).exists():
+        raise NextCareApiError(code="COUNTER_CLOSED", message="Cannot change a closed counter.", status_code=409)
+    _, _, net, outstanding = _reconcile_invoice_net_and_outstanding(
+        invoice=invoice, payments=payments, refunds=refunds
+    )
+    if (invoice.status not in (InvoiceStatus.PAID, InvoiceStatus.PART_PAID)
+            or invoice.balance_due != outstanding or outstanding < 0 or net < payment.amount):
+        raise NextCareApiError(
+            code="INVOICE_BALANCE_RECONCILIATION_REQUIRED",
+            message="Reconcile the invoice before reversing this payment.",
+            status_code=409,
+        )
+    invoice.balance_due = outstanding + payment.amount
+    invoice.status = InvoiceStatus.PART_PAID if invoice.balance_due < adjusted_net(invoice) else InvoiceStatus.FINAL
+    invoice.save(update_fields=["balance_due", "status", "updated_at"])
 
     payment.status = PaymentStatus.REVERSED
     payment.save(update_fields=["status", "updated_at"])
@@ -1594,7 +1607,7 @@ def apply_advance_to_invoice(
     actor_user,
     request=None,
 ) -> dict[str, Any]:
-    """Apply an active patient advance deposit against an open invoice (PAY-008 / BIL-016)."""
+    """Validate a legacy deposit without bypassing reviewed allocation (PAY-008 / BIL-016)."""
     dep = PatientAdvanceDeposit.objects.select_for_update().filter(
         id=advance_id, hospital_id=hospital_id
     ).first()
@@ -1618,36 +1631,10 @@ def apply_advance_to_invoice(
     if amount > invoice.balance_due:
         raise NextCareApiError(code="VALIDATION_ERROR", message="Applied amount exceeds invoice balance_due.", status_code=400)
 
-    dep.balance_remaining = (dep.balance_remaining - amount).quantize(Decimal("0.01"))
-    if dep.balance_remaining == Decimal("0.00"):
-        dep.status = AdvanceDepositStatus.EXHAUSTED
-    dep.save(update_fields=["balance_remaining", "status", "updated_at"])
-
-    invoice.paid_amount = (invoice.paid_amount + amount).quantize(Decimal("0.01"))
-    invoice.balance_due = max(Decimal("0.00"), (invoice.net_amount - invoice.paid_amount).quantize(Decimal("0.01")))
-    invoice.status = InvoiceStatus.PAID if invoice.balance_due == Decimal("0.00") else InvoiceStatus.PART_PAID
-    invoice.save(update_fields=["paid_amount", "balance_due", "status", "updated_at"])
-
-    record_audit_event(
-        request=request,
-        actor_user=actor_user,
-        action="payment.advance_applied",
-        module_code="FR-PAY",
-        resource_type="PatientAdvanceDeposit",
-        resource_id=dep.id,
-        outcome=AuditOutcome.SUCCESS,
-        after_snapshot={
-            "receipt_number": dep.receipt_number,
-            "invoice_number": invoice.invoice_number,
-            "applied_amount": str(amount),
-            "advance_balance_remaining": str(dep.balance_remaining),
-            "invoice_balance_due": str(invoice.balance_due),
-        },
+    # Legacy deposits lack the confirmed tender and reviewer evidence consumed by
+    # Billing entries. Do not spend the wallet or bypass the reviewed register.
+    raise NextCareApiError(
+        code="ADVANCE_REVIEW_REQUIRED",
+        message="Reconcile this deposit to a confirmed receipt and submit an advance through Billing for review.",
+        status_code=409,
     )
-    return {
-        "advance_id": str(dep.id),
-        "advance_balance_remaining": str(dep.balance_remaining),
-        "invoice_id": str(invoice.id),
-        "invoice_balance_due": str(invoice.balance_due),
-        "invoice_status": invoice.status,
-    }

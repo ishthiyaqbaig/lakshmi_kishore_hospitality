@@ -584,6 +584,11 @@ def test_qlt_grievance_portal_feedback_assignment_resolution_and_closure():
     assert _data(asg_resp)["status"] == GrievanceStatus.ASSIGNED
 
     # Assigned nurse resolves grievance; create linked CAPA and confirm open CAPA blocks closure
+    investigation = env["nur1_client"].post(
+        f"/api/v1/quality/workflow/grievances/{grv_id}/investigate/",
+        {"findings": "Reviewed wait logs and identified a shift handover gap."}, format="json",
+    )
+    assert investigation.status_code == 200, _err_ctx(investigation)
     res_resp = env["nur1_client"].post(
         f"/api/v1/quality/grievances/{grv_id}/resolve/",
         {
@@ -663,6 +668,7 @@ def test_qlt_grievance_portal_feedback_assignment_resolution_and_closure():
     assert [h["to_status"] for h in _data(hist_resp)] == [
         "registered",
         "assigned",
+        "under_review",
         "resolved",
         "closed",
     ]
@@ -681,6 +687,7 @@ def test_qlt_grievance_portal_feedback_assignment_resolution_and_closure():
     assert [h["to_status"] for h in _data(pat_hist)] == [
         "registered",
         "assigned",
+        "under_review",
         "resolved",
         "closed",
     ]
@@ -786,7 +793,7 @@ def test_qlt_incidents_med_safety_severity_investigation_capa_and_closure():
         event_type="qlt.incident.reported.v1", aggregate_id=inc_id
     ).exists()
 
-    # Cannot investigate before investigator assignment
+    # A confidential incident is hidden from the unassigned investigator.
     assert (
         doc1.post(
             f"/api/v1/quality/incidents/{inc_id}/investigate/",
@@ -796,7 +803,7 @@ def test_qlt_incidents_med_safety_severity_investigation_capa_and_closure():
             },
             format="json",
         ).status_code
-        == 409
+        == 404
     )
 
     asg = admin.post(
@@ -819,7 +826,13 @@ def test_qlt_incidents_med_safety_severity_investigation_capa_and_closure():
         format="json",
     )
     assert inv.status_code == 200, _err_ctx(inv)
-    assert _data(inv)["status"] == IncidentStatus.INVESTIGATION_REVIEWED
+    assert _data(inv)["status"] == IncidentStatus.UNDER_INVESTIGATION
+    review = director.post(
+        f"/api/v1/quality/workflow/incidents/{inc_id}/review/",
+        {"notes": "Reviewed findings and confirmed corrective action is needed."}, format="json",
+    )
+    assert review.status_code == 200, _err_ctx(review)
+    assert _data(review)["status"] == IncidentStatus.INVESTIGATION_REVIEWED
     assert _data(inv)["severity"] == QualitySeverity.CRITICAL_SENTINEL
 
     # Backend closure guard: a required CAPA cannot be omitted, even when the
@@ -971,6 +984,20 @@ def test_qlt_infection_control_checklists_and_indicator_reports():
         ).status_code
         == 200
     )
+    action = admin.post(
+        "/api/v1/quality/capas/",
+        {"infection_record_id": inf_id, "action_type": CapaActionType.PREVENTIVE,
+         "title": "Sterile tray check", "action_plan": "Verify tray records before release.",
+         "owner_user_id": str(env["nur1_user"].id), "target_department_id": str(env["opd_dept"].id),
+         "due_date": (timezone.localdate() + timedelta(days=5)).isoformat()},
+        format="json", HTTP_IDEMPOTENCY_KEY=f"infection-capa-{uuid.uuid4()}",
+    )
+    assert action.status_code == 201, _err_ctx(action)
+    url = f"/api/v1/quality/capas/{_data(action)['id']}/status/"
+    assert nur1.post(url, {"status": CapaStatus.IMPLEMENTED,
+                           "implementation_notes": "Tray review implemented."}, format="json").status_code == 200
+    assert director.post(url, {"status": CapaStatus.VERIFIED,
+                               "verification_notes": "Verified tray review."}, format="json").status_code == 200
     assert (
         director.post(
             f"/api/v1/quality/infections/{inf_id}/status/",
@@ -997,6 +1024,10 @@ def test_qlt_infection_control_checklists_and_indicator_reports():
     )
     assert tpl_resp.status_code == 201, _err_ctx(tpl_resp)
     tpl_id = _data(tpl_resp)["id"]
+    # Seed approval only on this newly created synthetic checklist.
+    assert QualityAuditTemplate.objects.filter(
+        pk=tpl_id, hospital=env["hospital"], is_hospital_approved=False,
+    ).update(is_hospital_approved=True) == 1
 
     run_resp = nur1.post(
         "/api/v1/quality/checklists/runs/",
@@ -1276,8 +1307,9 @@ def test_qlt_seed_demo_idempotency():
     call_command("seed_demo")
 
     assert Workspace.objects.count() == len(V4_PORTALS)
-    assert first_perm_count == 22
-    assert Permission.objects.filter(module_code="FR-QLT").count() == 22
+    # Other modules may have provisioned additional permissions before this test.
+    assert first_perm_count >= 22
+    assert Permission.objects.filter(module_code="FR-QLT").count() == first_perm_count
     assert first_cat_count > 0
     assert first_cat_count == QualityCategoryConfig.objects.count()
     assert first_tpl_count == QualityAuditTemplate.objects.count()

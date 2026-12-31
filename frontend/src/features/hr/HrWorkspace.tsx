@@ -89,21 +89,23 @@ export function HrWorkspace({
   const [typeCode, setTypeCode] = useState("");
   const [typeName, setTypeName] = useState("");
 
+  const [departmentUnavailable, setDepartmentUnavailable] = useState(false);
   const loadMastersAndOverview = useCallback(async () => {
     try {
       const [ov, exp, depts, desigs, types] = await Promise.all([
         fetchHrOverview(),
         fetchExpiringCredentials(30),
-        fetchAdminDepartments(),
+        fetchAdminDepartments().catch(() => null),
         fetchDesignations(),
         fetchEmploymentTypes(),
       ]);
       setOverview(ov);
       setExpiringCreds(exp);
-      setDepartments(depts);
+      setDepartmentUnavailable(depts === null);
+      setDepartments(depts ?? []);
       setDesignations(desigs);
       setEmploymentTypes(types);
-      setRegDept((prev) => prev || depts[0]?.id || "");
+      setRegDept((prev) => depts?.some((d) => d.id === prev) ? prev : depts?.[0]?.id ?? "");
       setRegDesig((prev) => prev || desigs[0]?.id || "");
       setRegEmpType((prev) => prev || types[0]?.id || "");
     } catch (err) {
@@ -135,13 +137,14 @@ export function HrWorkspace({
     }
   }, [searchQuery, deptFilter, statusFilter, page]);
 
+  const showHr = activeTab !== "Attendance" && activeTab !== "Payroll";
   useEffect(() => {
-    void loadMastersAndOverview();
-  }, [loadMastersAndOverview]);
+    if (showHr) void loadMastersAndOverview();
+  }, [loadMastersAndOverview, showHr]);
 
   useEffect(() => {
-    void loadEmployees();
-  }, [loadEmployees]);
+    if (showHr) void loadEmployees();
+  }, [loadEmployees, showHr]);
 
   const handleRegisterEmployee = async (e: FormEvent) => {
     e.preventDefault();
@@ -405,6 +408,7 @@ export function HrWorkspace({
         )}
       </div>
 
+      {departmentUnavailable && <p role="status">Department directory unavailable. Registration requires department access.</p>}
       {error && <ErrorState message={error} onRetry={loadEmployees} />}
       {feedback && (
         <Card className="border-emerald-300 bg-emerald-50 text-sm text-emerald-900">

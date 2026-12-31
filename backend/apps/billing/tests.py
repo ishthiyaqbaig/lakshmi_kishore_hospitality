@@ -51,9 +51,11 @@ def _seed_dev_users(settings_root):
     from apps.iam.models import RolePermission, ScopeType
 
     call_command("seed_demo")
-    RolePermission.objects.filter(
+    # Materialize fixture IDs once to avoid a correlated update over the seeded role matrix.
+    grants = RolePermission.objects.filter(
         role__code="R-10", permission__module_code="FR-BIL", permission__resource_code="invoice",
-    ).update(scope_type=ScopeType.HOSPITAL)
+    ).values_list("pk", flat=True)
+    RolePermission.objects.filter(pk__in=list(grants)).update(scope_type=ScopeType.HOSPITAL)
     password = _resolve_dev_password(settings_root)
     admin_user = User.objects.get(username="demo.admin")
     now = timezone.now()

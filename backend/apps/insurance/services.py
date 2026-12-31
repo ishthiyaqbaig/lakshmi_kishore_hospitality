@@ -406,6 +406,19 @@ def _append_claim_history(
     notes: str = "",
     occurred_at=None,
 ) -> InsuranceClaimStatusEvent:
+    creation = {}
+    if event_type == "created":
+        policy = claim.policy
+        creation["coverage"] = {
+            "policy_id": str(policy.pk),
+            "insurer_id": str(policy.insurer_id),
+            "tpa_id": str(policy.tpa_id) if policy.tpa_id else None,
+            "valid_from": policy.valid_from.isoformat(),
+            "valid_to": policy.valid_to.isoformat(),
+            "sum_insured": str(policy.sum_insured),
+            "copay_percentage": str(policy.copay_percentage),
+            "is_cashless": claim.is_cashless,
+        }
     return InsuranceClaimStatusEvent.objects.create(
         claim=claim,
         from_status=from_status,
@@ -415,6 +428,7 @@ def _append_claim_history(
         notes=(notes or "").strip(),
         occurred_at=occurred_at or timezone.now(),
         snapshot_json={
+            **creation,
             "claimed_amount": str(claim.claimed_amount),
             "approved_amount": str(claim.approved_amount),
             "patient_copay_amount": str(claim.patient_copay_amount),

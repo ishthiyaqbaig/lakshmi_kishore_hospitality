@@ -172,35 +172,32 @@ export interface InsuranceReceivableSummary {
   total_disallowed_amount: string;
 }
 
-export interface InsuranceReportRow {
-  key: string;
+export interface ClaimPayerTotals {
+  id: string | null;
   name: string;
   count: number;
+  claimed: string;
+  settled: string;
+  outstanding: string;
+  disallowed: string;
+}
+
+export interface InsuranceClaimStatusReport {
+  by_insurer: ClaimPayerTotals[];
+  by_tpa: ClaimPayerTotals[];
+  policy_expiries: Array<{valid_to: string; status: string; count: number}> | null;
+  hospital_id: string;
+  total_claims: number;
   claimed_amount: string;
   approved_amount: string;
   settled_amount: string;
   receivable_amount: string;
-  disallowed_amount: string;
-}
-
-export interface InsuranceClaimStatusReport {
-  filters: Record<string, string>;
-  claim_count: number;
-  claims_by_status: InsuranceReportRow[];
-  claims_by_insurer: InsuranceReportRow[];
-  claims_by_tpa: InsuranceReportRow[];
-  preauthorizations_by_status: Array<{ status: string; count: number }>;
-  eligibility_checks_by_status: Array<{ status: string; count: number }>;
-  policy_expiries: Array<{
-    policy_record_number: string;
-    policy_number: string;
-    patient_uhid: string;
-    insurer_code: string;
-    valid_to: string;
+  by_status: Array<{
     status: string;
+    count: number;
+    claimed_amount: string;
+    receivable_amount: string;
   }>;
-  policy_expiry_range_required: boolean;
-  amount_basis: string;
 }
 
 export interface InsuranceClaim {

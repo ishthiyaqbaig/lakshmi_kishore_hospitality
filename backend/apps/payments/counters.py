@@ -18,7 +18,14 @@ from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission
 from apps.integration.models import IntegrationOutbox
 
-from .models import CounterSession, Payment, PaymentMethod, Refund
+from .models import (
+    CounterSession,
+    Payment,
+    PaymentMethod,
+    PaymentStatus,
+    Refund,
+    RefundStatus,
+)
 
 PAY = "payments.receipt.completed.v1"
 REFUND = "payments.refund.completed.v1"
@@ -80,9 +87,11 @@ def summary(row):
     totals["cash"] += row.opening
     for amount, refund, method in row.advancecashmovement_set.values_list("amount", "refund_id", "method"):
         totals[method] += -amount if refund else amount
-    for method, amount in Payment.objects.filter(counter_session=row).values_list("payment_method", "amount"):
+    for method, amount in Payment.objects.filter(
+        counter_session=row, status__in=(PaymentStatus.COMPLETED, PaymentStatus.REFUNDED)
+    ).values_list("payment_method", "amount"):
         totals[method] += amount
-    for method, amount in Refund.objects.filter(counter_session=row).values_list("refund_method", "amount"):
+    for method, amount in Refund.objects.filter(counter_session=row, status=RefundStatus.COMPLETED).values_list("refund_method", "amount"):
         totals[method] -= amount
     return {"id": str(row.pk), "counter": row.counter, "currency": row.currency,
             "opening": str(row.opening), "expected": {k: str(v) for k, v in totals.items()},

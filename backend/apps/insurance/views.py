@@ -754,15 +754,28 @@ class InsuranceClaimsReportView(APIView):
     def get(self, request):
         from decimal import Decimal
 
-        from django.db.models import Count, DecimalField, Sum
+        from django.db.models import Count, DecimalField, Q, Sum
         from django.db.models.functions import Coalesce
+        from rest_framework import serializers
 
         from apps.billing.access import request_hospital_id
 
-        from .models import InsuranceClaim
+        from .models import InsuranceClaim, PatientInsurancePolicy
 
+        class ExpiryRange(serializers.Serializer):
+            expiry_from = serializers.DateField(required=False)
+            expiry_to = serializers.DateField(required=False)
+
+        dates = ExpiryRange(data=request.query_params)
+        dates.is_valid(raise_exception=True)
+        start = dates.validated_data.get("expiry_from")
+        end = dates.validated_data.get("expiry_to")
+        if bool(start) != bool(end) or (start and start > end):
+            raise serializers.ValidationError({"expiry_to": "Provide a complete, ordered expiry range."})
         hospital_id = request_hospital_id(request)
-        qs = InsuranceClaim.objects.filter(hospital_id=hospital_id)
+        qs = InsuranceClaim.objects.filter(
+            hospital_id=hospital_id, insurer__hospital_id=hospital_id, patient__hospital_id=hospital_id,
+        ).filter(Q(tpa__isnull=True) | Q(tpa__hospital_id=hospital_id))
         out_field = DecimalField(max_digits=14, decimal_places=2)
         zero = Decimal("0.00")
         totals = qs.aggregate(
@@ -772,6 +785,28 @@ class InsuranceClaimsReportView(APIView):
             settled_amount=Coalesce(Sum("settled_amount"), zero, output_field=out_field),
             receivable_amount=Coalesce(Sum("receivable_amount"), zero, output_field=out_field),
         )
+        def payer_totals(field):
+            groups = qs.values(field + "_id", field + "__name").annotate(
+                claims=Count("pk"), claimed=Sum("claimed_amount"), received=Sum("settled_amount"),
+                outstanding=Sum("receivable_amount"), deductions=Sum("disallowed_amount"),
+            ).order_by(field + "__name", field + "_id")
+            return [
+                {
+                    "id": row[field + "_id"], "name": row[field + "__name"] or "No TPA",
+                    "count": row["claims"], "claimed": str(row["claimed"]),
+                    "settled": str(row["received"]), "outstanding": str(row["outstanding"]),
+                    "disallowed": str(row["deductions"]),
+                }
+                for row in groups
+            ]
+
+        expiries = None
+        if start:
+            expiries = list(PatientInsurancePolicy.objects.filter(
+                hospital_id=hospital_id, insurer__hospital_id=hospital_id,
+                patient__hospital_id=hospital_id, valid_to__range=(start, end),
+            ).values("valid_to", "status").annotate(count=Count("pk")).order_by("valid_to", "status"))
+
         by_status = [
             {
                 "status": r["status"],
@@ -796,6 +831,9 @@ class InsuranceClaimsReportView(APIView):
                 "settled_amount": str(Decimal(totals["settled_amount"]).quantize(Decimal("0.01"))),
                 "receivable_amount": str(Decimal(totals["receivable_amount"]).quantize(Decimal("0.01"))),
                 "by_status": by_status,
+                "by_insurer": payer_totals("insurer"),
+                "by_tpa": payer_totals("tpa"),
+                "policy_expiries": expiries,
                 "insurer_receivables": list_insurer_receivables_report(request),
             },
             request=request,

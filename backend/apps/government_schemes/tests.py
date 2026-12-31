@@ -27,7 +27,6 @@ from apps.emr.models import ClinicalNote, NoteStatus, NoteType
 from apps.finance.models import (
     AccountType,
     FinanceAccount,
-    FinancePostingMapping,
     FinancialPeriod,
     JournalEntry,
     JournalEntryStatus,
@@ -318,6 +317,20 @@ def _setup_gov_env():
 
     rec_client = APIClient()
     _attach_session(rec_client, fx["rec_user"], fx["rec_grant"])
+    from django.conf import settings
+
+    from apps.payments.models import CounterSession
+
+    day = timezone.localdate().isoformat()
+    settings.BILLING_FINANCIAL_AUTHORITIES = {
+        **settings.BILLING_FINANCIAL_AUTHORITIES,
+        str(fx["hospital"].pk): {str(fx["bil_user"].pk): {
+            "approved": True, "actions": ["counter"], "reference": "isolated-test",
+            "currency": "INR", "from": day, "until": day, "counters": ["TEST"],
+        }},
+    }
+    CounterSession.objects.create(hospital=fx["hospital"], cashier=fx["bil_user"],
+                                  counter="TEST", currency="INR", opening=0)
     bil_client = APIClient()
     _attach_session(bil_client, fx["bil_user"], fx["bil_grant"])
     pat1_client = APIClient()
@@ -375,6 +388,7 @@ def _create_admission_and_invoice(
         created_by=env["doc_user_1"],
     )
     inv = Invoice.objects.create(
+        hospital=env["hospital"],
         invoice_number=f"INV-GOV-{uuid.uuid4().hex[:6].upper()}",
         patient_id=patient.id,
         encounter_id=enc.id,
@@ -1771,6 +1785,8 @@ def test_gov_concurrent_claim_settlement_and_seed_demo_idempotency(settings):
 
 @pytest.mark.django_db
 def test_gov_settlement_finance_mapping_missing_config_and_replay_are_safe():
+    from apps.finance.tests import _synthetic_posting_mapping
+
     env = _setup_gov_env()
     _, admission, invoice, _, _ = _create_admission_and_invoice(
         env, patient=env["patient_1"], net_amount=Decimal("3250.00")
@@ -1812,7 +1828,7 @@ def test_gov_settlement_finance_mapping_missing_config_and_replay_are_safe():
         hospital=env["hospital"], code=f"GOV-SET-C-{uuid.uuid4().hex[:6]}",
         name="Synthetic GOV settlement credit", account_type=AccountType.ASSET,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=env["hospital"], source_system="FR-GOV", component="settled_amount",
         debit_account=settled_debit, credit_account=settled_credit,
     )
@@ -1830,6 +1846,14 @@ def test_gov_settlement_finance_mapping_missing_config_and_replay_are_safe():
         settlement_date=settlement_date, outbox_event_id=event_id, settled_by=env["gov_user"],
     )
     outbox = IntegrationOutbox.objects.get(event_id=event_id)
+    outbox.payload.update({
+        "schema_version": 1, "hospital_id": str(settlement.hospital_id),
+        "claim_id": str(claim.pk), "invoice_id": str(invoice.pk),
+        "settlement_number": settlement.settlement_number,
+        "settlement_date": settlement_date.isoformat(), "currency": "INR",
+        "settled_amount": "3000.00", "tds_or_deduction_amount": "250.00", "disallowed_amount": "0.00",
+    })
+    outbox.save(update_fields=["payload"])
 
     # Missing the nonzero deduction mapping must keep the durable event pending and post nothing.
     assert consume_settlement_outbox(outbox.id) == "pending"
@@ -1848,7 +1872,7 @@ def test_gov_settlement_finance_mapping_missing_config_and_replay_are_safe():
         hospital=env["hospital"], code=f"GOV-TDS-C-{uuid.uuid4().hex[:6]}",
         name="Synthetic GOV deduction credit", account_type=AccountType.LIABILITY,
     )
-    FinancePostingMapping.objects.create(
+    _synthetic_posting_mapping(
         hospital=env["hospital"], source_system="FR-GOV", component="tds_or_deduction_amount",
         debit_account=deduction_debit, credit_account=deduction_credit,
     )
@@ -1911,6 +1935,7 @@ def test_gov_scheme_lifecycle_package_beneficiary_auth_resubmit_and_utilization_
             "/api/v1/government-schemes/schemes/",
             {
                 "scheme_code": "STATE-EHS",
+                "eligibility_summary_en": "Synthetic employee eligibility",
                 "name_en": "State Employee Health Scheme",
                 "official_authority": "State Health Authority",
                 "effective_from": (date.today() - timedelta(days=5)).isoformat(),
@@ -1973,7 +1998,9 @@ def test_gov_scheme_lifecycle_package_beneficiary_auth_resubmit_and_utilization_
             HTTP_IDEMPOTENCY_KEY=f"gov-ben-patch-{uuid.uuid4()}",
         )
     )
-    ben_patch = env["rec_client"].patch(
+    # Explicit edit authorization belongs only to this synthetic lifecycle case.
+    _grant_perm(Role.objects.get(code="R-01"), "FR-GOV", "beneficiary", PermissionAction.UPDATE)
+    ben_patch = env["gov_client"].patch(
         f"/api/v1/government-schemes/beneficiaries/{ben['id']}/",
         {"family_card_number": "FAM-8899"},
         format="json",

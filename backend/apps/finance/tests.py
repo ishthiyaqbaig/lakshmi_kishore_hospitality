@@ -5328,7 +5328,8 @@ def test_expense_approval_api_rejects_missing_or_invalid_hospital_grant(ledger, 
         {"stage": "department"}, format="json",
     )
 
-    assert response.status_code == 403
+    # Authentication rejects a revoked grant before application permissions run.
+    assert response.status_code == 401
     case.expense.refresh_from_db()
     assert case.expense.status == "submitted"
     assert not FinanceExpenseApprovalDecision.objects.filter(
@@ -7366,6 +7367,7 @@ def test_procurement_handoff_scope_amount_replay_and_schedule(ledger, finance_ap
     invoice = SupplierInvoice.objects.create(
         hospital=other, supplier=supplier, purchase_order=order, invoice_number="SYN-PRO-AP",
         invoice_date=date(2026, 5, 1), submitted_amount=Decimal("75.00"),
+        ap_handoff_status=ApHandoffStatus.PENDING_FINANCE_INTEGRATION,
         match_status=SupplierInvoiceMatchStatus.EXACT_MATCH, recorded_by=ledger.actor,
     )
     handoff = AccountsPayableHandoff.objects.create(
@@ -7424,7 +7426,8 @@ def test_procurement_handoff_scope_amount_replay_and_schedule(ledger, finance_ap
     assert not JournalEntry.objects.filter(source_reference=str(payable.pk)).exists()
     cfg.config_value = {"contract_approved":True}
     cfg.save()
-    assert post().status_code == 200
+    result = post()
+    assert result.status_code == 200, result.data
     handoff.refresh_from_db()
     invoice.refresh_from_db()
     assert handoff.status == invoice.ap_handoff_status == ApHandoffStatus.POSTED
@@ -9423,7 +9426,7 @@ def test_procurement_handoff_scope_amount_replay_and_acknowledgement(ledger, fin
     from apps.administration.models import SystemConfiguration
 
     liability = FinanceAccount.objects.create(hospital=hospital, code="TEST-PRO", name="AP", account_type="liability")
-    FinancePostingMapping.objects.create(hospital=hospital, source_system="FR-FIN", component="ap_invoice",
+    _synthetic_posting_mapping(hospital=hospital, source_system="FR-FIN", component="ap_invoice",
                                         debit_account=ledger.cash, credit_account=liability)
     payload = {"invoice_id": str(payable.pk)}
     assert finance_api_client.post(base+"submit/",payload,format="json").status_code == 200

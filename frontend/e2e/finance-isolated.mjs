@@ -30,7 +30,10 @@ if (!process.env.SYNTH_PASS || !process.env.FIX_SUPPLIER)
           r.status() >= 400 &&
           !(r.status() === 401 && path === "/api/v1/auth/me/")
         )
-          errors.push(path + " " + r.status());
+          {
+            errors.push(path + " " + r.status());
+            if (r.status() === 400) void r.text().then(body => console.error(path, body.slice(0, 400)));
+          }
       });
       try {
         await p.goto("http://127.0.0.1:18764/login");
@@ -180,6 +183,8 @@ if (!process.env.SYNTH_PASS || !process.env.FIX_SUPPLIER)
           for (const name of [
             "name",
             "owner_reference",
+            "change_reason",
+            "evidence_reference",
             "jurisdiction",
             "category",
             "basis",
@@ -189,6 +194,7 @@ if (!process.env.SYNTH_PASS || !process.env.FIX_SUPPLIER)
               .locator("input[name=" + name + "]")
               .first()
               .fill("Synthetic");
+          await p.locator("input[name=basis]").fill("exclusive");
           await p.locator("input[name=effective_from]").fill("2026-01-01");
           await p.getByText("Submit inactive proposal").click();
           await p.getByText(/Inactive version 1/).waitFor();
@@ -402,7 +408,7 @@ if (!process.env.SYNTH_PASS || !process.env.FIX_SUPPLIER)
                 ? /Revenue [\d.]+ · Expenses .*Net result/
                 : report === "Balance Sheet"
                   ? /Assets .*Difference/
-                  : /Net movement in configured bank/,
+                  : /Net movement in configured cash and bank accounts/,
             )
             .first()
             .waitFor();
@@ -438,10 +444,11 @@ if (!process.env.SYNTH_PASS || !process.env.FIX_SUPPLIER)
           throw Error("Unauthorized voucher report");
         }
         await click("Reconciliation Exceptions");
-        await p
-          .getByText(i ? /Source reference missing/ : /No matching records/)
-          .first()
-          .waitFor();
+        // Both fixture journals deliberately lack upstream references.
+        for (const number of ["FIX-J1", "FIX-J2"]) {
+          await p.getByText(number + " · Unlinked", {exact: true}).waitFor();
+        }
+        await p.getByText(/Exception \/ manual \/ Orphan/).first().waitFor();
         await click("Bank & Reconciliation");
         if (!i) {
           await p

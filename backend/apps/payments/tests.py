@@ -76,9 +76,11 @@ def _seed_pay_fixtures():
     from apps.payments.models import CounterSession
 
     release_tariffs(svc, free_svc)
-    RolePermission.objects.filter(
+    # Materialize fixture IDs once to avoid a correlated update over the seeded role matrix.
+    grants = RolePermission.objects.filter(
         role__code__in=["R-10", "R-11"], permission__module_code="FR-PAY",
-    ).update(scope_type=ScopeType.HOSPITAL)
+    ).values_list("pk", flat=True)
+    RolePermission.objects.filter(pk__in=list(grants)).update(scope_type=ScopeType.HOSPITAL)
     key = str(dept_bil.hospital_id)
     ds.BILLING_POLICY[key]["refund_limits"] = {"INR": "1000.00"}
     ds.BILLING_FINANCIAL_AUTHORITIES = {key: {}}
@@ -777,3 +779,61 @@ def scoped_contracts(settings):
     settings.BILLING_POLICY = {}
     settings.BILLING_FINANCIAL_AUTHORITIES = {}
     settings.BILLING_TAX_BINDINGS = {}
+
+
+@pytest.mark.django_db
+def test_reverse_collection_reconciles_counter_and_prevents_replay():
+    from django.contrib.auth import get_user_model
+
+    from apps.common.exceptions import NextCareApiError
+    from apps.payments.counters import summary
+    from apps.payments.services import reverse_payment
+
+    client = _login_client("demo.billing", _seed_pay_fixtures(), "billing")
+    _, data, _ = _create_finalized_invoice(client, quantity="1.000")
+    response = client.post(
+        "/api/v1/payments/",
+        {"invoice_id": data["id"], "amount": "500.00", "payment_method": "cash"},
+        format="json", HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+    )
+    assert response.status_code == 201
+    payment = Payment.objects.get(invoice_id=data["id"])
+    invoice = payment.invoice
+    counter = payment.counter_session
+    args = dict(hospital_id=invoice.hospital_id, payment_id=payment.pk, reason="Duplicate tender")
+    with pytest.raises(NextCareApiError):
+        reverse_payment(**args, actor_user=payment.recorded_by)
+    reviewer = get_user_model().objects.get(username="demo.finance")
+    assert Decimal(summary(counter)["expected"]["cash"]) == counter.opening + payment.amount
+    reverse_payment(**args, actor_user=reviewer)
+    invoice.refresh_from_db()
+    assert invoice.balance_due == payment.amount
+    assert invoice.status == InvoiceStatus.FINAL
+    assert Decimal(summary(counter)["expected"]["cash"]) == counter.opening
+    with pytest.raises(NextCareApiError):
+        reverse_payment(**args, actor_user=reviewer)
+
+
+@pytest.mark.django_db
+def test_legacy_advance_cannot_bypass_review_or_debit_wallet():
+    from django.contrib.auth import get_user_model
+
+    from apps.common.exceptions import NextCareApiError
+    from apps.payments.services import apply_advance_to_invoice, record_advance_deposit
+
+    client = _login_client("demo.billing", _seed_pay_fixtures(), "billing")
+    _, data, _ = _create_finalized_invoice(client, quantity="1.000")
+    invoice = Invoice.objects.get(pk=data["id"])
+    original = invoice.balance_due
+    args = dict(hospital_id=invoice.hospital_id, amount=Decimal("10.00"),
+                actor_user=get_user_model().objects.get(username="demo.billing"))
+    deposit = record_advance_deposit(
+        **args, patient_id=invoice.patient_id, payment_method="cash", transaction_reference="", notes="",
+    )
+    with pytest.raises(NextCareApiError) as error:
+        apply_advance_to_invoice(**args, advance_id=deposit.pk, invoice_id=invoice.pk)
+    assert error.value.code == "ADVANCE_REVIEW_REQUIRED"
+    invoice.refresh_from_db()
+    deposit.refresh_from_db()
+    assert invoice.balance_due == original
+    assert deposit.balance_remaining == deposit.amount

@@ -12,11 +12,47 @@ const preauth: InsurancePreAuthorization = {
 };
 
 describe("InsuranceWorkspace", () => {
+  it("validates expiry dates and renders hospital payer and expiry totals", async () => {
+    const run = vi.spyOn(insuranceApi, "getInsuranceClaimStatusReport").mockResolvedValue({
+      hospital_id: "test", total_claims: 1, claimed_amount: "11.00", approved_amount: "10.00",
+      settled_amount: "9.00", receivable_amount: "1.00", by_status: [], by_tpa: [],
+      by_insurer: [{id: "i", name: "Demo insurer", count: 1, claimed: "11.00",
+        settled: "9.00", outstanding: "1.00", disallowed: "1.00"}],
+      policy_expiries: [{valid_to: "2026-04-30", status: "active", count: 2}],
+    });
+    render(<InsuranceWorkspace activeTab="Overview" language="en" onNavigateTab={() => {}} />);
+    const button = await screen.findByRole("button", {name: "Run hospital claims report"});
+    fireEvent.change(screen.getByLabelText("From"), {target: {value: "2026-04-01"}});
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Through"), {target: {value: "2026-04-30"}});
+    fireEvent.click(button);
+    expect(await screen.findByText("Demo insurer")).toBeInTheDocument();
+    expect(screen.getByText("2026-04-30 / active / 2")).toBeInTheDocument();
+    expect(run).toHaveBeenCalledWith({expiry_from: "2026-04-01", expiry_to: "2026-04-30"});
+  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.spyOn(insuranceApi, "listInsuranceClaims").mockResolvedValue([claim]);
     vi.spyOn(insuranceApi, "listInsurancePreAuthorizations").mockResolvedValue([preauth]);
     vi.spyOn(insuranceApi, "getInsuranceClaim").mockResolvedValue(claim);
+  });
+
+  it("shows the outstanding payer shortfall without changing the invoice", async () => {
+    vi.spyOn(insuranceApi, "getInsuranceClaimReconciliation").mockResolvedValue({
+      claim_number: claim.claim_number, invoice_number: claim.invoice_number, currency: "INR",
+      invoice_status: "final", claim_status: "settled", invoice_net_amount: "9800.00",
+      invoice_balance_due: "100.00", net_patient_payments: "0.00", patient_copay_amount: "0.00",
+      copay_collected_amount: "0.00", copay_outstanding: "0.00", approved_amount: "9700.00",
+      settled_amount: "9700.00", tds_deducted_amount: "0.00", disallowed_amount: "100.00",
+      insurer_receivable_outstanding: "0.00", residual_unreconciled_balance: "100.00",
+      reconciliation_status: "shortfall_or_pending_bil_adjustment",
+    });
+    render(<InsuranceWorkspace activeTab="Claims" language="en" onNavigateTab={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", {name: claim.claim_number}));
+    fireEvent.click(await screen.findByRole("button", {name: "Reconcile with invoice"}));
+    expect(await screen.findByText(/Review the shortfall/)).toBeInTheDocument();
+    expect(insuranceApi.getInsuranceClaimReconciliation).toHaveBeenCalledWith(claim.id);
   });
 
   it("loads canonical claims and shows the invoice and preauthorization dependencies", async () => {

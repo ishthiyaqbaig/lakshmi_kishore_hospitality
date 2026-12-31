@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [("payments", "0007_advance_tender"), ("payments", "0004_patient_advance_deposit")]
+    dependencies = [("payments", "0007_advance_tender")]
     operations = [
         migrations.SeparateDatabaseAndState(state_operations=[
             migrations.AlterField(model_name="advancecashmovement", name="id",

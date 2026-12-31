@@ -476,7 +476,7 @@ def resolve_scoped_doctor(
     doc_uuid = _parse_uuid_or_404(raw_doctor_id, "Doctor")
     doctor_obj = (
         DoctorProfile.objects.select_related("department", "user")
-        .filter(Q(id=doc_uuid) | Q(user_id=doc_uuid), hospital=actor.hospital)
+        .filter(Q(id=doc_uuid) | Q(user_id=doc_uuid), department__hospital=actor.hospital)
         .first()
     )
     if doctor_obj is None:
@@ -4034,6 +4034,7 @@ def build_payroll_summary_report(
         PayrollAccountingBatch,
         PayrollEmployeeRecord,
         PayrollPayment,
+        PayrollPaymentStatus,
     )
 
     out_field = DecimalField(max_digits=14, decimal_places=2)
@@ -4044,8 +4045,8 @@ def build_payroll_summary_report(
     )
     pay_qs = PayrollPayment.objects.filter(
         payroll_record__employee__department__hospital=actor.hospital,
-        paid_at__gte=start_dt,
-        paid_at__lt=end_dt,
+        payment_date__range=(start_date, end_date),
+        status=PayrollPaymentStatus.COMPLETED,
     )
     batch_qs = PayrollAccountingBatch.objects.filter(
         hospital=actor.hospital,
@@ -4055,16 +4056,19 @@ def build_payroll_summary_report(
     if department is not None:
         rec_qs = rec_qs.filter(employee__department=department)
         pay_qs = pay_qs.filter(payroll_record__employee__department=department)
+        batch_qs = batch_qs.filter(
+            payroll_run__employee_records__employee__department=department
+        ).distinct()
 
     rec_agg = rec_qs.aggregate(
         record_count=Count("id"),
         gross_earnings=Coalesce(Sum("gross_earnings"), ZERO_INR, output_field=out_field),
         total_deductions=Coalesce(Sum("total_deductions"), ZERO_INR, output_field=out_field),
-        net_payable=Coalesce(Sum("net_payable"), ZERO_INR, output_field=out_field),
+        net_payable=Coalesce(Sum("net_pay"), ZERO_INR, output_field=out_field),
     )
     pay_agg = pay_qs.aggregate(
         payment_count=Count("id"),
-        total_disbursed=Coalesce(Sum("amount_paid"), ZERO_INR, output_field=out_field),
+        total_disbursed=Coalesce(Sum("amount"), ZERO_INR, output_field=out_field),
     )
     data = _base_meta(
         report_key=ReportKey.PAYROLL_SUMMARY,
@@ -4296,7 +4300,10 @@ def build_nursing_mar_report(
     }
     data["medication_administration"] = {
         "total": mar_qs.count(),
-        "by_status": dict((r["status"], int(r["c"])) for r in mar_qs.values("status").annotate(c=Count("id"))),
+        "by_status": {
+            row["administration_status"]: row["count"]
+            for row in mar_qs.values("administration_status").annotate(count=Count("id"))
+        },
     }
     data["care_plans_created"] = plan_qs.count()
     return data

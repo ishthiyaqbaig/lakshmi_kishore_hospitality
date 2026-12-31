@@ -314,6 +314,20 @@ def _setup_ins_env():
 
     rec_client = APIClient()
     _attach_session(rec_client, fx["rec_user"], fx["rec_grant"])
+    from django.conf import settings
+
+    from apps.payments.models import CounterSession
+
+    day = timezone.localdate().isoformat()
+    settings.BILLING_FINANCIAL_AUTHORITIES = {
+        **settings.BILLING_FINANCIAL_AUTHORITIES,
+        str(fx["hospital"].pk): {str(fx["bil_user"].pk): {
+            "approved": True, "actions": ["counter"], "reference": "isolated-test",
+            "currency": "INR", "from": day, "until": day, "counters": ["TEST"],
+        }},
+    }
+    CounterSession.objects.create(hospital=fx["hospital"], cashier=fx["bil_user"],
+                                  counter="TEST", currency="INR", opening=0)
     bil_client = APIClient()
     _attach_session(bil_client, fx["bil_user"], fx["bil_grant"])
     pat1_client = APIClient()
@@ -371,6 +385,7 @@ def _create_admission_and_invoice(
         created_by=env["doc_user_1"],
     )
     inv = Invoice.objects.create(
+        hospital=env["hospital"],
         invoice_number=f"INV-INS-{uuid.uuid4().hex[:6].upper()}",
         patient_id=patient.id,
         encounter_id=enc.id,
@@ -875,6 +890,12 @@ def test_ins_claim_lifecycle_documents_copay_settlement_reconciliation_and_recei
     assert clm_res.status_code == 201, _err_ctx(clm_res)
     claim_id = _data(clm_res)["id"]
 
+    claim = InsuranceClaim.objects.get(pk=claim_id)
+    coverage = claim.history_events.get(event_type="created").snapshot_json["coverage"]
+    assert coverage["policy_id"] == str(claim.policy_id)
+    assert coverage["copay_percentage"] == "20.00"
+    assert coverage["valid_to"] == claim.policy.valid_to.isoformat()
+
     # Cannot submit claim without supporting documents
     sub_empty = env["bil_client"].post(
         f"/api/v1/insurance/claims/{claim_id}/submit/",
@@ -1046,6 +1067,22 @@ def test_ins_claim_lifecycle_documents_copay_settlement_reconciliation_and_recei
     assert rec_data["residual_unreconciled_balance"] == "0.00"
     assert rec_data["reconciliation_status"] == "reconciled"
 
+    summary = env["fin_client"].get("/api/v1/insurance/reports/claims/")
+    assert summary.status_code == 200, _err_ctx(summary)
+    report = _data(summary)
+    assert report["total_claims"] == sum(row["count"] for row in report["by_status"]) == 1
+    assert report["settled_amount"] == "3800.00"
+    assert report["policy_expiries"] is None
+    for group in ("by_insurer", "by_tpa"):
+        assert report[group][0]["count"] == 1
+        assert Decimal(report[group][0]["settled"]) == Decimal("3800")
+    endpoint = "/api/v1/insurance/reports/claims/"
+    assert env["fin_client"].get(endpoint, {"expiry_from": "2026-01-01"}).status_code == 400
+    end_date = InsuranceClaim.objects.get(pk=claim_id).policy.valid_to.isoformat()
+    expiry = env["fin_client"].get(endpoint, {"expiry_from": end_date, "expiry_to": end_date})
+    assert sum(row["count"] for row in _data(expiry)["policy_expiries"]) >= 1
+    assert report["receivable_amount"] == report["by_status"][0]["receivable_amount"]
+
     rep_res = env["fin_client"].get("/api/v1/insurance/receivables/")
     assert rep_res.status_code == 200, _err_ctx(rep_res)
     rows = _data(rep_res)
@@ -1131,8 +1168,9 @@ def test_ins_rbac_patient_isolation_expired_policy_and_patient_mismatch():
         format="json",
         HTTP_IDEMPOTENCY_KEY=f"rb-mis-{uuid.uuid4()}",
     )
-    assert mismatch_res.status_code == 400, _err_ctx(mismatch_res)
-    assert mismatch_res.data["error"]["code"] == "PATIENT_INVOICE_MISMATCH"
+    # Patient-scoped lookup must not reveal the other patient's invoice.
+    assert mismatch_res.status_code == 404, _err_ctx(mismatch_res)
+    assert mismatch_res.data["error"]["code"] == "RESOURCE_NOT_FOUND"
 
     clm_res = env["bil_client"].post(
         "/api/v1/insurance/claims/",
@@ -1615,6 +1653,7 @@ def _approved_full_claim():
         invoice=invoice,
         claimed_amount=invoice.net_amount,
         approved_amount=invoice.net_amount,
+        receivable_amount=invoice.net_amount,
         status=ClaimStatus.APPROVED,
         **ownership,
     )

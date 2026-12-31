@@ -62,24 +62,10 @@ export async function listInsuranceReceivables(): Promise<
 }
 
 export async function getInsuranceClaimStatusReport(
-  filters: {
-    insurer_id?: string;
-    tpa_id?: string;
-    status?: string;
-    created_from?: string;
-    created_to?: string;
-    policy_valid_to_from?: string;
-    policy_valid_to_to?: string;
-  } = {},
+  expiry?: {expiry_from: string; expiry_to: string},
 ): Promise<InsuranceClaimStatusReport> {
-  const params = new URLSearchParams();
-  Object.entries(filters).forEach(([key, value]) => {
-    if (value) params.set(key, value);
-  });
-  const query = params.size ? `?${params.toString()}` : "";
-  const response = await apiRequest<InsuranceClaimStatusReport>(
-    `/insurance/reports/claims/${query}`,
-  );
+  const query = expiry ? "?" + new URLSearchParams(expiry).toString() : "";
+  const response = await apiRequest<InsuranceClaimStatusReport>("/insurance/reports/claims/" + query);
   return response.data;
 }
 
