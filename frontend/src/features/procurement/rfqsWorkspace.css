@@ -1,0 +1,14 @@
+.rfq-supplier-picker { grid-template-columns: minmax(0,1fr) !important; }
+.rfq-supplier-list { display: grid; gap: 8px; max-height: 220px; overflow-y: auto; }
+.rfq-supplier-list label { padding: 8px 10px; border: 1px solid var(--nc-line); border-radius: 7px; }
+.rfqs-workspace .supplier-form textarea { width: 100%; min-height: 72px; border: 1px solid var(--nc-line); border-radius: 7px; background: var(--nc-card); color: var(--nc-ink); padding: 8px 10px; }
+@media (max-width: 640px) {
+  .rfq-register-table, .rfq-register-table tbody { display: block; width: 100%; min-width: 0; }
+  .rfq-register-table thead { display: none; }
+  .rfq-register-table tbody { display: grid; gap: 12px; }
+  .rfq-register-table tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 12px; border: 1px solid var(--nc-line); border-radius: 10px; padding: 14px; }
+  .rfq-register-table td { display: block; border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+  .rfq-register-table td::before { content: attr(data-label); display: block; color: var(--nc-muted); font-size: 11px; font-weight: 600; margin-bottom: 4px; }
+  .rfq-register-table td:first-child, .rfq-register-table td:last-child { grid-column: 1 / -1; }
+  .rfq-register-table td:last-child::before { display: none; }
+}

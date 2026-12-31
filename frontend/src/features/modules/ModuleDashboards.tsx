@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 
 import { AppointmentsWorkspace } from "@/features/appointments/AppointmentsWorkspace";
 import { PublicCare } from "@/app/PublicCare";
 import { AmbulanceWorkspace } from "@/features/ambulance/AmbulanceWorkspace";
 import { AdministrationWorkspace } from "@/features/administration/AdministrationWorkspace";
-import { SystemBackupPanel } from "@/features/administration/SystemBackupPanel";
+import { SystemOperationsPanel } from "@/features/administration/SystemOperationsPanel";
 import { AssetWorkspace } from "@/features/assets/AssetWorkspace";
 import { AttendanceWorkspace } from "@/features/attendance/AttendanceWorkspace";
 import { BillingWorkspace } from "@/features/billing/BillingWorkspace";
@@ -34,7 +34,7 @@ import { InsuranceWorkspace } from "@/features/insurance/InsuranceWorkspace";
 import { ReportingDashboard } from "@/features/reporting/ReportingDashboard";
 import { RadiologyWorkspace } from "@/features/radiology/RadiologyWorkspace";
 import { PayrollWorkspace } from "@/features/payroll/PayrollWorkspace";
-import { NotificationBell } from "@/features/notifications/NotificationBell";
+import { InventoryWorkspace } from "@/features/inventory/InventoryWorkspace";
 import { TelemedicineWorkspace } from "@/features/telemedicine/TelemedicineWorkspace";
 import { RuralAssistedTelemedicinePanel } from "@/features/telemedicine/RuralAssistedTelemedicinePanel";
 import { Card } from "@/components/ui/card";
@@ -132,7 +132,6 @@ export function ModuleDashboard({
   module,
   portal,
   roleCode,
-  departmentId,
   language,
   grants,
   effectivePermissions,
@@ -399,23 +398,7 @@ export function ModuleDashboard({
       content = <ReportingDashboard language={language} />;
       break;
     case "COM":
-      content = (
-        <div className="space-y-4">
-          <Card className="space-y-2">
-            <h2 className="font-semibold">Notification delivery</h2>
-            <p className="text-sm text-muted">
-              The connected notification feed is available to this workspace.
-              Template editing is not backed by the current API.
-            </p>
-          </Card>
-          <NotificationBell
-            workspaceSlug={portal.slug}
-            departmentId={departmentId}
-            onNavigatePath={onNavigatePath}
-            language={language === "te" ? "te" : "en"}
-          />
-        </div>
-      );
+      content = <Navigate to="/portal/administration?tab=Communications" replace />;
       break;
     case "SYS":
       content = (
@@ -425,7 +408,7 @@ export function ModuleDashboard({
             activeTab="Audit"
             language={language}
           />
-          <SystemBackupPanel />
+          <SystemOperationsPanel />
         </div>
       );
       break;
@@ -479,6 +462,9 @@ export function ModuleDashboard({
         </div>
       );
       break;
+    case "INV":
+      content = <InventoryWorkspace activeTab="Overview" permissions={effectivePermissions} />;
+      break;
     case "ER":
     case "IPD":
     case "BED":
@@ -486,12 +472,11 @@ export function ModuleDashboard({
     case "MAT":
     case "GOV":
     case "PRO":
-    case "INV":
     case "MRD":
     case "QLT":
       content = (
         <OperationalModuleWorkspace
-          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "MAT" | "GOV" | "PRO" | "INV" | "TEL" | "RUR" | "MRD" | "QLT"}
+          moduleCode={module.code as "ER" | "IPD" | "BED" | "OT" | "MAT" | "GOV" | "PRO" | "TEL" | "RUR" | "MRD" | "QLT"}
           effectivePermissions={effectivePermissions}
         />
       );

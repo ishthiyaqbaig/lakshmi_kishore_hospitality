@@ -13,3 +13,7 @@
 **/.vite-cache/
 **/*.py[cod]
 **/*.log
+
+private_data/
+secrets/
+docs/quality-preview/

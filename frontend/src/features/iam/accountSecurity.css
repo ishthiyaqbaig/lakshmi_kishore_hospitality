@@ -1,0 +1,36 @@
+ .account-security {
+  width: min(100% - 40px, 1040px); margin: 30px auto 48px; flex: 1; color: var(--nc-ink);
+}
+.security-back { display: inline-flex; align-items: center; gap: 8px; color: var(--nc-muted); font-size: 13px; font-weight: 600; text-decoration: none; margin-bottom: 18px; }
+.security-back:hover { color: var(--nc-primary); }
+.security-header, .security-card { background: var(--nc-card); border: 1px solid var(--nc-line); border-radius: 14px; }
+.security-header { display: flex; align-items: flex-start; gap: 16px; padding: 24px; border-left: 3px solid #0f766e; margin-bottom: 20px; }
+.security-header-icon, .security-icon { display: grid; place-items: center; flex-shrink: 0; background: #0f766e16; color: #0f766e; border-radius: 11px; }
+.security-header-icon { width: 48px; height: 48px; }
+.security-icon { width: 38px; height: 38px; border-radius: 9px; }
+.security-eyebrow { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .14em; color: var(--nc-muted); }
+.security-header h1 { font-size: clamp(24px, 3vw, 32px); font-weight: 650; letter-spacing: -.035em; line-height: 1.2; margin: 4px 0; }
+.security-intro, .security-card-heading p, .security-note { color: var(--nc-muted); font-size: 13px; line-height: 1.6; }
+.security-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; align-items: start; }
+.security-card { padding: 22px; min-width: 0; box-shadow: 0 1px 3px #102d4309; }
+.security-card-heading { display: flex; align-items: flex-start; gap: 12px; padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--nc-line); }
+.security-card h2 { font-size: 18px; font-weight: 650; letter-spacing: -.025em; line-height: 1.4; }
+.security-card form { display: grid; gap: 13px; }
+.security-card label { display: grid; gap: 6px; color: var(--nc-muted); font-size: 12px; font-weight: 600; }
+.security-card :is(input,select) { width: 100%; min-height: 40px; border: 1px solid var(--nc-line); border-radius: 8px; background: var(--nc-card); color: var(--nc-ink); padding: 8px 11px; font-size: 14px; }
+.security-card button { justify-self: start; }
+.account-security :is(a,input,select,button):focus-visible { outline: 2px solid #0f766e; outline-offset: 3px; }
+.security-status, .security-channel-status span { display: inline-flex; border: 1px solid var(--nc-line); border-radius: 20px; padding: 4px 10px; color: var(--nc-muted); font-size: 11px; font-weight: 600; }
+.security-status { margin-bottom: 10px; }
+.security-card > .security-note { margin-bottom: 12px; }
+.security-channel-status { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
+.security-channels { grid-column: 1 / -1; }
+.security-channels form { max-width: 480px; }
+.security-alert { background: #b91c1c0d; color: var(--nc-ink); border: 1px solid #b91c1c70; border-radius: 8px; padding: 12px; margin-bottom: 16px; }
+.security-secret, .security-recovery-codes pre { overflow-wrap: anywhere; white-space: pre-wrap; padding: 10px; background: var(--nc-card); border: 1px solid var(--nc-line); border-radius: 8px; }
+.dark .security-icon, .dark .security-header-icon { color: #5eead4; }
+@media (max-width: 720px) {
+  .account-security { width: min(100% - 24px, 1040px); margin-top: 16px; }
+  .security-grid { grid-template-columns: 1fr; }
+  .security-header, .security-card { padding: 16px; }
+}

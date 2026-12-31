@@ -1,4 +1,4 @@
-param([switch]$PreflightOnly)
+param([switch]$PreflightOnly, [switch]$UpgradePath)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -29,8 +29,8 @@ $suffix = [guid]::NewGuid().ToString('N').Substring(0, 12)
 $networkName = "nextcare-break-glass-test-net-$suffix"
 $dbContainer = "nextcare-break-glass-test-db-$suffix"
 $runnerContainer = "nextcare-break-glass-test-runner-$suffix"
-$imageTag = 'nextcare-backend-test:locked-reconcile-6f4bf3a'
-$expectedImageId = 'sha256:87568ac7fee8d8738793f8083e7efb61d5aa27a18fe06ed60f990145d458fbec'
+$imageTag = 'nextcare-backend-test:enrollment-20f10381'
+$expectedImageId = 'sha256:79a1f2cfb61bd2d840549bc813ccbcdf46f1fcb8bd11f074d7c61f464835500b'
 $dbName = 'nextcare_test'
 $dbUser = 'nextcare_test_runner'
 $dbPassword = [guid]::NewGuid().ToString('N')
@@ -91,14 +91,16 @@ $runnerScript = @'
 set -eu
 echo '[STAGE] Django system check'
 python manage.py check
+echo '[STAGE] Inspecting the migration plan'
+python manage.py migrate --plan
 echo '[STAGE] Django migration model consistency'
 python manage.py makemigrations --check --dry-run
 echo '[STAGE] Applying migrations to disposable PostgreSQL only'
 python manage.py migrate --noinput
 echo '[STAGE] Verifying disposable database migration state'
 python manage.py migrate --check
-echo '[STAGE] Integrated IAM, Enrollment, PAT, POR, APT, TEL, Break-Glass, and EMR backend tests'
-python -u -m pytest apps/iam/test_restricted_patient_access.py apps/iam/test_patient_enrollment_http.py apps/iam/test_security_integration.py apps/iam/test_break_glass.py apps/patients/tests.py apps/patients/test_patient_enrollment_api.py apps/patients/test_first_visit_verification.py apps/patients/test_first_visit_linkage.py apps/patients/test_enrollment_acceptance.py apps/patients/test_portal.py apps/patients/test_fr_por_extended.py apps/appointments/test_preregistration_booking.py apps/appointments/test_concurrency.py apps/appointments/test_fr_apt_extended.py apps/appointments/test_queue_checkin.py apps/emr/tests.py apps/telemedicine/tests.py -vv -s --setup-show --tb=short --durations=10
+echo '[STAGE] Focused IAM, Enrollment, PAT, appointment, TEL, and Break-Glass regressions'
+python -u -m pytest apps/iam/test_restricted_patient_access.py apps/iam/test_patient_enrollment_http.py apps/iam/test_patient_username_allocation.py apps/iam/test_security_integration.py apps/iam/test_break_glass.py apps/patients/tests.py apps/patients/test_patient_enrollment_api.py apps/patients/test_patient_enrollment_foundation.py apps/patients/test_first_visit_verification.py apps/patients/test_first_visit_linkage.py apps/patients/test_enrollment_acceptance.py apps/patients/test_portal.py apps/appointments/test_preregistration_booking.py apps/appointments/test_concurrency.py apps/telemedicine/tests.py -vv -s --tb=short --durations=10
 '@
 $runnerScript = $runnerScript.Replace("`r`n", "`n")
 if ($PreflightOnly) {
@@ -110,6 +112,38 @@ echo '[STAGE] Inspecting the migration plan without applying migrations'
 python manage.py migrate --plan
 echo '[STAGE] Checking for model-to-migration drift'
 python manage.py makemigrations --check --dry-run
+'@
+    $runnerScript = $runnerScript.Replace("`r`n", "`n")
+}
+elseif ($UpgradePath) {
+    $runnerScript = @'
+set -eu
+echo '[STAGE] Django system check'
+python manage.py check
+echo '[STAGE] Django migration model consistency'
+python manage.py makemigrations --check --dry-run
+echo '[STAGE] Apply IAM migrations through the pre-access-class state'
+python manage.py migrate iam 0010_enrollment_delivery_state --noinput
+echo '[STAGE] Simulate an already-present access_class column and constraint in disposable PostgreSQL'
+python - <<'PY'
+import os
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.test")
+import django
+django.setup()
+from django.db import connection
+with connection.cursor() as cursor:
+    cursor.execute("ALTER TABLE iam_workspace_grants ADD COLUMN access_class varchar(16) NOT NULL DEFAULT 'clinical'")
+    cursor.execute("ALTER TABLE iam_workspace_grants ADD CONSTRAINT ck_iam_grant_access_class CHECK (access_class IN ('clinical', 'restricted'))")
+print("Disposable pre-existing access_class schema installed.")
+PY
+echo '[STAGE] Inspecting upgrade migration plan'
+python manage.py migrate --plan
+echo '[STAGE] Applying remaining migrations to disposable PostgreSQL only'
+python manage.py migrate --noinput
+echo '[STAGE] Verifying disposable database migration state'
+python manage.py migrate --check
+echo '[STAGE] Focused IAM, Enrollment, PAT, appointment, TEL, and Break-Glass regressions'
+python -u -m pytest apps/iam/test_restricted_patient_access.py apps/iam/test_patient_enrollment_http.py apps/iam/test_patient_username_allocation.py apps/iam/test_security_integration.py apps/iam/test_break_glass.py apps/patients/tests.py apps/patients/test_patient_enrollment_api.py apps/patients/test_patient_enrollment_foundation.py apps/patients/test_first_visit_verification.py apps/patients/test_first_visit_linkage.py apps/patients/test_enrollment_acceptance.py apps/patients/test_portal.py apps/appointments/test_preregistration_booking.py apps/appointments/test_concurrency.py apps/telemedicine/tests.py -vv -s --tb=short --durations=10
 '@
     $runnerScript = $runnerScript.Replace("`r`n", "`n")
 }

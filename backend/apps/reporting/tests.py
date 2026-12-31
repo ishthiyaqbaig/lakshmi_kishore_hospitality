@@ -1892,3 +1892,27 @@ def test_rpt_hospital_resolution_fails_closed_when_unscoped_grant_is_ambiguous()
     grant.user_role.department = department
     assert resolve_hospital_for_grant(grant).id == second.id
     assert resolve_hospital_for_grant(grant).id != first.id
+
+
+@pytest.mark.django_db
+def test_regional_report_export_uses_hospital_template_for_pdf_and_xlsx():
+    from apps.administration.presentation_models import DocumentPresentationVersion
+    from unittest.mock import patch
+    from apps.common.regional_pdf import render_regional_pdf
+    env = _setup_rpt_env()
+    client = env["client_for"](env["fin_user"], env["fin_grant"])
+    DocumentPresentationVersion.objects.create(hospital=env["hospital"], kind="report",
+        language="hi", version=1, header="Synthetic {document_number}", footer="Synthetic footer",
+        reason="Synthetic test", created_by=env["fin_user"])
+    today = timezone.now().astimezone(IST_ZONE).date().isoformat()
+    base = f"/api/v1/reports/export/?report_key=financial_summary&language=hi&date_from={today}&date_to={today}"
+    with patch("apps.common.regional_pdf.render_regional_pdf", wraps=render_regional_pdf) as renderer:
+        pdf = client.get(base + "&export_format=pdf")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+    presentation = renderer.call_args.kwargs["presentation"]
+    assert presentation["language"] == "hi" and presentation["header"].startswith("Synthetic ")
+    xlsx = client.get(base + "&export_format=xlsx")
+    assert xlsx.status_code == 200
+    sheet = load_workbook(BytesIO(xlsx.content)).active
+    assert sheet.oddHeader.center.text.startswith("Synthetic ")
+    assert sheet.oddFooter.center.text == "Synthetic footer"

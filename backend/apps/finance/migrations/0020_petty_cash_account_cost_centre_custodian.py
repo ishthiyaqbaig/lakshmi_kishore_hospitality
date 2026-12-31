@@ -1,8 +1,9 @@
 import uuid
 
-from django.db import migrations, models
 import django.db.models.deletion
+from django.db import migrations, models
 
+from apps.finance.migration_compat import make_compatible
 
 CUSTODIAN_GUARD_SQL = r"""
 CREATE OR REPLACE FUNCTION fin_guard_petty_cash_fund_links() RETURNS trigger AS $$
@@ -86,6 +87,24 @@ DROP FUNCTION IF EXISTS fin_guard_petty_cash_fund_links();
 """
 
 
+def install_custodian_guards_if_missing(apps, schema_editor):
+    """Do not replace a newer guard installed by the parallel Finance branch."""
+    with schema_editor.connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_trigger
+                WHERE tgname = 'fin_petty_cash_custodian_assignment_guard'
+                  AND NOT tgisinternal
+            )
+            """
+        )
+        newer_or_existing_guard = cursor.fetchone()[0]
+    if not newer_or_existing_guard:
+        schema_editor.execute(CUSTODIAN_GUARD_SQL)
+
+
 class Migration(migrations.Migration):
     dependencies = [
         ("finance", "0019_expense_submission_approval_foundation"),
@@ -93,7 +112,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AddField(
+        make_compatible(migrations.AddField(
             model_name="financepettycashfund",
             name="cash_account",
             field=models.ForeignKey(
@@ -103,8 +122,8 @@ class Migration(migrations.Migration):
                 related_name="petty_cash_funds",
                 to="finance.financeaccount",
             ),
-        ),
-        migrations.AddField(
+        )),
+        make_compatible(migrations.AddField(
             model_name="financepettycashfund",
             name="cost_centre",
             field=models.ForeignKey(
@@ -114,8 +133,8 @@ class Migration(migrations.Migration):
                 related_name="petty_cash_funds",
                 to="finance.financecostcentre",
             ),
-        ),
-        migrations.CreateModel(
+        )),
+        make_compatible(migrations.CreateModel(
             name="FinancePettyCashCustodianAssignment",
             fields=[
                 ("id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
@@ -133,18 +152,18 @@ class Migration(migrations.Migration):
                 ("fund", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="custodian_assignments", to="finance.financepettycashfund")),
             ],
             options={"db_table": "fin_petty_cash_custodian_assignments", "ordering": ["-assigned_at", "-id"]},
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financepettycashcustodianassignment",
             constraint=models.UniqueConstraint(condition=models.Q(revoked_at__isnull=True), fields=("fund",), name="uq_fin_petty_cash_active_custodian"),
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financepettycashcustodianassignment",
             constraint=models.CheckConstraint(condition=models.Q(models.Q(revoked_at__isnull=True, revoked_by_id__isnull=True, revoke_reason=""), models.Q(revoked_at__isnull=False, revoked_by_id__isnull=False, revoke_reason__gt=""), _connector="OR"), name="ck_fin_petty_cash_custodian_revoke"),
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financepettycashcustodianassignment",
             constraint=models.CheckConstraint(condition=models.Q(models.Q(revoked_at__isnull=True, is_active=True), models.Q(revoked_at__isnull=False, is_active=False), _connector="OR"), name="ck_fin_petty_cash_custodian_active"),
-        ),
-        migrations.RunSQL(CUSTODIAN_GUARD_SQL, REVERSE_CUSTODIAN_GUARD_SQL),
+        )),
+        migrations.RunPython(install_custodian_guards_if_missing, migrations.RunPython.noop),
     ]

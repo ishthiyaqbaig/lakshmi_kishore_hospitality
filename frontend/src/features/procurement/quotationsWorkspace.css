@@ -1,0 +1,13 @@
+.quotations-workspace .supplier-form textarea { width: 100%; min-height: 72px; border: 1px solid var(--nc-line); border-radius: 7px; background: var(--nc-card); color: var(--nc-ink); padding: 8px 10px; }
+.quotation-line-editor { grid-column: 1 / -1; display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; align-items: end; border: 1px solid var(--nc-line); border-radius: 8px; padding: 12px; }
+@media (max-width: 760px) { .quotation-line-editor { grid-template-columns: minmax(0,1fr); } }
+@media (max-width: 640px) {
+  .quotation-register-table, .quotation-register-table tbody { display: block; width: 100%; min-width: 0; }
+  .quotation-register-table thead { display: none; }
+  .quotation-register-table tbody { display: grid; gap: 12px; }
+  .quotation-register-table tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 12px; border: 1px solid var(--nc-line); border-radius: 10px; padding: 14px; }
+  .quotation-register-table td { display: block; border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+  .quotation-register-table td::before { content: attr(data-label); display: block; color: var(--nc-muted); font-size: 11px; font-weight: 600; margin-bottom: 4px; }
+  .quotation-register-table td:first-child, .quotation-register-table td:last-child { grid-column: 1 / -1; }
+  .quotation-register-table td:last-child::before { display: none; }
+}

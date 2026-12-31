@@ -8,6 +8,8 @@ from apps.common.pdf import PdfBinaryRenderer
 from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
+from apps.iam.permissions import record_permission_department
+from .models import Encounter
 
 from .consultation_services import (
     acknowledge_opd_referral,
@@ -114,6 +116,9 @@ class OpdEncounterListView(APIView):
 class OpdEncounterDetailView(APIView):
     """Assigned-doctor Encounter detail and operational notes update (`GET`/`PATCH`)."""
 
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, Encounter, self.kwargs.get("encounter_id"))
+
     permission_classes = [OpdEncounterPortalPermission]
     permission_map = {
         "GET": [("FR-OPD", "encounter", PermissionAction.VIEW)],
@@ -177,6 +182,9 @@ class OpdEncounterDetailView(APIView):
 class OpdEncounterStartView(APIView):
     """Assigned-doctor atomic OPD consultation start (`POST /encounters/{id}/start/`)."""
 
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, Encounter, self.kwargs.get("encounter_id"))
+
     permission_classes = [OpdEncounterPortalPermission]
     required_permissions = [("FR-OPD", "encounter", PermissionAction.UPDATE)]
     allowed_workspaces = ("doctor",)
@@ -208,6 +216,9 @@ class OpdEncounterStartView(APIView):
 class OpdEncounterCompleteView(APIView):
     """Assigned-doctor canonical OPD consultation completion + INT-02 billing event."""
 
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, Encounter, self.kwargs.get("encounter_id"))
+
     permission_classes = [OpdEncounterPortalPermission]
     required_permissions = [("FR-OPD", "encounter", PermissionAction.UPDATE)]
     allowed_workspaces = ("doctor",)
@@ -238,6 +249,9 @@ class OpdEncounterCompleteView(APIView):
 
 class OpdEncounterSummaryPdfView(APIView):
     """Download/preview official ReportLab OPD Consultation Summary PDF."""
+
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, Encounter, self.kwargs.get("encounter_id"))
 
     permission_classes = [OpdEncounterPortalPermission]
     renderer_classes = [PdfBinaryRenderer, JSONRenderer]

@@ -11,6 +11,7 @@ FR_COM_OUTBOX_EVENTS = (
 FR_COM_SUBSCRIBED_DOMAIN_EVENTS = {
     "APT": ("apt.requested", "apt.confirmed", "apt.rejected", "apt.rescheduled", "apt.cancelled", "apt.reminder"),
     "QUE": ("que.checked_in", "que.called", "que.recalled"),
+    "QUE": ("que.checked_in", "que.called", "que.recalled", "que.cancelled"),
     "POR": ("por.patient_context_alert", "opd.followup_reminder"),
     "WEB": ("web.enquiry_received", "apt.requested"),
     "TEL": ("tel.booking_requested", "tel.session_ready", "tel.session_completed"),
@@ -23,9 +24,8 @@ FR_COM_SUBSCRIBED_DOMAIN_EVENTS = {
 }
 
 FR_COM_PENDING_DEPENDENCY_GAPS = (
-    "External SMS / Email / WhatsApp Gateways: Vendor selection, DLT sender templates, SMTP/API keys, and WhatsApp Business approvals are external project dependencies; external dispatch attempts fail closed with 424 FR_COM_PROVIDER_UNAVAILABLE and record blocked status without simulating delivery.",
-    "FR-AST maintenance notifications require Developer D?s approved producer. Inventory low-stock delivery is connected in-app.",
-    "Scheduled Reminder Jobs & Automatic Background Retries: Event types (apt.reminder, opd.followup_reminder) and retry tracking (retry_count, max_retries, next_retry_at) are implemented, while periodic reminder scheduling (appointment/follow-up lead times), quiet-hours deferral queues, and automated retry workers remain deferred pending Celery Beat / external provider SLAs.",
+    "External transports require approved provider configuration and delivery evidence.",
+    "Reminder timing and translation approval require hospital configuration.",
 )
 
 # Strictly zero-PHI / zero-confidential-clinical-detail templates in English, Telugu & Urdu.

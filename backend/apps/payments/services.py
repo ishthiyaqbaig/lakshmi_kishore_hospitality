@@ -150,6 +150,7 @@ def _notify_financial_workspace(
     correlation_id: str | None,
     created_by,
     department_id=None,
+    hospital_id=None,
     exclude_user_ids=None,
     priority: str = "normal",
 ) -> None:
@@ -161,6 +162,7 @@ def _notify_financial_workspace(
     try_notify_scoped_recipients(
         workspace_slug=workspace_slug,
         department_id=department_id,
+        hospital_id=hospital_id,
         required_permission=required_permission,
         exclude_user_ids=exclude_user_ids,
         event_type=event_type,
@@ -489,6 +491,7 @@ def record_payment(
                 _notify_financial_workspace(
                     workspace_slug="finance",
                     required_permission=("FR-PAY", "payment", PermissionAction.VIEW),
+                    hospital_id=invoice.hospital_id,
                     event_type="pay.payment_recorded",
                     event_key=f"pay-rec-{payment.id}",
                     title=f"Payment {payment.receipt_number} recorded",
@@ -498,6 +501,14 @@ def record_payment(
                     correlation_id=corr_str,
                     created_by=actor_user,
                 )
+                if invoice.hospital_id:
+                    from apps.notifications.services import notify_patient_event
+                    notify_patient_event(patient_id=payment.patient_id, hospital_id=invoice.hospital_id,
+                        department_id=None, event_type="pay.payment_recorded",
+                        event_key=f"pay-patient-{payment.id}", title="Payment receipt available",
+                        message="Receipt " + payment.receipt_number + " is available in the patient portal.",
+                        resource_type="payment", resource_id=payment.id, module_code="FR-PAY",
+                        action_path="/portal/patient", created_by=actor_user)
                 return (
                     Payment.objects.select_related("invoice", "recorded_by")
                     .prefetch_related("refunds")
@@ -656,6 +667,7 @@ def request_refund(
                     workspace_slug="finance",
                     required_permission=("FR-PAY", "refund", PermissionAction.APPROVE),
                     exclude_user_ids=[actor_user.id] if actor_user is not None else None,
+                    hospital_id=refund.invoice.hospital_id,
                     event_type="pay.refund_requested",
                     event_key=f"pay-ref-req-{refund.id}",
                     title=f"Refund {refund.refund_number} awaiting approval",
@@ -1182,6 +1194,7 @@ def complete_refund(
                 _notify_financial_workspace(
                     workspace_slug="finance",
                     required_permission=("FR-PAY", "payment", PermissionAction.VIEW),
+                    hospital_id=refund.invoice.hospital_id,
                     event_type="pay.refund_completed",
                     event_key=f"pay-ref-comp-{refund.id}",
                     title=f"Refund {refund.refund_number} completed",

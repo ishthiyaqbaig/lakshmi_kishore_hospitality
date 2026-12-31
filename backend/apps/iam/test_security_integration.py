@@ -578,16 +578,7 @@ def test_workspace_switching_cross_department_and_nullable_department_scope(iam_
         action=PermissionAction.CREATE,
         department_id=iam_fixture["dept_rec"].id,
     )
-    # Views without an explicit department context may rely on their own
-    # queryset scoping, but the user role must still have a concrete department.
-    assert has_scoped_permission(
-        iam_fixture["rec_user"],
-        scoped_grant,
-        module_code="FR-PAT",
-        resource_code="patient",
-        action=PermissionAction.CREATE,
-        department_id=None,
-    )
+    # No requested department means hospital scope. A department binding cannot grant it.
     assert not has_scoped_permission(
         iam_fixture["rec_user"],
         scoped_grant,
@@ -733,7 +724,9 @@ def test_local_demo_opt_in_creates_only_an_unusable_password_patient_identity(ia
 def test_email_password_reset_is_single_use_and_revokes_sessions(iam_fixture):
     user = iam_fixture["rec_user"]
     user.email = f"{user.username}@nextcare.test"
-    user.save(update_fields=["email", "updated_at"])
+    from apps.iam.security_controls import contact_digest
+    user.email_recovery_digest = contact_digest("email", user.email)
+    user.save(update_fields=["email", "email_recovery_digest", "updated_at"])
     client = APIClient()
     login_response = client.post(
         "/api/v1/auth/login/",
@@ -877,6 +870,20 @@ def test_seed_demo_idempotency(db):
         permission=retained_permission,
         scope_type=ScopeType.DEPARTMENT,
     ).count() == 1
+    portal_account_create = Permission.objects.get(
+        module_code="FR-IAM",
+        resource_code="patient_portal_account",
+        action=PermissionAction.CREATE,
+    )
+    reception_role = Role.objects.get(code="R-05")
+    assert RolePermission.objects.filter(
+        role=reception_role,
+        permission=portal_account_create,
+        scope_type=ScopeType.HOSPITAL,
+    ).count() == 1
+    assert not RolePermission.objects.filter(
+        permission=portal_account_create,
+    ).exclude(role=reception_role).exists()
     assert WorkspaceGrant.objects.filter(
         user_role__user__username="demo.billing",
         user_role__role__code="R-10",

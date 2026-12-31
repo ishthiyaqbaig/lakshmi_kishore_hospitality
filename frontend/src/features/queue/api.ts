@@ -3,6 +3,7 @@ import { apiRequest, type ApiSuccessEnvelope } from "@/lib/api/client";
 import type {
   EnsureWalkInEncounterResponse,
   QueueDisplayBoard,
+  PublicQueueDisplayBoard,
   QueueTokenItem,
   PublicQueueDisplayBoard,
 } from "./types";
@@ -87,6 +88,19 @@ export async function skipQueueTokenApi(
 ): Promise<ApiSuccessEnvelope<QueueTokenItem>> {
   return apiRequest<QueueTokenItem>(
     `/queue/tokens/${encodeURIComponent(tokenId)}/skip/`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function updateQueueTokenPriorityApi(
+  tokenId: string,
+  payload: { priority: number; expected_version: number },
+): Promise<ApiSuccessEnvelope<QueueTokenItem>> {
+  return apiRequest<QueueTokenItem>(
+    `/queue/tokens/${encodeURIComponent(tokenId)}/priority/`,
     {
       method: "POST",
       body: JSON.stringify(payload),

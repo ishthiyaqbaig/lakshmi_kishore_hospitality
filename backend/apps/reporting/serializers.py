@@ -6,6 +6,7 @@ from .models import ReportExportRecord, ReportFormat, ReportKey
 
 
 class ReportExportCreateSerializer(serializers.Serializer):
+    language = serializers.ChoiceField(choices=("en", "te", "hi", "ur"), default="en")
     report_key = serializers.ChoiceField(choices=ReportKey.choices)
     export_format = serializers.ChoiceField(choices=ReportFormat.choices)
     date_from = serializers.DateField(required=False)

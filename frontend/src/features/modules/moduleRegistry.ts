@@ -390,10 +390,9 @@ export const FUNCTIONAL_MODULES: readonly FunctionalModule[] = [
     name: "Communication & Notifications",
     description: "Notification templates and delivery log",
     portalSlug: "administration",
-    screens: ["Notification templates", "Delivery log"],
-    integration: "partial",
-    sourceNote:
-      "Notification delivery API; template administration is not available",
+    screens: ["Overview", "Inbox", "Templates", "Announcements", "Deliveries", "Preferences", "Providers"],
+    integration: "api",
+    sourceNote: "Canonical notification and communication APIs",
   },
   {
     code: "RUR",
@@ -462,7 +461,7 @@ function moduleSupportsPortal(module: FunctionalModule, portalSlug: string): boo
 
 export const modulesForPortal = (portalSlug: string) =>
   FUNCTIONAL_MODULES.filter(
-    (module) => moduleSupportsPortal(module, portalSlug) && module.integration !== "backend-only",
+    (module) => module.code !== "COM" && moduleSupportsPortal(module, portalSlug) && module.integration !== "backend-only",
   );
 
 export function moduleRouteIsAuthorized(

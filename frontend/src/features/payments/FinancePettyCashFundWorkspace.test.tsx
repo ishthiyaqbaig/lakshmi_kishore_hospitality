@@ -5,6 +5,7 @@ import { FinancePettyCashFundWorkspace } from "./FinancePettyCashFundWorkspace";
 
 const api = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock("@/lib/api/client", () => ({ apiRequest: api.request }));
+const success = (data: unknown) => ({ data });
 
 const fund = {
   id: "fund-1",
@@ -15,10 +16,6 @@ const fund = {
   cost_centre: null,
   cost_centre_code: null,
   is_active: true,
-  ledger_account: null,
-  ledger_account_code: null,
-  cost_centre: null,
-  cost_centre_code: null,
 };
 
 describe("FinancePettyCashFundWorkspace", () => {
@@ -120,7 +117,7 @@ describe("FinancePettyCashFundWorkspace", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Custodian history" }),
     );
-    fireEvent.change(await screen.findByLabelText("Active staff user ID"), {
+    fireEvent.change(await screen.findByLabelText("Custodian user ID"), {
       target: { value: "user-1" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Assign custodian" }));
@@ -183,14 +180,14 @@ describe("FinancePettyCashFundWorkspace", () => {
       />,
     );
     fireEvent.click(
-      await screen.findByRole("button", { name: "Load custodian history" }),
+      await screen.findByRole("button", { name: "Custodian history" }),
     );
     fireEvent.change(await screen.findByLabelText("Custodian user ID"), {
       target: { value: "staff-1" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Assign custodian" }));
     await screen.findByText(/Staff One/);
-    fireEvent.change(screen.getByLabelText("Revocation reason for staff.one"), {
+    fireEvent.change(screen.getByLabelText("Custodian revocation reason"), {
       target: { value: "Role changed" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));

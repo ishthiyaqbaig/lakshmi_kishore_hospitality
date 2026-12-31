@@ -1,0 +1,15 @@
+.requisition-line-editor { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; padding: 12px; border: 1px solid var(--nc-line); border-radius: 8px; }
+.requisition-line-editor > strong { grid-column: 1 / -1; color: var(--nc-ink); font-size: 13px; }
+.requisition-line-editor > button { justify-self: start; }
+@media (max-width: 760px) { .requisition-line-editor { grid-template-columns: minmax(0,1fr); } }
+
+@media (max-width: 640px) {
+  .requisition-register-table, .requisition-register-table tbody { display: block; width: 100%; min-width: 0; }
+  .requisition-register-table thead { display: none; }
+  .requisition-register-table tbody { display: grid; gap: 12px; }
+  .requisition-register-table tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 12px; border: 1px solid var(--nc-line); border-radius: 10px; padding: 14px; }
+  .requisition-register-table td { display: block; border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+  .requisition-register-table td::before { content: attr(data-label); display: block; color: var(--nc-muted); font-size: 11px; font-weight: 600; margin-bottom: 4px; }
+  .requisition-register-table td:first-child, .requisition-register-table td:nth-child(2), .requisition-register-table td:last-child { grid-column: 1 / -1; }
+  .requisition-register-table td:last-child::before { display: none; }
+}

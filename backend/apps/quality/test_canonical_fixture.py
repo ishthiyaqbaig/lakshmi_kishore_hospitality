@@ -391,7 +391,7 @@ class CanonicalQualityFixtureTests(TestCase):
     def test_capa_ageing_reconciles_outstanding_population(self):
         env, incident = self._capa_env()
         for i, due in enumerate((28, 29, 30)):
-            self._capa(env, incident, f"CAPA-FIX-R-N-{i}", datetime(2026, 12, due).date())
+            self._capa(env, incident, f"CAPA-FIX-R-N-{i}", timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=due - 28))
         for i, days in enumerate((1, 7)):
             self._capa(env, incident, f"CAPA-FIX-R-17-{i}", (timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=days)))
         for i, days in enumerate((8, 14)):
@@ -552,10 +552,10 @@ class CanonicalQualityFixtureTests(TestCase):
         self.assertEqual(payload["capas"]["total"], 0)
         self.assertEqual(payload["recent_activity"], [])
 
-    def test_quality_measurements_are_explicitly_unavailable(self):
+    def test_quality_measurements_require_measurement_permission(self):
         env = _setup_qlt_env()
         measurements = self._all_analytics(env)["quality_measurements"]
-        self.assertEqual(measurements, {"status": "unavailable", "measurements": []})
+        self.assertEqual(measurements, {"status": "restricted"})
 
     def test_valid_reporting_period_preserves_event_and_current_state_semantics(self):
         env, incident = self._priority_env()

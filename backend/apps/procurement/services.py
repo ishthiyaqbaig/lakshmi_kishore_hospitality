@@ -280,7 +280,26 @@ def approve_policy(
     return locked
 
 
+def visible_approval_policies(request):
+    from apps.administration.services import active_hospital_for_grant
+    hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+    if hospital is None:
+        return ProcurementApprovalPolicy.objects.none()
+    return ProcurementApprovalPolicy.objects.filter(Q(hospital=hospital) | Q(hospital__isnull=True))
+
+
+def is_adm_managed_policy(policy):
+    from apps.administration.approval_policy import is_managed_purchase_policy
+    return is_managed_purchase_policy(policy)
+
+
 def resolve_active_approved_policy(hospital: HospitalProfile | None) -> ProcurementApprovalPolicy:
+    from apps.administration.approval_policy import resolve_managed_purchase_policy
+    managed, policy = resolve_managed_purchase_policy(hospital)
+    if managed:
+        if policy is None:
+            raise ProcurementPolicyPending("The administrative purchase approval policy is inactive.")
+        return policy
     qs = ProcurementApprovalPolicy.objects.filter(is_active=True, is_approved=True)
     if hospital is not None:
         qs = qs.filter(Q(hospital=hospital) | Q(hospital__isnull=True))
@@ -639,6 +658,21 @@ def approve_record(*, request, record, record_type, decision_notes: str = ""):
     """Enforce active approved policy, monetary limits, and maker-checker separation."""
     hospital = _resolve_hospital(request)
     policy = resolve_active_approved_policy(hospital)
+    if is_adm_managed_policy(policy):
+        from apps.administration.services import active_hospital_for_grant
+        authorized_hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
+        if not hospital or not authorized_hospital or authorized_hospital.id != hospital.id:
+            raise PermissionDenied("A matching hospital assignment is required.")
+        from apps.iam.services import has_scoped_permission
+        from apps.iam.models import PermissionAction
+        source = record if isinstance(record, PurchaseRequisition) else getattr(record, "requisition", None)
+        department = getattr(source, "department", None)
+        resource = "requisitions" if isinstance(record, PurchaseRequisition) else "purchase_orders"
+        if (not department or not hospital or department.hospital_id != hospital.id
+            or not has_scoped_permission(request.user, getattr(request, "active_grant", None),
+                module_code="FR-PRO", resource_code=resource, action=PermissionAction.APPROVE,
+                department_id=department.id)):
+            raise PermissionDenied("A matching hospital and domain approval permission are required.")
     now = timezone.now()
 
     with transaction.atomic():
@@ -650,7 +684,7 @@ def approve_record(*, request, record, record_type, decision_notes: str = ""):
                     message=f"Requisition cannot be approved from status '{locked.status}'.",
                     status_code=409,
                 )
-            if policy.require_maker_checker and locked.requested_by_id == request.user.id and not _admin_self_approval_allowed(request):
+            if policy.require_maker_checker and locked.requested_by_id == request.user.id and (is_adm_managed_policy(policy) or not _admin_self_approval_allowed(request)):
                 raise PermissionDenied(
                     "Maker-checker enforcement: requester cannot approve their own requisition."
                 )
@@ -697,7 +731,7 @@ def approve_record(*, request, record, record_type, decision_notes: str = ""):
                     message=f"Purchase order cannot be approved from status '{locked.status}'.",
                     status_code=409,
                 )
-            if policy.require_maker_checker and locked.created_by_id == request.user.id and not _admin_self_approval_allowed(request):
+            if policy.require_maker_checker and locked.created_by_id == request.user.id and (is_adm_managed_policy(policy) or not _admin_self_approval_allowed(request)):
                 raise PermissionDenied(
                     "Maker-checker enforcement: creator cannot approve their own purchase order."
                 )

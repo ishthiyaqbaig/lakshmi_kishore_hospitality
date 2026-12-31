@@ -47,6 +47,7 @@ def _draw_watermark_and_footer(
     *,
     watermark_text: str | None,
     footer_label: str,
+    font: str = "Helvetica",
 ) -> None:
     canvas.saveState()
     if watermark_text:
@@ -58,7 +59,7 @@ def _draw_watermark_and_footer(
         canvas.restoreState()
         canvas.saveState()
 
-    canvas.setFont("Helvetica", 8)
+    canvas.setFont(font, 8)
     canvas.setFillColor(colors.HexColor("#475569"))
     canvas.drawString(16 * mm, 11 * mm, footer_label)
     canvas.drawRightString(
@@ -82,8 +83,15 @@ def build_hospital_pdf_document(
     summary_rows: list[tuple[str, str]],
     notes: list[str] | None = None,
     watermark_text: str | None = None,
+    presentation: dict | None = None,
 ) -> bytes:
     """Build a print-friendly A4 ReportLab PDF document with hospital branding and INR totals."""
+    if presentation and presentation.get("language", "en") != "en":
+        from apps.common.regional_pdf import render_regional_pdf
+        return render_regional_pdf(hospital_name=hospital_name, hospital_lines=hospital_lines,
+            title=document_title, reference=document_number, metadata=metadata_rows,
+            sections=[(None, table_headers, table_rows, col_widths_mm)], summary=summary_rows,
+            notes=notes or [], watermark=watermark_text, presentation=presentation)
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
@@ -95,30 +103,35 @@ def build_hospital_pdf_document(
         title=f"{document_title} {document_number}",
     )
 
+    presentation = presentation or {}
+    font = presentation.get("font", "Helvetica")
+    bold = "Helvetica-Bold" if font == "Helvetica" else font
+    navy = colors.HexColor(presentation.get("primary_color", "#102D43"))
+    teal = colors.HexColor(presentation.get("accent_color", "#087F80"))
     styles = getSampleStyleSheet()
     style_title = ParagraphStyle(
         "NextCareHospitalTitle",
         parent=styles["Heading1"],
-        fontName="Helvetica-Bold",
+        fontName=bold,
         fontSize=15,
         leading=18,
-        textColor=BRAND_NAVY,
+        textColor=navy,
         spaceAfter=2,
     )
     style_subtitle = ParagraphStyle(
         "NextCareDocTitle",
         parent=styles["Heading2"],
-        fontName="Helvetica-Bold",
+        fontName=bold,
         fontSize=11,
         leading=14,
-        textColor=BRAND_TEAL,
+        textColor=teal,
         spaceBefore=6,
         spaceAfter=4,
     )
     style_body = ParagraphStyle(
         "NextCareBody",
         parent=styles["Normal"],
-        fontName="Helvetica",
+        fontName=font,
         fontSize=9,
         leading=12,
         textColor=colors.HexColor("#0F172A"),
@@ -126,7 +139,7 @@ def build_hospital_pdf_document(
     style_small = ParagraphStyle(
         "NextCareSmall",
         parent=styles["Normal"],
-        fontName="Helvetica",
+        fontName=font,
         fontSize=8,
         leading=10,
         textColor=colors.HexColor("#475569"),
@@ -135,9 +148,15 @@ def build_hospital_pdf_document(
     elements: list = [
         Paragraph(hospital_name or "NextCare Hospital", style_title),
     ]
-    for line in hospital_lines:
+    if presentation.get("logo_png"):
+        from reportlab.platypus import Image
+        logo = Image(BytesIO(presentation["logo_png"]))
+        logo._restrictSize(45 * mm, 20 * mm)
+        elements.insert(0, logo)
+    from xml.sax.saxutils import escape
+    for line in [*hospital_lines, presentation.get("contact_line"), presentation.get("header")]:
         if line:
-            elements.append(Paragraph(line, style_small))
+            elements.append(Paragraph(escape(line) if line in (presentation.get("contact_line"), presentation.get("header")) else line, style_small))
 
     elements.append(Paragraph(document_title, style_subtitle))
 
@@ -174,7 +193,7 @@ def build_hospital_pdf_document(
     items_table.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), BRAND_NAVY),
+                ("BACKGROUND", (0, 0), (-1, 0), navy),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, SURFACE_MUTED]),
                 ("GRID", (0, 0), (-1, -1), 0.5, BORDER_LINE),
@@ -216,7 +235,7 @@ def build_hospital_pdf_document(
         if note:
             elements.append(Paragraph(note, style_small))
 
-    footer_label = f"{document_title} • {document_number}"
+    footer_label = presentation.get("footer") or f"{document_title} • {document_number}"
 
     def _on_page(canvas, current_doc):
         _draw_watermark_and_footer(
@@ -224,6 +243,7 @@ def build_hospital_pdf_document(
             current_doc,
             watermark_text=watermark_text,
             footer_label=footer_label,
+            font=font,
         )
 
     doc.build(elements, onFirstPage=_on_page, onLaterPages=_on_page)

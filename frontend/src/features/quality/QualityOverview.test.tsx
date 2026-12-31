@@ -1,3 +1,8 @@
+import { beforeAll } from "vitest";
+beforeAll(() => {
+  if (!HTMLDialogElement.prototype.showModal) HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  if (!HTMLDialogElement.prototype.close) HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -50,11 +55,11 @@ describe("Quality shared dashboard requests", () => {
     await screen.findByText("Priority attention");
     request.mockResolvedValueOnce(envelope({ forms: {}, departments: [], user_id: "u1", exports: [] })).mockResolvedValueOnce(envelope([]));
     fireEvent.click(screen.getByRole("button", { name: /Critical unresolved incidents/ }));
-    await screen.findByText("No records found in this authorized scope.");
-    const url = String(request.mock.calls.at(-1)?.[0]);
+    await screen.findByText("No matching incidents");
+    const url = String(request.mock.calls.find(([url]) => String(url).includes("/quality/incidents/?") && (String(url).includes("priority=") || String(url).includes("severity=")))?.[0]);
     expect(url).toContain("priority=critical_unresolved");
     expect(url).not.toContain("date_from");
-    fireEvent.click(screen.getByRole("button", { name: /Back to Quality overview/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Quality overview/ }));
     expect(screen.getByLabelText("From")).toHaveValue("2026-12-01");
   });
 });
@@ -66,8 +71,8 @@ it("opens an accessible severity value using the applied date scope", async () =
   await screen.findByText("Priority attention");
   request.mockResolvedValueOnce(envelope({ forms: {}, departments: [], user_id: "u1", exports: [] })).mockResolvedValueOnce(envelope([]));
   fireEvent.click(screen.getByRole("button", { name: "major 2" }));
-  await screen.findByText("No records found in this authorized scope.");
-  const url = String(request.mock.calls.at(-1)?.[0]);
+  await screen.findByText("No matching incidents");
+  const url = String(request.mock.calls.find(([url]) => String(url).includes("/quality/incidents/?") && (String(url).includes("priority=") || String(url).includes("severity=")))?.[0]);
   expect(url).toContain("severity=major");
   expect(url).toContain("date_from=2026-12-01");
   expect(url).toContain("date_to=2026-12-20");

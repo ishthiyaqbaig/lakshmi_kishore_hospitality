@@ -1,6 +1,8 @@
 import uuid
 
 from django.db import migrations, models
+
+from apps.finance.migration_compat import make_compatible
 import django.db.models.deletion
 
 
@@ -11,10 +13,12 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+DROP TRIGGER IF EXISTS fin_expense_attempt_append_only ON fin_expense_approval_attempts;
 CREATE TRIGGER fin_expense_attempt_append_only
 BEFORE UPDATE OR DELETE ON fin_expense_approval_attempts
 FOR EACH ROW EXECUTE FUNCTION fin_protect_expense_approval_history();
 
+DROP TRIGGER IF EXISTS fin_expense_decision_append_only ON fin_expense_approval_decisions;
 CREATE TRIGGER fin_expense_decision_append_only
 BEFORE UPDATE OR DELETE ON fin_expense_approval_decisions
 FOR EACH ROW EXECUTE FUNCTION fin_protect_expense_approval_history();
@@ -303,3 +307,6 @@ class Migration(migrations.Migration):
         migrations.RunSQL(APPEND_ONLY_GUARD_SQL, REVERSE_APPEND_ONLY_GUARD_SQL),
         migrations.RunSQL(POLICY_SCOPE_GUARD_SQL, REVERSE_POLICY_SCOPE_GUARD_SQL),
     ]
+
+    # The independent 0021 expense branch can be applied before this one.
+    operations = [make_compatible(operation) for operation in operations]

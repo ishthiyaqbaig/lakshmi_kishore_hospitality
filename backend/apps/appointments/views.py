@@ -634,6 +634,12 @@ class AppointmentDetailView(APIView):
     allowed_workspaces = ("reception", "doctor")
     allowed_role_codes = ("R-05", "R-03")
 
+    def get_permission_department_id(self, request):
+        grant = getattr(request.auth, "active_grant", None)
+        if grant is not None and grant.user_role.role.code == "R-03":
+            return DoctorProfile.objects.filter(user_id=request.user.id).values_list("department_id", flat=True).first()
+        return None
+
     @extend_schema(
         summary="Retrieve appointment detail",
         responses={200: AppointmentDetailSerializer, 401: dict, 403: dict, 404: dict},

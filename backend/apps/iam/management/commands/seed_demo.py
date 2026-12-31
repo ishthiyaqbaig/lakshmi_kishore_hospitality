@@ -300,8 +300,10 @@ class Command(BaseCommand):
             ("FR-ADM", "document_sequences", PermissionAction.VIEW),
             ("FR-ADM", "document_sequences", PermissionAction.CONFIGURE),
             ("FR-IAM", "roles", PermissionAction.VIEW),
+            ("FR-IAM", "roles", PermissionAction.CONFIGURE),
             ("FR-IAM", "permissions", PermissionAction.VIEW),
             ("FR-IAM", "users", PermissionAction.ADMINISTER_ACCESS),
+            ("FR-IAM", "patient_portal_account", PermissionAction.CREATE),
             ("FR-PAT", "patient", PermissionAction.CREATE),
             ("FR-PAT", "patient", PermissionAction.VIEW),
             ("FR-PAT", "patient", PermissionAction.UPDATE),
@@ -617,6 +619,9 @@ class Command(BaseCommand):
             ("FR-GOV", "contribution", PermissionAction.CREATE),
             ("FR-GOV", "settlement", PermissionAction.APPROVE),
             ("FR-GOV", "report", PermissionAction.VIEW),
+            ("FR-COM", "staff_announcement", PermissionAction.VIEW),
+            ("FR-COM", "staff_announcement", PermissionAction.CREATE),
+            ("FR-COM", "staff_announcement", PermissionAction.UPDATE),
             ("FR-COM", "template", PermissionAction.VIEW),
             ("FR-COM", "template", PermissionAction.CONFIGURE),
             ("FR-COM", "dispatch", PermissionAction.VIEW),
@@ -984,6 +989,7 @@ class Command(BaseCommand):
                 ScopeType.HOSPITAL,
             ),
             ("R-01", ("FR-IAM", "roles", PermissionAction.VIEW), ScopeType.HOSPITAL),
+            ("R-01", ("FR-IAM", "roles", PermissionAction.CONFIGURE), ScopeType.HOSPITAL),
             (
                 "R-01",
                 ("FR-IAM", "permissions", PermissionAction.VIEW),
@@ -1079,6 +1085,11 @@ class Command(BaseCommand):
             (
                 "R-05",
                 ("FR-PAT", "patient", PermissionAction.UPDATE),
+                ScopeType.HOSPITAL,
+            ),
+            (
+                "R-05",
+                ("FR-IAM", "patient_portal_account", PermissionAction.CREATE),
                 ScopeType.HOSPITAL,
             ),
             (
@@ -4900,6 +4911,9 @@ class Command(BaseCommand):
             ("R-15", ("FR-GOV", "claim", PermissionAction.VIEW), ScopeType.HOSPITAL),
             ("R-15", ("FR-GOV", "report", PermissionAction.VIEW), ScopeType.HOSPITAL),
             # FR-COM: Communication and Notifications
+            ("R-12", ("FR-COM", "staff_announcement", PermissionAction.VIEW), ScopeType.HOSPITAL),
+            ("R-12", ("FR-COM", "staff_announcement", PermissionAction.CREATE), ScopeType.HOSPITAL),
+            ("R-12", ("FR-COM", "staff_announcement", PermissionAction.UPDATE), ScopeType.HOSPITAL),
             ("R-01", ("FR-COM", "template", PermissionAction.VIEW), ScopeType.HOSPITAL),
             (
                 "R-01",

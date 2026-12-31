@@ -230,6 +230,16 @@ def _notify_queue_in_app(
         try_notify_users,
     )
 
+    if event_type in ("que.checked_in", "que.called", "que.recalled", "que.cancelled"):
+        from apps.notifications.services import notify_patient_event
+        state = {"que.checked_in": "checked in", "que.called": "called",
+                 "que.recalled": "called again", "que.cancelled": "cancelled"}[event_type]
+        notify_patient_event(patient_id=token.patient_id, hospital_id=token.department.hospital_id,
+            department_id=token.department_id, event_type=event_type,
+            event_key=f"{event_key_prefix}-patient-{token.id}-v{token.version}",
+            title="Your queue token was " + state, message="Token " + token.token_number + " was " + state + ".",
+            resource_type="queue_token", resource_id=token.id, module_code="FR-QUE",
+            action_path="/portal/patient", correlation_id=correlation_id, created_by=created_by)
     if token.doctor_id and getattr(token.doctor, "user", None) is not None:
         try_notify_users(
             recipient_users=[token.doctor.user],
@@ -1664,17 +1674,15 @@ def transition_queue_token(
                 occurred_at=now,
             )
             transaction.on_commit(lambda evs=outbox_events: _safe_emit_realtime_events(evs))
-            if action in ("call", "recall"):
+            if action in ("call", "recall", "cancel"):
+                event = {"call": "que.called", "recall": "que.recalled", "cancel": "que.cancelled"}[action]
                 counter = token.counter_label or "consultation counter"
                 _notify_queue_in_app(
-                    token=token,
-                    event_type="que.called",
-                    event_key_prefix="que-called",
-                    title=f"Token {token.display_token} called",
-                    message=f"Token called to {counter}.",
-                    priority="high",
-                    correlation_id=corr_id,
-                    created_by=actor_user,
+                    token=token, event_type=event, event_key_prefix="que-" + action,
+                    title=f"Token {token.display_token} {action}",
+                    message=f"Token status updated. Counter: {counter}.",
+                    priority="high" if action in ("call", "recall") else "normal",
+                    correlation_id=corr_id, created_by=actor_user,
                 )
     except PermissionDenied:
         if denial_sink:

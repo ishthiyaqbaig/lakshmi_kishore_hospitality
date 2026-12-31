@@ -1,3 +1,4 @@
+import uuid
 from collections.abc import Callable
 from functools import wraps
 
@@ -13,6 +14,31 @@ from .services import (
     has_scoped_permission,
     restricted_patient_operation_allowed,
 )
+
+
+def record_permission_department(request, model, record_id):
+    """Resolve a target's department inside the authenticated grant's hospital.
+
+    An absent or invalid target supplies no department permission. The source
+    service remains responsible for object ownership and validation.
+    """
+    user = getattr(request, "user", None)
+    session = getattr(request, "auth", None)
+    if not user or not getattr(user, "is_authenticated", False) or session is None:
+        return None
+    try:
+        record_id = uuid.UUID(str(record_id))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    grant = active_grants_for_user(user).filter(id=session.active_grant_id).select_related(
+        "user_role__department"
+    ).first()
+    department = getattr(getattr(grant, "user_role", None), "department", None)
+    if department is None:
+        return None
+    return model.objects.filter(
+        id=record_id, department__hospital_id=department.hospital_id
+    ).values_list("department_id", flat=True).first()
 
 
 def check_portal_permission(
@@ -147,8 +173,11 @@ class PortalPermission(BasePermission):
     def has_permission(self, request, view) -> bool:
         method = request.method.upper()
         perm_map = getattr(view, "permission_map", None) or {}
-        required_permissions = perm_map.get(
-            method, getattr(view, "required_permissions", None)
+        permission_getter = getattr(view, "get_required_permissions", None)
+        required_permissions = (
+            permission_getter(request)
+            if callable(permission_getter)
+            else perm_map.get(method, getattr(view, "required_permissions", None))
         )
 
         ws_map = getattr(view, "allowed_workspaces_map", None) or {}

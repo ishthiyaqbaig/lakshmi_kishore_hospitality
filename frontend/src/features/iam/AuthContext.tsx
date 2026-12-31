@@ -5,6 +5,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { SessionExpiryNotice } from "./SessionExpiryNotice";
 import { apiRequest } from "@/lib/api/client";
 
 import {
@@ -23,6 +24,7 @@ interface MeResponse {
   last_login_at: string | null;
   effective_permissions: NonNullable<AuthenticatedUser["effective_permissions"]>;
   active_workspace: ActiveWorkspaceInfo | null;
+  session_deadline?: string | null;
 }
 
 interface LoginResponse {
@@ -32,6 +34,7 @@ interface LoginResponse {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
+  const [sessionDeadline, setSessionDeadline] = useState<string | null>(null);
   const [user, setUser] = useState<AuthenticatedUser | null>(null);
   const [activeWorkspace, setActiveWorkspace] =
     useState<ActiveWorkspaceInfo | null>(null);
@@ -43,6 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Prime CSRF cookie safely via non-sensitive portal endpoint
       await apiRequest("/auth/portals/");
       const me = await apiRequest<MeResponse>("/auth/me/");
+      setSessionDeadline(me.data.session_deadline ?? null);
       setUser({
         id: me.data.id,
         username: me.data.username,
@@ -56,12 +60,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const wsList = await apiRequest<WorkspaceGrantSummary[]>("/auth/workspaces/");
       setGrants(wsList.data);
     } catch {
+      setSessionDeadline(null);
       setUser(null);
       setActiveWorkspace(null);
       setGrants([]);
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    const update = (event: Event) => setSessionDeadline((event as CustomEvent<string>).detail);
+    window.addEventListener("nextcare:session-deadline", update);
+    return () => window.removeEventListener("nextcare:session-deadline", update);
   }, []);
 
   useEffect(() => {
@@ -86,6 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
       setUser(res.data.user);
       const me = await apiRequest<MeResponse>("/auth/me/");
+      setSessionDeadline(me.data.session_deadline ?? null);
       setUser({ ...res.data.user, roles: me.data.roles, last_login_at: me.data.last_login_at, effective_permissions: me.data.effective_permissions });
       setActiveWorkspace(me.data.active_workspace ?? res.data.active_workspace);
       const wsList = await apiRequest<WorkspaceGrantSummary[]>("/auth/workspaces/");
@@ -104,6 +116,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
       setUser(res.data.user);
       const me = await apiRequest<MeResponse>("/auth/me/");
+      setSessionDeadline(me.data.session_deadline ?? null);
       setUser({ ...res.data.user, roles: me.data.roles, last_login_at: me.data.last_login_at, effective_permissions: me.data.effective_permissions });
       setActiveWorkspace(me.data.active_workspace ?? res.data.active_workspace);
       const wsList = await apiRequest<WorkspaceGrantSummary[]>("/auth/workspaces/");
@@ -128,10 +141,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await apiRequest("/auth/logout/", { method: "POST" });
     } finally {
+      setSessionDeadline(null);
       setUser(null);
       setActiveWorkspace(null);
       setGrants([]);
     }
+  }, []);
+
+  const continueSession = useCallback(async () => {
+    const me = await apiRequest<MeResponse>("/auth/me/");
+    setSessionDeadline(me.data.session_deadline ?? null);
   }, []);
 
   return (
@@ -149,6 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      {user && sessionDeadline && <SessionExpiryNotice deadline={sessionDeadline} onContinue={continueSession} onSignOut={logout} />}
     </AuthContext.Provider>
   );
 }

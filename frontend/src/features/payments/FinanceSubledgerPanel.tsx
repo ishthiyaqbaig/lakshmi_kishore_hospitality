@@ -27,6 +27,8 @@ type Props = {
   side: "ar" | "ap";
   canCreate: boolean;
   canCreateParty?: boolean;
+  canViewInvoices?: boolean;
+  canViewParties?: boolean;
   canApprove: boolean;
   canReport: boolean;
   canAllocate?: boolean;
@@ -58,6 +60,8 @@ export function FinanceSubledgerPanel({
   side,
   canCreate,
   canCreateParty = canCreate,
+  canViewInvoices = true,
+  canViewParties = true,
   canApprove,
   canReport,
   canAllocate = canCreate,
@@ -150,16 +154,16 @@ export function FinanceSubledgerPanel({
         if (invoiceTo) invoiceParams.set("to_date", invoiceTo);
         const [invoiceResult, partyResult, reportResult, handoffResult] =
           await Promise.all([
-            apiRequest<Row[]>(
+            canViewInvoices ? apiRequest<Row[]>(
               `/finance/subledger/${invoicePath}/?${invoiceParams}`,
-            ),
-            apiRequest<Party[]>(
+            ) : { data: [] as Row[], meta: { pagination: undefined } },
+            canViewParties ? apiRequest<Party[]>(
               `/finance/subledger/${side === "ar" ? "ar/accounts" : "ap/suppliers"}/`,
-            ),
-            apiRequest<typeof reports>(
+            ) : { data: [] as Party[] },
+            canReport ? apiRequest<typeof reports>(
               `/finance/subledger/reports/?side=${side === "ar" ? "receivable" : "payable"}`,
-            ),
-            side === "ap"
+            ) : { data: null },
+            side === "ap" && canViewInvoices
               ? apiRequest<ProcurementHandoff[]>(
                   "/finance/subledger/ap/procurement-handoffs/",
                 )
@@ -179,6 +183,8 @@ export function FinanceSubledgerPanel({
     },
     [
       canReport,
+      canViewInvoices,
+      canViewParties,
       invoiceFrom,
       invoicePath,
       invoiceParty,

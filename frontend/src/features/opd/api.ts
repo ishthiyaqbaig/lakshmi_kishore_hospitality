@@ -1,9 +1,14 @@
-import { apiRequest, apiUrl, type ApiSuccessEnvelope } from "@/lib/api/client";
+import { apiRequest, apiRequestLive, apiUrl, type ApiSuccessEnvelope } from "@/lib/api/client";
 
 import type {
   OpdEncounterItem,
   OpdEncounterStatus,
   OpdEncounterUpdatePayload,
+  OpdAdmissionRecommendation,
+  OpdFollowUpPlan,
+  OpdMedicalCertificate,
+  OpdReferral,
+  OpdReferralTargets,
   OpdVisitType,
   OpdAdmissionRecommendation,
   OpdAdmissionRecommendationCreatePayload,
@@ -15,6 +20,8 @@ import type {
   OpdReferralCreatePayload,
   OpdReferralTargets,
 } from "./types";
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 
 function extractCount(res: ApiSuccessEnvelope<unknown[]>): number {
   const pag = res.meta?.pagination;

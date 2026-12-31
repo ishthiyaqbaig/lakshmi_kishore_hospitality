@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 
+import { PatientNotifications } from "@/features/notifications/PatientNotifications";
 import { CurrencyDisplay, FormField } from "@/components/shared/FormControls";
 import { EmptyState, ErrorState, LoadingState } from "@/components/shared/StateViews";
 import { StatusBadge } from "@/components/shared/StatusBadge";
@@ -837,6 +838,7 @@ export function PatientPortalWorkspace({
         />
       )}
 
+      {activeTab === "Overview" && <PatientNotifications />}
       {activeTab === "Overview" && (
         <>
           <Card className="flex flex-wrap items-center justify-between gap-4 p-4">

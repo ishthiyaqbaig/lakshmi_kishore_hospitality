@@ -313,9 +313,13 @@ export async function cancelBillingInvoice(
 export async function downloadBillingInvoicePdf(
   invoiceId: string,
   download = true,
+  language = "en",
 ): Promise<Blob> {
   const base = import.meta.env.VITE_API_BASE_URL || "/api/v1";
-  const qs = download ? "?download=1" : "";
+  const query = new URLSearchParams();
+  if (download) query.set("download", "1");
+  if (language !== "en") query.set("language", language);
+  const qs = query.size ? "?" + query.toString() : "";
   const response = await fetch(`${base}/billing/invoices/${invoiceId}/pdf/${qs}`, {
     method: "GET",
     headers: { Accept: "application/pdf" },

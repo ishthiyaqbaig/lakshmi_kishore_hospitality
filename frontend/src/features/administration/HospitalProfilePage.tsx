@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { FormField } from "@/components/shared/FormControls";
 import { ErrorState, LoadingState } from "@/components/shared/StateViews";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { GovernanceCard as Card } from "./GovernanceCard";
 import { useAuth } from "@/features/iam/authContextHelpers";
 import { extractApiErrorMessage, getHospitalProfile, patchHospitalProfile, type HospitalProfile, type HospitalProfilePatch } from "./api";
 
@@ -19,6 +19,7 @@ const editableFields: { key: keyof HospitalProfilePatch; label: string; multilin
   { key: "email", label: "Email address", type: "email" },
   { key: "website", label: "Website", type: "url" },
   { key: "tax_registration", label: "Tax registration" },
+  { key: "timezone_name", label: "IANA timezone" },
 ];
 
 export function HospitalProfilePage() {

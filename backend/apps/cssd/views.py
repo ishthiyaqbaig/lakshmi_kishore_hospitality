@@ -8,7 +8,7 @@ from rest_framework import status
 from rest_framework.views import APIView
 
 from apps.common.exceptions import NextCareApiError
-from apps.common.queries import paginate_queryset
+from apps.common.queries import paginate_queryset, parse_bool_param
 from apps.common.responses import api_success
 from apps.hr.models import Employee
 from apps.iam.models import PermissionAction
@@ -35,6 +35,9 @@ from .serializers import (
     CssdInstrumentCategorySerializer,
     CssdInstrumentSerializer,
     CssdInstrumentSetSerializer,
+    CssdInstrumentSetUpdateSerializer,
+    CssdInstrumentUpdateSerializer,
+    CssdRecallAdvanceSerializer,
     CssdRecallCreateSerializer,
     CssdRecallSerializer,
     CssdReceiptSerializer,
@@ -42,14 +45,18 @@ from .serializers import (
     DecontaminationAdvanceSerializer,
     DecontaminationWorkOrderSerializer,
     SetAssemblyPackageSerializer,
+    SterileDistributionAcknowledgeSerializer,
     SterileDistributionSerializer,
     SterilizationBatchCreateSerializer,
     SterilizationBatchSerializer,
     SterilizationCycleAdvanceSerializer,
     SterilizationEquipmentSerializer,
+    SterilizationEquipmentUpdateSerializer,
 )
 from .services import (
+    acknowledge_distribution,
     advance_decontamination,
+    advance_recall,
     advance_sterilization_cycle,
     assemble_and_package_set,
     create_equipment,
@@ -58,10 +65,15 @@ from .services import (
     create_instrument_set,
     create_sterilization_batch,
     distribute_sterile_package,
+    expire_package,
     initiate_recall,
     receive_dirty_instruments,
     record_return_and_reprocess,
     release_or_reject_batch,
+    resolve_cssd_hospital_id,
+    update_equipment,
+    update_instrument,
+    update_instrument_set,
 )
 
 CSSD_WORKSPACES = ("facilities", "administration", "operation-theatre")
@@ -79,6 +91,22 @@ def _get_or_404(model_or_qs, pk, *, resource_name: str):
     return instance
 
 
+def _csv_cell(value) -> str:
+    text = str(value if value is not None else "")
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
+
+
+def _scope_packages(qs, hospital_id):
+    if hospital_id is None:
+        return qs
+    return qs.filter(
+        Q(decontamination_order__isnull=True)
+        | Q(decontamination_order__receipt__source_department__hospital_id=hospital_id)
+    )
+
+
 class CssdOverviewView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = CSSD_WORKSPACES
@@ -94,38 +122,62 @@ class CssdOverviewView(APIView):
         responses={200: OpenApiTypes.OBJECT},
     )
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
+        receipts = CssdReceipt.objects.all()
+        decons = DecontaminationWorkOrder.objects.all()
+        packages = _scope_packages(SetAssemblyPackage.objects.all(), hospital_id)
+        batches = SterilizationBatch.objects.all()
+        recalls = CssdRecall.objects.all()
+        if hospital_id is not None:
+            receipts = receipts.filter(source_department__hospital_id=hospital_id)
+            decons = decons.filter(receipt__source_department__hospital_id=hospital_id)
+            batches = batches.filter(
+                Q(packages__isnull=True)
+                | Q(packages__decontamination_order__isnull=True)
+                | Q(
+                    packages__decontamination_order__receipt__source_department__hospital_id=hospital_id
+                )
+            ).distinct()
+            recalls = recalls.filter(
+                Q(batch__packages__isnull=True)
+                | Q(batch__packages__decontamination_order__isnull=True)
+                | Q(
+                    batch__packages__decontamination_order__receipt__source_department__hospital_id=hospital_id
+                )
+            ).distinct()
+
         return api_success(
             {
-                "dirty_receipts": CssdReceipt.objects.count(),
-                "pending_decontamination": DecontaminationWorkOrder.objects.filter(
+                "dirty_receipts": receipts.count(),
+                "pending_decontamination": decons.filter(
                     status__in=[
                         DecontaminationStatus.PENDING,
                         DecontaminationStatus.IN_PROGRESS,
                         DecontaminationStatus.REPROCESSING_REQUIRED,
                     ]
                 ).count(),
-                "packaged_awaiting_cycle": SetAssemblyPackage.objects.filter(
+                "packaged_awaiting_cycle": packages.filter(
                     assembly_status=AssemblyStatus.PACKAGED
                 ).count(),
-                "active_cycles": SterilizationBatch.objects.filter(
+                "active_cycles": batches.filter(
                     cycle_status__in=[CycleStatus.CREATED, CycleStatus.LOADED, CycleStatus.RUNNING]
                 ).count(),
-                "batches_awaiting_release": SterilizationBatch.objects.filter(
+                "batches_awaiting_release": batches.filter(
                     cycle_status__in=[CycleStatus.COMPLETED, CycleStatus.MONITORING_PENDING]
                 ).count(),
-                "failed_batches": SterilizationBatch.objects.filter(
+                "failed_batches": batches.filter(
                     cycle_status__in=[CycleStatus.FAILED, CycleStatus.REJECTED]
                 ).count(),
-                "available_sterile_packages": SetAssemblyPackage.objects.filter(
+                "available_sterile_packages": packages.filter(
                     assembly_status=AssemblyStatus.STERILE_STORED
                 ).count(),
-                "issued_packages": SetAssemblyPackage.objects.filter(
+                "issued_packages": packages.filter(
                     assembly_status=AssemblyStatus.ISSUED
                 ).count(),
-                "recalled_or_quarantined": SetAssemblyPackage.objects.filter(
+                "recalled_or_quarantined": packages.filter(
                     assembly_status__in=[AssemblyStatus.RECALLED, AssemblyStatus.QUARANTINED]
                 ).count(),
-                "open_recalls": CssdRecall.objects.exclude(status="closed").count(),
+                "open_recalls": recalls.exclude(status="closed").count(),
             },
             request=request,
         )
@@ -144,6 +196,12 @@ class CssdCategoryListCreateView(APIView):
     @extend_schema(tags=["FR-CSSD"], summary="List instrument categories", responses=CssdInstrumentCategorySerializer(many=True))
     def get(self, request):
         qs = CssdInstrumentCategory.objects.all()
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(code__icontains=q) | Q(name__icontains=q))
+        is_active = parse_bool_param(request, "is_active")
+        if is_active is not None:
+            qs = qs.filter(is_active=is_active)
         return paginate_queryset(qs, request=request, serializer_class=CssdInstrumentCategorySerializer)
 
     @extend_schema(
@@ -179,6 +237,12 @@ class CssdInstrumentListCreateView(APIView):
         q = (request.query_params.get("q") or "").strip()
         if q:
             qs = qs.filter(Q(instrument_code__icontains=q) | Q(name__icontains=q))
+        st = (request.query_params.get("processing_status") or "").strip()
+        if st:
+            qs = qs.filter(processing_status=st)
+        is_active = parse_bool_param(request, "is_active")
+        if is_active is not None:
+            qs = qs.filter(is_active=is_active)
         return paginate_queryset(qs, request=request, serializer_class=CssdInstrumentSerializer)
 
     @extend_schema(
@@ -198,6 +262,32 @@ class CssdInstrumentListCreateView(APIView):
         )
 
 
+class CssdInstrumentDetailView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = CSSD_WORKSPACES
+    audit_module_code = "FR-CSSD"
+    audit_resource_type = "CssdInstrument"
+    permission_map = {
+        "GET": [("FR-CSSD", "master_data", PermissionAction.VIEW)],
+        "PATCH": [("FR-CSSD", "master_data", PermissionAction.CONFIGURE)],
+    }
+
+    def get(self, request, pk):
+        inst = _get_or_404(
+            CssdInstrument.objects.select_related("category"), pk, resource_name="CssdInstrument"
+        )
+        return api_success(CssdInstrumentSerializer(inst).data, request=request)
+
+    def patch(self, request, pk):
+        inst = _get_or_404(CssdInstrument, pk, resource_name="CssdInstrument")
+        serializer = CssdInstrumentUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_instrument(
+            request=request, instrument=inst, validated_data=serializer.validated_data
+        )
+        return api_success(CssdInstrumentSerializer(updated).data, request=request)
+
+
 class CssdInstrumentSetListCreateView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = CSSD_WORKSPACES
@@ -213,6 +303,12 @@ class CssdInstrumentSetListCreateView(APIView):
         qs = CssdInstrumentSet.objects.select_related("category").prefetch_related(
             "items", "items__instrument"
         ).all()
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(set_code__icontains=q) | Q(name__icontains=q))
+        is_active = parse_bool_param(request, "is_active")
+        if is_active is not None:
+            qs = qs.filter(is_active=is_active)
         return paginate_queryset(qs, request=request, serializer_class=CssdInstrumentSetSerializer)
 
     @extend_schema(
@@ -236,6 +332,41 @@ class CssdInstrumentSetListCreateView(APIView):
         )
 
 
+class CssdInstrumentSetDetailView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = CSSD_WORKSPACES
+    audit_module_code = "FR-CSSD"
+    audit_resource_type = "CssdInstrumentSet"
+    permission_map = {
+        "GET": [("FR-CSSD", "master_data", PermissionAction.VIEW)],
+        "PATCH": [("FR-CSSD", "master_data", PermissionAction.CONFIGURE)],
+    }
+
+    def get(self, request, pk):
+        iset = _get_or_404(
+            CssdInstrumentSet.objects.select_related("category").prefetch_related(
+                "items", "items__instrument"
+            ),
+            pk,
+            resource_name="CssdInstrumentSet",
+        )
+        return api_success(CssdInstrumentSetSerializer(iset).data, request=request)
+
+    def patch(self, request, pk):
+        iset = _get_or_404(CssdInstrumentSet, pk, resource_name="CssdInstrumentSet")
+        serializer = CssdInstrumentSetUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        items_data = data.pop("items", None)
+        updated = update_instrument_set(
+            request=request,
+            instrument_set=iset,
+            validated_data=data,
+            items_data=items_data,
+        )
+        return api_success(CssdInstrumentSetSerializer(updated).data, request=request)
+
+
 class CssdEquipmentListCreateView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = CSSD_WORKSPACES
@@ -249,6 +380,12 @@ class CssdEquipmentListCreateView(APIView):
     @extend_schema(tags=["FR-CSSD"], summary="List sterilization equipment", responses=SterilizationEquipmentSerializer(many=True))
     def get(self, request):
         qs = SterilizationEquipment.objects.all()
+        st = (request.query_params.get("operational_status") or "").strip()
+        if st:
+            qs = qs.filter(operational_status=st)
+        is_active = parse_bool_param(request, "is_active")
+        if is_active is not None:
+            qs = qs.filter(is_active=is_active)
         return paginate_queryset(qs, request=request, serializer_class=SterilizationEquipmentSerializer)
 
     @extend_schema(
@@ -268,6 +405,30 @@ class CssdEquipmentListCreateView(APIView):
         )
 
 
+class SterilizationEquipmentDetailView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = CSSD_WORKSPACES
+    audit_module_code = "FR-CSSD"
+    audit_resource_type = "SterilizationEquipment"
+    permission_map = {
+        "GET": [("FR-CSSD", "master_data", PermissionAction.VIEW)],
+        "PATCH": [("FR-CSSD", "master_data", PermissionAction.CONFIGURE)],
+    }
+
+    def get(self, request, pk):
+        eq = _get_or_404(SterilizationEquipment, pk, resource_name="SterilizationEquipment")
+        return api_success(SterilizationEquipmentSerializer(eq).data, request=request)
+
+    def patch(self, request, pk):
+        eq = _get_or_404(SterilizationEquipment, pk, resource_name="SterilizationEquipment")
+        serializer = SterilizationEquipmentUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = update_equipment(
+            request=request, equipment=eq, validated_data=serializer.validated_data
+        )
+        return api_success(SterilizationEquipmentSerializer(updated).data, request=request)
+
+
 class CssdReceiptListCreateView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = CSSD_WORKSPACES
@@ -280,9 +441,20 @@ class CssdReceiptListCreateView(APIView):
 
     @extend_schema(tags=["FR-CSSD"], summary="List dirty instrument receipts", responses=CssdReceiptSerializer(many=True))
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
         qs = CssdReceipt.objects.select_related(
             "source_department", "instrument_set", "instrument"
         ).all()
+        if hospital_id is not None:
+            qs = qs.filter(source_department__hospital_id=hospital_id)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(receipt_code__icontains=q)
+                | Q(source_location__icontains=q)
+                | Q(instrument_set__name__icontains=q)
+                | Q(instrument_set__set_code__icontains=q)
+            )
         return paginate_queryset(qs, request=request, serializer_class=CssdReceiptSerializer)
 
     @extend_schema(
@@ -315,9 +487,12 @@ class DecontaminationListView(APIView):
 
     @extend_schema(tags=["FR-CSSD"], summary="List decontamination work orders", responses=DecontaminationWorkOrderSerializer(many=True))
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
         qs = DecontaminationWorkOrder.objects.select_related(
-            "receipt", "assigned_employee"
+            "receipt", "receipt__instrument_set", "receipt__source_department", "assigned_employee"
         ).all()
+        if hospital_id is not None:
+            qs = qs.filter(receipt__source_department__hospital_id=hospital_id)
         st = request.query_params.get("status")
         if st:
             qs = qs.filter(status=st)
@@ -356,6 +531,8 @@ class DecontaminationAdvanceView(APIView):
             order=order,
             to_status=data["status"],
             assigned_employee=emp,
+            workstation=data.get("workstation"),
+            cleaning_method=data.get("cleaning_method"),
             inspection_notes=data.get("inspection_notes", ""),
             rejection_reason=data.get("rejection_reason", ""),
         )
@@ -379,10 +556,25 @@ class SetAssemblyPackageListCreateView(APIView):
         responses=SetAssemblyPackageSerializer(many=True),
     )
     def get(self, request):
-        qs = SetAssemblyPackage.objects.select_related("instrument_set").all()
+        hospital_id = resolve_cssd_hospital_id(request)
+        qs = _scope_packages(
+            SetAssemblyPackage.objects.select_related(
+                "instrument_set", "decontamination_order__receipt__source_department"
+            )
+            .prefetch_related("sterilization_batches")
+            .all(),
+            hospital_id,
+        )
         st = request.query_params.get("assembly_status")
         if st:
             qs = qs.filter(assembly_status=st)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(package_code__icontains=q)
+                | Q(instrument_set__set_code__icontains=q)
+                | Q(instrument_set__name__icontains=q)
+            )
         return paginate_queryset(qs, request=request, serializer_class=SetAssemblyPackageSerializer)
 
     @extend_schema(
@@ -410,6 +602,26 @@ class SetAssemblyPackageListCreateView(APIView):
         )
 
 
+class SetAssemblyPackageExpireView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = CSSD_WORKSPACES
+    audit_module_code = "FR-CSSD"
+    audit_resource_type = "SetAssemblyPackage"
+    permission_map = {
+        "POST": [("FR-CSSD", "packaging", PermissionAction.CREATE)],
+    }
+
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Mark an instrument package as expired",
+        responses=SetAssemblyPackageSerializer,
+    )
+    def post(self, request, pk):
+        pkg = _get_or_404(SetAssemblyPackage, pk, resource_name="SetAssemblyPackage")
+        updated = expire_package(request=request, package=pkg)
+        return api_success(SetAssemblyPackageSerializer(updated).data, request=request)
+
+
 class SterilizationBatchListCreateView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = CSSD_WORKSPACES
@@ -422,12 +634,24 @@ class SterilizationBatchListCreateView(APIView):
 
     @extend_schema(tags=["FR-CSSD"], summary="List sterilization batches", responses=SterilizationBatchSerializer(many=True))
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
         qs = SterilizationBatch.objects.select_related("equipment", "operator").prefetch_related(
             "packages"
         ).all()
+        if hospital_id is not None:
+            qs = qs.filter(
+                Q(packages__isnull=True)
+                | Q(packages__decontamination_order__isnull=True)
+                | Q(
+                    packages__decontamination_order__receipt__source_department__hospital_id=hospital_id
+                )
+            ).distinct()
         st = request.query_params.get("cycle_status")
         if st:
             qs = qs.filter(cycle_status=st)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(batch_code__icontains=q) | Q(equipment__name__icontains=q))
         return paginate_queryset(qs, request=request, serializer_class=SterilizationBatchSerializer)
 
     @extend_schema(
@@ -536,9 +760,17 @@ class SterileDistributionListCreateView(APIView):
 
     @extend_schema(tags=["FR-CSSD"], summary="List sterile distributions", responses=SterileDistributionSerializer(many=True))
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
         qs = SterileDistribution.objects.select_related(
-            "package", "batch", "destination_department"
+            "package", "batch", "destination_department", "issued_by", "received_by"
         ).all()
+        if hospital_id is not None:
+            qs = qs.filter(destination_department__hospital_id=hospital_id)
+        ack = parse_bool_param(request, "acknowledged")
+        if ack is True:
+            qs = qs.filter(acknowledged_at__isnull=False)
+        elif ack is False:
+            qs = qs.filter(acknowledged_at__isnull=True)
         return paginate_queryset(qs, request=request, serializer_class=SterileDistributionSerializer)
 
     @extend_schema(
@@ -558,6 +790,40 @@ class SterileDistributionListCreateView(APIView):
         )
 
 
+class SterileDistributionAcknowledgeView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = CSSD_WORKSPACES
+    audit_module_code = "FR-CSSD"
+    audit_resource_type = "SterileDistribution"
+    permission_map = {
+        "POST": [("FR-CSSD", "distribution", PermissionAction.CREATE)],
+    }
+
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Acknowledge receipt of an issued sterile package",
+        request=SterileDistributionAcknowledgeSerializer,
+        responses=SterileDistributionSerializer,
+    )
+    def post(self, request, pk):
+        dist = _get_or_404(SterileDistribution, pk, resource_name="SterileDistribution")
+        serializer = SterileDistributionAcknowledgeSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        emp = (
+            _get_or_404(Employee, data["received_by"], resource_name="Employee")
+            if data.get("received_by")
+            else None
+        )
+        updated = acknowledge_distribution(
+            request=request,
+            distribution=dist,
+            received_by=emp,
+            remarks=data.get("remarks", ""),
+        )
+        return api_success(SterileDistributionSerializer(updated).data, request=request)
+
+
 class CssdReturnListCreateView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = CSSD_WORKSPACES
@@ -570,7 +836,10 @@ class CssdReturnListCreateView(APIView):
 
     @extend_schema(tags=["FR-CSSD"], summary="List CSSD returns", responses=CssdReturnSerializer(many=True))
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
         qs = CssdReturn.objects.select_related("package", "returning_department").all()
+        if hospital_id is not None:
+            qs = qs.filter(returning_department__hospital_id=hospital_id)
         return paginate_queryset(qs, request=request, serializer_class=CssdReturnSerializer)
 
     @extend_schema(
@@ -602,7 +871,19 @@ class CssdRecallListCreateView(APIView):
 
     @extend_schema(tags=["FR-CSSD"], summary="List sterilization batch recalls", responses=CssdRecallSerializer(many=True))
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
         qs = CssdRecall.objects.select_related("batch").all()
+        if hospital_id is not None:
+            qs = qs.filter(
+                Q(batch__packages__isnull=True)
+                | Q(batch__packages__decontamination_order__isnull=True)
+                | Q(
+                    batch__packages__decontamination_order__receipt__source_department__hospital_id=hospital_id
+                )
+            ).distinct()
+        st = (request.query_params.get("status") or "").strip()
+        if st:
+            qs = qs.filter(status=st)
         return paginate_queryset(qs, request=request, serializer_class=CssdRecallSerializer)
 
     @extend_schema(
@@ -624,6 +905,35 @@ class CssdRecallListCreateView(APIView):
         )
 
 
+class CssdRecallAdvanceView(APIView):
+    permission_classes = [PortalPermission]
+    allowed_workspaces = CSSD_WORKSPACES
+    audit_module_code = "FR-CSSD"
+    audit_resource_type = "CssdRecall"
+    permission_map = {
+        "POST": [("FR-CSSD", "recall", PermissionAction.APPROVE)],
+    }
+
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Advance recall disposition status",
+        request=CssdRecallAdvanceSerializer,
+        responses=CssdRecallSerializer,
+    )
+    def post(self, request, pk):
+        recall = _get_or_404(CssdRecall, pk, resource_name="CssdRecall")
+        serializer = CssdRecallAdvanceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        updated = advance_recall(
+            request=request,
+            recall=recall,
+            status=data["status"],
+            disposition_notes=data.get("disposition_notes", ""),
+        )
+        return api_success(CssdRecallSerializer(updated).data, request=request)
+
+
 class CssdTraceabilityView(APIView):
     permission_classes = [PortalPermission]
     allowed_workspaces = CSSD_WORKSPACES
@@ -640,32 +950,100 @@ class CssdTraceabilityView(APIView):
         responses={200: OpenApiTypes.OBJECT},
     )
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
         q = (request.query_params.get("q") or "").strip()
-        pkgs = SetAssemblyPackage.objects.select_related("instrument_set", "decontamination_order__receipt")
+        pkgs = _scope_packages(
+            SetAssemblyPackage.objects.select_related(
+                "instrument_set",
+                "decontamination_order",
+                "decontamination_order__receipt",
+            ).prefetch_related(
+                "sterilization_batches",
+                "sterilization_batches__recalls",
+                "distributions",
+                "distributions__destination_department",
+                "returns",
+                "returns__returning_department",
+            ),
+            hospital_id,
+        )
         if q:
             pkgs = pkgs.filter(
                 Q(package_code__icontains=q)
                 | Q(sterilization_batches__batch_code__icontains=q)
                 | Q(instrument_set__set_code__icontains=q)
+                | Q(instrument_set__name__icontains=q)
+                | Q(decontamination_order__receipt__receipt_code__icontains=q)
             ).distinct()
         results = []
-        for p in pkgs[:25]:
-            batches = list(p.sterilization_batches.values("batch_code", "cycle_status", "released_at"))
-            dists = list(
-                p.distributions.values("distribution_code", "destination_department__name", "issued_at")
-            )
+        for p in pkgs[:50]:
+            batches = []
+            recalls = []
+            for b in p.sterilization_batches.all():
+                batches.append(
+                    {
+                        "batch_code": b.batch_code,
+                        "sterilization_method": b.sterilization_method,
+                        "cycle_status": b.cycle_status,
+                        "physical_params_ok": b.physical_params_ok,
+                        "chemical_indicator_result": b.chemical_indicator_result,
+                        "biological_indicator_result": b.biological_indicator_result,
+                        "released_at": b.released_at,
+                    }
+                )
+                for rec in b.recalls.all():
+                    recalls.append(
+                        {
+                            "recall_code": rec.recall_code,
+                            "status": rec.status,
+                            "reason": rec.reason,
+                            "initiated_at": rec.initiated_at,
+                        }
+                    )
+            dists = [
+                {
+                    "distribution_code": d.distribution_code,
+                    "destination_department__name": d.destination_department.name,
+                    "issued_at": d.issued_at,
+                    "acknowledged_at": d.acknowledged_at,
+                }
+                for d in p.distributions.all()
+            ]
+            rets = [
+                {
+                    "return_code": r.return_code,
+                    "returning_department__name": r.returning_department.name,
+                    "return_condition": r.return_condition,
+                    "returned_at": r.returned_at,
+                    "reprocessing_triggered": r.reprocessing_triggered,
+                }
+                for r in p.returns.all()
+            ]
             results.append(
                 {
                     "package_code": p.package_code,
                     "instrument_set": p.instrument_set.name,
                     "assembly_status": p.assembly_status,
+                    "expiry_date": p.expiry_date,
                     "receipt_code": (
                         p.decontamination_order.receipt.receipt_code
                         if p.decontamination_order
                         else None
                     ),
+                    "decontamination_order": (
+                        {
+                            "order_code": p.decontamination_order.order_code,
+                            "status": p.decontamination_order.status,
+                            "workstation": p.decontamination_order.workstation,
+                            "completed_at": p.decontamination_order.completed_at,
+                        }
+                        if p.decontamination_order
+                        else None
+                    ),
                     "batches": batches,
                     "distributions": dists,
+                    "returns": rets,
+                    "recalls": recalls,
                 }
             )
         return api_success(results, request=request)
@@ -686,7 +1064,16 @@ class CssdReportExportView(APIView):
         responses={200: OpenApiTypes.BINARY},
     )
     def get(self, request):
+        hospital_id = resolve_cssd_hospital_id(request)
         qs = SterilizationBatch.objects.select_related("equipment").all()
+        if hospital_id is not None:
+            qs = qs.filter(
+                Q(packages__isnull=True)
+                | Q(packages__decontamination_order__isnull=True)
+                | Q(
+                    packages__decontamination_order__receipt__source_department__hospital_id=hospital_id
+                )
+            ).distinct()
         resp = HttpResponse(content_type="text/csv")
         resp["Content-Disposition"] = 'attachment; filename="cssd_sterilization_batches.csv"'
         writer = csv.writer(resp)
@@ -705,13 +1092,13 @@ class CssdReportExportView(APIView):
         for b in qs:
             writer.writerow(
                 [
-                    b.batch_code,
-                    b.equipment.name,
-                    b.sterilization_method,
-                    b.cycle_status,
+                    _csv_cell(b.batch_code),
+                    _csv_cell(b.equipment.name),
+                    _csv_cell(b.sterilization_method),
+                    _csv_cell(b.cycle_status),
                     b.physical_params_ok,
-                    b.chemical_indicator_result,
-                    b.biological_indicator_result,
+                    _csv_cell(b.chemical_indicator_result),
+                    _csv_cell(b.biological_indicator_result),
                     b.released_at.isoformat() if b.released_at else "",
                 ]
             )

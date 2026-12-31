@@ -27,7 +27,7 @@ from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission, check_portal_permission
 from apps.integration.models import IntegrationInbox
 
-from .access import rejected_inbox_for_hospital, request_hospital_id
+from .access import billing_permission_department, rejected_inbox_for_hospital, request_hospital_id
 from .models import (
     BillingChargeRequest,
     BillingChargeStatus,
@@ -398,6 +398,9 @@ class BillingReconciliationReplayView(APIView):
 
 
 class BillingInvoiceListCreateView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     permission_map = {
         "GET": [("FR-BIL", "invoice", PermissionAction.VIEW)],
@@ -519,6 +522,7 @@ class BillingInvoiceListCreateView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "invoice", PermissionAction.CREATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",
@@ -710,6 +714,9 @@ class BillingInvoiceHistoryView(APIView):
 
 
 class BillingInvoiceItemListCreateView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     permission_map = {
         "GET": [("FR-BIL", "invoice", PermissionAction.VIEW)],
@@ -777,6 +784,7 @@ class BillingInvoiceItemListCreateView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "invoice", PermissionAction.UPDATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",
@@ -819,6 +827,9 @@ class BillingInvoiceItemListCreateView(APIView):
 
 
 class BillingInvoiceFinalizeView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     required_permissions = [("FR-BIL", "invoice", PermissionAction.UPDATE)]
     allowed_workspaces = ("billing",)
@@ -856,6 +867,7 @@ class BillingInvoiceFinalizeView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "invoice", PermissionAction.UPDATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",
@@ -885,6 +897,9 @@ class BillingInvoiceFinalizeView(APIView):
 
 
 class BillingInvoiceCancelView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     required_permissions = [("FR-BIL", "invoice", PermissionAction.UPDATE)]
     allowed_workspaces = ("billing",)
@@ -921,6 +936,7 @@ class BillingInvoiceCancelView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "invoice", PermissionAction.UPDATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",
@@ -993,7 +1009,7 @@ class BillingInvoicePdfView(APIView):
                 request, resource_type="Invoice", resource_id=invoice_id
             )
 
-        pdf_bytes = render_invoice_pdf(invoice)
+        pdf_bytes = render_invoice_pdf(invoice, language=request.query_params.get("language", "en"))
         record_audit_event(
             request=request,
             actor_user=request.user,

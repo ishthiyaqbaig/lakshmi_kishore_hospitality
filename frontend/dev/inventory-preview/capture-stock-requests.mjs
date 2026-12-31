@@ -1,0 +1,33 @@
+import { chromium } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import assert from "node:assert/strict";
+const output=process.argv[2];
+if (!output || !process.env.PREVIEW_PASSWORD) throw new Error("Provide output and PREVIEW_PASSWORD");
+await mkdir(output,{recursive:true});
+const browser=await chromium.launch({channel:"chrome",headless:true});
+try {
+ const page=await browser.newPage({viewport:{width:1440,height:900}});
+ await page.goto("http://127.0.0.1:5210/login");
+ await page.getByLabel(/email or username/i).fill("demo.inventory");
+ await page.getByLabel(/^password$/i).fill(process.env.PREVIEW_PASSWORD);
+ await page.getByRole("button",{name:/login|sign in/i}).click();
+ await page.waitForURL("**/portal/**");
+ await page.getByRole("button",{name:"Stock Requests",exact:true}).click();
+ await page.getByText("INVREQ-2026-001001").waitFor();
+ await page.getByText("INVREQ-2026-001002").waitFor();
+ await page.locator(".inv-request-table").getByText(/Central Medical Store/).first().waitFor();
+ await page.locator(".inv-request-table").getByText(/Synthetic procedure masks/).waitFor();
+ await page.screenshot({path:output+"/desktop-light.png",fullPage:true});
+ await page.screenshot({path:output+"/desktop-light-viewport.png"});
+ await page.getByLabel("Status",{exact:true}).selectOption("submitted");
+ await page.getByText("INVREQ-2026-001001").waitFor();
+ await page.getByLabel("Status",{exact:true}).selectOption("");
+ await page.getByRole("button",{name:"Dark mode"}).click();
+ await page.screenshot({path:output+"/desktop-dark.png",fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await page.screenshot({path:output+"/mobile-dark.png",fullPage:true});
+ await page.getByRole("button",{name:"Light mode"}).click();
+ await page.screenshot({path:output+"/mobile-light.png",fullPage:true});
+ console.log("Stock Requests live data, status filter, light/dark and mobile overflow checks passed");
+} finally { await browser.close(); }

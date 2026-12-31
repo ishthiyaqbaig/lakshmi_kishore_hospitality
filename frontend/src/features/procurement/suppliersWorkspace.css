@@ -1,0 +1,19 @@
+.supplier-filter, .supplier-editor, .supplier-directory { padding: 20px; display: grid; gap: 16px; min-width: 0; }
+.supplier-filter-form { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+.supplier-filter-form label, .supplier-form label { display: grid; gap: 6px; color: var(--nc-muted); font-size: 12px; font-weight: 600; }
+.supplier-filter-form label { flex: 1; min-width: 160px; }
+.supplier-filter-form :is(input,select), .supplier-form :is(input:not([type="checkbox"]),select) { width: 100%; min-height: 40px; border: 1px solid var(--nc-line); border-radius: 7px; background: var(--nc-card); color: var(--nc-ink); padding: 8px 10px; font-size: 14px; }
+.supplier-form { display: grid; gap: 16px; }
+.supplier-form fieldset { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; border: 1px solid var(--nc-line); padding: 14px; border-radius: 8px; min-width: 0; }
+.supplier-form legend { padding: 0 6px; font-size: 12px; color: var(--nc-muted); font-weight: 650; }
+.supplier-form .inv-check-label { display: flex; align-items: center; gap: 8px; }
+.supplier-directory .inv-table-scroll { overflow-x: auto; }
+@media (max-width: 700px) {
+  .supplier-filter, .supplier-editor, .supplier-directory { padding: 14px; }
+  .supplier-form fieldset { grid-template-columns: minmax(0,1fr); }
+  .supplier-filter-form label { min-width: 100%; }
+}
+
+.supplier-details { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 14px; }
+.supplier-details dt { font-size: 12px; font-weight: 600; color: var(--nc-muted); }
+.supplier-details dd { margin-top: 4px; overflow-wrap: anywhere; }

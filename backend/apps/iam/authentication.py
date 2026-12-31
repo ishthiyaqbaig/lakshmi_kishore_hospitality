@@ -113,38 +113,31 @@ class NextCareSessionAuthentication(SessionAuthentication):
         ):
             raise AuthenticationFailed("Session has expired or been revoked.")
 
-        if user.identity_type == IdentityType.PATIENT and user_session.active_grant_id:
-            # Import at request time to avoid the IAM services/authentication cycle.
-            from .models import WorkspaceGrant
-            from .services import active_grants_for_user
+        from .mfa import needs_factor
+        from .services import active_grants_for_user
+        grant = active_grants_for_user(user).filter(id=user_session.active_grant_id).first()
+        if grant is None or (needs_factor(user, grant) and user_session.auth_strength != "mfa"):
+            raise AuthenticationFailed("Session has expired or been revoked.")
 
-            session_grant = WorkspaceGrant.objects.filter(
-                id=user_session.active_grant_id,
-                user_role__user=user,
-                access_class="restricted",
-            ).first()
-            if session_grant is not None:
-                valid = active_grants_for_user(user).filter(id=session_grant.id).exists()
-                if not valid or not _restricted_patient_request_allowed(
-                    request.method, request.path
-                ):
-                    from apps.audit.models import AuditOutcome
-                    from apps.common.audit import record_audit_event
+        if user.identity_type == IdentityType.PATIENT and grant.access_class == "restricted":
+            if not _restricted_patient_request_allowed(request.method, request.path):
+                from apps.audit.models import AuditOutcome
+                from apps.common.audit import record_audit_event
 
-                    record_audit_event(
-                        request=request,
-                        actor_user=user,
-                        actor_role_code=session_grant.user_role.role.code,
-                        action="auth.permission_denied",
-                        module_code="FR-IAM",
-                        resource_type="WorkspaceGrant",
-                        resource_id=session_grant.id,
-                        outcome=AuditOutcome.DENIED,
-                        reason="restricted_patient_operation_not_allowed",
-                    )
-                    raise AuthenticationFailed(
-                        "Restricted Patient Portal access is limited to account operations."
-                    )
+                record_audit_event(
+                    request=request,
+                    actor_user=user,
+                    actor_role_code=grant.user_role.role.code,
+                    action="auth.permission_denied",
+                    module_code="FR-IAM",
+                    resource_type="WorkspaceGrant",
+                    resource_id=grant.id,
+                    outcome=AuditOutcome.DENIED,
+                    reason="restricted_patient_operation_not_allowed",
+                )
+                raise AuthenticationFailed(
+                    "Restricted Patient Portal access is limited to account operations."
+                )
 
         idle_seconds = (
             getattr(settings, "NEXTCARE_PATIENT_SESSION_IDLE_SECONDS", 1800)
@@ -159,4 +152,7 @@ class NextCareSessionAuthentication(SessionAuthentication):
 
         user_session.last_seen_at = now
         user_session.save(update_fields=["last_seen_at"])
+        request._request._nc_session_deadline = min(
+            user_session.expires_at, user_session.last_seen_at + timedelta(seconds=idle_seconds)
+        )
         return (user, user_session)

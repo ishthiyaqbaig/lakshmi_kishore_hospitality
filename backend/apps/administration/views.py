@@ -1,3 +1,4 @@
+from .services import scoped_service_catalog
 import uuid
 
 from django.apps import apps as django_apps
@@ -68,7 +69,8 @@ from .services import (
 
 
 def _get_object_or_404(model, pk, *, resource_name: str):
-    instance = model.objects.filter(id=pk).first()
+    queryset = model.objects if hasattr(model, "objects") else model
+    instance = queryset.filter(id=pk).first()
     if instance is None:
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND",
@@ -193,7 +195,7 @@ class DepartmentListCreateView(APIView):
         tags=["Administration"],
     )
     def get(self, request):
-        queryset = Department.objects.prefetch_related(
+        queryset = Department.objects.filter(hospital=active_hospital_for_grant(request.active_grant)).prefetch_related(
             Prefetch(
                 "department_specializations",
                 queryset=DepartmentSpecialization.objects.select_related(
@@ -266,7 +268,7 @@ class DepartmentDetailPatchView(APIView):
         tags=["Administration"],
     )
     def patch(self, request, pk):
-        dept = _get_object_or_404(Department, pk, resource_name="Department")
+        dept = _get_object_or_404(Department.objects.filter(hospital=active_hospital_for_grant(request.active_grant)), pk, resource_name="Department")
         serializer = DepartmentPatchSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         updated = update_department(
@@ -386,7 +388,7 @@ class ServiceCatalogListCreateView(APIView):
         tags=["Administration"],
     )
     def get(self, request):
-        queryset = ServiceCatalog.objects.select_related("department").prefetch_related("departments").all()
+        queryset = scoped_service_catalog(getattr(request, "active_grant", None)).select_related("department").prefetch_related("departments")
         search = (request.query_params.get("search") or "").strip()
         if search:
             queryset = queryset.filter(
@@ -456,7 +458,7 @@ class ServiceCatalogDetailPatchView(APIView):
         tags=["Administration"],
     )
     def get(self, request, pk):
-        svc = _get_object_or_404(ServiceCatalog.objects.select_related("department").prefetch_related("departments"), pk, resource_name="ServiceCatalog")
+        svc = _get_object_or_404(scoped_service_catalog(getattr(request, "active_grant", None)).select_related("department").prefetch_related("departments"), pk, resource_name="ServiceCatalog")
         return api_success(ServiceCatalogSerializer(svc).data, request=request)
 
     @extend_schema(
@@ -503,7 +505,7 @@ class TariffListCreateView(APIView):
         tags=["Administration"],
     )
     def get(self, request):
-        queryset = Tariff.objects.select_related("service").all()
+        queryset = Tariff.objects.select_related("service").filter(service__in=scoped_service_catalog(getattr(request, "active_grant", None)))
         search = (request.query_params.get("search") or "").strip()
         if search:
             queryset = queryset.filter(service__service_code__icontains=search)
@@ -608,7 +610,7 @@ class TariffDetailPatchView(APIView):
         tags=["Administration"],
     )
     def patch(self, request, pk):
-        tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
+        tariff = _get_object_or_404(Tariff.objects.filter(service__in=scoped_service_catalog(getattr(request, "active_grant", None))), pk, resource_name="Tariff")
         serializer = TariffPatchSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         updated = update_tariff(
@@ -640,7 +642,7 @@ class TariffRevisionCreateView(APIView):
         tags=["Administration"],
     )
     def post(self, request, pk):
-        tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
+        tariff = _get_object_or_404(Tariff.objects.filter(service__in=scoped_service_catalog(getattr(request, "active_grant", None))), pk, resource_name="Tariff")
         serializer = TariffRevisionCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         revision = create_tariff_revision(
@@ -672,7 +674,7 @@ class TariffHistoryView(APIView):
         tags=["Administration"],
     )
     def get(self, request, pk):
-        tariff = _get_object_or_404(Tariff, pk, resource_name="Tariff")
+        tariff = _get_object_or_404(Tariff.objects.filter(service__in=scoped_service_catalog(getattr(request, "active_grant", None))), pk, resource_name="Tariff")
         versions = Tariff.objects.select_related("service").filter(
             service=tariff.service, payer_category=tariff.payer_category
         ).order_by("-effective_from", "-created_at")

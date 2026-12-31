@@ -103,12 +103,17 @@ class CommunicationChannel(models.TextChoices):
 
 class TemplateLanguage(models.TextChoices):
     EN = "en", "English"
+    HI = "hi", "Hindi"
     TE = "te", "Telugu"
     UR = "ur", "Urdu"
 
 
 class DeliveryStatus(models.TextChoices):
+    SCHEDULED = "scheduled", "Scheduled"
     PENDING = "pending", "Pending Dispatch"
+    PROCESSING = "processing", "Processing"
+    SENT = "sent", "Accepted by provider"
+    CANCELLED = "cancelled", "Cancelled"
     DELIVERED = "delivered", "Delivered"
     FAILED = "failed", "Delivery Failed"
     BLOCKED_PROVIDER_UNAVAILABLE = (
@@ -202,6 +207,9 @@ class NotificationPreference(models.Model):
     allow_sms = models.BooleanField(default=True)
     allow_email = models.BooleanField(default=True)
     allow_whatsapp = models.BooleanField(default=True)
+    email_opt_in = models.BooleanField(default=False)
+    sms_opt_in = models.BooleanField(default=False)
+    whatsapp_opt_in = models.BooleanField(default=False)
     muted_event_types = models.JSONField(default=list, blank=True)
     quiet_hours_start = models.TimeField(null=True, blank=True)
     quiet_hours_end = models.TimeField(null=True, blank=True)
@@ -237,6 +245,7 @@ class CommunicationDispatch(models.Model):
         blank=True,
         related_name="dispatches",
     )
+    template_version = models.PositiveIntegerField(null=True, blank=True)
     dedup_key = models.CharField(max_length=240, unique=True)
     event_type = models.CharField(max_length=100, db_index=True)
     event_key = models.CharField(max_length=180)
@@ -270,6 +279,7 @@ class CommunicationDispatch(models.Model):
     provider_message_id = models.CharField(max_length=120, blank=True, default="")
     retry_count = models.PositiveIntegerField(default=0)
     max_retries = models.PositiveIntegerField(default=3)
+    scheduled_at = models.DateTimeField(null=True, blank=True)
     next_retry_at = models.DateTimeField(null=True, blank=True)
     last_error_code = models.CharField(max_length=80, blank=True, default="")
     last_error_message = models.CharField(max_length=300, blank=True, default="")
@@ -304,6 +314,15 @@ class CommunicationDispatch(models.Model):
         raise PermissionError(
             "CommunicationDispatch records cannot be hard-deleted (POL-11 / FR-COM)."
         )
+
+
+class AnnouncementStatus(models.TextChoices):
+    DRAFT = "draft", "Draft"
+    SCHEDULED = "scheduled", "Scheduled"
+    PUBLISHED = "published", "Published"
+    EXPIRED = "expired", "Expired"
+    WITHDRAWN = "withdrawn", "Withdrawn"
+    ARCHIVED = "archived", "Archived"
 
 
 class HospitalAnnouncement(models.Model):
@@ -341,13 +360,19 @@ class HospitalAnnouncement(models.Model):
     )
     publish_externally = models.BooleanField(default=False)
     recipient_count = models.PositiveIntegerField(default=0)
-    outbox_event_id = models.UUIDField()
+    outbox_event_id = models.UUIDField(null=True)
+    status = models.CharField(max_length=20, choices=AnnouncementStatus.choices, default=AnnouncementStatus.PUBLISHED)
+    scheduled_for = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    scheduled_grant_id = models.UUIDField(null=True, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True,
+        related_name="created_communication_announcements")
     published_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
-        related_name="published_announcements",
+        related_name="published_announcements", null=True,
     )
-    published_at = models.DateTimeField()
+    published_at = models.DateTimeField(null=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -364,3 +389,29 @@ class HospitalAnnouncement(models.Model):
         raise PermissionError(
             "HospitalAnnouncement records cannot be hard-deleted (POL-11 / FR-COM)."
         )
+
+
+class NotificationTemplateVersion(models.Model):
+    """Immutable snapshot of a configured template version."""
+    template = models.ForeignKey(NotificationTemplate, on_delete=models.PROTECT, related_name="history")
+    version = models.PositiveIntegerField()
+    snapshot = models.JSONField()
+    recorded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-version"]
+        constraints = [models.UniqueConstraint(fields=["template", "version"], name="uq_com_template_version")]
+
+
+class CommunicationAttempt(models.Model):
+    dispatch = models.ForeignKey(CommunicationDispatch, on_delete=models.PROTECT, related_name="attempts")
+    number = models.PositiveIntegerField()
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField(null=True)
+    outcome = models.CharField(max_length=32, default="processing")
+    error_code = models.CharField(max_length=80, blank=True, default="")
+
+    class Meta:
+        ordering = ["number"]
+        constraints = [models.UniqueConstraint(fields=["dispatch", "number"], name="uq_com_attempt_number")]
