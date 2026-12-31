@@ -6,11 +6,13 @@ import { Button } from "@/components/ui/button";
 import { GovernanceCard as Card } from "./GovernanceCard";
 import { useAuth, extractApiErrorMessage } from "@/features/iam/authContextHelpers";
 import { ProviderControls } from "./ProviderControls";
+import { ComplianceEvidencePanel } from "./ComplianceEvidencePanel";
+import { SystemAuditPanel } from "./SystemAuditPanel";
 import { SystemBackupPanel } from "./SystemBackupPanel";
 
 type Health = { checked_at: string; checks: Record<string, string> };
 type Config = { key: string; value: string; version: number };
-type History = { id: string; time: string; reason: string; before: { value: string | null } | null; after: { key: string; value: string; version: number } };
+type History = { id: string; time: string; actor_username?: string | null; reason: string; before: { value: string | null } | null; after: { key: string; value: string; version: number } };
 
 export function SystemOperationsPanel() {
   const { user } = useAuth();
@@ -68,11 +70,13 @@ export function SystemOperationsPanel() {
       </form> : <p>{configs[0]?.value || "No operational notice configured."}</p>}
       <h3 className="font-semibold">Configuration history</h3>
       {history.length ? history.map(h => <div className="rounded-lg border border-line p-3" key={h.id}>
-        <p>{new Date(h.time).toLocaleString()} · {h.reason}</p><p>{h.after.value || "(empty)"}</p>
+        <p>{new Date(h.time).toLocaleString()} · {h.actor_username ?? "system"} · {h.reason}</p><p>{h.after.value || "(empty)"}</p>
         {canConfigure && h.before?.value != null && <Button disabled={busy || !reason.trim()} variant="secondary" onClick={() => void rollback(h.id)}>Restore previous value</Button>}
       </div>) : <p className="text-muted">No recorded changes.</p>}
     </Card>
     <ProviderControls />
     <SystemBackupPanel />
+    <ComplianceEvidencePanel />
+    <SystemAuditPanel />
   </div>;
 }

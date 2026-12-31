@@ -2692,3 +2692,610 @@ def list_scheme_utilization_report(request) -> list[dict[str, Any]]:
         row["eligibility_semantics"] = "status_counts_include_local_and_external_states_without_inference"
         result.append(row)
     return sorted(result, key=lambda row: row["scheme_code"])
+
+
+
+@transaction.atomic
+def transition_scheme_lifecycle(
+    request, scheme_id: str, action_name: str, reason: str = ""
+) -> GovSchemeRuleConfig:
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "scheme_rule", PermissionAction.CONFIGURE)]
+    )
+    scheme_uuid = parse_uuid_or_404(scheme_id, "GovernmentScheme")
+    obj = (
+        GovSchemeRuleConfig.objects.select_for_update()
+        .select_related("scheme_info")
+        .filter(id=scheme_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if obj is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND", message="Scheme configuration not found.", status_code=404
+        )
+    if action_name not in {"activate", "suspend", "retire"}:
+        raise NextCareApiError(
+            code="INVALID_LIFECYCLE_ACTION",
+            message="Supported scheme lifecycle actions are activate, suspend, and retire.",
+            status_code=400,
+        )
+    meta = dict(obj.rules_metadata or {})
+    if meta.get("lifecycle_state") == "retired" and action_name != "activate":
+        raise NextCareApiError(
+            code="SCHEME_RETIRED",
+            message="Retired scheme configuration cannot be suspended.",
+            status_code=409,
+        )
+    before_active = obj.is_active
+    obj.is_active = action_name == "activate"
+    meta["lifecycle_state"] = (
+        "active" if action_name == "activate" else ("suspended" if action_name == "suspend" else "retired")
+    )
+    if reason:
+        meta["lifecycle_reason"] = reason
+    obj.rules_metadata = meta
+    obj.version = (obj.version or 1) + 1
+    obj.updated_by = actor.user
+    obj.save(update_fields=["is_active", "rules_metadata", "version", "updated_by", "updated_at"])
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action=f"gov.scheme.{action_name}",
+        module_code="FR-GOV",
+        resource_type="GovSchemeRuleConfig",
+        resource_id=obj.id,
+        outcome=AuditOutcome.SUCCESS,
+        before_snapshot={"is_active": before_active},
+        after_snapshot={"is_active": obj.is_active, "lifecycle_state": meta["lifecycle_state"], "version": obj.version},
+        reason=reason,
+    )
+    return obj
+
+
+@transaction.atomic
+def update_treatment_package(
+    request, package_id: str, data: dict[str, Any]
+) -> GovTreatmentPackage:
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "package", PermissionAction.CONFIGURE)]
+    )
+    pkg_uuid = parse_uuid_or_404(package_id, "GovTreatmentPackage")
+    obj = (
+        GovTreatmentPackage.objects.select_for_update()
+        .select_related("scheme_info", "linked_service")
+        .filter(id=pkg_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if obj is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND", message="Treatment package not found.", status_code=404
+        )
+    before = {
+        "approved_package_rate": str(obj.approved_package_rate),
+        "is_active": obj.is_active,
+    }
+    for field in (
+        "package_name_en",
+        "package_name_te",
+        "procedure_category",
+        "approved_package_rate",
+        "default_copay_amount",
+        "expected_los_days",
+        "preauth_mandatory",
+        "is_active",
+    ):
+        if field in data:
+            setattr(obj, field, data[field])
+    obj.updated_by = actor.user
+    obj.save()
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action="gov.package.updated",
+        module_code="FR-GOV",
+        resource_type="GovTreatmentPackage",
+        resource_id=obj.id,
+        outcome=AuditOutcome.SUCCESS,
+        before_snapshot=before,
+        after_snapshot={"approved_package_rate": str(obj.approved_package_rate), "is_active": obj.is_active},
+    )
+    return obj
+
+
+@transaction.atomic
+def update_beneficiary_enrollment(
+    request, beneficiary_id: str, data: dict[str, Any]
+) -> GovBeneficiaryEnrollment:
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "beneficiary", PermissionAction.UPDATE)]
+    )
+    ben_uuid = parse_uuid_or_404(beneficiary_id, "GovBeneficiaryEnrollment")
+    obj = (
+        GovBeneficiaryEnrollment.objects.select_for_update()
+        .select_related("patient", "scheme_info")
+        .filter(id=ben_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if obj is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND", message="Beneficiary enrollment not found.", status_code=404
+        )
+    valid_from = data.get("valid_from", obj.valid_from)
+    valid_to = data.get("valid_to", obj.valid_to)
+    if valid_to < valid_from:
+        raise NextCareApiError(
+            code="INVALID_VALIDITY_RANGE",
+            message="valid_to must be on or after valid_from.",
+            status_code=400,
+        )
+    before = {
+        "family_card_number": obj.family_card_number,
+        "valid_from": str(obj.valid_from),
+        "valid_to": str(obj.valid_to),
+        "is_active": obj.is_active,
+    }
+    for field in (
+        "family_card_number",
+        "household_head_name",
+        "beneficiary_category",
+        "valid_from",
+        "valid_to",
+        "external_reference",
+        "remarks",
+        "is_active",
+    ):
+        if field in data:
+            setattr(obj, field, data[field])
+    obj.updated_by = actor.user
+    obj.save()
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action="gov.beneficiary.updated",
+        module_code="FR-GOV",
+        resource_type="GovBeneficiaryEnrollment",
+        resource_id=obj.id,
+        outcome=AuditOutcome.SUCCESS,
+        before_snapshot=before,
+        after_snapshot={
+            "family_card_number": obj.family_card_number,
+            "valid_from": str(obj.valid_from),
+            "valid_to": str(obj.valid_to),
+            "is_active": obj.is_active,
+        },
+    )
+    return obj
+
+
+@transaction.atomic
+def resubmit_scheme_authorization(
+    request, auth_id: str, data: dict[str, Any]
+) -> GovSchemeAuthorization:
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "authorization", PermissionAction.UPDATE)]
+    )
+    auth_uuid = parse_uuid_or_404(auth_id, "GovSchemeAuthorization")
+    obj = (
+        GovSchemeAuthorization.objects.select_for_update()
+        .select_related("patient", "scheme_info", "beneficiary", "package")
+        .filter(id=auth_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if obj is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND", message="Authorization request not found.", status_code=404
+        )
+    if obj.status not in {GovAuthStatus.DRAFT, GovAuthStatus.QUERY_RAISED, GovAuthStatus.REJECTED}:
+        raise NextCareApiError(
+            code="INVALID_AUTHORIZATION_STATE",
+            message="Only draft, query_raised, or rejected authorizations can be resubmitted.",
+            status_code=409,
+        )
+    if "package_id" in data:
+        pkg_id = data["package_id"]
+        if pkg_id is None:
+            obj.package = None
+        else:
+            pkg = GovTreatmentPackage.objects.filter(
+                id=pkg_id, hospital=actor.hospital, scheme_info=obj.scheme_info, is_active=True
+            ).first()
+            if pkg is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND", message="Active treatment package not found.", status_code=404
+                )
+            obj.package = pkg
+    if "requested_amount" in data:
+        obj.requested_amount = data["requested_amount"]
+    obj.clinical_justification = data["clinical_justification"]
+    previous_status = obj.status
+    obj.status = GovAuthStatus.SUBMITTED
+    obj.submitted_at = timezone.now()
+    obj.updated_by = actor.user
+    obj.save()
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action="gov.authorization.resubmitted",
+        module_code="FR-GOV",
+        resource_type="GovSchemeAuthorization",
+        resource_id=obj.id,
+        outcome=AuditOutcome.SUCCESS,
+        before_snapshot={"status": previous_status},
+        after_snapshot={"status": obj.status, "requested_amount": str(obj.requested_amount)},
+    )
+    return obj
+
+
+
+def record_external_request_failure(
+    request, *, beneficiary_id: str, error_code: str, error_message: str
+) -> None:
+    """Persist an auditable external portal attempt log even when gateway fails closed (GOV-023)."""
+    from .models import GovExternalRequestLog, GovExternalRequestStatus, GovExternalRequestType
+
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "beneficiary", PermissionAction.APPROVE)]
+    )
+    ben_uuid = parse_uuid_or_404(beneficiary_id, "GovBeneficiaryEnrollment")
+    ben = (
+        GovBeneficiaryEnrollment.objects.select_related("patient")
+        .filter(id=ben_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if ben is None:
+        return
+    existing = GovExternalRequestLog.objects.filter(
+        hospital=actor.hospital,
+        beneficiary=ben,
+        request_type=GovExternalRequestType.ELIGIBILITY_VERIFY,
+        status=GovExternalRequestStatus.FAILED_UNAVAILABLE,
+    ).first()
+    if existing:
+        existing.attempt_count += 1
+        existing.last_error_code = error_code
+        existing.last_error_message = error_message
+        existing.updated_by = actor.user
+        existing.save(update_fields=["attempt_count", "last_error_code", "last_error_message", "updated_by", "last_attempted_at", "updated_at"])
+        log_id = existing.id
+    else:
+        created = GovExternalRequestLog.objects.create(
+            hospital=actor.hospital,
+            patient=ben.patient,
+            beneficiary=ben,
+            request_type=GovExternalRequestType.ELIGIBILITY_VERIFY,
+            external_reference_id=ben.external_reference,
+            status=GovExternalRequestStatus.FAILED_UNAVAILABLE,
+            attempt_count=1,
+            last_error_code=error_code,
+            last_error_message=error_message,
+            requested_by=actor.user,
+            created_by=actor.user,
+            updated_by=actor.user,
+        )
+        log_id = created.id
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action="gov.external_request.failed_unavailable",
+        module_code="FR-GOV",
+        resource_type="GovExternalRequestLog",
+        resource_id=log_id,
+        outcome=AuditOutcome.FAILURE,
+        reason=error_code,
+    )
+
+
+def list_external_requests_queryset(request):
+    from .models import GovExternalRequestLog
+
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "beneficiary", PermissionAction.VIEW)]
+    )
+    qs = GovExternalRequestLog.objects.select_related("patient", "beneficiary", "authorization").filter(
+        hospital=actor.hospital
+    )
+    status_val = (request.query_params.get("status") or "").strip()
+    if status_val:
+        qs = qs.filter(status=status_val)
+    return qs
+
+
+@transaction.atomic
+def reconcile_external_request_log(request, log_id: str, data: dict[str, Any]):
+    from .models import GovExternalRequestLog, GovExternalRequestStatus
+
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "beneficiary", PermissionAction.APPROVE)]
+    )
+    log_uuid = parse_uuid_or_404(log_id, "GovExternalRequestLog")
+    obj = (
+        GovExternalRequestLog.objects.select_for_update()
+        .filter(id=log_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if obj is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND", message="External request log not found.", status_code=404
+        )
+    if data.get("external_reference_id"):
+        obj.external_reference_id = data["external_reference_id"]
+    obj.reconciliation_notes = data["reconciliation_notes"]
+    obj.status = GovExternalRequestStatus.RECONCILED
+    obj.reconciled_at = timezone.now()
+    obj.updated_by = actor.user
+    obj.save()
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action="gov.external_request.reconciled",
+        module_code="FR-GOV",
+        resource_type="GovExternalRequestLog",
+        resource_id=obj.id,
+        outcome=AuditOutcome.SUCCESS,
+        after_snapshot={"status": obj.status, "external_reference_id": obj.external_reference_id},
+    )
+    return obj
+
+
+def list_gov_financial_transactions(request) -> list[dict[str, Any]]:
+    """Return hospital-scoped scheme financial transaction & settlement tracking rows (GOV-025)."""
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "claim", PermissionAction.VIEW)]
+    )
+    qs = GovSchemeClaim.objects.select_related(
+        "patient", "scheme_info", "invoice", "settlement"
+    ).filter(hospital=actor.hospital)
+    scheme_id = (request.query_params.get("scheme_info_id") or "").strip()
+    if scheme_id:
+        qs = qs.filter(scheme_info_id=parse_uuid_or_404(scheme_id, "GovernmentSchemeInfo"))
+    status_val = (request.query_params.get("status") or "").strip()
+    if status_val:
+        qs = qs.filter(status=status_val)
+
+    rows = []
+    for clm in qs.order_by("-created_at")[:200]:
+        settlement = getattr(clm, "settlement", None)
+        fin_status = (
+            settlement.finance_posting_status
+            if settlement is not None
+            else GovSettlementFinancePostingStatus.PENDING_FR_FIN_POSTING
+        )
+        exception_note = ""
+        if settlement is not None and fin_status == GovSettlementFinancePostingStatus.PENDING_FR_FIN_POSTING:
+            exception_note = "Finance GL posting pending approved FR-FIN mapping."
+        elif clm.receivable_amount > Decimal("0.00"):
+            exception_note = "Unsettled scheme receivable outstanding."
+        rows.append(
+            {
+                "claim_id": str(clm.id),
+                "claim_number": clm.claim_number,
+                "scheme_code": clm.scheme_info.scheme_code,
+                "patient_uhid": clm.patient.uhid,
+                "invoice_number": clm.invoice.invoice_number,
+                "claim_status": clm.status,
+                "claimed_amount": str(clm.claimed_amount),
+                "approved_amount": str(clm.approved_amount),
+                "patient_contribution_assessed": str(clm.patient_contribution_amount),
+                "patient_contribution_collected": str(clm.contribution_collected_amount),
+                "settled_amount": str(clm.settled_amount),
+                "outstanding_receivable": str(clm.receivable_amount),
+                "settlement_reference": settlement.treasury_payment_reference if settlement else "",
+                "settlement_date": str(settlement.settlement_date) if settlement else None,
+                "finance_posting_status": fin_status,
+                "reconciliation_exception": exception_note,
+            }
+        )
+    return rows
+
+
+
+def record_package_version_snapshot(
+    package: GovTreatmentPackage, *, actor: User, reason: str = ""
+) -> None:
+    """Persist an immutable version snapshot whenever a package is created/updated/transitioned."""
+    from .models import GovTreatmentPackageVersion
+
+    GovTreatmentPackageVersion.objects.create(
+        package=package,
+        hospital=package.hospital,
+        version_number=package.version,
+        approved_package_rate=package.approved_package_rate,
+        default_copay_amount=package.default_copay_amount,
+        effective_from=package.effective_from,
+        effective_to=package.effective_to,
+        is_active=package.is_active,
+        change_reason=reason,
+        snapshot_json={
+            "package_code": package.package_code,
+            "package_name_en": package.package_name_en,
+            "procedure_category": package.procedure_category,
+            "approved_package_rate": str(package.approved_package_rate),
+            "default_copay_amount": str(package.default_copay_amount),
+            "effective_from": str(package.effective_from) if package.effective_from else None,
+            "effective_to": str(package.effective_to) if package.effective_to else None,
+            "is_active": package.is_active,
+        },
+        changed_by=actor,
+        created_by=actor,
+        updated_by=actor,
+    )
+
+
+@transaction.atomic
+def transition_package_lifecycle(
+    request, package_id: str, action_name: str, reason: str = ""
+) -> GovTreatmentPackage:
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "package", PermissionAction.CONFIGURE)]
+    )
+    if action_name not in {"activate", "retire"}:
+        raise NextCareApiError(
+            code="INVALID_PACKAGE_ACTION",
+            message="Supported package actions are activate and retire.",
+            status_code=400,
+        )
+    pkg_uuid = parse_uuid_or_404(package_id, "GovTreatmentPackage")
+    obj = (
+        GovTreatmentPackage.objects.select_for_update()
+        .select_related("scheme_info", "linked_service")
+        .filter(id=pkg_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if obj is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND", message="Treatment package not found.", status_code=404
+        )
+    before_active = obj.is_active
+    obj.is_active = action_name == "activate"
+    obj.version = (obj.version or 1) + 1
+    obj.updated_by = actor.user
+    obj.save(update_fields=["is_active", "version", "updated_by", "updated_at"])
+    record_package_version_snapshot(obj, actor=actor.user, reason=reason or f"package.{action_name}")
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action=f"gov.package.{action_name}",
+        module_code="FR-GOV",
+        resource_type="GovTreatmentPackage",
+        resource_id=obj.id,
+        outcome=AuditOutcome.SUCCESS,
+        before_snapshot={"is_active": before_active},
+        after_snapshot={"is_active": obj.is_active, "version": obj.version},
+        reason=reason,
+    )
+    return obj
+
+
+@transaction.atomic
+def verify_gov_claim_document(
+    request, claim_id: str, doc_id: str, data: dict[str, Any]
+) -> GovClaimDocument:
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "claim_document", PermissionAction.APPROVE)]
+    )
+    claim_uuid = parse_uuid_or_404(claim_id, "GovSchemeClaim")
+    doc_uuid = parse_uuid_or_404(doc_id, "GovClaimDocument")
+    doc = (
+        GovClaimDocument.objects.select_for_update()
+        .filter(id=doc_uuid, claim_id=claim_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if doc is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND", message="Claim document not found.", status_code=404
+        )
+    before_status = doc.verification_status
+    doc.verification_status = data["verification_status"]
+    doc.verification_notes = data.get("verification_notes", "")
+    doc.verified_by = actor.user
+    doc.verified_at = timezone.now()
+    doc.updated_by = actor.user
+    doc.save(
+        update_fields=[
+            "verification_status",
+            "verification_notes",
+            "verified_by",
+            "verified_at",
+            "updated_by",
+            "updated_at",
+        ]
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action="gov.claim_document.verified",
+        module_code="FR-GOV",
+        resource_type="GovClaimDocument",
+        resource_id=doc.id,
+        outcome=AuditOutcome.SUCCESS,
+        before_snapshot={"verification_status": before_status},
+        after_snapshot={"verification_status": doc.verification_status},
+        reason=doc.verification_notes,
+    )
+    return doc
+
+
+@transaction.atomic
+def reverse_gov_claim_settlement(
+    request, claim_id: str, reversal_reason: str
+) -> GovSchemeSettlement:
+    """Auditable reversal of a scheme settlement advice without silent overwrite (GOV-012)."""
+    actor = resolve_gov_actor_context(
+        request, required_permissions=[("FR-GOV", "settlement", PermissionAction.APPROVE)]
+    )
+    claim_uuid = parse_uuid_or_404(claim_id, "GovSchemeClaim")
+    claim = (
+        GovSchemeClaim.objects.select_for_update()
+        .select_related("settlement")
+        .filter(id=claim_uuid, hospital=actor.hospital)
+        .first()
+    )
+    if claim is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND", message="Scheme claim not found.", status_code=404
+        )
+    settlement = getattr(claim, "settlement", None)
+    if settlement is None:
+        raise NextCareApiError(
+            code="SETTLEMENT_NOT_FOUND", message="No settlement record exists on this claim.", status_code=404
+        )
+    if settlement.is_reversed:
+        raise NextCareApiError(
+            code="SETTLEMENT_ALREADY_REVERSED", message="Settlement has already been reversed.", status_code=409
+        )
+    before = {
+        "settled_amount": str(claim.settled_amount),
+        "receivable_amount": str(claim.receivable_amount),
+        "status": claim.status,
+    }
+    settlement.is_reversed = True
+    settlement.reversal_reason = reversal_reason
+    settlement.reversed_by = actor.user
+    settlement.reversed_at = timezone.now()
+    settlement.updated_by = actor.user
+    settlement.save(
+        update_fields=["is_reversed", "reversal_reason", "reversed_by", "reversed_at", "updated_by", "updated_at"]
+    )
+    previous_status = claim.status
+    claim.settled_amount = Decimal("0.00")
+    claim.disallowed_amount = Decimal("0.00")
+    claim.receivable_amount = max(Decimal("0.00"), claim.approved_amount - claim.patient_contribution_amount)
+    claim.status = GovClaimStatus.APPROVED
+    claim.settled_at = None
+    claim.version = (claim.version or 1) + 1
+    claim.updated_by = actor.user
+    claim.save()
+    GovClaimStatusEvent.objects.create(
+        claim=claim,
+        from_status=previous_status,
+        to_status=claim.status,
+        event_type="settlement_reversed",
+        actor=actor.user,
+        notes=reversal_reason,
+        snapshot_json=before,
+        occurred_at=timezone.now(),
+        created_by=actor.user,
+        updated_by=actor.user,
+    )
+    record_audit_event(
+        request=request,
+        actor_user=actor.user,
+        actor_role_code=actor.role_code,
+        action="gov.settlement.reversed",
+        module_code="FR-GOV",
+        resource_type="GovSchemeSettlement",
+        resource_id=settlement.id,
+        outcome=AuditOutcome.SUCCESS,
+        before_snapshot=before,
+        after_snapshot={"is_reversed": True, "claim_status": claim.status},
+        reason=reversal_reason,
+    )
+    return settlement

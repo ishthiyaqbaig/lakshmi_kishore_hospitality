@@ -23,6 +23,7 @@ from apps.administration.services import allocate_sequence_number
 from apps.appointments.models import (
     Appointment,
     AppointmentStatus,
+    DoctorProfile,
     QueueToken,
     QueueTokenStatus,
 )
@@ -139,6 +140,14 @@ REPORT_REQUIRED_VIEW_PERMISSION: dict[str, tuple[str, str, str]] = {
     ReportKey.FINANCIAL_SUMMARY: ("FR-RPT", "financial_report", PermissionAction.VIEW),
     ReportKey.DEPARTMENT_SUMMARIES: ("FR-RPT", "department_summary", PermissionAction.VIEW),
     ReportKey.PATIENT_DRILLDOWN: ("FR-RPT", "patient_drilldown", PermissionAction.VIEW),
+    ReportKey.HR_SUMMARY: ("FR-RPT", "department_summary", PermissionAction.VIEW),
+    ReportKey.ATTENDANCE_SUMMARY: ("FR-RPT", "department_summary", PermissionAction.VIEW),
+    ReportKey.PAYROLL_SUMMARY: ("FR-RPT", "department_summary", PermissionAction.VIEW),
+    ReportKey.FINANCE_EXPENSES: ("FR-RPT", "financial_report", PermissionAction.VIEW),
+    ReportKey.NURSING_MAR: ("FR-RPT", "clinical_volume_report", PermissionAction.VIEW),
+    ReportKey.OT_UTILIZATION: ("FR-RPT", "clinical_volume_report", PermissionAction.VIEW),
+    ReportKey.ASSET_MAINTENANCE: ("FR-RPT", "department_summary", PermissionAction.VIEW),
+    ReportKey.RECONCILIATION: ("FR-RPT", "financial_report", PermissionAction.VIEW),
 }
 
 REPORT_DISPLAY_TITLES: dict[str, str] = {
@@ -414,6 +423,173 @@ def resolve_scoped_department(
     return dept_obj
 
 
+PATIENT_DRILLDOWN_ORDERING_ALLOWLIST: dict[str, str] = {
+    "registered_at": "registered_at",
+    "-registered_at": "-registered_at",
+    "uhid": "uhid",
+    "-uhid": "-uhid",
+    "first_name": "first_name",
+    "-first_name": "-first_name",
+    "encounter_count_in_scope": "encounter_count_in_scope",
+    "-encounter_count_in_scope": "-encounter_count_in_scope",
+    "admission_count_in_scope": "admission_count_in_scope",
+    "-admission_count_in_scope": "-admission_count_in_scope",
+}
+
+EXPORT_RECORD_ORDERING_ALLOWLIST: dict[str, str] = {
+    "exported_at": "exported_at",
+    "-exported_at": "-exported_at",
+    "created_at": "exported_at",
+    "-created_at": "-exported_at",
+    "export_number": "export_number",
+    "-export_number": "-export_number",
+    "report_key": "report_key",
+    "-report_key": "-report_key",
+}
+
+AGGREGATE_ORDERING_ALLOWLIST: dict[str, str] = {
+    "department_name": "department_name",
+    "-department_name": "-department_name",
+    "ward_code": "ward_code",
+    "-ward_code": "-ward_code",
+    "status": "status",
+    "-status": "-status",
+    "count": "count",
+    "-count": "-count",
+    "amount_inr": "amount_inr",
+    "-amount_inr": "-amount_inr",
+    "net_billed_inr": "net_billed_inr",
+    "-net_billed_inr": "-net_billed_inr",
+}
+
+
+def resolve_scoped_doctor(
+    request,
+    actor: ReportingActorContext,
+    raw_doctor_id: Any = None,
+    *,
+    department: Department | None = None,
+    audit_resource_type: str = "ManagementReport",
+) -> DoctorProfile | None:
+    if raw_doctor_id in (None, ""):
+        return None
+    doc_uuid = _parse_uuid_or_404(raw_doctor_id, "Doctor")
+    doctor_obj = (
+        DoctorProfile.objects.select_related("department", "user")
+        .filter(Q(id=doc_uuid) | Q(user_id=doc_uuid), hospital=actor.hospital)
+        .first()
+    )
+    if doctor_obj is None:
+        raise NextCareApiError(
+            code="RESOURCE_NOT_FOUND",
+            message="Doctor was not found in hospital.",
+            status_code=404,
+        )
+    if not actor.is_hospital_scoped and (
+        actor.department_id is None or doctor_obj.department_id != actor.department_id
+    ):
+            record_audit_event(
+                request=request,
+                actor_user=actor.user,
+                actor_role_code=actor.role_code,
+                action="auth.permission_denied",
+                module_code="FR-RPT",
+                resource_type=audit_resource_type,
+                resource_id=doctor_obj.id,
+                outcome=AuditOutcome.DENIED,
+                reason="cross_department_doctor_filter_denied",
+            )
+            raise PermissionDenied("Cannot filter reports for a doctor in another department.")
+    if department is not None and doctor_obj.department_id != department.id:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message="Selected doctor does not belong to the selected department.",
+            status_code=400,
+        )
+    return doctor_obj
+
+
+def _allowed_statuses_for_report(report_key: str) -> list[str]:
+    if report_key == ReportKey.APPOINTMENTS:
+        return [c[0] for c in AppointmentStatus.choices]
+    if report_key == ReportKey.BED_OCCUPANCY:
+        return [c[0] for c in BedStatus.choices]
+    if report_key == ReportKey.LAB_VOLUMES:
+        return [c[0] for c in LabOrderStatus.choices]
+    if report_key == ReportKey.CLINICAL_VOLUMES:
+        return [c[0] for c in EncounterStatus.choices]
+    if report_key == ReportKey.PATIENT_DRILLDOWN:
+        return [c[0] for c in IdentityStatus.choices if c[0] != IdentityStatus.MERGED]
+    if report_key == ReportKey.OT_UTILIZATION and django_apps.is_installed("apps.operation_theatre"):
+        from apps.operation_theatre.models import OtSurgery
+
+        return [c[0] for c in OtSurgery._meta.get_field("status").choices]
+    if report_key == ReportKey.FINANCE_EXPENSES and django_apps.is_installed("apps.finance"):
+        from apps.finance.models import FinanceExpenseDraftStatus
+
+        return [c[0] for c in FinanceExpenseDraftStatus.choices]
+    return []
+
+
+def resolve_status_filter(report_key: str, raw_status: Any = None) -> str | None:
+    if raw_status is None:
+        return None
+    status_clean = str(raw_status).strip()
+    if not status_clean:
+        return None
+    allowed = _allowed_statuses_for_report(report_key)
+    if not allowed:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message=f"Status filtering is not supported for report '{report_key}'.",
+            status_code=400,
+        )
+    if status_clean not in allowed:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message=f"Unsupported status '{status_clean}' for report '{report_key}'. Allowed: {', '.join(allowed)}.",
+            status_code=400,
+        )
+    return status_clean
+
+
+def resolve_ordering_param(
+    raw_ordering: Any,
+    allowlist: dict[str, str],
+    *,
+    default: str | None = None,
+) -> str | None:
+    if raw_ordering is None:
+        return default
+    ordering_clean = str(raw_ordering).strip()
+    if not ordering_clean:
+        return default
+    if ordering_clean not in allowlist:
+        raise NextCareApiError(
+            code="VALIDATION_ERROR",
+            message=f"Unsupported ordering '{ordering_clean}'. Allowed: {', '.join(sorted(allowlist.keys()))}.",
+            status_code=400,
+        )
+    return allowlist[ordering_clean]
+
+
+def _sort_dict_rows(
+    rows: list[dict[str, Any]],
+    ordering: str | None,
+    *,
+    numeric_keys: tuple[str, ...] = ("count", "amount_inr", "net_billed_inr", "total_beds"),
+) -> list[dict[str, Any]]:
+    if not ordering or not rows:
+        return rows
+    desc = ordering.startswith("-")
+    key = ordering[1:] if desc else ordering
+    if key not in rows[0]:
+        return rows
+    if key in numeric_keys:
+        return sorted(rows, key=lambda r: Decimal(str(r.get(key) or 0)), reverse=desc)
+    return sorted(rows, key=lambda r: str(r.get(key) or "").lower(), reverse=desc)
+
+
 def _base_meta(
     *,
     report_key: str,
@@ -423,8 +599,11 @@ def _base_meta(
     end_date: date,
     source_status: str = ReportSourceStatus.COMPLETE,
     includes_patient_data: bool = False,
+    doctor: DoctorProfile | None = None,
+    status_filter: str | None = None,
+    ordering: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    meta: dict[str, Any] = {
         "report_key": report_key,
         "hospital_id": str(actor.hospital.id),
         "hospital_code": actor.hospital.hospital_code,
@@ -439,6 +618,13 @@ def _base_meta(
         "source_status": source_status,
         "includes_patient_data": includes_patient_data,
     }
+    if doctor is not None:
+        meta["doctor_id"] = str(doctor.id)
+    if status_filter is not None:
+        meta["status_filter"] = status_filter
+    if ordering is not None:
+        meta["ordering"] = ordering
+    return meta
 
 
 def _count_map(queryset, field: str, choices) -> dict[str, int]:
@@ -465,6 +651,7 @@ def build_patient_volume_report(
     end_date: date,
     start_dt: datetime,
     end_dt: datetime,
+    doctor: DoctorProfile | None = None,
 ) -> dict[str, Any]:
     pat_base = Patient.objects.filter(hospital=actor.hospital)
     pat_window_all = pat_base.filter(registered_at__gte=start_dt, registered_at__lt=end_dt)
@@ -496,6 +683,10 @@ def build_patient_volume_report(
         enc_qs = enc_qs.filter(department=department)
         er_qs = er_qs.filter(department=department)
         appt_visited_qs = appt_visited_qs.filter(department=department)
+    if doctor is not None:
+        enc_qs = enc_qs.filter(doctor=doctor)
+        er_qs = er_qs.filter(attending_doctor=doctor)
+        appt_visited_qs = appt_visited_qs.filter(doctor=doctor)
 
     opd_enc_count = enc_qs.count()
     er_visit_count = er_qs.count()
@@ -506,6 +697,7 @@ def build_patient_volume_report(
         department=department,
         start_date=start_date,
         end_date=end_date,
+        doctor=doctor,
     )
     data["registrations"] = {
         "scope_level": "hospital",
@@ -566,6 +758,8 @@ def build_clinical_volume_report(
     end_date: date,
     start_dt: datetime,
     end_dt: datetime,
+    doctor: DoctorProfile | None = None,
+    status_filter: str | None = None,
 ) -> dict[str, Any]:
     enc_qs = Encounter.objects.filter(
         department__hospital=actor.hospital,
@@ -595,6 +789,14 @@ def build_clinical_volume_report(
         )
         ipd_base = ipd_base.filter(department=department)
         er_base = er_base.filter(department=department)
+    if doctor is not None:
+        enc_qs = enc_qs.filter(doctor=doctor)
+        ref_qs = ref_qs.filter(Q(referring_doctor=doctor) | Q(target_doctor=doctor))
+        adm_rec_qs = adm_rec_qs.filter(encounter__doctor=doctor)
+        ipd_base = ipd_base.filter(Q(admitting_doctor=doctor) | Q(attending_doctor=doctor))
+        er_base = er_base.filter(attending_doctor=doctor)
+    if status_filter is not None:
+        enc_qs = enc_qs.filter(status=status_filter)
 
     ipd_admitted_qs = ipd_base.filter(
         admitted_at__gte=start_dt, admitted_at__lt=end_dt
@@ -711,6 +913,8 @@ def build_appointment_report(
     department: Department | None,
     start_date: date,
     end_date: date,
+    doctor: DoctorProfile | None = None,
+    status_filter: str | None = None,
 ) -> dict[str, Any]:
     appt_qs = Appointment.objects.filter(
         department__hospital=actor.hospital,
@@ -725,6 +929,11 @@ def build_appointment_report(
     if department is not None:
         appt_qs = appt_qs.filter(department=department)
         queue_qs = queue_qs.filter(department=department)
+    if doctor is not None:
+        appt_qs = appt_qs.filter(doctor=doctor)
+        queue_qs = queue_qs.filter(doctor=doctor)
+    if status_filter is not None:
+        appt_qs = appt_qs.filter(status=status_filter)
 
     by_status = _count_map(appt_qs, "status", AppointmentStatus.choices)
     total_appts = sum(by_status.values())
@@ -737,6 +946,8 @@ def build_appointment_report(
         department=department,
         start_date=start_date,
         end_date=end_date,
+        doctor=doctor,
+        status_filter=status_filter,
     )
     data["appointments"] = {
         "total": total_appts,
@@ -786,6 +997,7 @@ def build_bed_occupancy_report(
     end_date: date,
     start_dt: datetime,
     end_dt: datetime,
+    status_filter: str | None = None,
 ) -> dict[str, Any]:
     bed_qs = Bed.objects.select_related("ward", "ward__department").filter(
         hospital=actor.hospital, is_active=True
@@ -798,6 +1010,8 @@ def build_bed_occupancy_report(
         xfer_base = xfer_base.filter(
             Q(from_bed__ward__department=department) | Q(to_bed__ward__department=department)
         )
+    if status_filter is not None:
+        bed_qs = bed_qs.filter(status=status_filter)
 
     status_counts = _count_map(bed_qs, "status", BedStatus.choices)
     total_beds = sum(status_counts.values())
@@ -911,6 +1125,8 @@ def build_lab_volume_report(
     end_date: date,
     start_dt: datetime,
     end_dt: datetime,
+    doctor: DoctorProfile | None = None,
+    status_filter: str | None = None,
 ) -> dict[str, Any]:
     order_qs = _apply_lab_department_filter(
         LabOrder.objects.filter(
@@ -953,6 +1169,18 @@ def build_lab_volume_report(
         department,
         order_prefix="order__",
     )
+    if doctor is not None and doctor.user_id:
+        order_qs = order_qs.filter(ordered_by_id=doctor.user_id)
+        item_qs = item_qs.filter(order__ordered_by_id=doctor.user_id)
+        sample_qs = sample_qs.filter(order_item__order__ordered_by_id=doctor.user_id)
+        result_qs = result_qs.filter(order_item__order__ordered_by_id=doctor.user_id)
+        report_qs = report_qs.filter(order__ordered_by_id=doctor.user_id)
+    if status_filter is not None:
+        order_qs = order_qs.filter(status=status_filter)
+        item_qs = item_qs.filter(order__status=status_filter)
+        sample_qs = sample_qs.filter(order_item__order__status=status_filter)
+        result_qs = result_qs.filter(order_item__order__status=status_filter)
+        report_qs = report_qs.filter(order__status=status_filter)
 
     tat_minutes: list[float] = []
     for rep in report_qs.select_related("order").order_by("-released_at")[:1000]:
@@ -1248,6 +1476,7 @@ def build_financial_summary_report(
     end_date: date,
     start_dt: datetime,
     end_dt: datetime,
+    ordering: str | None = None,
 ) -> dict[str, Any]:
     out_field = DecimalField(max_digits=14, decimal_places=2)
     hosp_patient_ids = Patient.objects.filter(hospital=actor.hospital).values("id")
@@ -1351,6 +1580,18 @@ def build_financial_summary_report(
             output_field=out_field,
         ),
         upi_cnt=Count("id", filter=Q(payment_method=PaymentMethod.UPI)),
+        bank_amt=Coalesce(
+            Sum("amount", filter=Q(payment_method=PaymentMethod.BANK_TRANSFER)),
+            ZERO_INR,
+            output_field=out_field,
+        ),
+        bank_cnt=Count("id", filter=Q(payment_method=PaymentMethod.BANK_TRANSFER)),
+        cheque_amt=Coalesce(
+            Sum("amount", filter=Q(payment_method=PaymentMethod.CHEQUE)),
+            ZERO_INR,
+            output_field=out_field,
+        ),
+        cheque_cnt=Count("id", filter=Q(payment_method=PaymentMethod.CHEQUE)),
     )
 
     ref_completed_qs = Refund.objects.filter(
@@ -1374,6 +1615,16 @@ def build_financial_summary_report(
         ),
         upi_amt=Coalesce(
             Sum("amount", filter=Q(refund_method=PaymentMethod.UPI)),
+            ZERO_INR,
+            output_field=out_field,
+        ),
+        bank_amt=Coalesce(
+            Sum("amount", filter=Q(refund_method=PaymentMethod.BANK_TRANSFER)),
+            ZERO_INR,
+            output_field=out_field,
+        ),
+        cheque_amt=Coalesce(
+            Sum("amount", filter=Q(refund_method=PaymentMethod.CHEQUE)),
             ZERO_INR,
             output_field=out_field,
         ),
@@ -1530,6 +1781,150 @@ def build_financial_summary_report(
         if not inst
     ]
 
+    if ordering:
+        dept_item_breakdown = _sort_dict_rows(
+            dept_item_breakdown,
+            ordering,
+            numeric_keys=("net_billed_inr", "line_count", "amount_inr"),
+        )
+
+    finance_ledger: dict[str, Any]
+    gl_expense_summary: dict[str, Any]
+    if fin_installed:
+        from apps.finance.models import (
+            AccountType,
+            JournalEntry,
+            JournalEntryStatus,
+            JournalLine,
+            PayableInvoice,
+            ReceivableInvoice,
+        )
+
+        je_qs = JournalEntry.objects.filter(
+            hospital=actor.hospital,
+            entry_date__gte=start_date,
+            entry_date__lte=end_date,
+        )
+        posted_je_qs = je_qs.filter(status=JournalEntryStatus.POSTED)
+        posted_lines_qs = JournalLine.objects.filter(
+            entry__hospital=actor.hospital,
+            entry__status=JournalEntryStatus.POSTED,
+            entry__entry_date__gte=start_date,
+            entry__entry_date__lte=end_date,
+        )
+        if department is not None:
+            posted_lines_qs = posted_lines_qs.filter(cost_centre__department=department)
+
+        tb_totals = posted_lines_qs.aggregate(
+            debit_total=Coalesce(Sum("debit"), ZERO_INR, output_field=out_field),
+            credit_total=Coalesce(Sum("credit"), ZERO_INR, output_field=out_field),
+            line_count=Count("id"),
+        )
+        by_acct_type = {
+            r["account__account_type"]: {
+                "debit_inr": _q2(r["d"]),
+                "credit_inr": _q2(r["c"]),
+                "line_count": int(r["cnt"]),
+            }
+            for r in posted_lines_qs.values("account__account_type")
+            .annotate(
+                d=Coalesce(Sum("debit"), ZERO_INR, output_field=out_field),
+                c=Coalesce(Sum("credit"), ZERO_INR, output_field=out_field),
+                cnt=Count("id"),
+            )
+            .order_by("account__account_type")
+        }
+        rev_bucket = by_acct_type.get(AccountType.REVENUE, {})
+        exp_bucket = by_acct_type.get(AccountType.EXPENSE, {})
+        rev_gl_net = (
+            Decimal(rev_bucket.get("credit_inr") or "0.00")
+            - Decimal(rev_bucket.get("debit_inr") or "0.00")
+        ).quantize(Decimal("0.01"))
+        exp_gl_net = (
+            Decimal(exp_bucket.get("debit_inr") or "0.00")
+            - Decimal(exp_bucket.get("credit_inr") or "0.00")
+        ).quantize(Decimal("0.01"))
+
+        ar_qs = ReceivableInvoice.objects.filter(
+            hospital=actor.hospital,
+            invoice_date__gte=start_date,
+            invoice_date__lte=end_date,
+        )
+        ap_qs = PayableInvoice.objects.filter(
+            hospital=actor.hospital,
+            invoice_date__gte=start_date,
+            invoice_date__lte=end_date,
+        )
+        ar_agg = ar_qs.aggregate(
+            cnt=Count("id"),
+            amt=Coalesce(Sum("amount"), ZERO_INR, output_field=out_field),
+            unposted=Count("id", filter=Q(journal_entry__isnull=True)),
+        )
+        ap_agg = ap_qs.aggregate(
+            cnt=Count("id"),
+            amt=Coalesce(Sum("amount"), ZERO_INR, output_field=out_field),
+            unposted=Count("id", filter=Q(journal_entry__isnull=True)),
+        )
+        tb_debit = Decimal(tb_totals["debit_total"]).quantize(Decimal("0.01"))
+        tb_credit = Decimal(tb_totals["credit_total"]).quantize(Decimal("0.01"))
+        finance_ledger = {
+            "source_status": ReportSourceStatus.PARTIAL,
+            "trial_balance": {
+                "posted_journal_count": posted_je_qs.count(),
+                "unposted_journal_count": je_qs.exclude(status=JournalEntryStatus.POSTED).count(),
+                "posted_line_count": int(tb_totals["line_count"]),
+                "posted_debit_total_inr": _q2(tb_debit),
+                "posted_credit_total_inr": _q2(tb_credit),
+                "is_balanced": tb_debit == tb_credit,
+                "by_account_type": by_acct_type,
+            },
+            "provisional_statements": {
+                "pnl_status": "provisional",
+                "balance_sheet_status": "provisional_opening_balances_unconfigured",
+                "gl_revenue_net_inr": _q2(rev_gl_net),
+                "gl_expense_net_inr": _q2(exp_gl_net),
+                "gl_provisional_surplus_inr": _q2((rev_gl_net - exp_gl_net).quantize(Decimal("0.01"))),
+                "limitation_note": (
+                    "P&L and Balance Sheet figures reflect posted FR-FIN journal lines in the selected period only; opening balances, period-close carry-forwards, and unmapped source transactions remain provisional until Finance policy approval."
+                ),
+            },
+            "accounts_receivable_subledger": {
+                "invoice_count": int(ar_agg["cnt"]),
+                "total_amount_inr": _q2(ar_agg["amt"]),
+                "unposted_journal_count": int(ar_agg["unposted"]),
+            },
+            "accounts_payable_subledger": {
+                "invoice_count": int(ap_agg["cnt"]),
+                "total_amount_inr": _q2(ap_agg["amt"]),
+                "unposted_journal_count": int(ap_agg["unposted"]),
+            },
+            "unmapped_exceptions": {
+                "unposted_ar_invoices": int(ar_agg["unposted"]),
+                "unposted_ap_invoices": int(ap_agg["unposted"]),
+                "pending_claim_settlement_gl_count": int(ins_set_agg["pending_gl"]) + int(gov_set_agg["pending_gl"]),
+            },
+        }
+        exp_line_cnt = int(exp_bucket.get("line_count") or 0)
+        gl_expense_summary = {
+            "status": "posted_gl_partial" if exp_line_cnt > 0 else "unmapped_or_no_posted_gl",
+            "total_expenses_inr": _q2(exp_gl_net) if exp_line_cnt > 0 else None,
+            "posted_expense_line_count": exp_line_cnt,
+            "reason": (
+                "Reflects posted FR-FIN EXPENSE journal lines only; unposted FinanceExpenseDraft records are excluded and full GL recognition requires approved Finance mappings."
+            ),
+        }
+    else:
+        finance_ledger = {
+            "source_status": ReportSourceStatus.UNAVAILABLE,
+            "missing_modules": ["FR-FIN"],
+        }
+        gl_expense_summary = {
+            "status": "unavailable",
+            "total_expenses_inr": None,
+            "missing_modules": ["FR-FIN"],
+            "reason": "FR-FIN is not installed.",
+        }
+
     data = _base_meta(
         report_key=ReportKey.FINANCIAL_SUMMARY,
         actor=actor,
@@ -1537,8 +1932,9 @@ def build_financial_summary_report(
         start_date=start_date,
         end_date=end_date,
         source_status=ReportSourceStatus.PARTIAL
-        if missing_fin_modules
+        if (missing_fin_modules or fin_installed)
         else ReportSourceStatus.COMPLETE,
+        ordering=ordering,
     )
     data["scope_note"] = (
         "Invoice, payment, refund, and receivables totals are authoritative hospital-level financial ledgers; department_billed_line_breakdown summarizes active InvoiceItem amounts by service department without double counting multi-department invoices."
@@ -1583,6 +1979,8 @@ def build_financial_summary_report(
             "cash": {"count": int(pay_agg["cash_cnt"]), "amount_inr": _q2(pay_agg["cash_amt"])},
             "card": {"count": int(pay_agg["card_cnt"]), "amount_inr": _q2(pay_agg["card_amt"])},
             "upi": {"count": int(pay_agg["upi_cnt"]), "amount_inr": _q2(pay_agg["upi_amt"])},
+            "bank_transfer": {"count": int(pay_agg["bank_cnt"]), "amount_inr": _q2(pay_agg["bank_amt"])},
+            "cheque": {"count": int(pay_agg["cheque_cnt"]), "amount_inr": _q2(pay_agg["cheque_amt"])},
         },
     }
     data["refunds"] = {
@@ -1592,6 +1990,8 @@ def build_financial_summary_report(
             "cash": _q2(ref_agg["cash_amt"]),
             "card": _q2(ref_agg["card_amt"]),
             "upi": _q2(ref_agg["upi_amt"]),
+            "bank_transfer": _q2(ref_agg["bank_amt"]),
+            "cheque": _q2(ref_agg["cheque_amt"]),
         },
         "pending_requested_or_approved_count": int(ref_pending_agg["cnt"]),
         "pending_requested_or_approved_inr": _q2(ref_pending_agg["total"]),
@@ -1624,14 +2024,8 @@ def build_financial_summary_report(
             "net_total_receivables_inr = insurer_claim_receivables_inr + government_scheme_receivables_inr + unclaimed_patient_receivables_inr; covered invoice balances are never added on top of open/settled claims."
         ),
     }
-    # FR-FIN journals do not expose an authoritative expense report contract;
-    # account types alone cannot classify which posted lines represent expenses.
-    data["expenses"] = {
-        "status": "unavailable",
-        "total_expenses_inr": None,
-        "missing_modules": ["FR-FIN"],
-        "reason": "An authoritative posted-expense reporting contract is not available. Procurement commitments are reported separately.",
-    }
+    data["expenses"] = gl_expense_summary
+    data["finance_ledger"] = finance_ledger
     return data
 
 
@@ -2011,6 +2405,42 @@ def build_role_scoped_dashboard(
                 end_dt=end_dt,
             ),
         ),
+        (
+            can_dept,
+            "attendance_summary",
+            lambda: build_attendance_summary_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+        ),
+        (
+            can_dept,
+            "asset_maintenance",
+            lambda: build_asset_maintenance_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+        ),
+        (
+            can_fin,
+            "finance_expenses",
+            lambda: build_finance_expenses_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+        ),
     ):
         if enabled:
             res = builder()
@@ -2071,10 +2501,15 @@ def get_authorized_patient_drilldown_queryset(
     start_dt: datetime,
     end_dt: datetime,
     search: str = "",
+    doctor: DoctorProfile | None = None,
+    status_filter: str | None = None,
+    ordering: str | None = None,
 ):
     qs = Patient.objects.filter(hospital=actor.hospital).exclude(
         identity_status=IdentityStatus.MERGED
     )
+    if status_filter is not None:
+        qs = qs.filter(identity_status=status_filter)
     if department is not None:
         qs = qs.filter(
             Q(
@@ -2117,6 +2552,38 @@ def get_authorized_patient_drilldown_queryset(
             )
         ).distinct()
 
+    if doctor is not None:
+        qs = qs.filter(
+            Q(
+                encounters__doctor=doctor,
+                encounters__created_at__gte=start_dt,
+                encounters__created_at__lt=end_dt,
+            )
+            | Q(
+                ipd_admissions__hospital=actor.hospital,
+                ipd_admissions__admitting_doctor=doctor,
+                ipd_admissions__admitted_at__gte=start_dt,
+                ipd_admissions__admitted_at__lt=end_dt,
+            )
+            | Q(
+                ipd_admissions__hospital=actor.hospital,
+                ipd_admissions__attending_doctor=doctor,
+                ipd_admissions__admitted_at__gte=start_dt,
+                ipd_admissions__admitted_at__lt=end_dt,
+            )
+            | Q(
+                er_visits__hospital=actor.hospital,
+                er_visits__attending_doctor=doctor,
+                er_visits__arrived_at__gte=start_dt,
+                er_visits__arrived_at__lt=end_dt,
+            )
+            | Q(
+                appointments__doctor=doctor,
+                appointments__appointment_date__gte=start_date,
+                appointments__appointment_date__lte=end_date,
+            )
+        ).distinct()
+
     if search_clean := (search or "").strip():
         qs = qs.filter(
             Q(uhid__icontains=search_clean)
@@ -2140,14 +2607,23 @@ def get_authorized_patient_drilldown_queryset(
         enc_filter &= Q(encounters__department=department)
         adm_filter &= Q(ipd_admissions__department=department)
         er_filter &= Q(er_visits__department=department)
+    if doctor is not None:
+        enc_filter &= Q(encounters__doctor=doctor)
+        adm_filter &= Q(
+            Q(ipd_admissions__admitting_doctor=doctor)
+            | Q(ipd_admissions__attending_doctor=doctor)
+        )
+        er_filter &= Q(er_visits__attending_doctor=doctor)
 
+    order_expr = ordering or "-registered_at"
+    order_fields = (order_expr, "uhid") if order_expr not in ("uhid", "-uhid") else (order_expr,)
     qs = qs.annotate(
         encounter_count_in_scope=Count("encounters", filter=enc_filter, distinct=True),
         admission_count_in_scope=Count("ipd_admissions", filter=adm_filter, distinct=True),
         emergency_visit_count_in_scope=Count(
             "er_visits", filter=er_filter, distinct=True
         ),
-    ).order_by("-registered_at", "uhid")
+    ).order_by(*order_fields)
 
     record_audit_event(
         request=request,
@@ -2499,6 +2975,9 @@ def execute_report_by_key(
     start_dt: datetime,
     end_dt: datetime,
     search: str = "",
+    doctor: DoctorProfile | None = None,
+    status_filter: str | None = None,
+    ordering: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
     if report_key == ReportKey.DASHBOARD:
         return (
@@ -2521,6 +3000,7 @@ def execute_report_by_key(
                 end_date=end_date,
                 start_dt=start_dt,
                 end_dt=end_dt,
+                doctor=doctor,
             ),
             None,
         )
@@ -2533,6 +3013,8 @@ def execute_report_by_key(
                 end_date=end_date,
                 start_dt=start_dt,
                 end_dt=end_dt,
+                doctor=doctor,
+                status_filter=status_filter,
             ),
             None,
         )
@@ -2543,6 +3025,8 @@ def execute_report_by_key(
                 department=department,
                 start_date=start_date,
                 end_date=end_date,
+                doctor=doctor,
+                status_filter=status_filter,
             ),
             None,
         )
@@ -2555,6 +3039,7 @@ def execute_report_by_key(
                 end_date=end_date,
                 start_dt=start_dt,
                 end_dt=end_dt,
+                status_filter=status_filter,
             ),
             None,
         )
@@ -2567,6 +3052,8 @@ def execute_report_by_key(
                 end_date=end_date,
                 start_dt=start_dt,
                 end_dt=end_dt,
+                doctor=doctor,
+                status_filter=status_filter,
             ),
             None,
         )
@@ -2591,12 +3078,113 @@ def execute_report_by_key(
                 end_date=end_date,
                 start_dt=start_dt,
                 end_dt=end_dt,
+                ordering=ordering,
             ),
             None,
         )
     if report_key == ReportKey.DEPARTMENT_SUMMARIES:
         return (
             build_department_summaries_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+            None,
+        )
+    if report_key == ReportKey.HR_SUMMARY:
+        return (
+            build_hr_summary_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+            None,
+        )
+    if report_key == ReportKey.ATTENDANCE_SUMMARY:
+        return (
+            build_attendance_summary_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+            None,
+        )
+    if report_key == ReportKey.PAYROLL_SUMMARY:
+        return (
+            build_payroll_summary_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+            None,
+        )
+    if report_key == ReportKey.FINANCE_EXPENSES:
+        return (
+            build_finance_expenses_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+                status_filter=status_filter,
+                ordering=ordering,
+            ),
+            None,
+        )
+    if report_key == ReportKey.NURSING_MAR:
+        return (
+            build_nursing_mar_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+            None,
+        )
+    if report_key == ReportKey.OT_UTILIZATION:
+        return (
+            build_ot_utilization_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+                doctor=doctor,
+                status_filter=status_filter,
+            ),
+            None,
+        )
+    if report_key == ReportKey.ASSET_MAINTENANCE:
+        return (
+            build_asset_maintenance_report(
+                actor,
+                department=department,
+                start_date=start_date,
+                end_date=end_date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+            ),
+            None,
+        )
+    if report_key == ReportKey.RECONCILIATION:
+        return (
+            build_source_reconciliation_report(
                 actor,
                 department=department,
                 start_date=start_date,
@@ -2616,6 +3204,9 @@ def execute_report_by_key(
             start_dt=start_dt,
             end_dt=end_dt,
             search=search,
+            doctor=doctor,
+            status_filter=status_filter,
+            ordering=ordering,
         )[:1000]
         rows = [
             {
@@ -2794,12 +3385,29 @@ def create_idempotent_report_export(
         data.get("department_id"),
         audit_resource_type="ReportExportRecord",
     )
+    doctor = resolve_scoped_doctor(
+        request,
+        actor,
+        data.get("doctor_id"),
+        department=department,
+        audit_resource_type="ReportExportRecord",
+    )
+    status_filter = resolve_status_filter(report_key, data.get("status"))
+    ordering_allowlist = (
+        PATIENT_DRILLDOWN_ORDERING_ALLOWLIST
+        if report_key == ReportKey.PATIENT_DRILLDOWN
+        else AGGREGATE_ORDERING_ALLOWLIST
+    )
+    ordering = resolve_ordering_param(data.get("ordering"), ordering_allowlist)
     search = (data.get("search") or "").strip()
 
     clean_key = validate_idempotency_key(request.headers.get("Idempotency-Key"))
     payload_for_hash = {
         "hospital_id": str(actor.hospital.id),
         "department_id": str(department.id) if department else None,
+        "doctor_id": str(doctor.id) if doctor else None,
+        "status": status_filter,
+        "ordering": ordering,
         "report_key": report_key,
         "export_format": export_format,
         "language": language,
@@ -2824,6 +3432,9 @@ def create_idempotent_report_export(
             start_dt=start_dt,
             end_dt=end_dt,
             search=search,
+            doctor=doctor,
+            status_filter=status_filter,
+            ordering=ordering,
         )
         export_num, _, _ = allocate_sequence_number(
             "RPT_EXPORT", default_prefix="RPTEXP", default_padding=6
@@ -2920,6 +3531,9 @@ def stream_direct_report_export(
     raw_department_id: str | None,
     search: str = "",
     language: str = "en",
+    raw_doctor_id: str | None = None,
+    raw_status: str | None = None,
+    raw_ordering: str | None = None,
 ) -> tuple[bytes, str, str, ReportExportRecord]:
     if language not in ("en", "te", "hi", "ur"):
         raise NextCareApiError(code="VALIDATION_ERROR", message="Unsupported document language.", status_code=400)
@@ -2955,6 +3569,20 @@ def stream_direct_report_export(
         raw_department_id,
         audit_resource_type="ReportExportRecord",
     )
+    doctor = resolve_scoped_doctor(
+        request,
+        actor,
+        raw_doctor_id,
+        department=department,
+        audit_resource_type="ReportExportRecord",
+    )
+    status_filter = resolve_status_filter(report_key, raw_status)
+    ordering_allowlist = (
+        PATIENT_DRILLDOWN_ORDERING_ALLOWLIST
+        if report_key == ReportKey.PATIENT_DRILLDOWN
+        else AGGREGATE_ORDERING_ALLOWLIST
+    )
+    ordering = resolve_ordering_param(raw_ordering, ordering_allowlist)
 
     with transaction.atomic():
         corr_id = getattr(request, "request_id", None) or uuid.uuid4()
@@ -2968,6 +3596,9 @@ def stream_direct_report_export(
             start_dt=start_dt,
             end_dt=end_dt,
             search=search,
+            doctor=doctor,
+            status_filter=status_filter,
+            ordering=ordering,
         )
         export_num, _, _ = allocate_sequence_number(
             "RPT_EXPORT", default_prefix="RPTEXP", default_padding=6
@@ -3056,7 +3687,12 @@ def list_export_records_queryset(request):
         qs = qs.filter(department_id=actor.department_id)
     if raw_rk := (request.query_params.get("report_key") or "").strip():
         qs = qs.filter(report_key=raw_rk)
-    return qs.order_by("-exported_at", "id")
+    ordering = resolve_ordering_param(
+        request.query_params.get("ordering"),
+        EXPORT_RECORD_ORDERING_ALLOWLIST,
+        default="-exported_at",
+    )
+    return qs.order_by(ordering or "-exported_at", "id")
 
 
 def download_existing_export_record(
@@ -3148,3 +3784,687 @@ def download_existing_export_record(
         else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
     return content_bytes, content_type, filename, rec
+
+
+
+# ---------------------------------------------------------------------------
+# Req 34-47: HR, Attendance, Payroll & Finance Expense Reports
+# ---------------------------------------------------------------------------
+
+
+def build_hr_summary_report(
+    actor: ReportingActorContext,
+    *,
+    department: Department | None,
+    start_date: date,
+    end_date: date,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> dict[str, Any]:
+    if not django_apps.is_installed("apps.hr"):
+        data = _base_meta(
+            report_key=ReportKey.HR_SUMMARY,
+            actor=actor,
+            department=department,
+            start_date=start_date,
+            end_date=end_date,
+            source_status=ReportSourceStatus.UNAVAILABLE,
+        )
+        data["note"] = "FR-HR is not installed."
+        return data
+
+    from apps.hr.models import (
+        Employee,
+        EmployeeLeaveRecord,
+        EmployeePerformanceReview,
+        EmployeeTrainingRecord,
+        ProfessionalCredential,
+    )
+
+    emp_qs = Employee.objects.filter(department__hospital=actor.hospital)
+    leave_qs = EmployeeLeaveRecord.objects.filter(
+        employee__department__hospital=actor.hospital,
+        start_date__lte=end_date,
+        end_date__gte=start_date,
+    )
+    cred_qs = ProfessionalCredential.objects.filter(
+        employee__department__hospital=actor.hospital
+    )
+    train_qs = EmployeeTrainingRecord.objects.filter(
+        employee__department__hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    perf_qs = EmployeePerformanceReview.objects.filter(
+        employee__department__hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    if department is not None:
+        emp_qs = emp_qs.filter(department=department)
+        leave_qs = leave_qs.filter(employee__department=department)
+        cred_qs = cred_qs.filter(employee__department=department)
+        train_qs = train_qs.filter(employee__department=department)
+        perf_qs = perf_qs.filter(employee__department=department)
+
+    data = _base_meta(
+        report_key=ReportKey.HR_SUMMARY,
+        actor=actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        source_status=ReportSourceStatus.COMPLETE,
+    )
+    data["headcount"] = {
+        "total_employees": emp_qs.count(),
+        "by_status": dict(
+            (r["employment_status"], int(r["c"]))
+            for r in emp_qs.values("employment_status").annotate(c=Count("id"))
+        ),
+        "by_department": [
+            {
+                "department_code": r["department__code"],
+                "department_name": r["department__name"],
+                "count": int(r["c"]),
+            }
+            for r in emp_qs.values("department__code", "department__name")
+            .annotate(c=Count("id"))
+            .order_by("department__code")
+        ],
+    }
+    data["leave_summary"] = {
+        "total_records": leave_qs.count(),
+        "by_status": dict(
+            (r["status"], int(r["c"]))
+            for r in leave_qs.values("status").annotate(c=Count("id"))
+        ),
+    }
+    data["credentials"] = {
+        "total_credentials": cred_qs.count(),
+        "expiring_within_30_days": cred_qs.filter(
+            expiry_date__isnull=False,
+            expiry_date__gte=end_date,
+            expiry_date__lte=end_date + timedelta(days=30),
+        ).count(),
+        "expired": cred_qs.filter(
+            expiry_date__isnull=False, expiry_date__lt=end_date
+        ).count(),
+    }
+    data["training_and_performance"] = {
+        "training_records_in_period": train_qs.count(),
+        "performance_reviews_in_period": perf_qs.count(),
+    }
+    return data
+
+
+def build_attendance_summary_report(
+    actor: ReportingActorContext,
+    *,
+    department: Department | None,
+    start_date: date,
+    end_date: date,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> dict[str, Any]:
+    if not django_apps.is_installed("apps.attendance"):
+        data = _base_meta(
+            report_key=ReportKey.ATTENDANCE_SUMMARY,
+            actor=actor,
+            department=department,
+            start_date=start_date,
+            end_date=end_date,
+            source_status=ReportSourceStatus.UNAVAILABLE,
+        )
+        data["note"] = "FR-ATT is not installed."
+        return data
+
+    from apps.attendance.models import (
+        AttendanceCorrection,
+        AttendanceRecord,
+        ShiftAssignment,
+    )
+
+    att_qs = AttendanceRecord.objects.filter(
+        employee__department__hospital=actor.hospital,
+        attendance_date__gte=start_date,
+        attendance_date__lte=end_date,
+    )
+    shift_qs = ShiftAssignment.objects.filter(
+        employee__department__hospital=actor.hospital,
+        status="active",
+        effective_from__lte=end_date,
+    ).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=start_date))
+    corr_qs = AttendanceCorrection.objects.filter(
+        attendance_record__employee__department__hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    if department is not None:
+        att_qs = att_qs.filter(employee__department=department)
+        shift_qs = shift_qs.filter(department=department)
+        corr_qs = corr_qs.filter(attendance_record__employee__department=department)
+
+    agg = att_qs.aggregate(
+        total_records=Count("id"),
+        total_worked_minutes=Coalesce(Sum("worked_minutes"), 0),
+        total_overtime_minutes=Coalesce(Sum("overtime_minutes"), 0),
+    )
+    data = _base_meta(
+        report_key=ReportKey.ATTENDANCE_SUMMARY,
+        actor=actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        source_status=ReportSourceStatus.COMPLETE,
+    )
+    data["attendance"] = {
+        "total_records": int(agg["total_records"]),
+        "total_worked_hours": str((Decimal(agg["total_worked_minutes"]) / Decimal("60")).quantize(Decimal("0.01"))),
+        "total_overtime_hours": str((Decimal(agg["total_overtime_minutes"]) / Decimal("60")).quantize(Decimal("0.01"))),
+        "by_status": dict(
+            (r["status"], int(r["c"]))
+            for r in att_qs.values("status").annotate(c=Count("id"))
+        ),
+    }
+    data["shifts_and_corrections"] = {
+        "active_shift_assignments": shift_qs.count(),
+        "correction_requests_in_period": corr_qs.count(),
+        "corrections_by_status": dict(
+            (r["status"], int(r["c"]))
+            for r in corr_qs.values("status").annotate(c=Count("id"))
+        ),
+    }
+    return data
+
+
+def build_payroll_summary_report(
+    actor: ReportingActorContext,
+    *,
+    department: Department | None,
+    start_date: date,
+    end_date: date,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> dict[str, Any]:
+    if not django_apps.is_installed("apps.payroll"):
+        data = _base_meta(
+            report_key=ReportKey.PAYROLL_SUMMARY,
+            actor=actor,
+            department=department,
+            start_date=start_date,
+            end_date=end_date,
+            source_status=ReportSourceStatus.UNAVAILABLE,
+        )
+        data["note"] = "FR-PRL is not installed."
+        return data
+
+    from apps.payroll.models import (
+        PayrollAccountingBatch,
+        PayrollEmployeeRecord,
+        PayrollPayment,
+    )
+
+    out_field = DecimalField(max_digits=14, decimal_places=2)
+    rec_qs = PayrollEmployeeRecord.objects.filter(
+        employee__department__hospital=actor.hospital,
+        period__start_date__lte=end_date,
+        period__end_date__gte=start_date,
+    )
+    pay_qs = PayrollPayment.objects.filter(
+        payroll_record__employee__department__hospital=actor.hospital,
+        paid_at__gte=start_dt,
+        paid_at__lt=end_dt,
+    )
+    batch_qs = PayrollAccountingBatch.objects.filter(
+        hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    if department is not None:
+        rec_qs = rec_qs.filter(employee__department=department)
+        pay_qs = pay_qs.filter(payroll_record__employee__department=department)
+
+    rec_agg = rec_qs.aggregate(
+        record_count=Count("id"),
+        gross_earnings=Coalesce(Sum("gross_earnings"), ZERO_INR, output_field=out_field),
+        total_deductions=Coalesce(Sum("total_deductions"), ZERO_INR, output_field=out_field),
+        net_payable=Coalesce(Sum("net_payable"), ZERO_INR, output_field=out_field),
+    )
+    pay_agg = pay_qs.aggregate(
+        payment_count=Count("id"),
+        total_disbursed=Coalesce(Sum("amount_paid"), ZERO_INR, output_field=out_field),
+    )
+    data = _base_meta(
+        report_key=ReportKey.PAYROLL_SUMMARY,
+        actor=actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        source_status=ReportSourceStatus.COMPLETE,
+    )
+    data["payroll_register"] = {
+        "employee_record_count": int(rec_agg["record_count"]),
+        "gross_earnings_inr": _q2(rec_agg["gross_earnings"]),
+        "total_deductions_inr": _q2(rec_agg["total_deductions"]),
+        "net_payable_inr": _q2(rec_agg["net_payable"]),
+    }
+    data["disbursements"] = {
+        "payment_count": int(pay_agg["payment_count"]),
+        "total_disbursed_inr": _q2(pay_agg["total_disbursed"]),
+        "accounting_batches_count": batch_qs.count(),
+    }
+    return data
+
+
+def build_finance_expenses_report(
+    actor: ReportingActorContext,
+    *,
+    department: Department | None,
+    start_date: date,
+    end_date: date,
+    start_dt: datetime,
+    end_dt: datetime,
+    status_filter: str | None = None,
+    ordering: str | None = None,
+) -> dict[str, Any]:
+    if not django_apps.is_installed("apps.finance"):
+        data = _base_meta(
+            report_key=ReportKey.FINANCE_EXPENSES,
+            actor=actor,
+            department=department,
+            start_date=start_date,
+            end_date=end_date,
+            source_status=ReportSourceStatus.UNAVAILABLE,
+            status_filter=status_filter,
+            ordering=ordering,
+        )
+        data["note"] = "FR-FIN is not installed."
+        return data
+
+    from apps.finance.models import (
+        AccountType,
+        FinanceCostCentre,
+        FinanceExpenseDraft,
+        FinanceExpenseDraftStatus,
+        FinanceExpensePayout,
+        FinanceExpensePayoutStatus,
+        JournalEntryStatus,
+        JournalLine,
+    )
+
+    out_field = DecimalField(max_digits=14, decimal_places=2)
+    exp_qs = FinanceExpenseDraft.objects.filter(
+        hospital=actor.hospital,
+        expense_date__gte=start_date,
+        expense_date__lte=end_date,
+    )
+    payout_qs = FinanceExpensePayout.objects.filter(
+        hospital=actor.hospital,
+        expense__expense_date__gte=start_date,
+        expense__expense_date__lte=end_date,
+    )
+    gl_exp_lines_qs = JournalLine.objects.filter(
+        entry__hospital=actor.hospital,
+        entry__status=JournalEntryStatus.POSTED,
+        entry__entry_date__gte=start_date,
+        entry__entry_date__lte=end_date,
+        account__account_type=AccountType.EXPENSE,
+    )
+    cc_qs = FinanceCostCentre.objects.filter(hospital=actor.hospital, is_active=True)
+    if department is not None:
+        exp_qs = exp_qs.filter(cost_centre__department=department)
+        payout_qs = payout_qs.filter(expense__cost_centre__department=department)
+        gl_exp_lines_qs = gl_exp_lines_qs.filter(cost_centre__department=department)
+        cc_qs = cc_qs.filter(department=department)
+    if status_filter is not None:
+        exp_qs = exp_qs.filter(status=status_filter)
+        payout_qs = payout_qs.filter(expense__status=status_filter)
+
+    agg = exp_qs.aggregate(
+        total_count=Count("id"),
+        total_amount=Coalesce(Sum("amount"), ZERO_INR, output_field=out_field),
+    )
+    draft_by_status = [
+        {"status": r["status"], "count": int(r["c"]), "amount_inr": _q2(r["s"])}
+        for r in exp_qs.values("status")
+        .annotate(c=Count("id"), s=Coalesce(Sum("amount"), ZERO_INR, output_field=out_field))
+        .order_by("status")
+    ]
+    if ordering:
+        draft_by_status = _sort_dict_rows(draft_by_status, ordering, numeric_keys=("count", "amount_inr"))
+
+    payout_by_status = [
+        {"status": r["status"], "count": int(r["c"]), "amount_inr": _q2(r["s"])}
+        for r in payout_qs.values("status")
+        .annotate(c=Count("id"), s=Coalesce(Sum("amount"), ZERO_INR, output_field=out_field))
+        .order_by("status")
+    ]
+    released_agg = payout_qs.filter(
+        status__in=[FinanceExpensePayoutStatus.PAID, FinanceExpensePayoutStatus.RECONCILED]
+    ).aggregate(
+        c=Count("id"),
+        s=Coalesce(Sum("amount"), ZERO_INR, output_field=out_field),
+    )
+    gl_agg = gl_exp_lines_qs.aggregate(
+        line_count=Count("id"),
+        debit_total=Coalesce(Sum("debit"), ZERO_INR, output_field=out_field),
+        credit_total=Coalesce(Sum("credit"), ZERO_INR, output_field=out_field),
+    )
+    gl_recognized_inr = (
+        Decimal(gl_agg["debit_total"]) - Decimal(gl_agg["credit_total"])
+    ).quantize(Decimal("0.01"))
+    gl_line_count = int(gl_agg["line_count"])
+
+    status_lookup = {row["status"]: row for row in draft_by_status}
+    draft_submitted_count = (
+        status_lookup.get(FinanceExpenseDraftStatus.DRAFT, {}).get("count", 0)
+        + status_lookup.get(FinanceExpenseDraftStatus.SUBMITTED, {}).get("count", 0)
+        + status_lookup.get(FinanceExpenseDraftStatus.DEPARTMENT_APPROVED, {}).get("count", 0)
+    )
+    approved_count = status_lookup.get(FinanceExpenseDraftStatus.APPROVED, {}).get("count", 0)
+    rejected_count = status_lookup.get(FinanceExpenseDraftStatus.REJECTED, {}).get("count", 0)
+
+    data = _base_meta(
+        report_key=ReportKey.FINANCE_EXPENSES,
+        actor=actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        source_status=ReportSourceStatus.PARTIAL,
+        status_filter=status_filter,
+        ordering=ordering,
+    )
+    data["lifecycle_summary"] = {
+        "draft_or_submitted_count": draft_submitted_count,
+        "approved_count": approved_count,
+        "rejected_count": rejected_count,
+        "released_or_paid_count": int(released_agg["c"]),
+        "released_or_paid_amount_inr": _q2(released_agg["s"]),
+        "gl_recognized_line_count": gl_line_count,
+        "gl_recognized_amount_inr": _q2(gl_recognized_inr) if gl_line_count > 0 else None,
+        "gl_recognition_status": (
+            "posted_gl_available" if gl_line_count > 0 else "unmapped_or_no_posted_gl"
+        ),
+    }
+    data["expense_drafts"] = {
+        "total_count": int(agg["total_count"]),
+        "total_amount_inr": _q2(agg["total_amount"]),
+        "by_status": draft_by_status,
+        "is_gl_recognized": False,
+    }
+    data["expense_payouts"] = {
+        "by_status": payout_by_status,
+    }
+    data["active_cost_centres_count"] = cc_qs.count()
+    data["note"] = (
+        "Distinguishes FinanceExpenseDraft lifecycle, FinanceExpensePayout releases, and posted GL EXPENSE journal lines; FinanceExpenseDraft is not GL-recognized expenditure until posted via approved FR-FIN mappings."
+    )
+    return data
+
+
+
+def build_nursing_mar_report(
+    actor: ReportingActorContext,
+    *,
+    department: Department | None,
+    start_date: date,
+    end_date: date,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> dict[str, Any]:
+    if not django_apps.is_installed("apps.nursing"):
+        data = _base_meta(
+            report_key=ReportKey.NURSING_MAR,
+            actor=actor,
+            department=department,
+            start_date=start_date,
+            end_date=end_date,
+            source_status=ReportSourceStatus.UNAVAILABLE,
+        )
+        data["note"] = "FR-NUR is not installed."
+        return data
+
+    from apps.nursing.models import (
+        MedicationAdministrationRecord,
+        NursingAssessment,
+        NursingCarePlan,
+    )
+
+    assess_qs = NursingAssessment.objects.filter(
+        department__hospital=actor.hospital,
+        recorded_at__gte=start_dt,
+        recorded_at__lt=end_dt,
+    )
+    mar_qs = MedicationAdministrationRecord.objects.filter(
+        department__hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    plan_qs = NursingCarePlan.objects.filter(
+        department__hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    if department is not None:
+        assess_qs = assess_qs.filter(department=department)
+        mar_qs = mar_qs.filter(department=department)
+        plan_qs = plan_qs.filter(department=department)
+
+    data = _base_meta(
+        report_key=ReportKey.NURSING_MAR,
+        actor=actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        source_status=ReportSourceStatus.COMPLETE,
+    )
+    data["nursing_assessments"] = {
+        "total": assess_qs.count(),
+        "by_status": dict((r["status"], int(r["c"])) for r in assess_qs.values("status").annotate(c=Count("id"))),
+    }
+    data["medication_administration"] = {
+        "total": mar_qs.count(),
+        "by_status": dict((r["status"], int(r["c"])) for r in mar_qs.values("status").annotate(c=Count("id"))),
+    }
+    data["care_plans_created"] = plan_qs.count()
+    return data
+
+
+def build_ot_utilization_report(
+    actor: ReportingActorContext,
+    *,
+    department: Department | None,
+    start_date: date,
+    end_date: date,
+    start_dt: datetime,
+    end_dt: datetime,
+    doctor: DoctorProfile | None = None,
+    status_filter: str | None = None,
+) -> dict[str, Any]:
+    if not django_apps.is_installed("apps.operation_theatre"):
+        data = _base_meta(
+            report_key=ReportKey.OT_UTILIZATION,
+            actor=actor,
+            department=department,
+            start_date=start_date,
+            end_date=end_date,
+            source_status=ReportSourceStatus.UNAVAILABLE,
+            doctor=doctor,
+            status_filter=status_filter,
+        )
+        data["note"] = "FR-OT is not installed."
+        return data
+
+    from apps.operation_theatre.models import OtRoom, OtSurgery
+
+    surg_qs = OtSurgery.objects.filter(
+        hospital=actor.hospital,
+        scheduled_start_at__gte=start_dt,
+        scheduled_start_at__lt=end_dt,
+    )
+    room_qs = OtRoom.objects.filter(hospital=actor.hospital, is_active=True)
+    if department is not None:
+        surg_qs = surg_qs.filter(department=department)
+        room_qs = room_qs.filter(department=department)
+    if doctor is not None:
+        surg_qs = surg_qs.filter(primary_surgeon=doctor)
+    if status_filter is not None:
+        surg_qs = surg_qs.filter(status=status_filter)
+
+    data = _base_meta(
+        report_key=ReportKey.OT_UTILIZATION,
+        actor=actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        source_status=ReportSourceStatus.COMPLETE,
+        doctor=doctor,
+        status_filter=status_filter,
+    )
+    data["surgeries"] = {
+        "total_scheduled": surg_qs.count(),
+        "by_status": dict((r["status"], int(r["c"])) for r in surg_qs.values("status").annotate(c=Count("id"))),
+        "by_urgency": dict((r["urgency"], int(r["c"])) for r in surg_qs.values("urgency").annotate(c=Count("id"))),
+    }
+    data["ot_rooms"] = {
+        "active_rooms": room_qs.count(),
+        "by_status": dict((r["status"], int(r["c"])) for r in room_qs.values("status").annotate(c=Count("id"))),
+    }
+    return data
+
+
+def build_asset_maintenance_report(
+    actor: ReportingActorContext,
+    *,
+    department: Department | None,
+    start_date: date,
+    end_date: date,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> dict[str, Any]:
+    if not django_apps.is_installed("apps.assets"):
+        data = _base_meta(
+            report_key=ReportKey.ASSET_MAINTENANCE,
+            actor=actor,
+            department=department,
+            start_date=start_date,
+            end_date=end_date,
+            source_status=ReportSourceStatus.UNAVAILABLE,
+        )
+        data["note"] = "FR-AST is not installed."
+        return data
+
+    from apps.assets.models import (
+        Asset,
+        BreakdownRecord,
+        CalibrationRecord,
+        MaintenancePlan,
+        MaintenanceWorkOrder,
+    )
+
+    today_ist = timezone.now().astimezone(IST_ZONE).date()
+    asset_qs = Asset.objects.filter(current_department__hospital=actor.hospital)
+    plan_qs = MaintenancePlan.objects.filter(asset__current_department__hospital=actor.hospital, is_active=True)
+    wo_qs = MaintenanceWorkOrder.objects.filter(
+        asset__current_department__hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    bd_qs = BreakdownRecord.objects.filter(
+        department__hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    cal_qs = CalibrationRecord.objects.filter(
+        asset__current_department__hospital=actor.hospital,
+        created_at__gte=start_dt,
+        created_at__lt=end_dt,
+    )
+    if department is not None:
+        asset_qs = asset_qs.filter(current_department=department)
+        plan_qs = plan_qs.filter(asset__current_department=department)
+        wo_qs = wo_qs.filter(asset__current_department=department)
+        bd_qs = bd_qs.filter(department=department)
+        cal_qs = cal_qs.filter(asset__current_department=department)
+
+    data = _base_meta(
+        report_key=ReportKey.ASSET_MAINTENANCE,
+        actor=actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        source_status=ReportSourceStatus.COMPLETE,
+    )
+    data["assets"] = {
+        "total_assets": asset_qs.count(),
+        "by_operational_status": dict(
+            (r["operational_status"], int(r["c"])) for r in asset_qs.values("operational_status").annotate(c=Count("id"))
+        ),
+    }
+    data["maintenance_alerts"] = {
+        "overdue_maintenance_plans": plan_qs.filter(next_due_date__lt=today_ist).count(),
+        "upcoming_maintenance_plans_7d": plan_qs.filter(
+            next_due_date__gte=today_ist, next_due_date__lte=today_ist + timedelta(days=7)
+        ).count(),
+        "work_orders_in_period": wo_qs.count(),
+        "breakdowns_in_period": bd_qs.count(),
+        "calibrations_in_period": cal_qs.count(),
+    }
+    return data
+
+
+def build_source_reconciliation_report(
+    actor: ReportingActorContext,
+    *,
+    department: Department | None,
+    start_date: date,
+    end_date: date,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> dict[str, Any]:
+    """Reconcile report totals against underlying BIL, PAY, INS, GOV & FIN source records (RPT-046)."""
+    fin = build_financial_summary_report(
+        actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        start_dt=start_dt,
+        end_dt=end_dt,
+    )
+    fin_installed = django_apps.is_installed("apps.finance")
+    posted_journal_count = 0
+    if fin_installed:
+        from apps.finance.models import JournalEntry
+
+        posted_journal_count = JournalEntry.objects.filter(
+            hospital=actor.hospital,
+            status="posted",
+            entry_date__gte=start_date,
+            entry_date__lte=end_date,
+        ).count()
+
+    data = _base_meta(
+        report_key=ReportKey.RECONCILIATION,
+        actor=actor,
+        department=department,
+        start_date=start_date,
+        end_date=end_date,
+        source_status=fin["source_status"],
+    )
+    data["source_totals"] = {
+        "billing_finalized_invoices": fin["revenue"]["finalized_invoice_count"],
+        "billing_net_billed_inr": fin["revenue"]["net_billed_inr"],
+        "payments_gross_collected_inr": fin["collections"]["gross_collected_inr"],
+        "payments_net_collected_inr": fin["net_collections_inr"],
+        "receivables_net_total_inr": fin["receivables"]["net_total_receivables_inr"],
+        "pending_fr_fin_settlement_postings": fin["third_party_claim_settlements"]["pending_fr_fin_posting_count"],
+        "finance_posted_journals_in_period": posted_journal_count,
+    }
+    data["discrepancies"] = [
+        *(
+            ["Pending INS/GOV claim settlements awaiting approved FR-FIN GL mappings."]
+            if fin["third_party_claim_settlements"]["pending_fr_fin_posting_count"] > 0
+            else []
+        ),
+    ]
+    return data

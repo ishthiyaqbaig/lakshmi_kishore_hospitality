@@ -34,6 +34,14 @@ class ReportKey(models.TextChoices):
     FINANCIAL_SUMMARY = "financial_summary", "Revenue, Collections, Refunds & Receivables"
     DEPARTMENT_SUMMARIES = "department_summaries", "Department Summaries & Operational Indicators"
     PATIENT_DRILLDOWN = "patient_drilldown", "Authorized Patient-Level Drilldown"
+    HR_SUMMARY = "hr_summary", "HR Headcount, Leave, Credentials & Performance"
+    ATTENDANCE_SUMMARY = "attendance_summary", "Attendance, Shifts & Overtime"
+    PAYROLL_SUMMARY = "payroll_summary", "Payroll Register, Statutory & Disbursement"
+    FINANCE_EXPENSES = "finance_expenses", "Finance Expenses & Cost-Centre Summary"
+    NURSING_MAR = "nursing_mar", "Nursing Observations & Medication Administration"
+    OT_UTILIZATION = "ot_utilization", "OT Schedule & Utilization"
+    ASSET_MAINTENANCE = "asset_maintenance", "Asset Maintenance & Calibration"
+    RECONCILIATION = "reconciliation", "Source-to-Report Reconciliation"
 
 
 class ReportFormat(models.TextChoices):

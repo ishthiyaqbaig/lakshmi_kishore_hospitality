@@ -1,7 +1,10 @@
 from django.urls import path
 
 from .views import (
+    BillingAdjustmentNoteApproveView,
+    BillingAdjustmentNoteListCreateView,
     BillingChargeListCreateView,
+    BillingInvoiceApplyPackageView,
     BillingInvoiceCancelView,
     BillingInvoiceDetailView,
     BillingInvoiceFinalizeView,
@@ -9,6 +12,8 @@ from .views import (
     BillingInvoiceItemListCreateView,
     BillingInvoiceListCreateView,
     BillingInvoicePdfView,
+    BillingPackageApproveView,
+    BillingPackageListCreateView,
     BillingReconciliationRejectedListView,
     BillingReconciliationReplayView,
     OutpatientPayerSelectionView,
@@ -58,4 +63,9 @@ urlpatterns = [
         BillingInvoicePdfView.as_view(),
         name="billing-invoice-pdf",
     ),
+    path("packages/", BillingPackageListCreateView.as_view(), name="billing-packages"),
+    path("packages/<uuid:package_id>/approve/", BillingPackageApproveView.as_view(), name="billing-package-approve"),
+    path("invoices/<uuid:invoice_id>/apply-package/", BillingInvoiceApplyPackageView.as_view(), name="billing-invoice-apply-package"),
+    path("invoices/<uuid:invoice_id>/adjustment-notes/", BillingAdjustmentNoteListCreateView.as_view(), name="billing-invoice-adjustment-notes"),
+    path("adjustment-notes/<uuid:note_id>/approve/", BillingAdjustmentNoteApproveView.as_view(), name="billing-adjustment-note-approve"),
 ]

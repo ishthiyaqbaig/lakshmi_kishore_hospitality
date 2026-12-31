@@ -189,3 +189,84 @@ class SystemRestoreRequest(models.Model):
             )
         ]
         indexes = [models.Index(fields=["status", "requested_at"], name="idx_sys_restore_status")]
+
+
+
+class ComplianceEvidenceStatus(models.TextChoices):
+    REGISTERED = "registered", "Registered"
+    VERIFIED = "verified", "Verified"
+    DISPOSAL_REQUESTED = "disposal_requested", "Disposal Requested"
+    DISPOSED = "disposed", "Disposed"
+
+
+class NonDeletableComplianceQuerySet(models.QuerySet):
+    def delete(self):
+        raise PermissionError("ComplianceEvidenceRecord records cannot be hard-deleted.")
+
+
+class NonDeletableComplianceManager(models.Manager):
+    def get_queryset(self):
+        return NonDeletableComplianceQuerySet(self.model, using=self._db)
+
+
+class ComplianceEvidenceRecord(models.Model):
+    """Security and compliance evidence register with gated retention/disposal workflow."""
+
+    objects = NonDeletableComplianceManager()
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    hospital = models.ForeignKey(
+        "administration.HospitalProfile",
+        on_delete=models.PROTECT,
+        related_name="compliance_evidence_records",
+    )
+    evidence_number = models.CharField(max_length=40, unique=True)
+    title = models.CharField(max_length=200)
+    category = models.CharField(max_length=40, default="security")
+    source_module = models.CharField(max_length=30, default="FR-SYS")
+    source_reference = models.CharField(max_length=160, blank=True, default="")
+    owner_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="owned_compliance_evidence",
+    )
+    status = models.CharField(
+        max_length=30,
+        choices=ComplianceEvidenceStatus.choices,
+        default=ComplianceEvidenceStatus.REGISTERED,
+    )
+    retention_policy_code = models.CharField(max_length=60, blank=True, default="")
+    retention_days = models.PositiveIntegerField(null=True, blank=True)
+    retention_expires_at = models.DateTimeField(null=True, blank=True)
+    disposal_reason = models.TextField(blank=True, default="")
+    disposal_requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="compliance_disposals_requested",
+    )
+    disposal_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="compliance_disposals_approved",
+    )
+    disposed_at = models.DateTimeField(null=True, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="compliance_evidence_created",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "audit_compliance_evidence"
+        ordering = ["-created_at", "id"]
+        indexes = [
+            models.Index(fields=["hospital", "status"], name="idx_cmp_ev_hosp_status"),
+            models.Index(fields=["hospital", "category"], name="idx_cmp_ev_hosp_cat"),
+        ]

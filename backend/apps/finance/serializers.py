@@ -83,6 +83,7 @@ class FinanceExpenseEvidenceSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+
     @extend_schema_field(OpenApiTypes.URI)
     def get_download_url(self, obj):
         return f"/api/v1/finance/expense-evidence/{obj.id}/download/"
@@ -104,6 +105,7 @@ class FinanceJournalAttachmentSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
 
 
 class FinanceReceiptVoucherSerializer(serializers.ModelSerializer):
@@ -694,6 +696,7 @@ class FinanceExpenseApprovalDecisionSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+
 class FinanceExpenseApprovalAttemptSerializer(serializers.ModelSerializer):
     decisions = FinanceExpenseApprovalDecisionSerializer(many=True, read_only=True)
 
@@ -704,6 +707,7 @@ class FinanceExpenseApprovalAttemptSerializer(serializers.ModelSerializer):
             "evidence_exception_reason", "decisions",
         ]
         read_only_fields = fields
+
 
 
 class FinanceExpenseCategorySerializer(serializers.ModelSerializer):
@@ -876,6 +880,7 @@ class FinancePettyCashCustodianAssignmentSerializer(serializers.ModelSerializer)
         read_only_fields = fields
 
 
+
 class FinancePettyCashCustodianAssignRequestSerializer(serializers.Serializer):
     custodian_id = serializers.UUIDField()
 
@@ -998,6 +1003,7 @@ class FinancePettyCashReconciliationSerializer(serializers.ModelSerializer):
             "created_at",
         )
         read_only_fields = fields
+
 
 class FinanceAccountSerializer(serializers.ModelSerializer):
     class Meta:
@@ -1303,6 +1309,7 @@ class FinanceBankStatementLineSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
 
 
 class FinanceBankStatementMatchSerializer(serializers.Serializer):
@@ -1683,6 +1690,7 @@ class FinanceVoucherSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+
 class SubledgerInvoiceLineInputSerializer(serializers.Serializer):
     description = serializers.CharField(max_length=300)
     quantity = serializers.DecimalField(
@@ -1762,6 +1770,7 @@ class FinanceExpensePayoutSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
 
 
 class FinanceExpensePayoutUpdateSerializer(serializers.Serializer):
@@ -1884,3 +1893,73 @@ class FinanceFinancialAdjustmentSerializer(serializers.ModelSerializer):
             "posted_at", "created_by_id", "created_at",
         ]
         read_only_fields = fields
+
+
+class FinanceExpenseAuthorityRequestSerializer(serializers.ModelSerializer):
+    authority_id = serializers.UUIDField(read_only=True, allow_null=True)
+    department_id = serializers.UUIDField(read_only=True, allow_null=True)
+    approver_id = serializers.UUIDField(read_only=True)
+
+    class Meta:
+        model = FinanceExpenseApprovalAuthority._meta.apps.get_model("finance", "FinanceExpenseAuthorityRequest")
+        fields = [
+            "id",
+            "authority_id",
+            "action",
+            "stage",
+            "department_id",
+            "approver_id",
+            "maximum_amount",
+            "status",
+            "requested_by_id",
+            "reviewed_by_id",
+            "reviewed_at",
+            "rejection_reason",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class FinanceExpenseAuthorityRequestCreateSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["nominate", "change_limit", "revoke", "reactivate"])
+    authority_id = serializers.UUIDField(required=False, allow_null=True)
+    stage = serializers.ChoiceField(choices=FinanceExpenseApprovalStage.choices, required=False, allow_null=True)
+    department_id = serializers.UUIDField(required=False, allow_null=True)
+    approver_id = serializers.UUIDField(required=False, allow_null=True)
+    maximum_amount = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, allow_null=True)
+
+
+class FinanceExpenseAuthorityDecisionSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(choices=["approved", "rejected"])
+    reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=1000)
+
+
+class FinanceTaxConfigurationSerializer(serializers.ModelSerializer):
+    output_tax_account_id = serializers.UUIDField(required=False, allow_null=True)
+    input_tax_account_id = serializers.UUIDField(required=False, allow_null=True)
+
+    class Meta:
+        model = FinanceAccount._meta.apps.get_model("finance", "FinanceTaxConfiguration")
+        fields = [
+            "id",
+            "tax_code",
+            "tax_name",
+            "tax_category",
+            "rate_percent",
+            "effective_from",
+            "effective_to",
+            "is_active",
+            "is_hospital_approved",
+            "approved_by_id",
+            "approved_at",
+            "output_tax_account_id",
+            "input_tax_account_id",
+            "created_at",
+        ]
+        read_only_fields = ["id", "is_hospital_approved", "approved_by_id", "approved_at", "created_at"]
+
+
+class FinanceTaxCalculateSerializer(serializers.Serializer):
+    tax_code = serializers.CharField(max_length=40)
+    taxable_amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.00"))
+    on_date = serializers.DateField(required=False, allow_null=True)

@@ -41,7 +41,22 @@ class AuditEventListView(APIView):
         tags=["Audit"],
     )
     def get(self, request):
-        return paginate_queryset(self.filtered_queryset(request), request, AuditEventReadSerializer)
+        from apps.common.audit import record_audit_event
+
+        page_resp = paginate_queryset(self.filtered_queryset(request), request, AuditEventReadSerializer)
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            action="sys.audit.viewed",
+            module_code="FR-SYS",
+            resource_type="AuditEvent",
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={
+                "preset": request.query_params.get("preset") or "",
+                "page": request.query_params.get("page") or "1",
+            },
+        )
+        return page_resp
 
     def filtered_queryset(self, request):
         from apps.administration.services import active_hospital_for_grant
@@ -177,3 +192,33 @@ class AuditEventExportView(AuditEventListView):
         record_audit_event(request=request, action="sys.audit.exported", module_code="FR-SYS",
             resource_type="AuditEvent", after_snapshot={"format": "csv", "count": len(rows)})
         return response
+
+
+
+class OperationalErrorListView(AuditEventListView):
+    """Read-only redacted system error log viewer (`GET /api/v1/audit/errors/`)."""
+
+    audit_resource_type = "OperationalError"
+
+    @extend_schema(
+        summary="List redacted system operational errors (FR-SYS)",
+        parameters=[
+            OpenApiParameter(name="category", required=False, type=str),
+            OpenApiParameter(name="date_from", required=False, type=str),
+            OpenApiParameter(name="date_to", required=False, type=str),
+            OpenApiParameter(name="search", required=False, type=str),
+            OpenApiParameter(name="page", required=False, type=int),
+            OpenApiParameter(name="page_size", required=False, type=int),
+        ],
+        responses={200: AuditEventReadSerializer(many=True), 400: dict, 401: dict, 403: dict},
+        tags=["Audit"],
+    )
+    def get(self, request):
+        qs = self.filtered_queryset(request).filter(
+            module_code="FR-SYS",
+            outcome=AuditOutcome.FAILURE,
+        )
+        category = (request.query_params.get("category") or "").strip()
+        if category:
+            qs = qs.filter(after_snapshot__category__icontains=category)
+        return paginate_queryset(qs, request, AuditEventReadSerializer)

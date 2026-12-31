@@ -344,3 +344,59 @@ class Refund(BaseUUIDModel):
 
     def __str__(self) -> str:
         return f"{self.refund_number} ({self.status}) INR {self.amount}"
+
+
+class AdvanceDepositStatus(models.TextChoices):
+    ACTIVE = "active", "Active"
+    EXHAUSTED = "exhausted", "Exhausted"
+    REFUNDED = "refunded", "Refunded"
+    CANCELLED = "cancelled", "Cancelled"
+
+
+class PatientAdvanceDeposit(BaseUUIDModel):
+    """Patient advance wallet deposit owned by FR-PAY and adjustable against BIL invoices (PAY-008 / BIL-016)."""
+
+    objects = NonDeletablePaymentManager()
+
+    hospital = models.ForeignKey(
+        "administration.HospitalProfile",
+        on_delete=models.PROTECT,
+        related_name="patient_advance_deposits",
+    )
+    patient_id = models.UUIDField(db_index=True)
+    receipt_number = models.CharField(max_length=40, unique=True)
+    payment_method = models.CharField(max_length=20, choices=PaymentMethod.choices)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    balance_remaining = models.DecimalField(max_digits=14, decimal_places=2)
+    transaction_reference = models.CharField(max_length=120, blank=True, default="")
+    notes = models.CharField(max_length=250, blank=True, default="")
+    status = models.CharField(
+        max_length=20,
+        choices=AdvanceDepositStatus.choices,
+        default=AdvanceDepositStatus.ACTIVE,
+        db_index=True,
+    )
+    received_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="recorded_advance_deposits",
+    )
+    received_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "patient_advance_deposits"
+        ordering = ["-received_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="ck_advance_deposit_amount_gt_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(balance_remaining__gte=Decimal("0.00"))
+                & Q(balance_remaining__lte=F("amount")),
+                name="ck_advance_deposit_balance_bounds",
+            ),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise PermissionError("Patient advance deposit records cannot be hard-deleted.")

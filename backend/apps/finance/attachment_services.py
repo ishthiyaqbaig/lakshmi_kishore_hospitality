@@ -93,10 +93,10 @@ def _validate_attachment(uploaded_file, *, evidence_label="journal attachment"):
 
 
 def _enqueue_attachment_scan(attachment_id):
-    from .tasks import scan_finance_attachment_task
+    from .tasks import scan_finance_journal_attachment_task
 
     try:
-        scan_finance_attachment_task.delay(str(attachment_id))
+        scan_finance_journal_attachment_task.delay(str(attachment_id))
     except Exception:
         # The file stays quarantined and cannot be downloaded if the broker or
         # scanner worker is unavailable. A later explicit task run can retry it.

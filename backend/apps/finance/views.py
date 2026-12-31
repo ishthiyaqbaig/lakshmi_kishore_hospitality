@@ -33,7 +33,6 @@ from apps.administration.models import Department, HospitalProfile
 from apps.audit.models import AuditEvent
 from apps.billing.access import hospital_id_for_grant, request_hospital_id
 from apps.common.audit import record_audit_event
-from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import execute_idempotent_operation
 from apps.common.pagination import NextCarePageNumberPagination
 from apps.common.responses import api_success
@@ -43,8 +42,6 @@ from apps.iam.services import active_grants_for_user
 
 from .attachment_services import upload_expense_evidence, upload_journal_attachment
 from .models import (
-    FinancePettyCashMovement,
-    FinancePettyCashMovementStatus,
     DebtorAccount,
     FinanceAccount,
     FinanceAttachmentStatus,
@@ -56,23 +53,29 @@ from .models import (
     FinanceCostCentre,
     FinanceExpenseApprovalAuthority,
     FinanceExpenseApprovalStage,
+    FinanceExpenseAuthorityRequest,
+    FinanceExpenseAuthorityRequestStatus,
     FinanceExpenseCategory,
     FinanceExpenseDecision,
     FinanceExpenseDraft,
     FinanceExpenseDraftStatus,
-    FinanceFinancialAdjustment,
     FinanceExpenseEvidence,
     FinanceExpenseEvidencePolicy,
+    FinanceExpensePayout,
+    FinanceExpensePayoutStatus,
+    FinanceFinancialAdjustment,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
     FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
+    FinancePettyCashMovement,
+    FinancePettyCashMovementStatus,
     FinancePettyCashReconciliation,
-    FinancePettyCashReconciliationStatus,
     FinancePettyCashTransaction,
     FinancePettyCashTransactionStatus,
     FinancePostingMapping,
+    FinanceTaxConfiguration,
     FinanceReceiptVoucher,
     FinanceReceiptVoucherStatus,
     FinanceVoucher,
@@ -90,11 +93,6 @@ from .models import (
     SubledgerStatus,
 )
 from .serializers import (
-    FinancePettyCashMovementSerializer,
-    FinancePettyCashDecisionSerializer,
-    FinanceFinancialAdjustmentInputSerializer,
-    FinanceFinancialAdjustmentSerializer,
-    SpecializedVoucherSubmitSerializer,
     FinanceAccountPatchSerializer,
     FinanceAccountSerializer,
     FinanceActiveStateSerializer,
@@ -109,29 +107,38 @@ from .serializers import (
     FinanceExpenseApprovalAttemptSerializer,
     FinanceExpenseApprovalAuthorityPatchSerializer,
     FinanceExpenseApprovalAuthoritySerializer,
+    FinanceExpenseAuthorityDecisionSerializer,
+    FinanceExpenseAuthorityRequestCreateSerializer,
+    FinanceExpenseAuthorityRequestSerializer,
     FinanceExpenseCategorySerializer,
     FinanceExpenseDecisionRequestSerializer,
     FinanceExpenseDraftSerializer,
-    FinanceOpeningBalanceSerializer,
-    FinanceProcurementApImportSerializer,
     FinanceExpenseEvidencePolicySerializer,
     FinanceExpenseEvidenceSerializer,
     FinanceExpenseEvidenceUploadSerializer,
     FinanceExpensePayoutReconcileSerializer,
     FinanceExpensePayoutSerializer,
     FinanceExpensePayoutUpdateSerializer,
+    FinanceTaxCalculateSerializer,
+    FinanceTaxConfigurationSerializer,
+    FinanceFinancialAdjustmentInputSerializer,
+    FinanceFinancialAdjustmentSerializer,
     FinanceJournalAttachmentSerializer,
     FinanceJournalAttachmentUploadSerializer,
+    FinanceOpeningBalanceSerializer,
     FinancePaymentVoucherSerializer,
     FinancePettyCashCustodianAssignmentSerializer,
     FinancePettyCashCustodianAssignRequestSerializer,
     FinancePettyCashCustodianRevokeRequestSerializer,
+    FinancePettyCashDecisionSerializer,
     FinancePettyCashFundSerializer,
+    FinancePettyCashMovementSerializer,
     FinancePettyCashReconciliationCreateSerializer,
     FinancePettyCashReconciliationDecisionSerializer,
     FinancePettyCashReconciliationSerializer,
     FinancePettyCashTransactionSerializer,
     FinancePostingMappingSerializer,
+    FinanceProcurementApImportSerializer,
     FinanceReceiptVoucherSerializer,
     FinanceVoucherInputSerializer,
     FinanceVoucherRejectSerializer,
@@ -145,62 +152,63 @@ from .serializers import (
     JournalEntryUpdateSerializer,
     JournalRejectionSerializer,
     JournalReversalSerializer,
+    SpecializedVoucherSubmitSerializer,
     SubledgerInvoiceInputSerializer,
 )
 from .services import (
-    post_financial_adjustment,
-    create_financial_adjustment,
-    submit_specialized_voucher,
-    create_petty_cash_movement,
-    post_petty_cash_movement,
-    transition_petty_cash_movement,
     approve_journal_entry,
     close_financial_period,
     close_fiscal_year,
     create_contra_voucher_draft,
-    create_expense_accounting_entry,
     create_expense_draft,
     create_finance_voucher,
-    create_petty_cash_reconciliation,
-    create_petty_cash_transaction,
+    create_financial_adjustment,
     create_fiscal_year,
     create_journal_entry,
     create_payment_voucher_draft,
+    create_petty_cash_movement,
+    create_petty_cash_reconciliation,
+    create_petty_cash_transaction,
     create_receipt_voucher_draft,
     decide_expense,
+    decide_expense_authority_request,
+    decide_finance_voucher,
     decide_petty_cash_reconciliation,
     decide_petty_cash_transaction,
     import_bank_statement,
+    import_procurement_ap_handoff,
     match_bank_statement_line,
     post_finance_voucher,
-    submit_finance_voucher,
-    decide_finance_voucher,
-    post_petty_cash_transaction,
+    post_financial_adjustment,
     post_journal_entry,
     post_payroll_accounting_batch,
+    post_petty_cash_movement,
+    post_petty_cash_transaction,
     reconcile_bank_statement_line,
     reconcile_expense_payout,
     reject_journal_entry,
+    reopen_financial_period,
     request_expense_authority_change,
     request_expense_payout,
-    reverse_journal_entry,
-    reopen_financial_period,
-    submit_expense,
-    submit_approved_expense_for_payment,
-    submit_opening_balances,
-    import_procurement_ap_handoff,
-    scoped_ap_handoffs,
-    verify_ap_acknowledgement,
     require_procurement_contract,
-    submit_petty_cash_transaction,
+    reverse_journal_entry,
+    scoped_ap_handoffs,
+    submit_approved_expense_for_payment,
+    submit_expense,
     submit_finance_draft_voucher,
+    submit_finance_voucher,
     submit_journal_entry,
+    submit_opening_balances,
+    submit_petty_cash_transaction,
+    submit_specialized_voucher,
+    transition_petty_cash_movement,
     update_contra_voucher_draft,
     update_draft_journal_entry,
     update_expense_draft,
     update_expense_payout,
     update_payment_voucher_draft,
     update_receipt_voucher_draft,
+    verify_ap_acknowledgement,
 )
 
 
@@ -6578,3 +6586,246 @@ class FinanceVoucherRejectView(FinanceScopedView):
             reason=serializer.validated_data["reason"],
         )
         return api_success(FinanceVoucherSerializer(voucher).data, request=request)
+
+
+class FinanceExpenseAuthorityRequestListCreateView(FinanceScopedView):
+    audit_resource_type = "FinanceExpenseAuthorityRequest"
+    permission_map = {
+        "GET": [("FR-FIN", "expense_authority", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "expense_authority", PermissionAction.CREATE)],
+    }
+
+    @extend_schema(responses={200: FinanceExpenseAuthorityRequestSerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        qs = FinanceExpenseAuthorityRequest.objects.filter(
+            hospital_id=self.hospital_id(request)
+        ).order_by("-created_at", "id")
+        if status_filter := (request.query_params.get("status") or "").strip():
+            if status_filter not in FinanceExpenseAuthorityRequestStatus.values:
+                raise ValidationError({"status": "Unknown authority request status."})
+            qs = qs.filter(status=status_filter)
+        page = NextCarePageNumberPagination()
+        rows = page.paginate_queryset(qs, request, view=self)
+        return page.get_paginated_response(FinanceExpenseAuthorityRequestSerializer(rows, many=True).data)
+
+    @extend_schema(
+        request=FinanceExpenseAuthorityRequestCreateSerializer,
+        responses={201: FinanceExpenseAuthorityRequestSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request):
+        serializer = FinanceExpenseAuthorityRequestCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        req_obj = request_expense_authority_change(
+            hospital_id=self.hospital_id(request),
+            actor=request.user,
+            request=request,
+            action=serializer.validated_data["action"],
+            authority_id=serializer.validated_data.get("authority_id"),
+            stage=serializer.validated_data.get("stage"),
+            department_id=serializer.validated_data.get("department_id"),
+            approver_id=serializer.validated_data.get("approver_id"),
+            maximum_amount=serializer.validated_data.get("maximum_amount"),
+        )
+        return api_success(FinanceExpenseAuthorityRequestSerializer(req_obj).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceExpenseAuthorityRequestDecideView(FinanceScopedView):
+    audit_resource_type = "FinanceExpenseAuthorityRequest"
+    permission_map = {"POST": [("FR-FIN", "expense_authority", PermissionAction.APPROVE)]}
+
+    @extend_schema(
+        request=FinanceExpenseAuthorityDecisionSerializer,
+        responses={200: FinanceExpenseAuthorityRequestSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request, request_id):
+        serializer = FinanceExpenseAuthorityDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        req_obj = decide_expense_authority_request(
+            hospital_id=self.hospital_id(request),
+            request_id=request_id,
+            actor=request.user,
+            decision=serializer.validated_data["decision"],
+            reason=serializer.validated_data.get("reason", ""),
+            request=request,
+        )
+        return api_success(FinanceExpenseAuthorityRequestSerializer(req_obj).data, request=request)
+
+
+class FinanceExpensePayoutListCreateView(FinanceScopedView):
+    audit_resource_type = "FinanceExpensePayout"
+    permission_map = {
+        "GET": [("FR-FIN", "expense_payment", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "expense_payment", PermissionAction.CREATE)],
+    }
+
+    @extend_schema(responses={200: FinanceExpensePayoutSerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        qs = FinanceExpensePayout.objects.filter(
+            hospital_id=self.hospital_id(request)
+        ).order_by("-created_at", "id")
+        if expense_id := (request.query_params.get("expense_id") or "").strip():
+            qs = qs.filter(expense_id=expense_id)
+        if status_filter := (request.query_params.get("status") or "").strip():
+            if status_filter not in FinanceExpensePayoutStatus.values:
+                raise ValidationError({"status": "Unknown payout status."})
+            qs = qs.filter(status=status_filter)
+        page = NextCarePageNumberPagination()
+        rows = page.paginate_queryset(qs, request, view=self)
+        return page.get_paginated_response(FinanceExpensePayoutSerializer(rows, many=True).data)
+
+    @extend_schema(responses={201: FinanceExpensePayoutSerializer}, tags=["Finance"])
+    def post(self, request, expense_id=None):
+        target_expense_id = expense_id or request.data.get("expense_id")
+        if not target_expense_id:
+            raise ValidationError({"expense_id": "expense_id is required."})
+        payout = request_expense_payout(
+            hospital_id=self.hospital_id(request),
+            expense_id=target_expense_id,
+            actor=request.user,
+            request=request,
+        )
+        return api_success(FinanceExpensePayoutSerializer(payout).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceExpensePayoutUpdateView(FinanceScopedView):
+    audit_resource_type = "FinanceExpensePayout"
+    permission_map = {"POST": [("FR-FIN", "expense_payment", PermissionAction.UPDATE)]}
+
+    @extend_schema(
+        request=FinanceExpensePayoutUpdateSerializer,
+        responses={200: FinanceExpensePayoutSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request, payout_id):
+        serializer = FinanceExpensePayoutUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payout = update_expense_payout(
+            hospital_id=self.hospital_id(request),
+            payout_id=payout_id,
+            actor=request.user,
+            status=serializer.validated_data["status"],
+            request=request,
+            provider_reference=serializer.validated_data.get("provider_reference", ""),
+            failure_reason=serializer.validated_data.get("failure_reason", ""),
+        )
+        return api_success(FinanceExpensePayoutSerializer(payout).data, request=request)
+
+
+class FinanceExpensePayoutReconcileView(FinanceScopedView):
+    audit_resource_type = "FinanceExpensePayout"
+    permission_map = {"POST": [("FR-FIN", "expense_payment", PermissionAction.UPDATE)]}
+
+    @extend_schema(
+        request=FinanceExpensePayoutReconcileSerializer,
+        responses={200: FinanceExpensePayoutSerializer},
+        tags=["Finance"],
+    )
+    def post(self, request, payout_id):
+        serializer = FinanceExpensePayoutReconcileSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payout = reconcile_expense_payout(
+            hospital_id=self.hospital_id(request),
+            payout_id=payout_id,
+            statement_line_id=serializer.validated_data["bank_statement_line_id"],
+            actor=request.user,
+            request=request,
+        )
+        return api_success(FinanceExpensePayoutSerializer(payout).data, request=request)
+
+
+class FinanceTaxConfigurationListCreateView(FinanceScopedView):
+    audit_resource_type = "FinanceTaxConfiguration"
+    permission_map = {
+        "GET": [("FR-FIN", "account", PermissionAction.VIEW)],
+        "POST": [("FR-FIN", "account", PermissionAction.CONFIGURE)],
+    }
+
+    @extend_schema(responses={200: FinanceTaxConfigurationSerializer(many=True)}, tags=["Finance"])
+    def get(self, request):
+        qs = FinanceTaxConfiguration.objects.filter(hospital_id=self.hospital_id(request)).order_by("tax_code", "-effective_from")
+        return api_success(FinanceTaxConfigurationSerializer(qs, many=True).data, request=request)
+
+    @extend_schema(request=FinanceTaxConfigurationSerializer, responses={201: FinanceTaxConfigurationSerializer}, tags=["Finance"])
+    def post(self, request):
+        serializer = FinanceTaxConfigurationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        v = serializer.validated_data
+        cfg = FinanceTaxConfiguration.objects.create(
+            hospital_id=self.hospital_id(request),
+            tax_code=v["tax_code"].strip(),
+            tax_name=v["tax_name"].strip(),
+            tax_category=v.get("tax_category", "gst"),
+            rate_percent=v["rate_percent"],
+            effective_from=v["effective_from"],
+            effective_to=v.get("effective_to"),
+            is_active=v.get("is_active", True),
+            is_hospital_approved=False,
+            output_tax_account_id=v.get("output_tax_account_id"),
+            input_tax_account_id=v.get("input_tax_account_id"),
+            created_by_id=request.user.id,
+            updated_by_id=request.user.id,
+        )
+        return api_success(FinanceTaxConfigurationSerializer(cfg).data, request=request, status=status.HTTP_201_CREATED)
+
+
+class FinanceTaxConfigurationApproveView(FinanceScopedView):
+    audit_resource_type = "FinanceTaxConfiguration"
+    permission_map = {"POST": [("FR-FIN", "account", PermissionAction.CONFIGURE)]}
+
+    @extend_schema(responses={200: FinanceTaxConfigurationSerializer}, tags=["Finance"])
+    def post(self, request, config_id):
+        from .tax_engine import approve_tax_configuration
+
+        cfg = approve_tax_configuration(
+            hospital_id=self.hospital_id(request),
+            config_id=config_id,
+            actor=request.user,
+            request=request,
+        )
+        return api_success(FinanceTaxConfigurationSerializer(cfg).data, request=request)
+
+
+class FinanceTaxCalculateView(FinanceScopedView):
+    audit_resource_type = "FinanceTaxConfiguration"
+    permission_map = {"POST": [("FR-FIN", "account", PermissionAction.VIEW)]}
+
+    @extend_schema(request=FinanceTaxCalculateSerializer, responses={200: dict}, tags=["Finance"])
+    def post(self, request):
+        from .tax_engine import calculate_tax_amount
+
+        serializer = FinanceTaxCalculateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = calculate_tax_amount(
+            hospital_id=self.hospital_id(request),
+            tax_code=serializer.validated_data["tax_code"],
+            taxable_amount=serializer.validated_data["taxable_amount"],
+            on_date=serializer.validated_data.get("on_date"),
+        )
+        return api_success(result, request=request)
+
+
+class FinanceStatutoryTaxReportView(FinanceScopedView):
+    audit_resource_type = "FinanceTaxTransaction"
+    permission_map = {"GET": [("FR-FIN", "report", PermissionAction.VIEW)]}
+
+    @extend_schema(responses={200: dict}, tags=["Finance"])
+    def get(self, request):
+        from .tax_engine import build_statutory_tax_summary
+
+        today = timezone.localdate()
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        start_date = date.fromisoformat(raw_from) if raw_from else today.replace(day=1)
+        end_date = date.fromisoformat(raw_to) if raw_to else today
+        if start_date > end_date:
+            raise ValidationError({"date_from": "date_from cannot be after date_to."})
+        return api_success(
+            build_statutory_tax_summary(
+                hospital_id=self.hospital_id(request),
+                start_date=start_date,
+                end_date=end_date,
+            ),
+            request=request,
+        )

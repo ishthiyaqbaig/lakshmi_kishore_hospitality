@@ -333,3 +333,65 @@ export async function downloadBillingInvoicePdf(
   }
   return await response.blob();
 }
+
+export async function getOutpatientPayerSelection(encounterId: string) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/encounters/${encounterId}/payer-selection/`,
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function saveOutpatientPayerSelection(
+  encounterId: string,
+  payload: { payer_category: string; insurance_policy_id?: string | null },
+) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/encounters/${encounterId}/payer-selection/`,
+    { method: "PUT", body: JSON.stringify(payload) },
+  );
+  return res.data;
+}
+
+export async function listBillingPackages() {
+  const res = await apiRequest<{ data: Array<Record<string, unknown>> }>(
+    "/billing/packages/",
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function applyBillingPackageToInvoice(invoiceId: string, packageId: string) {
+  const res = await apiRequest<{ data: BillingInvoice }>(
+    `/billing/invoices/${invoiceId}/apply-package/`,
+    { method: "POST", body: JSON.stringify({ package_id: packageId }) },
+  );
+  return res.data;
+}
+
+export async function listInvoiceAdjustmentNotes(invoiceId: string) {
+  const res = await apiRequest<{ data: Array<Record<string, unknown>> }>(
+    `/billing/invoices/${invoiceId}/adjustment-notes/`,
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function createInvoiceAdjustmentNote(
+  invoiceId: string,
+  payload: { note_type: "credit" | "debit"; amount: string; reason: string },
+) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/invoices/${invoiceId}/adjustment-notes/`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+  return res.data;
+}
+
+export async function approveAdjustmentNote(noteId: string) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/adjustment-notes/${noteId}/approve/`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  return res.data;
+}
