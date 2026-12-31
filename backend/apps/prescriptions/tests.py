@@ -644,6 +644,7 @@ def test_rx_draft_finalize_snapshots_immutability_pdf_and_controlled_cancel():
     assert phm.get(f"/api/v1/prescriptions/{rx_id}/pdf/").status_code == 403
 
     from unittest.mock import patch
+
     from apps.administration.presentation_models import DocumentPresentationVersion
     from apps.common.regional_pdf import render_regional_pdf
     from apps.prescriptions.models import Prescription
