@@ -125,10 +125,10 @@ def test_notif_auth_session_grant_revocation_and_user_isolation(settings):
     grant.revoked_at = timezone.now()
     grant.save(update_fields=["revoked_at"])
 
-    assert bil_client.get("/api/v1/notifications/").status_code == 403
-    assert bil_client.get("/api/v1/notifications/unread-count/").status_code == 403
-    assert bil_client.post(f"/api/v1/notifications/{notif.id}/read/").status_code == 403
-    assert bil_client.post("/api/v1/notifications/read-all/").status_code == 403
+    assert bil_client.get("/api/v1/notifications/").status_code == 401
+    assert bil_client.get("/api/v1/notifications/unread-count/").status_code == 401
+    assert bil_client.post(f"/api/v1/notifications/{notif.id}/read/").status_code == 401
+    assert bil_client.post("/api/v1/notifications/read-all/").status_code == 401
     notif.refresh_from_db()
     assert notif.read_at is None
     assert rec_user.id != bil_user.id

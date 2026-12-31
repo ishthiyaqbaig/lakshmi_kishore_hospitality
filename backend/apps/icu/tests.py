@@ -1337,3 +1337,45 @@ def test_icu_concurrent_admission_prevention_and_seed_demo_idempotency(settings)
     assert first_perm_count == 15
     assert Permission.objects.filter(module_code="FR-ICU").count() == first_perm_count
     assert Ward.objects.count() == first_ward_count
+
+@pytest.mark.django_db
+def test_icu_stay_detail_checks_department_and_hospital():
+    from apps.administration.models import HospitalProfile
+
+    env = _setup_icu_env()
+    patient = env["mk_patient"]("SCOPE", "Synthetic", "Scope")
+    admission = _create_ipd_admission(env, patient, env["gen_bed_1"])
+    stay = IcuStay.objects.create(
+        stay_number=f"ICU-SCOPE-{uuid.uuid4().hex[:12]}",
+        hospital=env["hospital"], admission=admission, patient=patient,
+        encounter=admission.encounter, department=env["icu_dept"],
+        current_bed=env["icu_bed_1"], attending_intensivist=env["icu_doc_profile"],
+        primary_diagnosis="Synthetic test", icu_indication="Synthetic test",
+        created_by=env["admin_user"],
+    )
+    own = env["client_for"](env["icu_doc_user"], env["icu_doc_grant"])
+    other_department = env["client_for"](env["opd_doc_user"], env["opd_doc_icu_grant"])
+    path = f"/api/v1/icu/stays/{stay.id}/"
+    assert own.get(path).status_code == 200
+    assert other_department.get(path).status_code == 403
+    assert other_department.patch(path, {}, format="json").status_code == 403
+
+    hospital = HospitalProfile.objects.create(
+        hospital_code="ICU-SCOPE-OTHER", hospital_name="Synthetic other hospital"
+    )
+    department = Department.objects.create(hospital=hospital, code="ICU-SCOPE-OTHER", name="Other")
+    user = User.objects.create_user(
+        username="icu.scope.other", identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE, is_active=True,
+    )
+    assignment = UserRole.objects.create(
+        user=user, role=env["icu_doc_grant"].user_role.role, department=department,
+        valid_from=timezone.now(), assigned_by=env["admin_user"], is_active=True,
+    )
+    grant = WorkspaceGrant.objects.create(
+        user_role=assignment, workspace=env["icu_ws"], valid_from=timezone.now(),
+        approved_by=env["admin_user"],
+    )
+    other_hospital = env["client_for"](user, grant)
+    assert other_hospital.get(path).status_code in (403, 404)
+    assert other_hospital.patch(path, {}, format="json").status_code in (403, 404)

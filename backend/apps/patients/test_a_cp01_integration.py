@@ -179,7 +179,7 @@ def test_a_cp01_idempotent_replay_conflict_and_auth_revocation_guard():
         format="json",
         HTTP_IDEMPOTENCY_KEY="live-replay-guard-1",
     )
-    assert grant_revoked_replay.status_code == 403
+    assert grant_revoked_replay.status_code == 401
     assert uhid not in grant_revoked_replay.content.decode("utf-8")
     fx["rec_grant"].revoked_at = None
     fx["rec_grant"].save(update_fields=["revoked_at"])

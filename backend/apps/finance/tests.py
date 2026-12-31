@@ -5316,7 +5316,7 @@ def test_expense_approval_api_rejects_missing_or_invalid_hospital_grant(ledger, 
         {"stage": "department"}, format="json",
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 401
     case.expense.refresh_from_db()
     assert case.expense.status == "submitted"
     assert not FinanceExpenseApprovalDecision.objects.filter(

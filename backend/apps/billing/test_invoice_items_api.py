@@ -969,3 +969,41 @@ def test_billing_records_and_mutations_are_isolated_by_hospital_and_audited():
     unresolved_scope = unassigned_client.get("/api/v1/billing/invoices/")
     assert unresolved_scope.status_code == 403
     assert unresolved_scope.json()["error"]["code"] == "HOSPITAL_SCOPE_UNRESOLVED"
+
+@pytest.mark.django_db
+def test_charge_endpoint_enforces_canonical_billing_department_and_hospital():
+    _, clients, _, _ = _seed_invoice_item_context()
+    hospital = HospitalProfile.objects.get(hospital_code="INV-ITEM-TEST")
+    billing_department = Department.objects.get(code="INV-ITEM-TEST")
+    billing_department.code = "BIL"
+    billing_department.save(update_fields=["code"])
+    client = clients["invoice-item-billing"]
+    assert client.get("/api/v1/billing/charges/").status_code == 200
+
+    role = Role.objects.get(code="R-10")
+    workspace = Workspace.objects.get(slug="billing")
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code="BILL-SCOPE-OTHER", hospital_name="Synthetic other hospital"
+    )
+    for code, owner in (("BILL-SCOPE-DEPT", hospital), ("BILL-SCOPE-OTHER", other_hospital)):
+        department = Department.objects.create(hospital=owner, code=code, name=code)
+        user = User.objects.create_user(
+            username=code, password="Local-Test-Password-Only!",
+            identity_type=IdentityType.STAFF, account_state=AccountState.ACTIVE, is_active=True,
+        )
+        assignment = UserRole.objects.create(
+            user=user, role=role, department=department, valid_from=timezone.now(),
+            assigned_by=user, is_active=True,
+        )
+        WorkspaceGrant.objects.create(
+            user_role=assignment, workspace=workspace, valid_from=timezone.now(), approved_by=user,
+        )
+        other = APIClient()
+        response = other.post("/api/v1/auth/login/", {
+            "username": code, "password": "Local-Test-Password-Only!", "workspace_slug": "billing",
+        }, format="json")
+        assert response.status_code == 200, response.content
+        assert other.get("/api/v1/billing/charges/").status_code == 403
+        assert other.post(
+            "/api/v1/billing/charges/", {}, format="json", HTTP_IDEMPOTENCY_KEY=f"scope-{uuid.uuid4()}"
+        ).status_code == 403
