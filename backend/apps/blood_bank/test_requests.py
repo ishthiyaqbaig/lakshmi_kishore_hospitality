@@ -293,7 +293,8 @@ def test_blood_bank_queue_authorization_filtering_and_hospital_isolation():
     _, _, revoked_client = _provision_bbk_actor(
         username="bbk.revoked", role_code="R-17", role_name="Blood Bank Officer", approver=approver, department=fixtures["opd_dept"], revoked=True
     )
-    assert revoked_client.get("/api/v1/blood-bank/requests/").status_code == 403
+    # NextCareSessionAuthentication rejects sessions whose active grant is revoked (401).
+    assert revoked_client.get("/api/v1/blood-bank/requests/").status_code == 401
 
     # Multi-hospital isolation: second active hospital makes department=None fail closed
     hospital_b = HospitalProfile.objects.create(hospital_code="LKSH-B", hospital_name="Second Hospital", is_active=True)
