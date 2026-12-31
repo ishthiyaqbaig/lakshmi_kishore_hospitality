@@ -322,6 +322,7 @@ export async function createDraftBillingInvoice(
     patient_id: string;
     invoice_type: BillingInvoiceType;
     charge_request_ids: string[];
+    consolidation_reason?: string;
     admission_id?: string | null;
     encounter_id?: string | null;
   },
@@ -335,11 +336,21 @@ export async function createDraftBillingInvoice(
   return res.data;
 }
 
-export async function appendBillingCharge(invoiceId: string, chargeId: string, key: string) {
+export type DraftCandidate = {id:string; episode:string|null; description:string; amount:string; currency:string; performed:string; reason:string};
+export async function draftCandidates(invoiceId: string, offset: number) {
+  return (await apiRequest<DraftCandidate[]>(`/billing/invoices/${invoiceId}/draft-charges/?offset=${offset}`)).data;
+}
+export async function releaseDraftLine(invoiceId:string, item:string, reason:string) {
+  await apiRequest(`/billing/invoices/${invoiceId}/draft-charges/`, {
+    method: "POST", body: JSON.stringify({item, reason}),
+  });
+}
+
+export async function appendBillingCharge(invoiceId: string, chargeId: string, key: string, reason: string) {
   await apiRequest<unknown>(`/billing/invoices/${invoiceId}/items/`, {
     method: "POST",
     headers: { "Idempotency-Key": key },
-    body: JSON.stringify({ charge_request_id: chargeId }),
+    body: JSON.stringify({ charge_request_id: chargeId, consolidation_reason: reason }),
   });
 }
 

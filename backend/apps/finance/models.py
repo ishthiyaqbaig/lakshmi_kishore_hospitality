@@ -2503,7 +2503,7 @@ class FinancePolicyProposal(DecoupledAuditableModel):
     hospital = models.ForeignKey(HospitalProfile, on_delete=models.PROTECT)
     kind = models.CharField(max_length=20, choices=[("tax", "Tax"), ("approval", "Approval"),
                                                    ("cash_flow", "Cash flow"), ("mapping", "Account mapping"),
-                                                   ("numbering", "Voucher numbering"), ("binding", "Configuration release")])
+                                                   ("numbering", "Voucher numbering"), ("binding", "Configuration release"), ("register", "Policy register")])
     name = models.CharField(max_length=120)
     version = models.PositiveIntegerField()
     effective_from = models.DateField()

@@ -97,7 +97,40 @@ def record(request, row, action, status, reason, reference):
     )
 
 
+REGISTER = {
+    "POL-001": ("Accounts receivable and mixed allocation", "Finance Head"),
+    "POL-002": ("Refunds and reversals", "Finance Head"),
+    "POL-003": ("Source reconciliation and exceptions", "Finance Head"),
+    "POL-004": ("Chart of accounts, journal authorization and posting mappings", "Finance Head"),
+    "POL-005": ("Approval hierarchy, AP settlement and limits", "Hospital Management / Finance Head"),
+    "POL-006": ("Billing consolidation and finalization", "Finance Head / Billing Head"),
+    "POL-007": ("Tariffs and service pricing", "Hospital Management"),
+    "POL-008": ("Discounts and concessions", "Hospital Management / Finance Head"),
+    "POL-009": ("Tax configuration and statutory treatment", "Finance / Tax-Legal Owner"),
+    "POL-010": ("Period closing and reopening", "Finance Head"),
+}
+
+
+class PolicyRegister(FinanceScopedView):
+    required_permissions = [("FR-FIN", "finance_policy", "view")]
+
+    def get(self, request):
+        rows = FinancePolicyProposal.objects.filter(hospital_id=self.hospital_id(request),
+            kind="register").prefetch_related("events").order_by("-version")
+        result = []
+        for code, (label, owner) in REGISTER.items():
+            versions = [r for r in rows if r.name == code]
+            active = [r for r in versions if state(r) == "ACTIVE"]
+            result.append({"code": code, "label": label, "authority": owner,
+                "latest": state(versions[0]) if versions else "PENDING",
+                "version": versions[0].version if versions else None,
+                "active": active[0].version if len(active) == 1 else None})
+        return api_success(result, request=request)
+
+
 ROLES = {
+    "suspend": "policy_activation",
+    "retire": "policy_activation",
     "review": "policy_review",
     "reject": "policy_review",
     "clarify": "policy_review",
@@ -108,6 +141,8 @@ ROLES = {
     "expire": "policy_activation",
 }
 STEPS = {
+    "suspend": (("ACTIVE",), "SUSPENDED"),
+    "retire": (("ACTIVE", "SUSPENDED"), "RETIRED"),
     "submit": (("DRAFT",), "SUBMITTED"),
     "assign_review": (("SUBMITTED",), "SUBMITTED"),
     "review": (("SUBMITTED",), "UNDER_REVIEW"),
@@ -139,6 +174,7 @@ class PolicyDecision(FinanceScopedView):
         reason = serializers.CharField(max_length=1000).run_validation(
             request.data.get("reason")
         )
+        mandate = row.name if row.kind == "register" else row.kind
         role = ROLES.get(action)
         if role:
             permission(
@@ -146,7 +182,7 @@ class PolicyDecision(FinanceScopedView):
             )
             if actor == row.created_by_id:
                 raise PermissionDenied("Maker cannot check or activate.")
-            reference = authority(hospital, actor, role, row.kind)
+            reference = authority(hospital, actor, role, mandate)
         else:
             permission(request, "finance_policy", "configure")
             if actor != row.created_by_id:
@@ -161,7 +197,7 @@ class PolicyDecision(FinanceScopedView):
         if action == "assign_review":
             reviewer = serializers.UUIDField().run_validation(request.data.get("reviewer_id"))
             require(reviewer != actor, "The maker cannot be assigned to review.")
-            authority(hospital, reviewer, "policy_review", row.kind)
+            authority(hospital, reviewer, "policy_review", mandate)
             reference = str(reviewer)
         if action in ("review", "reject") and state(row) == "SUBMITTED":
             assignment = prior.get("assign_review")
@@ -175,7 +211,7 @@ class PolicyDecision(FinanceScopedView):
                 not any(state(candidate) in {"SUBMITTED", "UNDER_REVIEW", "APPROVED", "ACTIVE"} for candidate in newer),
                 "A newer version is already in review or released.",
             )
-        legal_required = row.kind == "tax" or (
+        legal_required = row.kind == "tax" or (row.kind == "register" and row.name == "POL-009") or (
             row.kind == "binding" and row.terms.get("category") == "tax_inputs"
         )
         if row.kind == "binding" and action in ("submit", "review", "legal", "approve", "activate"):
@@ -228,7 +264,7 @@ class PolicyDecision(FinanceScopedView):
             ):
                 e = prior[step]
                 require(
-                    authority(hospital, e.created_by_id, ROLES[step], row.kind)
+                    authority(hospital, e.created_by_id, ROLES[step], mandate)
                     == e.authority,
                     "Authority changed since review.",
                 )

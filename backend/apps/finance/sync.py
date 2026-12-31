@@ -106,8 +106,14 @@ def position(invoice):
                 payload__receivable_id=str(row.pk), payload__original_journal_id=str(row.journal_entry_id),
                 payload__state=gl_state, status="processed").exists():
             unresolved.append(str(source.event_id))
-    return {"id": str(invoice.pk), "number": invoice.invoice_number, "billing": invoice.status,
+    refunds = [{"reference": refund.refund_number, "payment": str(refund.payment_id),
+                "amount": str(refund.amount), "status": refund.status}
+               for refund in invoice.refunds.filter(payment__invoice=invoice).order_by("pk")]
+    reversals = list(SubledgerAllocation.objects.filter(hospital_id=invoice.hospital_id,
+        receivable_invoice=row, reversed_at__isnull=False).order_by("pk").values_list("pk", flat=True)) if row else []
+    return {"reversals": [str(pk) for pk in reversals], "refunds": refunds, "id": str(invoice.pk), "number": invoice.invoice_number, "billing": invoice.status,
             "currency": invoice.currency, "due": str(invoice.balance_due), "acknowledged": acknowledged,
+            "journal": str(row.journal_entry_id) if row and row.journal_entry_id else None,
             "receivable": str(row.pk) if row else None, "status": row.status if row else "missing",
             "outstanding": str(outstanding) if outstanding is not None else None,
             "difference": str(outstanding - invoice.balance_due) if outstanding is not None else None,
@@ -119,6 +125,13 @@ def allocate(view, request, row):
     permission(request, "receipt_allocation", "allocate")
     if not row.journal_entry_id or row.status not in ("posted", "partial", "paid", "overdue"):
         raise ValidationError("Post the receivable before matching receipts.")
+    row = ReceivableInvoice.objects.select_for_update().get(pk=row.pk, hospital_id=hospital)
+    reversals = [str(pk) for pk in SubledgerAllocation.objects.filter(hospital_id=hospital,
+        receivable_invoice=row, reversed_at__isnull=False).order_by("pk").values_list("pk", flat=True)]
+    if reversals:
+        consent = request.data.get("reviewed_reversals")
+        if not isinstance(consent, dict) or consent.get(row.source_reference) != reversals:
+            raise ValidationError("Reload the invoice and explicitly confirm its reversal history.")
     count = 0
     payments = events(hospital).filter(event_type=PAY, payload__invoice_id=row.source_reference)
     for event in payments.order_by("event_id"):
@@ -154,6 +167,8 @@ def allocate(view, request, row):
                 raise ValidationError("Payment and completed refund totals disagree.")
             continue
         amount = payment.amount - sum(r.amount for r in payment.refunds.filter(status="completed"))
+        if amount < 0:
+            raise ValidationError("Refunds exceed the original payment.")
         if amount == 0:
             if SubledgerAllocation.objects.filter(hospital_id=hospital, receivable_invoice=row,
                     voucher__reference_number=event.payload["receipt"], reversed_at=None).exists():
@@ -161,7 +176,7 @@ def allocate(view, request, row):
             continue
         vouchers = list(FinanceVoucher.objects.select_for_update().filter(
             hospital_id=hospital, voucher_type="receipt", reference_number=event.payload["receipt"],
-            status="posted")[:2])
+            status="posted").exclude(journal_entry__reversal_entry__status="posted")[:2])
         if len(vouchers) != 1:
             raise ValidationError("Match exactly one posted receipt voucher for each payment.")
         voucher = vouchers[0]
@@ -210,6 +225,18 @@ class BillingSync(FinanceScopedView):
             }[action])
         keys = serializers.ListField(child=serializers.UUIDField(), min_length=1, max_length=25
             ).run_validation(request.data.get("invoices"))
+        if action == "allocate":
+            with transaction.atomic():
+                results = self.batch(request, hospital, action, sorted(set(keys)))
+                if any(item["failed"] for item in results):
+                    transaction.set_rollback(True)
+                    for item in results:
+                        if not item["failed"]:
+                            item.update(failed=True, message="Batch rolled back. Resolve all receipt exceptions.")
+            return api_success(results, request=request)
+        return api_success(self.batch(request, hospital, action, keys), request=request)
+
+    def batch(self, request, hospital, action, keys):
         results = []
         for key in dict.fromkeys(keys):
             try:
@@ -224,7 +251,7 @@ class BillingSync(FinanceScopedView):
             except (ValidationError, NotFound, Http404, IntegrationOutbox.MultipleObjectsReturned) as exc:
                 detail = getattr(exc, "detail", "Source unavailable in this hospital.")
                 results.append({"id": str(key), "message": str(detail)[:400], "failed": True})
-        return api_success(results, request=request)
+        return results
 
     def process(self, request, invoice, action):
         from .tax_register import TaxRegister
@@ -251,7 +278,7 @@ class BillingSync(FinanceScopedView):
         return f"New receipt allocations: {allocate(view, request, row)}"
 
 
-def integration_findings(hospital):
+def integration_findings(hospital, include_matches=False):
     import hashlib
     import json
 
@@ -271,6 +298,9 @@ def integration_findings(hospital):
                 and entries.count() == 1 and entries.filter(status="posted", total_debit=batch.total_debit,
                     total_credit=batch.total_credit, entry_number=batch.external_finance_reference,
                     reversal_entry__isnull=True).exists() and payroll_matches(entries.first(), batch)):
+            if include_matches:
+                yield {"id": str(batch.pk), "source": "FR-PRL", "name": batch.batch_reference,
+                       "journal": str(entries.first().pk), "status": "Matched", "amount": str(batch.total_debit)}
             continue
         yield {"id": str(batch.pk), "name": batch.batch_reference, "source": "FR-PRL",
                "status": batch.status, "reason": "Check payroll accounts, totals and posting acknowledgement",
@@ -298,12 +328,18 @@ def integration_findings(hospital):
                     try:
                         verify_settlement(entries[0], row, amounts)
                         if receipt and settlement_matches(entries[0], amounts):
+                            if include_matches:
+                                yield {"id": str(row.pk), "name": row.settlement_number, "source": source,
+                                       "journal": str(entries[0].pk), "event": str(event.event_id),
+                                       "status": "Matched", "amount": str(sum(amounts.values()))}
                             continue
                         issue = "Check settlement acknowledgement and released account pairs"
                     except ValidationError:
                         issue = "Settlement components or reversal require review"
             yield {"id": str(row.pk), "name": row.settlement_number, "source": source,
                    "status": row.finance_posting_status, "reason": issue,
+                   "event": str(event.event_id) if event else None,
+                   "delivery": event.status if event else None,
                    "attempts": event.attempt_count if event else None,
                    "error": event.last_error_code if event else None,
                    "retry": source if event and event.status in ("pending", "dead") and len(entries) <= 1 else None}
@@ -321,6 +357,8 @@ def integration_findings(hospital):
                 or Decimal(summary["difference"]) != 0):
             yield {**summary, "name": invoice.invoice_number, "source": "FR-BIL",
                    "reason": "Review import, pending acknowledgements and receipt allocations in Receivables"}
+        elif include_matches:
+            yield {**summary, "name": invoice.invoice_number, "source": "FR-BIL", "status": "Matched"}
 
 
 class SettlementRetry(FinanceScopedView):

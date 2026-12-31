@@ -106,6 +106,7 @@ urlpatterns = [
     path("settlement-retry/", sync.SettlementRetry.as_view()),
     path("billing-sync/", sync.BillingSync.as_view()),
     path("release-catalog/", reviews.ReleaseCatalog.as_view()),
+    path("policy-register/", governance.PolicyRegister.as_view()),
     path("policy-proposals/", reviews.PolicyView.as_view()),
     path("policy-proposals/<uuid:pk>/decisions/", governance.PolicyDecision.as_view()),
     path("reports/tax/", reviews.TaxReadiness.as_view()),

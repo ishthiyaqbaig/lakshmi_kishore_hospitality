@@ -1707,6 +1707,7 @@ def create_draft_invoice(
     patient_id: uuid.UUID,
     invoice_type: str,
     charge_request_ids: list[uuid.UUID],
+    consolidation_reason="",
     actor_user,
     hospital_id,
     encounter_id: uuid.UUID | None = None,
@@ -1714,6 +1715,8 @@ def create_draft_invoice(
     request=None,
 ) -> Invoice:
     """Assemble selected pending BillingChargeRequest rows into a draft Invoice."""
+    if len(set(charge_request_ids)) != len(charge_request_ids):
+        raise NextCareApiError(code="DUPLICATE_CHARGE", message="Duplicate charge selection.", status_code=409)
     ordered_unique_ids = sorted(dict.fromkeys(charge_request_ids), key=lambda x: str(x))
     if not ordered_unique_ids:
         raise NextCareApiError(
@@ -1787,7 +1790,12 @@ def create_draft_invoice(
 
         from .consolidation import context
 
+        from .consolidation import authorize, eligible, totals, trace
+
         combined = context(hospital_id, patient_id, locked_charges)
+        authorize(combined, hospital_id, actor_user, consolidation_reason)
+        releases = {str(c.pk): eligible(c, hospital_id, patient_id, locked_charges[0].currency)
+                    for c in locked_charges}
         if combined and (encounter_id or admission_id):
             raise NextCareApiError(code="BILLING_CONTEXT_INVALID",
                 message="A combined bill cannot be assigned to a single episode.", status_code=422)
@@ -1992,6 +2000,9 @@ def create_draft_invoice(
                 "status": invoice.status,
                 "net_amount": str(invoice.net_amount),
                 "item_count": len(ordered_charges),
+                "consolidation": combined, "reason": consolidation_reason,
+                "sources": [trace(c) for c in ordered_charges], "rebilling": releases,
+                "totals": totals(invoice),
             },
         )
         return Invoice.objects.prefetch_related("items").get(id=invoice.id)
@@ -1999,6 +2010,7 @@ def create_draft_invoice(
 
 def add_charge_to_draft_invoice(
     *,
+    consolidation_reason="",
     invoice_id: uuid.UUID,
     charge_request_id: uuid.UUID,
     actor_user,
@@ -2057,6 +2069,10 @@ def add_charge_to_draft_invoice(
         from apps.ipd.models import Admission
         from apps.opd.models import Encounter
 
+        from .consolidation import authorize, editable, eligible, trace
+
+        editable(invoice)
+        rebilling = eligible(charge, invoice.hospital_id, invoice.patient_id, invoice.currency)
         existing_encounter_ids = set(
             value
             for value in InvoiceItem.objects.filter(
@@ -2096,6 +2112,7 @@ def add_charge_to_draft_invoice(
                 raise NextCareApiError(code="BILLING_CONTEXT_INVALID",
                     message="Reconcile existing draft lines and episode links first.", status_code=409)
             combined = context(invoice.hospital_id, invoice.patient_id, [*existing, charge])
+            authorize(combined, invoice.hospital_id, actor_user, consolidation_reason)
             if not combined:
                 raise NextCareApiError(code="BILLING_CONSOLIDATION_CONTEXT_AMBIGUOUS",
                     message="Missing release for the combined draft.", status_code=409)
@@ -2240,30 +2257,7 @@ def add_charge_to_draft_invoice(
         charge.save(update_fields=["status", "updated_at"])
 
         items = list(InvoiceItem.objects.filter(invoice=invoice, is_active=True))
-        invoice.gross_amount = sum(
-            ((row.quantity * row.unit_price).quantize(Decimal("0.01")) for row in items),
-            Decimal("0.00"),
-        ).quantize(Decimal("0.01"))
-        invoice.discount_amount = sum(
-            (row.discount_amount for row in items), Decimal("0.00")
-        ).quantize(Decimal("0.01"))
-        invoice.tax_amount = sum(
-            (row.tax_amount for row in items), Decimal("0.00")
-        ).quantize(Decimal("0.01"))
-        invoice.net_amount = sum(
-            (row.net_amount for row in items), Decimal("0.00")
-        ).quantize(Decimal("0.01"))
-        invoice.balance_due = invoice.net_amount
-        invoice.save(
-            update_fields=[
-                "gross_amount",
-                "discount_amount",
-                "tax_amount",
-                "net_amount",
-                "balance_due",
-                "updated_at",
-            ]
-        )
+        recalculate_draft(invoice, items)
 
         record_audit_event(
             request=request,
@@ -2275,7 +2269,8 @@ def add_charge_to_draft_invoice(
             outcome=AuditOutcome.SUCCESS,
             before_snapshot={"invoice_totals": previous_totals},
             after_snapshot={
-                "consolidation": combined,
+                "consolidation": combined, "patient": str(invoice.patient_id),
+                "reason": consolidation_reason, "source": trace(charge), "rebilling": rebilling,
                 "invoice_id": str(invoice.id),
                 "charge_request_id": str(charge.id),
                 "line_number": item.line_number,
@@ -2356,7 +2351,14 @@ def finalize_invoice(
 
         for item in items:
             item.charge_request = locked_charges.get(item.charge_request_id)
+        from .consolidation import editable
+        editable(invoice)
         pricing = review(invoice, items, lock=True)
+        if pricing.get("consolidation"):
+            from .entries import authority
+            if "consolidate" not in authority(invoice, actor_user):
+                raise NextCareApiError(code="CONSOLIDATION_AUTHORITY_REQUIRED",
+                    message="Current consolidation authority is required.", status_code=403)
         if not pricing["ready"]:
             raise NextCareApiError(
                 code="BILLING_PRICING_REQUIRED", message=pricing["message"], status_code=422
@@ -2795,3 +2797,31 @@ def cancel_invoice(
             .prefetch_related("items")
             .get(id=invoice.id)
         )
+
+
+def recalculate_draft(invoice, items):
+    invoice.gross_amount = sum(
+        ((row.quantity * row.unit_price).quantize(Decimal("0.01")) for row in items),
+        Decimal("0.00"),
+    ).quantize(Decimal("0.01"))
+    invoice.discount_amount = sum(
+        (row.discount_amount for row in items), Decimal("0.00")
+    ).quantize(Decimal("0.01"))
+    invoice.tax_amount = sum(
+        (row.tax_amount for row in items), Decimal("0.00")
+    ).quantize(Decimal("0.01"))
+    invoice.net_amount = sum(
+        (row.net_amount for row in items), Decimal("0.00")
+    ).quantize(Decimal("0.01"))
+    invoice.balance_due = invoice.net_amount
+    invoice.save(
+        update_fields=[
+            "gross_amount",
+            "discount_amount",
+            "tax_amount",
+            "net_amount",
+            "balance_due",
+            "updated_at",
+        ]
+    )
+

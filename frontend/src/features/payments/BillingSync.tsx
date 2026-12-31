@@ -6,6 +6,8 @@ import { extractApiErrorMessage } from "@/features/administration/api";
 type Row = {
   id: string; number: string; billing: string; due: string; currency: string;
   outstanding: string | null; difference: string | null; pending_changes: number;
+  reversals?: string[];
+  refunds?: {reference:string; payment:string; amount:string; status:string}[];
   history?: {event:string; type:string; state:string; attempts:number; error?:string}[];
   unresolved?: string[];
   acknowledged: boolean; status: string; event: string; delivery: string;
@@ -30,8 +32,12 @@ export function BillingSync(props: {
     report([]);
     try {
       if (action) {
+        const reversed = (rows ?? []).filter(row => selected.includes(row.id) && row.reversals?.length);
+        if (action === "allocate" && reversed.length && !window.confirm(
+          "Review and reallocate reversed receipts for " + reversed.map(r => r.number).join(", ") + "?")) return;
+        const reviewed_reversals = Object.fromEntries(reversed.map(row => [row.id, row.reversals]));
         const response = await apiRequestLive<Result[]>(path, {
-          method: "POST", body: JSON.stringify({ action, invoices: selected }),
+          method: "POST", body: JSON.stringify({ action, invoices: selected, reviewed_reversals }),
         });
         report(response.data);
         select(response.data.filter(r => r.failed).map(r => r.id));
@@ -75,6 +81,10 @@ export function BillingSync(props: {
           <span className="block">{r.currency} · Billing {r.billing} {r.due} · AR {r.outstanding ?? "—"} · Difference {r.difference ?? "—"}</span>
           <span className="block">{r.acknowledged ? "Acknowledged" : "Check receipt"} · {r.pending_changes} pending changes · {r.delivery} · {r.event}</span>
           {!!r.unresolved?.length && <strong className="block">Check journal links · {r.unresolved.join(", ")}</strong>}
+          {!!r.reversals?.length && <span className="block">Previous allocation reversals / {r.reversals.join(", ")}</span>}
+          {r.refunds?.map(refund => <span key={refund.reference} className="block">
+            Refund {refund.reference} / payment {refund.payment} / {refund.amount} / {refund.status}
+          </span>)}
           {r.history?.map(event => <span className="block break-all" key={event.event}>
             {event.type} · {event.state} · attempts {event.attempts} · {event.error} {event.event}
           </span>)}

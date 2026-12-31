@@ -14,7 +14,9 @@ const bindingFields = {
   routing: "financial_adjustment / reference and ordered steps with after_seconds and principals.",
 };
 
+type RegisterItem = {code:string; label:string; authority:string; latest:string; version:number|null; active:number|null};
 const terms = {
+  register: ["document_reference", "document_sha256", "change_reason", "evidence_reference"],
   binding: ["category", "revision", "digest"],
   tax: ["jurisdiction", "category", "basis", "calculation_reference"],
   approval: [
@@ -74,6 +76,17 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
   const authority = section === "Expense Authorities";
   const policy = section === "Finance Policies";
   const integrations = section === "Reconciliation Exceptions" && allowed("journal_entry", "view");
+  const [registerRows, setRegisterRows] = useState<RegisterItem[]>([]);
+  const [reportFilter, setReportFilter] = useState("All");
+  useEffect(() => {
+    if (!policy) return;
+    let live = true;
+    setRegisterRows([]);
+    apiRequestLive<RegisterItem[]>("/finance/policy-register/").then(({data}) => {
+      if (live) setRegisterRows(data);
+    }).catch(() => { if (live) setError("Policy register unavailable."); });
+    return () => { live = false; };
+  }, [policy, revision]);
   const request = policy || integrations ? apiRequestLive : apiRequest;
   const tax = section === "Tax Reporting";
   const correction = section === "Year Reviews" ? "year_reopen" : section === "Bank Corrections" ? "bank_correction" : "";
@@ -81,7 +94,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
   const register = tax && allowed("tax_register", "view");
   const path = register
     ? "/finance/tax-register/" + dates
-    : "/finance/" + paths[section as Section] + "/" + (accounts ? dates : integrations ? "?integrations=1" : "");
+    : "/finance/" + paths[section as Section] + "/" + (accounts ? dates : integrations ? "?integrations=1&full=1" : "");
   const review = authority ? "expense_authority_review" : "period_reopen";
   useEffect(() => {
     let current = true;
@@ -112,7 +125,8 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
     setError("");
     try {
       const response = await request<{status?: string}>(url, { method, body: JSON.stringify(data) });
-      setNotice(response.data?.status === "pending" ? "Posting remains pending. Review the source or mappings." :
+      setNotice(response.data?.status === "dead" ? "Retry failed. The event remains quarantined." :
+        response.data?.status === "pending" ? "Posting remains pending. Review the source or mappings." :
         "Saved. Review the updated history below.");
       setPage(0);
       reload((v) => v + 1);
@@ -124,6 +138,9 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
   }
   const filtered = rows.filter(
     (row) =>
+      (!integrations || reportFilter === "All" || row.classification === reportFilter ||
+        (reportFilter === "History" && Array.isArray(row.reviews) && row.reviews.length > 0) ||
+        (Array.isArray(row.categories) && row.categories.includes(reportFilter))) &&
       (!policy ||
         !pending ||
         ["SUBMITTED", "UNDER_REVIEW", "APPROVED"].includes(
@@ -239,6 +256,25 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
           </label>
         </p>
       )}
+      {policy && <div className="space-y-2">
+        <h4>Hospital policy register</h4>
+        <p>Document decisions are tracked separately from operational configuration. A signed register entry alone cannot authorize a posting.</p>
+        {registerRows.length > 0 && <strong>{registerRows.filter(r => r.active).length} / {registerRows.length} active</strong>}
+        {registerRows.map(r => <div key={r.code} className="border-b py-2">
+          <button type="button" className="underline" onClick={() => {setQuery(r.code); setPending(false); setPage(0);}}>
+            {r.code} {r.label}
+          </button> / {r.authority} / {r.latest} {r.version && "v" + r.version}
+          {r.active && <span> / active v{r.active}</span>}
+        </div>)}
+      </div>}
+      {integrations && <label>Reconciliation report
+        <select className="ml-2 rounded border p-2" value={reportFilter}
+          onChange={e => {setReportFilter(e.target.value); setPage(0);}}>
+          {["All", "Matched", "Pending", "Failed", "Exception", "Orphan", "Missing posting", "Duplicate",
+            "Amount review", "Account review", "Reversal", "Unacknowledged", "History"].map(label =>
+            <option key={label}>{label}</option>)}
+        </select>
+      </label>}
       {policy && allowed("finance_policy", "configure") && (
         <form
           key={replacement?.id ?? "new-policy"}
@@ -269,6 +305,8 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
               kind,
               name: values.get(kind === "binding" ? "category" : "name"),
               owner_reference: values.get("owner_reference"),
+              ...(kind === "register" ? {} : {change_reason: values.get("change_reason"),
+                evidence_reference: values.get("evidence_reference")}),
               effective_from: values.get("effective_from"),
               effective_until: values.get("effective_until") || null,
               terms: {
@@ -290,6 +328,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
                 setKind(e.target.value as keyof typeof terms);
               }}
             >
+              <option value="register">Policy register decision</option>
               <option value="binding">Configuration release</option>
               <option value="tax">Tax</option>
               <option value="approval">Approval</option>
@@ -317,13 +356,19 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
               {" "}· {String(item.records)} records · digest <code>{String(item.digest)}</code>
             </p>)}
           </div>}
-          {kind !== "binding" && input("name")}
+          {kind === "register" ? <label>Policy identifier
+            <select name="name" className="block w-full rounded border p-2" required defaultValue={replacement?.name ?? ""}>
+              <option value="">Choose a register entry</option>
+              {registerRows.map(r => <option key={r.code} value={r.code}>{r.code} {r.label}</option>)}
+            </select>
+          </label> : kind !== "binding" && input("name")}
           {replacement && (
             <button type="button" onClick={() => setReplacement(null)}>
               Start a blank proposal
             </button>
           )}
           {input("owner_reference")}
+          {kind !== "register" && <>{input("change_reason")}{input("evidence_reference")}</>}
           {input("effective_from", "date")}
           {input("effective_until", "date", false)}
           {terms[kind].map((k) => k === "category" && kind === "binding" ? (
@@ -473,7 +518,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
         <p>No matching records.</p>
       ) : (
         filtered.slice(page * 10, page * 10 + 10).map((row) => (
-          <article key={String(row.id)} className="space-y-2 border-t py-3">
+          <article key={String(row.source_key ?? row.id)} className="space-y-2 border-t py-3">
             <strong>
               {String(row.period_name ?? row.name ?? row.action)} ·{" "}
               {String(
@@ -484,6 +529,17 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
                     : "Inactive version ") + row.version,
               )}
             </strong>
+            {integrations && <p>{String(row.classification)} / {String(row.source ?? "")} / {String(row.categories ?? "")}</p>}
+            {integrations && allowed("journal_entry", "release") && !!row.revision && row.classification !== "Matched" &&
+              <form className="flex flex-wrap gap-2" onSubmit={event => {
+                event.preventDefault();
+                const fields = new FormData(event.currentTarget);
+                void send(path, {revision: row.revision, reason: fields.get("reason"), evidence: fields.get("evidence")});
+              }}>
+                <input required name="reason" placeholder="Review reason" maxLength={300} />
+                <input required name="evidence" placeholder="Supporting evidence reference" maxLength={300} />
+                <button className={button} disabled={busy}>Record review without clearing</button>
+              </form>}
             {integrations && allowed("journal_entry", "release") && row.retry === "payroll" &&
               <button className={button} type="button" disabled={busy}
                 onClick={() => void send("/finance/payroll-batches/" + row.id + "/post/", {})}>

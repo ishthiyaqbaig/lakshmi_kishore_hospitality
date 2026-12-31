@@ -107,7 +107,12 @@ class PolicySerializer(serializers.ModelSerializer):
             raise ValidationError("Proposal metadata and activation are server controlled.")
         if attrs.get("effective_until") and attrs["effective_until"] < attrs["effective_from"]:
             raise ValidationError("Effective dates are reversed.")
+        if attrs["kind"] == "register":
+            from .governance import REGISTER
+            if attrs["name"] not in REGISTER:
+                raise ValidationError("Select a hospital policy register identifier.")
         expected = {
+            "register": {"document_reference", "change_reason", "evidence_reference", "document_sha256"},
             "binding": {"category", "revision", "digest"},
             "tax": {"jurisdiction", "category", "basis", "calculation_reference"},
             "approval": {"stage", "role_reference", "limit_reference", "delegation", "escalation"},
@@ -130,6 +135,8 @@ class PolicySerializer(serializers.ModelSerializer):
             not isinstance(v, str) or not v.strip() or len(v) > 200 for v in terms.values()
         ):
             raise ValidationError({"terms": "Required fields: " + ", ".join(sorted(expected))})
+        if attrs["kind"] == "register":
+            serializers.RegexField(r"^[0-9a-f]{64}$").run_validation(terms["document_sha256"])
         if attrs["kind"] == "binding":
             if terms["category"] not in ("billing", "billing_journals", "limits", "tax_inputs", "settlements", "reporting", "routing", "corrections"):
                 raise ValidationError("Only operational configuration can be proposed.")
@@ -155,11 +162,25 @@ class PolicyView(FinanceScopedView):
 
     def get(self, request):
         rows = FinancePolicyProposal.objects.filter(hospital_id=self.hospital_id(request)).prefetch_related("events")
-        return api_success(PolicySerializer(rows.order_by("-created_at"), many=True).data, request=request)
+        from apps.audit.models import AuditEvent
+
+        evidence = {str(pk): snapshot for pk, snapshot in AuditEvent.objects.filter(
+            module_code="FR-FIN", resource_type="FinancePolicyProposal", resource_id__in=rows.values("pk"),
+            action="finance.policy.proposed").values_list("resource_id", "after_snapshot")}
+        output = PolicySerializer(rows.order_by("-created_at"), many=True).data
+        return api_success([{**item, "proposal_evidence": evidence.get(str(item["id"]))}
+                            for item in output], request=request)
 
     @transaction.atomic
     def post(self, request):
-        serializer = PolicySerializer(data=request.data)
+        payload = dict(request.data)
+        terms = payload.get("terms")
+        register = payload.get("kind") == "register" and isinstance(terms, dict)
+        reason = serializers.CharField(max_length=300).run_validation(
+            terms.get("change_reason") if register else payload.pop("change_reason", None))
+        evidence = serializers.CharField(max_length=200).run_validation(
+            terms.get("evidence_reference") if register else payload.pop("evidence_reference", None))
+        serializer = PolicySerializer(data=payload)
         serializer.is_valid(raise_exception=True)
         hospital = HospitalProfile.objects.select_for_update().get(pk=self.hospital_id(request))
         data = serializer.validated_data
@@ -169,7 +190,7 @@ class PolicyView(FinanceScopedView):
         row = serializer.save(hospital=hospital, version=(latest or 0)+1,
                               created_by_id=request.user.pk, updated_by_id=request.user.pk)
         audit(request, row, "policy.proposed", version=row.version, kind=row.kind,
-              reference=row.owner_reference)
+              reference=row.owner_reference, change_reason=reason, evidence_reference=evidence)
         return api_success(serializer.data, request=request, status=201)
 
 
@@ -192,6 +213,7 @@ class ReconciliationExceptions(FinanceScopedView):
         from .policy_bindings import mapping_authorized
         from .source_controls import source_issues
 
+        full = request.query_params.get("integrations") == "1" and request.query_params.get("full") == "1"
         mapped = {m.component for m in FinancePostingMapping.objects.filter(
             hospital_id=hospital, source_system="FR-FIN", is_active=True,
             debit_account__hospital_id=hospital, credit_account__hospital_id=hospital,
@@ -237,8 +259,11 @@ class ReconciliationExceptions(FinanceScopedView):
                     issues.append("Source reference missing")
                 if (row.source_system, row.source_reference) in duplicates:
                     issues.append("Repeated source reference")
-                if issues:
-                    findings.append(dict(id=str(row.pk), name=row.invoice_number, status=side,
+                if row.status == "approved" and not row.journal_entry_id:
+                    issues.append("Missing posting")
+                if issues or full:
+                    findings.append(dict(id=str(row.pk), name=row.invoice_number, side=side,
+                                         status=side if issues else "Matched",
                                          reason=", ".join(issues), source=row.source_system,
                                          reference=row.source_reference, amount=str(row.amount),
                                          journal=str(row.journal_entry_id) if row.posted else None))
@@ -247,8 +272,23 @@ class ReconciliationExceptions(FinanceScopedView):
             from .sync import integration_findings
 
             permission(request, "journal_entry", "view")
-            findings.extend(integration_findings(hospital))
+            findings.extend(integration_findings(hospital, include_matches=full))
+            from .source_register import enrich
+            findings = enrich(hospital, findings, full)
         return api_success(findings, request=request)
+
+
+    @transaction.atomic
+    def post(self, request):
+        from .governance import permission
+        from .source_register import document_review
+
+        permission(request, "journal_entry", "release")
+        hospital = HospitalProfile.objects.select_for_update().get(pk=self.hospital_id(request))
+        if request.query_params.get("integrations") != "1":
+            raise ValidationError("Open the integration report to record a review.")
+        rows = self.get(request).data["data"]
+        return document_review(request, hospital, rows)
 
 
 class ExpenseReconciliation(FinanceScopedView):

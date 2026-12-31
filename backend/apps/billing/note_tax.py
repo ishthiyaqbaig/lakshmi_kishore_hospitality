@@ -56,7 +56,7 @@ def allocation(invoice, entry):
     if cause == "return":
         from apps.inventory.models import StockReturn
 
-        item = invoice.items.filter(pk=line_id, charge_request__source_module="FR-PHM").first()
+        item = invoice.items.filter(pk=line_id, is_active=True, charge_request__source_module="FR-PHM").first()
         if not item or not StockReturn.objects.select_for_update().filter(
                 hospital_id=invoice.hospital_id, return_number=config["return_reference"],
                 original_movement_id=item.charge_request.source_record_id).exists():

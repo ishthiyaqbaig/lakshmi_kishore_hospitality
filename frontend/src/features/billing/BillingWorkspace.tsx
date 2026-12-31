@@ -66,7 +66,7 @@ import {
 } from "@/features/payments/paymentUtils";
 
 import {
-  appendBillingCharge,
+  appendBillingCharge, draftCandidates, releaseDraftLine, type DraftCandidate,
   cancelBillingInvoice,
   createBillingCharge,
   createDraftBillingInvoice,
@@ -170,6 +170,13 @@ export function BillingWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [draftReason, setDraftReason] = useState("");
+  const [options, setOptions] = useState<{invoice:string; offset:number; rows:DraftCandidate[]}>();
+  async function loadCandidates(invoice:string, offset:number) {
+    try {
+      setOptions({invoice, offset, rows:await draftCandidates(invoice, offset)});
+    } catch (err) { setError(extractApiErrorMessage(err)); }
+  }
   const [appending, setAppending] = useState(false);
   const appendKeys = useRef(new Map<string, string>());
   const [charges, setCharges] = useState<BillingChargeRequest[]>([]);
@@ -721,6 +728,7 @@ export function BillingWorkspace({
       patient_id: selectedPatientId,
       invoice_type: invoiceType,
       charge_request_ids: selectedCharges.map(c => c.id),
+      consolidation_reason: draftReason.trim(),
       encounter_id: combined ? null : [...encounters][0] ?? null,
       admission_id: combined ? null : [...admissions][0] ?? null,
     };
@@ -734,6 +742,7 @@ export function BillingWorkspace({
     try {
       const created = await createDraftBillingInvoice(draft, effectiveKey);
       setInvoiceAttempt(null);
+      setDraftReason("");
       setSelectedChargeIds([]);
       setSelectedInvoice(created);
       setNotice(
@@ -780,17 +789,23 @@ export function BillingWorkspace({
     event.preventDefault();
     const charge = String(new FormData(event.currentTarget).get("charge") ?? "");
     if (appending || !charge || invoice.status !== "draft") return;
-    const operation = invoice.id + "/" + charge;
+    const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
+    const operation = invoice.id + "/" + charge + "/" + reason;
     const key = appendKeys.current.get(operation) ?? generateIdempotencyKey("ui-item");
     appendKeys.current.set(operation, key);
     setAppending(true);
     setError(null);
     setNotice(null);
     try {
-      await appendBillingCharge(invoice.id, charge, key);
+      if (charge.startsWith("release/")) {
+        await releaseDraftLine(invoice.id, charge.slice(8), reason);
+      } else {
+        await appendBillingCharge(invoice.id, charge, key, reason);
+      }
+      setOptions(undefined);
       appendKeys.current.delete(operation);
       setSelectedChargeIds(ids => ids.filter(id => id !== charge));
-      setNotice("Charge added. Review the updated pricing before finalization.");
+      setNotice("Draft updated. Review the recalculated pricing before finalization.");
       setSelectedInvoice(current => current?.id === invoice.id ? null : current);
       const updated = await getBillingInvoiceDetail(invoice.id);
       setSelectedInvoice(current => current ?? updated);
@@ -1735,6 +1750,8 @@ export function BillingWorkspace({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <input className={SELECT_CLASS} placeholder="Reason for combining episodes" maxLength={300}
+                      value={draftReason} onChange={e => setDraftReason(e.target.value)} />
                     <label htmlFor="draft-inv-type" className="text-xs text-muted">
                       Invoice Type
                     </label>
@@ -1998,17 +2015,25 @@ export function BillingWorkspace({
                   {selectedInvoice.status === "draft" && (
                     <form key={selectedInvoice.id} className="space-y-2 rounded border p-3"
                       onSubmit={event => void appendToDraft(event, selectedInvoice)}>
-                      <label>Pending charge for this patient
-                        <select name="charge" required defaultValue="" className="block w-full rounded border p-2">
-                          <option value="">Select from loaded charges</option>
-                          {charges.filter(c => c.status === "pending" && c.patient_id === selectedInvoice.patient_id
-                            && c.currency === selectedInvoice.currency).map(c =>
-                            <option key={c.id} value={c.id}>{c.service_code} / {c.description} / {c.net_amount} / {c.admission_id ?? c.encounter_id ?? c.id}</option>)}
-                        </select>
-                      </label>
-                      <p className="text-sm">Combining episodes requires an active release for the entire updated charge list.</p>
+                      <Button type="button" disabled={appending} onClick={() => void loadCandidates(selectedInvoice.id, 0)}>
+                        View patient charges and eligibility
+                      </Button>
+                      {options?.invoice === selectedInvoice.id && <>
+                        {options.rows.map(c => <p key={c.id} className="text-sm">{c.description} / {c.episode} / {c.performed} / {c.currency} {c.amount} / {c.reason || "Eligible"}</p>)}
+                        {options.offset > 0 && <Button type="button" onClick={() => void loadCandidates(selectedInvoice.id, options.offset-50)}>Previous charges</Button>}
+                        {options.rows.length === 50 && <Button type="button" onClick={() => void loadCandidates(selectedInvoice.id, options.offset+50)}>Next charges</Button>}
+                      </>}
+                      <select name="charge" required defaultValue="" className="block w-full rounded border p-2">
+                        <option value="">Select a draft change</option>
+                        {options?.invoice === selectedInvoice.id && options.rows.filter(c => !c.reason).map(c =>
+                          <option key={c.id} value={c.id}>Add {c.description} / {c.amount} / {c.episode}</option>)}
+                        {selectedInvoice.items?.filter(i => i.is_active !== false).map(i =>
+                          <option key={i.id} value={"release/"+i.id}>Release line {i.line_number} / {i.description}</option>)}
+                      </select>
+                      <input required name="reason" maxLength={300} placeholder="Reason for draft change" className={SELECT_CLASS}/>
+                      <p className="text-sm">Released charges need new authorization before rebilling. Combining episodes requires approval for the updated selection.</p>
                       <Button type="submit" disabled={appending || !!finalizingInvoiceId || !!cancellingInvoiceId}>
-                        {appending ? "Adding charge..." : "Add charge to draft"}
+                        {appending ? "Updating..." : "Apply draft change"}
                       </Button>
                     </form>
                   )}
@@ -2188,7 +2213,7 @@ export function BillingWorkspace({
                           render: (it) => <CurrencyDisplay amount={it.net_amount} />,
                         },
                       ]}
-                      rows={selectedInvoice.items}
+                      rows={selectedInvoice.items.filter(item => item.is_active !== false || selectedInvoice.status === "cancelled")}
                       rowKey={(it) => it.id}
                     />
                   )}

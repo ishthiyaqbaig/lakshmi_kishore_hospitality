@@ -6722,6 +6722,9 @@ class FinanceSubledgerView(FinanceScopedView):
 
                     linked_event = payment_voucher_link(voucher, invoice, amount)
                     if linked_event:
+                        if SubledgerAllocation.objects.filter(hospital_id=hid, voucher=voucher,
+                                reversed_at__isnull=False).exists() and str(idempotency_key) != str(linked_event):
+                            raise ValidationError("Use Billing receipt matching for a new allocation after reversal.")
                         idempotency_key = linked_event
                     elif invoice.source_system == "FR-BIL":
                         raise ValidationError("A Billing invoice requires its acknowledged Payments receipt number.")
@@ -6831,6 +6834,8 @@ class FinanceSubledgerView(FinanceScopedView):
                     resource_type="SubledgerAllocation",
                     resource_id=alloc.id,
                     after_snapshot={
+                        "recognition_key": str(idempotency_key),
+                        "receipt_reference": voucher.reference_number,
                         "voucher_id": str(voucher.id),
                         "invoice_id": str(invoice.id),
                         "amount": str(amount),

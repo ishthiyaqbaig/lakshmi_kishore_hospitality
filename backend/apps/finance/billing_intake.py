@@ -260,6 +260,10 @@ def journal_plan(hospital, key):
             or not terms.get("approval_reference") or terms.get("digest") != digest(event)
             or terms.get("currency") != data["currency"] or terms.get("kind") != data["kind"]):
         raise ValidationError("An acknowledged event and matching approved Finance terms are required.")
+    from .reconcile_accounts import live_change
+    if not live_change(event, hospital) or events(hospital).filter(event_type=event.event_type,
+            aggregate_id=event.aggregate_id).exclude(pk=event.pk).exists():
+        raise ValidationError("Resolve duplicate or changed source records before journal recognition.")
     if event.event_type == PAY:
         from .models import FinanceVoucher, FinanceVoucherType
 
@@ -376,10 +380,17 @@ def payment_voucher_link(voucher, invoice=None, amount=None):
     if voucher.voucher_type != FinanceVoucherType.RECEIPT or not voucher.reference_number:
         return None
     hospital = voucher.hospital_id
-    event = events(hospital).select_for_update().filter(event_type=PAY,
-        payload__receipt=voucher.reference_number).first()
-    if not event:
+    matches = list(events(hospital).select_for_update().filter(event_type=PAY,
+        payload__receipt=voucher.reference_number)[:2])
+    if not matches:
+        if Payment.objects.filter(invoice__hospital_id=hospital, receipt_number=voucher.reference_number).exists():
+            raise ValidationError("Payment exists without a Finance source event. Reconcile before posting.")
         return None
+    if len(matches) != 1:
+        raise ValidationError("Duplicate payment events require investigation.")
+    event = matches[0]
+    if str(event.event_id) != event.payload.get("event_id"):
+        raise ValidationError("Payment recognition identity differs from the source.")
     if (FinanceVoucher.objects.filter(hospital_id=hospital, voucher_type=FinanceVoucherType.RECEIPT,
             reference_number=voucher.reference_number, journal_entry__isnull=False)
             .exclude(pk=voucher.pk).exclude(journal_entry__reversal_entry__status="posted").exists()
@@ -396,7 +407,7 @@ def payment_voucher_link(voucher, invoice=None, amount=None):
                     source_reference=refund_key, status="posted", total_debit=refund.amount,
                     total_credit=refund.amount).exclude(reversal_entry__status="posted").exists():
                 raise ValidationError("Post and reconcile every partial refund before reallocating.")
-    if (payment.status != "completed" or payment.amount != voucher.amount
+    if (remaining <= 0 or payment.status != "completed" or payment.amount != voucher.amount
             or payment_payload(payment.invoice, payment) != event.payload
             or payment.refunds.filter(status__in=["requested", "approved"]).exists()
             or not IntegrationInbox.objects.filter(consumer_name=CONSUMER, event_id=event.event_id,
@@ -405,9 +416,19 @@ def payment_voucher_link(voucher, invoice=None, amount=None):
     if invoice and (invoice.source_system != "FR-BIL" or invoice.source_reference != str(payment.invoice_id)
                     or payment.currency != invoice.currency or amount != remaining):
         raise ValidationError("Allocate the exact receipt to its originating Billing invoice.")
-    if refunds:
-        return uuid.uuid5(event.event_id, ",".join(str(r.pk) for r in refunds))
-    return event.event_id
+    return allocation_identity(event, refunds, hospital)
+
+
+def allocation_identity(event, refunds, hospital):
+    from .models import SubledgerAllocation
+
+    key = uuid.uuid5(event.event_id, ",".join(str(r.pk) for r in refunds)) if refunds else event.event_id
+    # Anchor replacement keys to immutable reversal history. A stale request cannot recreate a reversal.
+    previous = SubledgerAllocation.objects.filter(hospital_id=hospital, reversed_at__isnull=False,
+        voucher__hospital_id=hospital, voucher__reference_number=event.payload["receipt"],
+        receivable_invoice__source_system="FR-BIL", receivable_invoice__source_reference=event.payload["invoice_id"]
+    ).order_by("-reversed_at", "-pk").first()
+    return uuid.uuid5(key, str(previous.pk)) if previous else key
 
 
 def allocated_payment(event, hospital):
@@ -417,7 +438,7 @@ def allocated_payment(event, hospital):
     if not payment:
         return False
     refunds = list(payment.refunds.filter(status="completed").order_by("pk"))
-    key = uuid.uuid5(event.event_id, ",".join(str(r.pk) for r in refunds)) if refunds else event.event_id
+    key = allocation_identity(event, refunds, hospital)
     return SubledgerAllocation.objects.filter(
         hospital_id=hospital, idempotency_key=key, reversed_at=None,
         receivable_invoice__hospital_id=hospital, receivable_invoice__source_system="FR-BIL",

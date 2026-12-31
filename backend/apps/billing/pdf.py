@@ -118,7 +118,17 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
         if invoice.cancel_reason.strip():
             metadata_rows.append(("Cancellation Reason", escape(invoice.cancel_reason.strip())))
 
-    items = list(invoice.items.order_by("line_number", "id"))
+    lines = invoice.items.all()
+    if invoice.status != "cancelled":
+        lines = lines.filter(is_active=True)
+    elif invoice.pricing_snapshot.get("lines"):
+        lines = lines.filter(pk__in=list(invoice.pricing_snapshot["lines"]))
+    else:
+        from apps.audit.models import AuditEvent
+        released = AuditEvent.objects.filter(module_code="FR-BIL", resource_type="Invoice",
+            resource_id=invoice.pk, action="billing.draft.line_released").values_list("after_snapshot", flat=True)
+        lines = lines.exclude(pk__in=[row["item"] for row in released if row and row.get("item")])
+    items = list(lines.order_by("line_number", "id"))
     table_headers = [
         "#",
         "Service Code",

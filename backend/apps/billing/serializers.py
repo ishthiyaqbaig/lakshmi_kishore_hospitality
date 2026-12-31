@@ -148,13 +148,14 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
 
 
 class InvoiceItemAddSerializer(serializers.Serializer):
+    consolidation_reason = serializers.CharField(required=False, allow_blank=True, max_length=300)
     """Attach one already-priced pending charge to an existing draft invoice."""
 
     charge_request_id = serializers.UUIDField()
 
     def to_internal_value(self, data):
         if isinstance(data, dict):
-            unknown_fields = set(data) - {"charge_request_id"}
+            unknown_fields = set(data) - {"charge_request_id", "consolidation_reason"}
             if unknown_fields:
                 raise serializers.ValidationError(
                     {
@@ -237,6 +238,7 @@ class InvoiceDetailSerializer(InvoiceListSerializer):
 
 
 class InvoiceCreateSerializer(serializers.Serializer):
+    consolidation_reason = serializers.CharField(required=False, allow_blank=True, max_length=300)
     patient_id = serializers.UUIDField()
     invoice_type = serializers.ChoiceField(choices=InvoiceType.choices)
     charge_request_ids = serializers.ListField(

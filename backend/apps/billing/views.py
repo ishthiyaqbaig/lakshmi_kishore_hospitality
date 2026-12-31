@@ -534,6 +534,7 @@ class BillingInvoiceListCreateView(APIView):
                     patient_id=data["patient_id"],
                     invoice_type=data["invoice_type"],
                     charge_request_ids=data["charge_request_ids"],
+                    consolidation_reason=data.get("consolidation_reason", ""),
                     actor_user=request.user,
                     hospital_id=hospital_id,
                     encounter_id=data.get("encounter_id"),
@@ -920,6 +921,7 @@ class BillingInvoiceItemListCreateView(APIView):
                 item = add_charge_to_draft_invoice(
                     invoice_id=invoice_id,
                     charge_request_id=serializer.validated_data["charge_request_id"],
+                    consolidation_reason=serializer.validated_data.get("consolidation_reason", ""),
                     actor_user=request.user,
                     hospital_id=hospital_id,
                     request=request,

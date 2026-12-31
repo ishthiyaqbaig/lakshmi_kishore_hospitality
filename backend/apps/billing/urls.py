@@ -1,5 +1,6 @@
 from django.urls import path
 
+from .draft_charges import DraftCharges
 from .episode import Episode
 from .controls import Controls
 from .daybook import Daybook
@@ -24,6 +25,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("invoices/<uuid:invoice_id>/draft-charges/", DraftCharges.as_view()),
     path("invoices/<uuid:invoice_id>/episode/", Episode.as_view()),
     path("controls/", Controls.as_view()),
     path("invoices/<uuid:invoice_id>/daily-beds/", DailyCharges.as_view()),

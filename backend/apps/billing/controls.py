@@ -20,6 +20,7 @@ from .models import BillingRelease
 
 
 GROUPS = {
+    "rebilling": ("patient", "released_items", "from", "until"),
     "consolidations": ("patient", "charges", "from", "until"),
     "settlement_offsets": ("claim", "invoice", "journal", "payer_evidence", "version", "decision", "currency", "amount"),
     "claim_resolutions": ("invoice", "version", "decision", "claim", "reason", "currency", "amount"),

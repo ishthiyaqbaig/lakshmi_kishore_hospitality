@@ -44,7 +44,8 @@ const actions: Record<string, string[]> = {
   DRAFT: ["submit", "withdraw"],
   SUBMITTED: ["review", "reject", "withdraw"],
 UNDER_REVIEW: ["legal", "approve", "clarify", "reject", "withdraw"],
-  ACTIVE: ["revoke"],
+  ACTIVE: ["suspend", "retire", "revoke"],
+  SUSPENDED: ["retire"],
   APPROVED: ["activate", "withdraw"],
   EXPIRED: ["expire"],
 };
@@ -52,6 +53,8 @@ const resources: Record<string, string> = {
   review: "policy_review",
   reject: "policy_review",
   clarify: "policy_review",
+  suspend: "policy_activation",
+  retire: "policy_activation",
   revoke: "policy_activation",
   approve: "policy_owner",
   legal: "policy_legal",
@@ -80,7 +83,7 @@ export function Decisions({
   const [reason, setReason] = useState("");
   const [reviewerId, setReviewerId] = useState("");
   const legal =
-    (row.kind === "tax" || (row.kind === "binding" && row.terms.category === "tax_inputs")) && !row.history?.some((e) => e.action === "legal");
+    (row.kind === "tax" || (row.kind === "register" && row.name === "POL-009") || (row.kind === "binding" && row.terms.category === "tax_inputs")) && !row.history?.some((e) => e.action === "legal");
   const lifecycleLabels: Record<string, string> = {
     SUBMITTED: "Pending independent review",
     UNDER_REVIEW: legal ? "Pending tax/legal approval" : "Pending Finance owner approval",
