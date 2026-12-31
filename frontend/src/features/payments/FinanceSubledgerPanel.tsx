@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { apiRequest } from "@/lib/api/client";
+import { BillingSync } from "./BillingSync";
 import { FinancePayableSupport } from "./FinancePayableSupport";
 
 type Row = {
@@ -28,6 +29,7 @@ type Party = {
 };
 type Props = {
   support?: {documents:boolean; upload:boolean; plans:boolean; edit:boolean};
+  canTax?: boolean;
   canViewInvoices?: boolean;
   canViewParties?: boolean;
   side: "ar" | "ap";
@@ -62,6 +64,7 @@ type ProcurementHandoff = {
 
 export function FinanceSubledgerPanel({
   support,
+  canTax = false,
   canViewInvoices = true,
   canViewParties = true,
   side,
@@ -387,6 +390,8 @@ export function FinanceSubledgerPanel({
           labelled manual_demo; receipt and payment allocations require an
           existing posted Finance voucher.
         </p>
+        {side === "ar" && canViewInvoices && <BillingSync create={canCreate} post={canPost}
+          allocate={canAllocate} tax={canTax} refresh={() => refresh(invoicePage)} />}
         {side === "ar" && canViewInvoices && (
           <section className="space-y-2 rounded border p-3">
             <Button type="button" disabled={busy || queueBusy} onClick={() => void loadChanges(0)}>

@@ -708,18 +708,18 @@ export function BillingWorkspace({
 
     const encounters = new Set(selectedCharges.map(c => c.encounter_id).filter(Boolean));
     const admissions = new Set(selectedCharges.map(c => c.admission_id).filter(Boolean));
-    if (encounters.size > 1 || admissions.size > 1 ||
-        selectedCharges.some(c => c.patient_id !== selectedPatientId || c.currency !== selectedCharges[0].currency)) {
+    const combined = encounters.size > 1 || admissions.size > 1;
+    if (selectedCharges.some(c => c.patient_id !== selectedPatientId || c.currency !== selectedCharges[0].currency)) {
       setCreatingInvoice(false);
-      setError("Select charges for one patient, encounter, admission and currency.");
+      setError("Select charges for one patient and currency.");
       return;
     }
     const draft = {
       patient_id: selectedPatientId,
       invoice_type: invoiceType,
       charge_request_ids: selectedCharges.map(c => c.id),
-      encounter_id: [...encounters][0] ?? null,
-      admission_id: [...admissions][0] ?? null,
+      encounter_id: combined ? null : [...encounters][0] ?? null,
+      admission_id: combined ? null : [...admissions][0] ?? null,
     };
     const fingerprint = JSON.stringify(draft);
     const effectiveKey =
@@ -1735,6 +1735,21 @@ export function BillingWorkspace({
                   </div>
                 </div>
 
+                {(new Set(selectedCharges.map(c => c.encounter_id).filter(Boolean)).size > 1 ||
+                  new Set(selectedCharges.map(c => c.admission_id).filter(Boolean)).size > 1) && (
+                  <details className="rounded border p-3 text-sm">
+                    <summary>Multiple episodes selected · approved consolidation required</summary>
+                    <p>Use the consolidations group and key {[...selectedCharges.map(c => c.id)].sort()[0]}.
+                      Include the authorized from and until dates with these values.</p>
+                    <pre className="overflow-auto whitespace-pre-wrap break-all">{JSON.stringify({
+                      patient: selectedPatientId,
+                      charges: Object.fromEntries(selectedCharges.map(c => [c.id, {
+                        encounter: c.encounter_id ?? null, admission: c.admission_id ?? null,
+                        payer: c.payer_category, currency: c.currency,
+                      }])),
+                    }, null, 2)}</pre>
+                  </details>
+                )}
                 {pendingAssemblyCharges.length === 0 ? (
                   <EmptyState
                     title="No pending charges available"

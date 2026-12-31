@@ -11,6 +11,7 @@ SOURCES = {
     "appointments": "FINANCE_POLICY_AUTHORITIES",
     "limits": "FINANCE_LIMIT_AUTHORITIES",
     "billing": "FINANCE_BILLING_RECEIVABLES",
+    "billing_journals": "FINANCE_BILLING_JOURNALS",
     "settlements": "FINANCE_PAYOUT_EVIDENCE",
     "tax_inputs": "FINANCE_TAX_SOURCES",
     "reporting": "FINANCE_REPORT_SCOPE",
@@ -86,9 +87,12 @@ def binding(hospital, category):
     if len(active)!=1 or values:
         raise ValidationError("No unique current Finance configuration.")
     row = active[0]
-    item = version(hospital,category,row.terms["revision"])
+    item = proposal_values(hospital, row)
     if item["reference"]!=row.owner_reference or fingerprint(item)!=row.terms["digest"]:
         raise ValidationError("Configuration changed after review.")
+    if category == "billing_journals" and "values" in row.terms:
+        return {key: {**spec, "approved": True, "approval_reference": row.owner_reference}
+                for key, spec in item["values"].items()}
     return item["values"]
 
 
@@ -103,7 +107,7 @@ def validate_binding(hospital, row):
     category = row.terms["category"]
     if category not in SOURCES or category=="appointments" or row.name != category:
         raise ValidationError("Unsupported configuration category.")
-    item = version(hospital, category, row.terms["revision"])
+    item = proposal_values(hospital, row)
     if item["reference"]!=row.owner_reference or fingerprint(item)!=row.terms["digest"]:
         raise ValidationError("The proposal must reference the reviewed configuration exactly.")
     if getattr(settings,SOURCES[category],{}).get(str(hospital)):
@@ -120,3 +124,103 @@ def available(hospital):
                    "reason":item["reference"],"digest":fingerprint(item),
                    "status":"External appointment" if category=="appointments" else "Available for review",
                    "records":len(item["values"])}
+
+
+def operational_values(category, reference, values):
+    """No credentials, appointment grants or provider assertions in the proposal body."""
+    from uuid import UUID
+    import re
+
+    try:
+        if not isinstance(values, dict) or not values or len(json.dumps(values)) > 64000:
+            raise ValueError
+        if category == "routing":
+            if set(values) != {"financial_adjustment"}:
+                raise ValueError
+            route = values["financial_adjustment"]
+            if (set(route) != {"reference", "steps"} or not isinstance(route["reference"], str)
+                    or not route["reference"].strip() or not isinstance(route["steps"], list)
+                    or not route["steps"]):
+                raise ValueError
+            last = -1
+            for step in route["steps"]:
+                delay = step["after_seconds"]
+                users = step["principals"]
+                if (set(step) != {"after_seconds", "principals"} or type(delay) is not int
+                        or delay <= last or (last == -1 and delay != 0)
+                        or not isinstance(users, list) or not users or len(set(users)) != len(users)
+                        or any(str(UUID(u)) != u for u in users)):
+                    raise ValueError
+                last = delay
+        elif category == "billing_journals":
+            from decimal import Decimal
+            for key, instruction in values.items():
+                if (str(UUID(key)) != key or not isinstance(instruction, dict)
+                        or set(instruction) != {"digest", "date", "kind", "currency", "components"}
+                        or not re.fullmatch("[0-9a-f]{64}", instruction["digest"])
+                        or not isinstance(instruction["components"], dict) or not instruction["components"]):
+                    raise ValueError
+                for component, amount in instruction["components"].items():
+                    if (not component.strip() or len(component) > 80
+                            or not re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,2})?", amount)
+                            or Decimal(amount) <= 0):
+                        raise ValueError
+        elif category == "reporting":
+            if set(values) - {"cash_codes", "cash_scope_verified", "department_allocations", "statements"}:
+                raise ValueError
+            codes = values.get("cash_codes", [])
+            if (not isinstance(codes, list) or any(not isinstance(c, str) or not c.strip() for c in codes)
+                    or len(set(codes)) != len(codes) or type(values.get("cash_scope_verified", False)) is not bool):
+                raise ValueError
+            for line, centre in values.get("department_allocations", {}).items():
+                if str(UUID(line)) != line or str(UUID(centre)) != centre:
+                    raise ValueError
+            for key, record in values.get("statements", {}).items():
+                flags = {"reconciled", "classification_verified", "opening_verified"}
+                if (not re.fullmatch("[0-9a-f]{64}", key) or set(record) - flags - {"reference"}
+                        or not isinstance(record["reference"], str) or not record["reference"].strip()
+                        or any(type(record.get(k, False)) is not bool for k in flags)):
+                    raise ValueError
+        else:
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError) as exc:
+        raise ValidationError("Invalid reporting, journal or adjustment routing configuration.") from exc
+    return {"reference": reference, "values": values}
+
+
+def proposal_values(hospital, row):
+    category = row.terms["category"]
+    if "values" not in row.terms:
+        return version(hospital, category, row.terms["revision"])
+    item = operational_values(category, row.owner_reference, row.terms["values"])
+    if category == "billing_journals":
+        from datetime import date
+        from decimal import Decimal
+        from .billing_intake import digest, events
+
+        for key, rule in item["values"].items():
+            event = events(hospital).filter(event_id=key).first()
+            try:
+                date.fromisoformat(rule["date"])
+                if (not event or digest(event) != rule["digest"]
+                        or rule["currency"] != event.payload["currency"] or rule["kind"] != event.payload["kind"]
+                        or sum(Decimal(v) for v in rule["components"].values()) != Decimal(event.payload["amount"])):
+                    raise ValueError
+            except (TypeError, ValueError, KeyError, ArithmeticError) as exc:
+                raise ValidationError("Journal instructions do not match the released event.") from exc
+    if category == "reporting":
+        from .models import FinanceAccount, FinanceCostCentre, JournalLine
+
+        values = item["values"]
+        codes = values.get("cash_codes", [])
+        links = values.get("department_allocations", {})
+        if (FinanceAccount.objects.filter(hospital_id=hospital, code__in=codes, account_type="asset",
+                                         is_postable=True).count() != len(codes)
+                or FinanceCostCentre.objects.filter(hospital_id=hospital, pk__in=set(links.values()),
+                    department__hospital_id=hospital).count() != len(set(links.values()))
+                or JournalLine.objects.filter(pk__in=list(links), entry__hospital_id=hospital,
+                    entry__status="posted", account__hospital_id=hospital,
+                    account__account_type__in=["revenue", "expense"],
+                    cost_centre__department__isnull=True).count() != len(links)):
+            raise ValidationError("Reporting configuration references unavailable ledger records.")
+    return item

@@ -116,6 +116,12 @@ class PolicySerializer(serializers.ModelSerializer):
             "numbering": {"voucher_type","prefix","first","width"},
         }[attrs["kind"]]
         terms = attrs["terms"]
+        if attrs["kind"] == "binding" and isinstance(terms, dict) and "values" in terms:
+            from .configuration import fingerprint, operational_values
+
+            item = operational_values(terms.get("category"), attrs["owner_reference"], terms["values"])
+            terms["digest"] = fingerprint(item)
+            terms = {k: v for k, v in terms.items() if k != "values"}
         if attrs["kind"] == "tax" and isinstance(terms, dict) and "rules" in terms:
             from .tax_engine import validate_rules
             validate_rules(terms["rules"])
@@ -125,7 +131,7 @@ class PolicySerializer(serializers.ModelSerializer):
         ):
             raise ValidationError({"terms": "Required fields: " + ", ".join(sorted(expected))})
         if attrs["kind"] == "binding":
-            if terms["category"] not in ("billing", "limits", "tax_inputs", "settlements", "reporting", "routing", "corrections"):
+            if terms["category"] not in ("billing", "billing_journals", "limits", "tax_inputs", "settlements", "reporting", "routing", "corrections"):
                 raise ValidationError("Only operational configuration can be proposed.")
             if attrs["name"] != terms["category"]:
                 raise ValidationError("Use the configuration category as its versioned name.")
@@ -139,7 +145,7 @@ class ReleaseCatalog(FinanceScopedView):
         from .configuration import available
 
         return api_success([r for r in available(self.hospital_id(request))
-                            if r["name"] in ("billing", "limits", "tax_inputs", "settlements", "reporting", "routing", "corrections")],
+                            if r["name"] in ("billing", "billing_journals", "limits", "tax_inputs", "settlements", "reporting", "routing", "corrections")],
                            request=request)
 
 
@@ -232,6 +238,12 @@ class ReconciliationExceptions(FinanceScopedView):
                                          reason=", ".join(issues), source=row.source_system,
                                          reference=row.source_reference, amount=str(row.amount),
                                          journal=str(row.journal_entry_id) if row.posted else None))
+        if request.query_params.get("integrations") == "1":
+            from .governance import permission
+            from .sync import integration_findings
+
+            permission(request, "journal_entry", "view")
+            findings.extend(integration_findings(hospital))
         return api_success(findings, request=request)
 
 

@@ -2621,6 +2621,10 @@ def post_journal_entry(
             "updated_at",
         ]
     )
+    if entry.source_system == "FR-FIN-BILLING" or entry.reversal_of_id:
+        from .billing_intake import sync_recognition
+
+        sync_recognition(entry, actor)
     if entry.reversal_of_id:
         from .billing_intake import journal_sync
         from .models import ReceivableInvoice as BillingReceivable

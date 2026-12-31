@@ -820,3 +820,11 @@ CELERY_BEAT_SCHEDULE["approved-advance-refunds"] = {
     "task": "apps.payments.refund_dispatch.deliver", "schedule": 60.0,
     "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
 }
+
+
+FINANCE_INTAKE_SCHEDULES = _billing_configuration("FINANCE_INTAKE_SCHEDULES")
+if FINANCE_INTAKE_SCHEDULES:
+    CELERY_BEAT_SCHEDULE["finance-billing-intake"] = {
+        "task": "apps.finance.tasks.receive_billing", "schedule": float(OUTBOX_RECOVERY_INTERVAL_SECONDS),
+        "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+    }

@@ -29,13 +29,23 @@ class Episode(Entries):
         hospital = request_hospital_id(request)
         invoice = get_object_or_404(Invoice, pk=invoice_id, hospital_id=hospital)
         scope = {"hospital_id": hospital, "patient_id": invoice.patient_id}
-        episode = Q(admission_id=invoice.admission_id) if invoice.admission_id else Q(
-            encounter_id=invoice.encounter_id, admission_id=None)
-        if not invoice.admission_id and not invoice.encounter_id:
+        from .consolidation import incomplete
+
+        charges = list(BillingChargeRequest.objects.filter(**scope, pk__in=invoice.items.filter(
+            is_active=True).values("charge_request_id")))
+        admissions = {c.admission_id for c in charges if c.admission_id}
+        encounters = {c.encounter_id for c in charges if c.encounter_id}
+        if invoice.admission_id:
+            admissions.add(invoice.admission_id)
+        if invoice.encounter_id:
+            encounters.add(invoice.encounter_id)
+        if not admissions and not encounters:
             raise ValidationError("Resolve episode identity first.")
-        if invoice.encounter_id and invoice.admission_id:
-            episode |= Q(encounter_id=invoice.encounter_id, admission_id=None)
-        invoices = Invoice.objects.select_for_update().filter(episode, **scope).order_by("pk")
+        episode = Q(admission_id__in=admissions) | Q(encounter_id__in=encounters, admission_id=None)
+        linked = Invoice.objects.filter(**scope, items__is_active=True,
+            items__charge_request__in=BillingChargeRequest.objects.filter(episode, **scope)).values("pk")
+        invoices = Invoice.objects.select_for_update().filter(
+            episode | Q(pk__in=linked), **scope).order_by("pk")
         issues = []
         bills = []
         totals = {k: Decimal("0.00") for k in ("net", "paid", "advance", "credit", "debit", "payer_credit",
@@ -62,7 +72,7 @@ class Episode(Entries):
                 totals[k] += Decimal(detail[k] or "0")
         pending = BillingChargeRequest.objects.filter(episode, **scope, is_reversed=False,
                                                        status__in=["pending", "on_hold_tariff"])
-        if pending.exists() or missing_episode_charges(invoice, False):
+        if pending.exists() or missing_episode_charges(invoice, False) or incomplete(invoice, charges, False):
             issues.append("Review remaining or late clinical charges on a draft invoice.")
         registered = BillingRelease.objects.filter(hospital_id=hospital, kind="receipt",
             payload__patient_id=str(invoice.patient_id), decision="approved").values_list("reference", flat=True)
@@ -90,7 +100,8 @@ class Episode(Entries):
             except ValidationError as exc:
                 cancellation = str(exc.detail[0])
         failures = IntegrationOutbox.objects.filter(payload__hospital_id=str(hospital),
-            payload__invoice_id=str(invoice.pk), status="dead").values("event_type", "last_error_code")
+            status="dead").filter(Q(payload__invoice_id__in=[r["id"] for r in bills]) |
+                                  Q(payload__source_record__invoice_id__in=[r["id"] for r in bills])).values("event_type", "last_error_code")
         record_audit_event(request=request, actor_user=request.user, action="billing.episode.view",
             module_code="FR-BIL", resource_type="Invoice", resource_id=invoice.pk)
         from .note_tax import restored
@@ -100,7 +111,7 @@ class Episode(Entries):
                           "restored": str(restored(invoice,k))}
                          for k,v in invoice.pricing_snapshot.get("lines", {}).items()
                          if (v.get("allocation") or {}).get("kind") == "package"]
-        return api_success({"packages": package_lines, "issues": issues, "invoices": bills, "cancellation": cancellation,
+        return api_success({"consolidation": invoice.pricing_snapshot.get("consolidation"), "packages": package_lines, "issues": issues, "invoices": bills, "cancellation": cancellation,
             "totals": {k: str(v) for k,v in totals.items()}, "available": str(capacity) if capacity is not None else None,
             "payable": str(max(balance, Decimal("0.00"))) if balance is not None else None,
             "unused": str(max(-balance, Decimal("0.00"))) if balance is not None else None,

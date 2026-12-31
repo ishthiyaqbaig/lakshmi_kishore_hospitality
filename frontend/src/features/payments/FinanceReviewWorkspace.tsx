@@ -62,14 +62,15 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
   const [dates, setDates] = useState("");
   const authority = section === "Expense Authorities";
   const policy = section === "Finance Policies";
-  const request = policy ? apiRequestLive : apiRequest;
+  const integrations = section === "Reconciliation Exceptions" && allowed("journal_entry", "view");
+  const request = policy || integrations ? apiRequestLive : apiRequest;
   const tax = section === "Tax Reporting";
   const correction = section === "Year Reviews" ? "year_reopen" : section === "Bank Corrections" ? "bank_correction" : "";
   const accounts = section === "Account Reconciliation";
   const register = tax && allowed("tax_register", "view");
   const path = register
     ? "/finance/tax-register/" + dates
-    : "/finance/" + paths[section as Section] + "/" + (accounts ? dates : "");
+    : "/finance/" + paths[section as Section] + "/" + (accounts ? dates : integrations ? "?integrations=1" : "");
   const review = authority ? "expense_authority_review" : "period_reopen";
   useEffect(() => {
     let current = true;
@@ -99,8 +100,9 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
     setNotice("");
     setError("");
     try {
-      await request(url, { method, body: JSON.stringify(data) });
-      setNotice("Saved. Review the updated history below.");
+      const response = await request<{status?: string}>(url, { method, body: JSON.stringify(data) });
+      setNotice(response.data?.status === "pending" ? "Posting remains pending. Review the source or mappings." :
+        "Saved. Review the updated history below.");
       setPage(0);
       reload((v) => v + 1);
     } catch (error) {
@@ -203,7 +205,7 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
         <p>
           Checks approved invoices for missing posting mappings. Compares posted
           AR/AP invoices with journal lines, source references and reversals.
-          External source totals are unverified.
+          {integrations && " Includes Billing acknowledgements, allocation differences, Payroll and payer settlements. Retry only after resolving the reported issue."}
         </p>
       )}
       {notice && <p role="status">{notice}</p>}
@@ -235,6 +237,15 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
             const values = new FormData(e.currentTarget);
             const raw = String(values.get("rules") ?? "").trim();
             let extra = {};
+            const operational = String(values.get("operational") ?? "").trim();
+            if (kind === "binding" && operational) {
+              try {
+                extra = { values: JSON.parse(operational) };
+              } catch {
+                setError("Enter valid operational configuration JSON.");
+                return;
+              }
+            }
             if (kind === "tax" && raw) {
               try {
                 extra = { rules: JSON.parse(raw) };
@@ -304,7 +315,14 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
           {input("owner_reference")}
           {input("effective_from", "date")}
           {input("effective_until", "date", false)}
-          {terms[kind].map((k) => input(k))}
+          {terms[kind].map((k) => input(k, "text", k !== "digest"))}
+          {kind === "binding" && <label className="col-span-full text-sm">
+            Optional reporting, routing or billing_journals values (JSON)
+            <textarea name="operational" rows={6} className="block w-full rounded border p-2 font-mono"
+              defaultValue={replacement?.terms.values ? JSON.stringify(replacement.terms.values, null, 2) : ""} />
+            Enter the complete revision. The server derives the digest for inline values.
+            Leave blank for a deployment-managed revision. Never enter credentials.
+          </label>}
           {kind==="approval" && <small>For adjustments use financial_adjustment. For custody limits use petty_cash_issue. An approved actor and limit binding is required separately.</small>}
           {kind === "cash_flow" && <small>Enter source system/reference exactly as recorded on the journal. Use operating, investing or financing only with documented approval.</small>}
           {kind === "tax" && (
@@ -441,6 +459,17 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
                     : "Inactive version ") + row.version,
               )}
             </strong>
+            {integrations && allowed("journal_entry", "release") && row.retry === "payroll" &&
+              <button className={button} type="button" disabled={busy}
+                onClick={() => void send("/finance/payroll-batches/" + row.id + "/post/", {})}>
+                Post ready payroll batch
+              </button>}
+            {integrations && allowed("journal_entry", "release") &&
+              (row.retry === "FR-INS" || row.retry === "FR-GOV") &&
+              <button className={button} type="button" disabled={busy}
+                onClick={() => void send("/finance/settlement-retry/", {source: row.retry, id: row.id})}>
+                Retry settlement posting
+              </button>}
             {correction && Boolean(row.target) && <p className="break-all">Record {String(row.target)}</p>}
             {correction && row.status==="Awaiting review" && ["approve","reject"].some(a=>allowed(correction,a)) && (
               <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{

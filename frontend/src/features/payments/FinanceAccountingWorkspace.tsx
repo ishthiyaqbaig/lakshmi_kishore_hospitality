@@ -2531,6 +2531,7 @@ export function FinanceAccountingWorkspace({
           canCreateParty={allowed(permissions, "debtor_account", "create")}
           canApprove={allowed(permissions, "ar_invoice", "approve")}
           canReport={allowed(permissions, "report", "view")}
+          canTax={allowed(permissions, "tax_register", "view") && allowed(permissions, "tax_register", "create")}
           canAllocate={allowed(permissions, "receipt_allocation", "allocate")}
           canSubmit={allowed(permissions, "ar_invoice", "submit")}
           canReject={allowed(permissions, "ar_invoice", "reject")}

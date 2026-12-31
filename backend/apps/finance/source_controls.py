@@ -3,6 +3,7 @@ from collections import Counter
 from uuid import UUID
 
 from .configuration import binding as released_values
+from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -185,3 +186,88 @@ def acknowledge_billing_import(row):
         event.attempt_count += 1
         event.last_error_code = ""
         event.save(update_fields=["status", "published_at", "attempt_count", "last_error_code"])
+
+
+@transaction.atomic
+def create_receivable(hid, data, actor, request):
+    from decimal import Decimal, ROUND_HALF_UP
+
+    from apps.common.audit import record_audit_event
+    from .models import SubledgerInvoiceLine, SubledgerStatus
+
+    debtor = DebtorAccount.objects.filter(
+        id=data["party_id"], hospital_id=hid, is_active=True
+    ).first()
+    if debtor is None:
+        raise ValidationError(
+            {"party_id": "Active hospital debtor is required."}
+        )
+    if ReceivableInvoice.objects.filter(
+        hospital_id=hid, invoice_number=data["invoice_number"]
+    ).exists():
+        raise ValidationError(
+            {
+                "invoice_number": "Invoice number already exists in this hospital."
+            }
+        )
+    obj = ReceivableInvoice.objects.create(
+        hospital_id=hid,
+        debtor=debtor,
+        currency=data.get("currency", ReceivableInvoice._meta.get_field("currency").get_default()),
+        invoice_number=data["invoice_number"],
+        invoice_date=data["invoice_date"],
+        due_date=data["due_date"],
+        description=data["description"],
+        amount=data["amount"],
+        source_system=data.get("source_system", "manual_demo"),
+        source_reference=data.get("source_reference", ""),
+        status=SubledgerStatus.DRAFT,
+        created_by_id=actor.id,
+        updated_by_id=actor.id,
+    )
+    for line_number, line in enumerate(data["lines"], start=1):
+        line_total = (line["quantity"] * line["unit_price"]).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        SubledgerInvoiceLine.objects.create(
+            receivable_invoice=obj,
+            line_number=line_number,
+            description=line["description"],
+            quantity=line["quantity"],
+            unit_price=line["unit_price"],
+            line_total=line_total,
+            created_by_id=actor.id,
+            updated_by_id=actor.id,
+        )
+    record_audit_event(
+        request=request,
+        actor_user=actor,
+        action="finance.receivable.created",
+        module_code="FR-FIN",
+        resource_type="ReceivableInvoice",
+        resource_id=obj.id,
+        after_snapshot={
+            "invoice_number": obj.invoice_number,
+            "amount": str(obj.amount),
+            "source_system": obj.source_system,
+        },
+    )
+    return obj
+
+
+@transaction.atomic
+def import_final_invoice(hospital, key, actor, request=None):
+    from apps.administration.models import HospitalProfile
+
+    HospitalProfile.objects.select_for_update().get(pk=hospital)
+    data = billing_draft(hospital, key)
+    existing = ReceivableInvoice.objects.select_for_update().filter(
+        hospital_id=hospital, source_system="FR-BIL", source_reference=data["source_reference"]
+    ).first()
+    if existing:
+        if existing.status == "cancelled":
+            raise ValidationError("Cancelled receivable requires a reviewed correction.")
+        check_billing(existing)
+    row = existing or create_receivable(hospital, data, actor, request)
+    acknowledge_billing_import(row)
+    return row, existing is None

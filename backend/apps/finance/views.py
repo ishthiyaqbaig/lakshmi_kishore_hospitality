@@ -41,6 +41,7 @@ from apps.iam.permissions import PortalPermission
 from apps.iam.services import active_grants_for_user
 
 from .attachment_services import upload_expense_evidence, upload_journal_attachment
+from .billing_intake import posted_effects, posted_voucher_refunds, recognized_amount
 from .models import (
     DebtorAccount,
     FinanceAccount,
@@ -239,6 +240,15 @@ def _posted_invoice_outstanding(*, model, invoice_field, hospital_id):
         .values("total")[:1]
     )
     zero = Value(Decimal("0.00"), output_field=money)
+    if model is ReceivableInvoice:
+        rows = list(model.objects.filter(hospital_id=hospital_id,
+            journal_entry__status=JournalEntryStatus.POSTED,
+            status__in=[SubledgerStatus.POSTED, SubledgerStatus.PARTIAL, SubledgerStatus.PAID]
+        ).annotate(active_allocations=Coalesce(Subquery(allocation_totals, output_field=money), zero,
+                                               output_field=money)))
+        effects = posted_effects(rows)
+        return sum((max(Decimal("0.00"), row.amount + effects[row.pk] - row.active_allocations)
+                    for row in rows), Decimal("0.00"))
     return (
         model.objects.filter(
             hospital_id=hospital_id,
@@ -5653,6 +5663,7 @@ class FinanceSubledgerView(FinanceScopedView):
         elif invoice_status:
             invoices = invoices.filter(status=invoice_status)
         rows = []
+        effects = posted_effects(invoices, as_of)
         for inv in invoices:
             allocated = SubledgerAllocation.objects.filter(
                 hospital_id=hospital_id,
@@ -5665,7 +5676,7 @@ class FinanceSubledgerView(FinanceScopedView):
             ).filter(
                 Q(reversed_at__isnull=True) | Q(reversed_at__date__gt=as_of)
             ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-            outstanding = max(Decimal("0.00"), inv.amount - allocated)
+            outstanding = max(Decimal("0.00"), inv.amount + effects[inv.pk] - allocated)
             if outstanding <= 0:
                 continue
             days_past_due = (as_of - inv.due_date).days
@@ -5693,6 +5704,7 @@ class FinanceSubledgerView(FinanceScopedView):
                     "due_date": inv.due_date.isoformat(),
                     "status": inv.status,
                     "amount": str(inv.amount),
+                    "posted_adjustments": str(effects[inv.pk]),
                     "paid_amount": str(allocated),
                     "outstanding": str(outstanding),
                     "age_bucket": bucket,
@@ -5835,6 +5847,7 @@ class FinanceSubledgerView(FinanceScopedView):
             ],
         ).filter(invoice_date__lte=end)
         events = []
+        posted_effects(invoices, end, statement=events)
         for inv in invoices:
             events.append(
                 {
@@ -5964,7 +5977,8 @@ class FinanceSubledgerView(FinanceScopedView):
             else:
                 allocations = allocations.filter(reversed_at__isnull=True)
             allocated = allocations.aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-            remaining = voucher.amount - allocated
+            refunded = posted_voucher_refunds(voucher, as_of)
+            remaining = voucher.amount - refunded - allocated
             if remaining > 0:
                 rows.append(
                     {
@@ -5974,6 +5988,7 @@ class FinanceSubledgerView(FinanceScopedView):
                         "counterparty": voucher.counterparty,
                         "amount": str(voucher.amount),
                         "allocated": str(allocated),
+                        "refunded": str(refunded),
                         "unallocated": str(remaining),
                     }
                 )
@@ -6030,6 +6045,7 @@ class FinanceSubledgerView(FinanceScopedView):
             invoice_date__lte=as_of,
         )
         subledger = Decimal("0.00")
+        effects = posted_effects(invoices, as_of)
         for inv in invoices:
             paid = SubledgerAllocation.objects.filter(
                 hospital_id=hospital_id,
@@ -6042,7 +6058,7 @@ class FinanceSubledgerView(FinanceScopedView):
             ).filter(
                 Q(reversed_at__isnull=True) | Q(reversed_at__date__gt=as_of)
             ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-            subledger += max(Decimal("0.00"), inv.amount - paid)
+            subledger += max(Decimal("0.00"), inv.amount + effects[inv.pk] - paid)
         voucher_type = (
             FinanceVoucherType.RECEIPT
             if side == "receivable"
@@ -6082,7 +6098,7 @@ class FinanceSubledgerView(FinanceScopedView):
             ).filter(
                 Q(reversed_at__isnull=True) | Q(reversed_at__date__gt=as_of)
             ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-            unallocated += max(Decimal("0.00"), voucher.amount - allocated)
+            unallocated += max(Decimal("0.00"), voucher.amount - posted_voucher_refunds(voucher, as_of) - allocated)
         subledger -= unallocated
         difference = gl_balance - subledger
         return api_success(
@@ -6114,7 +6130,8 @@ class FinanceSubledgerView(FinanceScopedView):
             voucher__journal_entry__status=JournalEntryStatus.POSTED,
             voucher__journal_entry__reversal_entry__isnull=True,
         ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
-        outstanding = max(Decimal("0.00"), obj.amount - allocations)
+        adjusted = recognized_amount(obj)
+        outstanding = max(Decimal("0.00"), adjusted - allocations)
         current_status = (
             SubledgerStatus.OVERDUE
             if outstanding
@@ -6132,6 +6149,7 @@ class FinanceSubledgerView(FinanceScopedView):
             "description": obj.description,
             "amount": str(obj.amount),
             "currency": obj.currency,
+            "posted_adjustments": str(adjusted - obj.amount),
             "paid_amount": str(allocations),
             "outstanding": str(outstanding),
             "status": current_status,
@@ -6150,6 +6168,10 @@ class FinanceSubledgerView(FinanceScopedView):
         responses={200: OpenApiTypes.OBJECT, 201: OpenApiTypes.OBJECT},
     )
     def post(self, request, resource):
+        return self.apply_command(request, resource, request.data)
+
+    @transaction.atomic
+    def apply_command(self, request, resource, data):
         self._check_route_permission(request, resource)
         from django.utils import timezone
 
@@ -6158,7 +6180,6 @@ class FinanceSubledgerView(FinanceScopedView):
         from .services import create_journal_entry, post_journal_entry
 
         hid = self.hospital_id(request)
-        data = request.data
         if resource == "ar/accounts":
             if not data.get("code") or not data.get("name"):
                 raise ValidationError({"account": "Debtor code and name are required."})
@@ -6198,84 +6219,20 @@ class FinanceSubledgerView(FinanceScopedView):
             permission(request, "ar_invoice", "view")
             return api_success(decide(hid, request), request=request)
         if resource in ("ar/invoices", "ar/import-billing"):
+            from .source_controls import create_receivable, import_final_invoice
+
             if resource == "ar/import-billing":
                 from .governance import permission
-                from .source_controls import acknowledge_billing_import, billing_draft
 
                 permission(request, "ar_invoice", "view")
-                data = billing_draft(hid, data.get("billing_id"))
-                existing = ReceivableInvoice.objects.filter(
-                    hospital_id=hid, source_system="FR-BIL", source_reference=data["source_reference"]
-                ).first()
-                if existing:
-                    from .source_controls import check_billing
-
-                    check_billing(existing)
-                    acknowledge_billing_import(existing)
-                    return api_success(self._invoice_data(existing, "receivable"), request=request)
+                obj, created = import_final_invoice(hid, data.get("billing_id"), request.user, request)
+                if not created:
+                    return api_success(self._invoice_data(obj, "receivable"), request=request)
             else:
                 input_serializer = SubledgerInvoiceInputSerializer(data=data)
                 input_serializer.is_valid(raise_exception=True)
                 data = input_serializer.validated_data
-            debtor = DebtorAccount.objects.filter(
-                id=data["party_id"], hospital_id=hid, is_active=True
-            ).first()
-            if debtor is None:
-                raise ValidationError(
-                    {"party_id": "Active hospital debtor is required."}
-                )
-            if ReceivableInvoice.objects.filter(
-                hospital_id=hid, invoice_number=data["invoice_number"]
-            ).exists():
-                raise ValidationError(
-                    {
-                        "invoice_number": "Invoice number already exists in this hospital."
-                    }
-                )
-            obj = ReceivableInvoice.objects.create(
-                hospital_id=hid,
-                debtor=debtor,
-                currency=data.get("currency", ReceivableInvoice._meta.get_field("currency").get_default()),
-                invoice_number=data["invoice_number"],
-                invoice_date=data["invoice_date"],
-                due_date=data["due_date"],
-                description=data["description"],
-                amount=data["amount"],
-                source_system=data.get("source_system", "manual_demo"),
-                source_reference=data.get("source_reference", ""),
-                status=SubledgerStatus.DRAFT,
-                created_by_id=request.user.id,
-                updated_by_id=request.user.id,
-            )
-            for line_number, line in enumerate(data["lines"], start=1):
-                line_total = (line["quantity"] * line["unit_price"]).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
-                )
-                SubledgerInvoiceLine.objects.create(
-                    receivable_invoice=obj,
-                    line_number=line_number,
-                    description=line["description"],
-                    quantity=line["quantity"],
-                    unit_price=line["unit_price"],
-                    line_total=line_total,
-                    created_by_id=request.user.id,
-                    updated_by_id=request.user.id,
-                )
-            if resource == "ar/import-billing":
-                acknowledge_billing_import(obj)
-            record_audit_event(
-                request=request,
-                actor_user=request.user,
-                action="finance.receivable.created",
-                module_code="FR-FIN",
-                resource_type="ReceivableInvoice",
-                resource_id=obj.id,
-                after_snapshot={
-                    "invoice_number": obj.invoice_number,
-                    "amount": str(obj.amount),
-                    "source_system": obj.source_system,
-                },
-            )
+                obj = create_receivable(hid, data, request.user, request)
             return api_success(
                 self._invoice_data(obj, "receivable"),
                 request=request,
@@ -6573,6 +6530,8 @@ class FinanceSubledgerView(FinanceScopedView):
                         "period": "An open Finance period covering the invoice date is required."
                     }
                 )
+            from .tax_register import posting_lines
+
             entry = create_journal_entry(
                 hospital_id=hid,
                 actor=request.user,
@@ -6584,18 +6543,7 @@ class FinanceSubledgerView(FinanceScopedView):
                     "description": f"{component} {obj.invoice_number}",
                     "source_system": "FR-FIN-SUBLEDGER",
                     "source_reference": str(obj.id),
-                    "lines": [
-                        {
-                            "account_id": mapping.debit_account_id,
-                            "debit": obj.amount,
-                            "credit": "0.00",
-                        },
-                        {
-                            "account_id": mapping.credit_account_id,
-                            "debit": "0.00",
-                            "credit": obj.amount,
-                        },
-                    ],
+                    "lines": posting_lines(obj, side, mapping),
                 },
             )
             obj.journal_entry = post_journal_entry(
@@ -6611,6 +6559,10 @@ class FinanceSubledgerView(FinanceScopedView):
                 from .billing_intake import journal_sync
 
                 journal_sync(obj, obj.journal_entry, request.user, request)
+                from .billing_intake import sync_recognition
+
+                sync_recognition(obj.journal_entry, request.user)
+                obj.refresh_from_db()
             if side == "payable" and obj.source_system == "FR-PRO":
                 from apps.procurement.contracts import acknowledge_ap_posting_contract
 
@@ -6803,18 +6755,18 @@ class FinanceSubledgerView(FinanceScopedView):
                             "amount": str(repeated.amount),
                             "invoice_id": str(invoice.id),
                             "outstanding": str(
-                                max(Decimal("0.00"), invoice.amount - paid_now)
+                                max(Decimal("0.00"), recognized_amount(invoice) - paid_now)
                             ),
                             "unallocated_voucher_amount": str(
-                                voucher.amount - used_now
+                                voucher.amount - posted_voucher_refunds(voucher) - used_now
                             ),
                             "replayed": True,
                             "reversed": repeated.reversed_at is not None,
                         },
                         request=request,
                     )
-                if invoice.status == SubledgerStatus.PAID:
-                    raise ValidationError({"amount": "This invoice is already fully allocated."})
+                adjusted = recognized_amount(invoice)
+                voucher_net = voucher.amount - posted_voucher_refunds(voucher)
                 used = SubledgerAllocation.objects.filter(
                     hospital_id=hid, voucher=voucher, reversed_at__isnull=True
                 ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
@@ -6825,8 +6777,8 @@ class FinanceSubledgerView(FinanceScopedView):
                 ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
                 if (
                     amount <= 0
-                    or amount + used > voucher.amount
-                    or amount + paid > invoice.amount
+                    or amount + used > voucher_net
+                    or amount + paid > adjusted
                 ):
                     raise ValidationError(
                         {
@@ -6887,7 +6839,7 @@ class FinanceSubledgerView(FinanceScopedView):
                 paid += amount
                 invoice.status = (
                     SubledgerStatus.PAID
-                    if paid == invoice.amount
+                    if paid == adjusted
                     else SubledgerStatus.PARTIAL
                 )
                 invoice.save(update_fields=["status", "updated_at"])
@@ -6896,9 +6848,9 @@ class FinanceSubledgerView(FinanceScopedView):
                         "id": str(alloc.id),
                         "amount": str(amount),
                         "invoice_id": str(invoice.id),
-                        "outstanding": str(invoice.amount - paid),
+                        "outstanding": str(adjusted - paid),
                         "unallocated_voucher_amount": str(
-                            voucher.amount - used - amount
+                            voucher_net - used - amount
                         ),
                     },
                     request=request,
@@ -6967,7 +6919,7 @@ class FinanceSubledgerView(FinanceScopedView):
                 ).aggregate(v=Sum("amount"))["v"] or Decimal("0.00")
                 invoice.status = (
                     SubledgerStatus.PAID
-                    if remaining == invoice.amount
+                    if remaining == recognized_amount(invoice)
                     else SubledgerStatus.PARTIAL
                     if remaining
                     else SubledgerStatus.POSTED

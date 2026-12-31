@@ -1785,31 +1785,15 @@ def create_draft_invoice(
                 status_code=404,
             )
 
-        if encounter_id is None and len(charge_encounter_ids) > 1:
-            raise NextCareApiError(
-                code="BILLING_CONSOLIDATION_CONTEXT_AMBIGUOUS",
-                message="Charges from multiple encounters require an authorized consolidation workflow.",
-                status_code=409,
-                field_errors={
-                    "charge_request_ids": [
-                        "Select charges from one encounter for this invoice."
-                    ]
-                },
-            )
-        if admission_id is None and len(charge_admission_ids) > 1:
-            raise NextCareApiError(
-                code="BILLING_CONSOLIDATION_CONTEXT_AMBIGUOUS",
-                message="Charges from multiple admissions require an authorized consolidation workflow.",
-                status_code=409,
-                field_errors={
-                    "charge_request_ids": [
-                        "Select charges from one admission for this invoice."
-                    ]
-                },
-            )
+        from .consolidation import context
+
+        combined = context(hospital_id, patient_id, locked_charges)
+        if combined and (encounter_id or admission_id):
+            raise NextCareApiError(code="BILLING_CONTEXT_INVALID",
+                message="A combined bill cannot be assigned to a single episode.", status_code=422)
 
         resolved_encounter_id = encounter_id
-        if resolved_encounter_id is None and charge_encounter_ids:
+        if not combined and resolved_encounter_id is None and charge_encounter_ids:
             resolved_encounter_id = next(iter(charge_encounter_ids))
         if resolved_encounter_id is not None and not Encounter.objects.filter(
             id=resolved_encounter_id,
@@ -1823,7 +1807,7 @@ def create_draft_invoice(
             )
 
         resolved_admission_id = admission_id
-        if resolved_admission_id is None and charge_admission_ids:
+        if not combined and resolved_admission_id is None and charge_admission_ids:
             resolved_admission_id = next(iter(charge_admission_ids))
         if resolved_admission_id is not None:
             admission_context = (

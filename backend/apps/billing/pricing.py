@@ -121,7 +121,19 @@ def review(invoice, items, lock=False):
         return blocked("A hospital and active invoice lines are required.")
     from .clinical import missing_episode_charges
 
-    if missing_episode_charges(invoice, lock):
+    from .consolidation import context, incomplete
+
+    charges = [item.charge_request for item in items]
+    if not all(charges):
+        return blocked("Missing source charge.")
+    try:
+        combined = context(invoice.hospital_id, invoice.patient_id, charges)
+    except ValidationError:
+        return blocked("Review the exact consolidation release and episode references.")
+    if combined and (invoice.encounter_id or invoice.admission_id):
+        return blocked("Combined invoice has a single episode header.")
+    missing = incomplete(invoice, charges, lock) if combined else missing_episode_charges(invoice, lock)
+    if missing:
         return blocked("Import and consolidate remaining admission charges before finalization.")
     if BillingRelease.objects.filter(hospital_id=invoice.hospital_id, kind__in=["enrollment", "withdrawal"], decision="pending", payload__invoice_id=str(invoice.pk)).exists():
         return blocked("Review pending package enrollment.")
@@ -149,8 +161,8 @@ def review(invoice, items, lock=False):
                 or charge.patient_id != invoice.patient_id or charge.currency != invoice.currency
                 or charge.is_reversed or charge.status != "invoiced"
                 or not charge.tariff_id or charge.tariff.service_id != item.service_id
-                or charge.encounter_id not in (None, invoice.encounter_id)
-                or charge.admission_id not in (None, invoice.admission_id)
+                or (not combined and (charge.encounter_id not in (None, invoice.encounter_id)
+                    or charge.admission_id not in (None, invoice.admission_id)))
                 or any(getattr(item, k) != getattr(charge, k) for k in (
                     "service_id", "service_code", "quantity", "unit_price",
                     "discount_amount", "tax_amount", "net_amount"))):
@@ -235,6 +247,12 @@ def review(invoice, items, lock=False):
             actual = (Decimal(line["unit_price"]) * Decimal(spec["covered"])).quantize(Decimal("0.01"))
             detail["actual"] = str(Decimal(detail["actual"]) + actual)
             detail["difference"] = str(Decimal(detail["actual"]) - Decimal(detail["price"]))
+    if combined:
+        by_payer = {}
+        for line in lines.values():
+            payer = line["payer"]
+            by_payer[payer] = str(Decimal(by_payer.get(payer, "0")) + Decimal(line["net"]))
+        data["consolidation"] = {**combined, "payer_totals": by_payer}
     data["packages"] = packages
     data["breakdown"] = breakdown(lines)
     data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()

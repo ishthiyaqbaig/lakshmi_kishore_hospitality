@@ -64,18 +64,30 @@ def upstream(row, result):
     elif row.source_system == "FR-BIL":
         from apps.billing.models import Invoice
 
-        require(
-            isinstance(row, ReceivableInvoice)
-            and Invoice.objects.filter(
-                pk=UUID(row.source_reference),
-                hospital_id=row.hospital_id,
-                currency=row.currency,
-                net_amount=row.amount,
-                tax_amount=Decimal(result["gst"]),
-                status__in=["final", "part_paid", "paid"],
-            ).exists(),
-            "Billing mismatch.",
-        )
+        bill = Invoice.objects.filter(pk=UUID(row.source_reference), hospital_id=row.hospital_id,
+            currency=row.currency, net_amount=row.amount, status__in=["final", "part_paid", "paid"]).first()
+        require(isinstance(row, ReceivableInvoice) and bill is not None, "Billing mismatch.")
+        values = result.get("lines") or {"invoice": result}
+        reverse = sum((Decimal(v["gst"]) for v in values.values()
+                       if v["treatment"] == "reverse-charge"), Decimal("0.00"))
+        require(bill.tax_amount == Decimal(result["gst"]) - reverse,
+                "Billing tax differs from amounts charged to the patient.")
+        snapshot = bill.pricing_snapshot or {}
+        if snapshot:
+            require(Decimal(snapshot["withheld"]) == Decimal(result["withheld"])
+                    and Decimal(snapshot["reverse_tax"]) == reverse,
+                    "Withholding or reverse charge differs from the Billing snapshot.")
+            if "lines" in result:
+                original = {k: v for k, v in snapshot["lines"].items() if Decimal(v["net"]) > 0}
+                require(set(original) == set(values), "Use each positive Billing invoice item ID once.")
+                for key, item in original.items():
+                    candidate = values[key]
+                    require(item["treatment"] == candidate["treatment"] and item["basis"] == candidate["basis"]
+                            and Decimal(item["net"]) == Decimal(candidate["gross"])
+                            and Decimal(item["withheld"]) == Decimal(candidate["withheld"])
+                            and {k: Decimal(v) for k, v in item["components"].items()}
+                            == {k: Decimal(v) for k, v in candidate["components"].items()},
+                            "Tax line differs from the original Billing calculation.")
 
 
 def approved_inputs(hospital, side, key):
@@ -135,16 +147,30 @@ def resolve(row, side, data):
                 "basis": rule.terms["basis"], "calculation_reference": rule.terms["calculation_reference"]}
         if cumulative:
             spec = data["cumulative"]
-            require(isinstance(spec, dict) and rules_by_line
-                    and spec.get("line_order") == list(rules_by_line),
-                    "Supply the approved sequence of withholding-bearing lines.")
-            first = next(iter(rules_by_line.values()))
-            basis = withholding_basis(first)
-            require(all(withholding_basis(rule) == basis for rule in rules_by_line.values()),
-                    "Different withholding bases require separate approved calculations.")
-            prior = cumulative_history(row, side, first, data)
-            for key, rule in rules_by_line.items():
-                prior = cumulative_amount(rule, results[key], spec, *prior)
+            require(isinstance(spec, dict) and rules_by_line, "Missing cumulative line configuration.")
+            groups = spec.get("groups", {"": spec})
+            require(isinstance(groups, dict) and 0 < len(groups) <= len(rules_by_line),
+                    "Supply non-empty cumulative groups.")
+            covered = set()
+            for name, group in groups.items():
+                require(isinstance(group, dict) and isinstance(name, str)
+                        and ("groups" not in spec or (name.strip() and name == name.strip()))
+                        and isinstance(group.get("line_order"), list) and group["line_order"],
+                        "Each withholding group requires a stable name and ordered lines.")
+                keys = group["line_order"]
+                require(all(isinstance(k, str) and k in rules_by_line for k in keys)
+                        and len(set(keys)) == len(keys) and not covered.intersection(keys),
+                        "Invalid or repeated withholding line.")
+                covered.update(keys)
+                first = rules_by_line[keys[0]]
+                require(all(withholding_basis(rules_by_line[k]) == withholding_basis(first) for k in keys),
+                        "Group lines by compatible withholding rules.")
+                group = {**group, "party": spec["party"]}
+                prior = cumulative_history(row, side, first, {**data, "cumulative": group}, name)
+                for key in keys:
+                    results[key]["withholding_group"] = name
+                    prior = cumulative_amount(rules_by_line[key], results[key], group, *prior)
+            require(covered == set(rules_by_line), "Every withholding line needs a group.")
         result = line_totals(results)
     else:
         policy, result = line_calculation(row, side, data)
@@ -174,7 +200,7 @@ def withholding_basis(policy):
     return rules["withholding"], rules["rounding"]
 
 
-def cumulative_history(row, side, policy, data):
+def cumulative_history(row, side, policy, data, group_name=""):
     """Use only explicit reviewed period, party, threshold strategy and prior evidence."""
     rules = policy.terms["rules"]
     w = rules["withholding"]
@@ -194,6 +220,12 @@ def cumulative_history(row, side, policy, data):
     base = deducted = Decimal("0.00")
     for snap in prior:
         old = snap.inputs["cumulative"]
+        require(("groups" in old) == bool(group_name),
+                "Reconcile historical grouping before changing cumulative scope.")
+        if group_name:
+            if group_name not in old["groups"]:
+                continue
+            old = old["groups"][group_name]
         require(snap.source_date <= row.invoice_date
                 and all(old[key] == spec[key] for key in ("strategy", "from", "until")),
                 "Overlapping or changed cumulative contract requires reconciliation.")
@@ -202,7 +234,7 @@ def cumulative_history(row, side, policy, data):
                     "Cumulative history has later or out-of-scope adjustments.")
             if "lines" in entry.result:
                 parts = [(item["policy"], item) for item in entry.result["lines"].values()
-                         if item["withholding_kind"] is not None]
+                         if item["withholding_kind"] is not None and item.get("withholding_group", "") == group_name]
             else:
                 parts = [(str(snap.proposal_id), entry.result)]
             for policy_id, part in parts:
@@ -272,9 +304,11 @@ def line_totals(results):
         for name, amount in item["components"].items():
             components[name] = str(Decimal(components.get(name, "0")) + Decimal(amount))
     kinds = {item["withholding_kind"] for item in results.values() if item["withholding_kind"]}
-    require(len(kinds) <= 1, "Separate incompatible withholding types.")
+    if len(kinds) > 1:
+        require(all(item.get("withholding_group") for item in results.values() if item["withholding_kind"]),
+                "Separate incompatible withholding types into explicit groups.")
     return {**totals, "lines": results, "components": components,
-            "treatment": "line-specific", "withholding_kind": next(iter(kinds), None)}
+            "treatment": "line-specific", "withholding_kind": "mixed" if len(kinds) > 1 else next(iter(kinds), None)}
 
 
 def register_credit(original, previous, data):
@@ -304,7 +338,12 @@ def component_check(lines, result, bindings):
     expected = {
         "gst." + name: Decimal(value) for name, value in result["components"].items()
     }
-    if result["withholding_kind"]:
+    if result.get("lines") and any(line.get("withholding_group") for line in result["lines"].values()):
+        for line in result["lines"].values():
+            if line.get("withholding_group"):
+                key = "withheld." + line["withholding_group"]
+                expected[key] = expected.get(key, Decimal(0)) + abs(Decimal(line["withheld"]))
+    elif result["withholding_kind"]:
         expected["withheld"] = Decimal(result["withheld"])
     if not expected or not isinstance(bindings, dict) or set(bindings) != set(expected):
         return "MAPPING_INCOMPLETE"
@@ -328,7 +367,7 @@ def component_check(lines, result, bindings):
 
 def reconciliation(snapshot):
     if snapshot.credit_of_id:
-        label = "ALLOCATED_CREDIT" if snapshot.inputs.get("allocation") else "FULL_REMAINDER_CREDIT"
+        label = "ALLOCATED_CREDIT" if snapshot.inputs.get("allocation") or snapshot.inputs.get("lines") else "FULL_REMAINDER_CREDIT"
         binding = snapshot.inputs.get("credit_journal")
         if not isinstance(binding,dict):
             return label,"CREDIT_GL_UNVERIFIED"
@@ -366,7 +405,7 @@ def reconciliation(snapshot):
         return "MISMATCH", "UNVERIFIED"
     try:
         upstream(obj, snapshot.result)
-    except (ValidationError, ValueError):
+    except (ValidationError, ValueError, KeyError, TypeError, ArithmeticError):
         return "MISMATCH", "UNVERIFIED"
     entry = obj.journal_entry
     if not entry:
@@ -508,14 +547,19 @@ class TaxRegister(FinanceScopedView):
 
     @transaction.atomic
     def post(self, request):
+        return self.register(request, request.data)
+
+    @transaction.atomic
+    def register(self, request, data):
+        permission(request, "tax_register", "create")
         hospital = self.hospital_id(request)
         HospitalProfile.objects.select_for_update().get(pk=hospital)
         side = serializers.ChoiceField(choices=["ap", "ar", "credit"]).run_validation(
-            request.data.get("source_type")
+            data.get("source_type")
         )
-        key = serializers.UUIDField().run_validation(request.data.get("source_id"))
+        key = serializers.UUIDField().run_validation(data.get("source_id"))
         require(
-            set(request.data) == {"source_type", "source_id"},
+            set(data) == {"source_type", "source_id"},
             "Supply source identity only.",
         )
         permission(request, "tax_register", "view")
@@ -566,6 +610,7 @@ class TaxRegister(FinanceScopedView):
             TypeError,
             ValueError,
             AttributeError,
+            ArithmeticError,
         ) as exc:
             reason = (
                 str(exc.detail[0])
@@ -594,3 +639,65 @@ class TaxRegister(FinanceScopedView):
         return api_success(
             {"id": str(snap.pk), "replayed": False}, request=request, status=201
         )
+
+
+def posting_lines(invoice_row, side, mapping):
+    """Only use explicitly released pairs. Never infer the tax side from its label."""
+    from types import SimpleNamespace
+    from .models import FinancePostingMapping
+    from .policy_bindings import mapping_authorized
+
+    key = "ar" if side == "receivable" else "ap"
+    hospital = invoice_row.hospital_id
+    snapshot = FinanceTaxSnapshot.objects.filter(hospital_id=hospital, source_type=key,
+        source_id=invoice_row.pk).first()
+    current = released_values(hospital, "tax_inputs").get(key, {}).get(str(invoice_row.pk))
+    if current is not None and not isinstance(current, dict):
+        raise ValidationError("Invalid tax source configuration.")
+    if not snapshot and invoice_row.source_system == "FR-BIL":
+        from apps.billing.models import Invoice
+
+        bill = Invoice.objects.filter(pk=invoice_row.source_reference, hospital_id=hospital).first()
+        if not bill:
+            raise ValidationError("Missing Billing source.")
+        if bill.tax_amount or any(Decimal(str((bill.pricing_snapshot or {}).get(k) or "0"))
+                                  for k in ("withheld", "reverse_tax")):
+            raise ValidationError("Register Billing tax components before posting.")
+    if current is not None and not snapshot:
+        raise ValidationError("Register the approved tax source before posting.")
+    if snapshot:
+        require(current and {**current, "currency": invoice_row.currency} == snapshot.inputs,
+                "Tax evidence changed. Reconcile the original snapshot before posting.")
+        require(reconciliation(snapshot)[0] == "MATCH", "Tax source differs from the invoice.")
+    pairs = snapshot.inputs.get("posting_splits") if snapshot else None
+    lines = []
+    if pairs is None:
+        pairs = [{"component": mapping.component, "amount": str(invoice_row.amount)}]
+    require(isinstance(pairs, list) and 0 < len(pairs) <= 1000, "Invalid posting components.")
+    total = Decimal("0.00")
+    for pair in pairs:
+        require(isinstance(pair, dict) and set(pair) == {"component", "amount"}
+                and isinstance(pair["component"], str), "An explicit posting component is required.")
+        value = number(pair["amount"])
+        require(value > 0 and value == value.quantize(Decimal("0.01")), "Invalid split amount.")
+        candidates = list(FinancePostingMapping.objects.select_related("debit_account", "credit_account")
+            .filter(hospital_id=hospital, source_system="FR-FIN", component=pair["component"],
+                    is_active=True)[:2])
+        require(len(candidates) == 1 and mapping_authorized(candidates[0], invoice_row.invoice_date),
+                "Missing or ambiguous approved posting component.")
+        pair_mapping = candidates[0]
+        require((pair_mapping.debit_account_id == mapping.debit_account_id if key == "ar"
+                 else pair_mapping.credit_account_id == mapping.credit_account_id),
+                "Every split must preserve the approved subledger control account.")
+        total += value
+        lines.extend([
+            {"account_id": pair_mapping.debit_account_id, "debit": value, "credit": Decimal("0.00")},
+            {"account_id": pair_mapping.credit_account_id, "debit": Decimal("0.00"), "credit": value},
+        ])
+    require(total == invoice_row.amount, "Components do not match the document total.")
+    if snapshot and (snapshot.inputs.get("gl_components") is not None
+                     or Decimal(snapshot.result["gst"]) or Decimal(snapshot.result["withheld"])):
+        require(component_check([SimpleNamespace(**line) for line in lines], snapshot.result,
+                                snapshot.inputs.get("gl_components")) == "COMPONENTS_MATCH",
+                "Tax component amounts or account directions do not reconcile.")
+    return lines

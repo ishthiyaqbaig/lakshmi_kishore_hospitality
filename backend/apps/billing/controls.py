@@ -20,6 +20,7 @@ from .models import BillingRelease
 
 
 GROUPS = {
+    "consolidations": ("patient", "charges", "from", "until"),
     "settlement_offsets": ("claim", "invoice", "journal", "payer_evidence", "version", "decision", "currency", "amount"),
     "claim_resolutions": ("invoice", "version", "decision", "claim", "reason", "currency", "amount"),
     "tax_bindings": ("approval_reference", "jurisdiction", "category", "contract", "tax_code", "hsn_sac_required"),

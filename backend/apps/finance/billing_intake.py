@@ -4,7 +4,7 @@ import json
 import uuid
 from decimal import Decimal, InvalidOperation
 
-from django.conf import settings
+from .configuration import binding as released_values
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -254,7 +254,7 @@ def journal_plan(hospital, key):
     event = get_object_or_404(events(hospital).select_for_update(), event_id=key)
     receipt = get_object_or_404(IntegrationInbox, event_id=key, consumer_name=CONSUMER,
                                 status="processed", payload__hospital_id=str(hospital))
-    terms = settings.FINANCE_BILLING_JOURNALS.get(str(hospital), {}).get(str(key))
+    terms = released_values(hospital, "billing_journals").get(str(key))
     data = event.payload
     if (event.event_type not in (PAY, REFUND, BALANCE, COLLECT, PAYOUT) or receipt.payload_sha256 != digest(event)
             or not isinstance(terms, dict) or terms.get("approved") is not True
@@ -415,3 +415,144 @@ def allocated_payment(event, hospital):
         voucher__hospital_id=hospital, voucher__reference_number=event.payload["receipt"],
         voucher__journal_entry__status="posted", amount=payment.amount - sum(r.amount for r in refunds),
     ).exclude(voucher__journal_entry__reversal_entry__status="posted").exists()
+
+
+def posted_effects(rows, as_of=None, statement=None):
+    """Net only acknowledged event journals against the original posted AR control.
+
+    Voucher-backed receipts and refunds already contribute through net allocations.
+    Resolve historical cutoffs without rewriting the original invoice amount.
+    """
+    from collections import defaultdict
+    from .models import JournalEntry, JournalLine, ReceivableInvoice
+
+    results = defaultdict(Decimal)
+    sources = {row.source_reference: row for row in rows if isinstance(row, ReceivableInvoice)
+               and row.source_system == "FR-BIL" and row.journal_entry_id and row.status != "cancelled"}
+    if not sources:
+        return results
+    hospital = next(iter(sources.values())).hospital_id
+    if any(row.hospital_id != hospital for row in sources.values()):
+        raise ValidationError("Receivables must belong to one hospital.")
+    controls = defaultdict(set)
+    for entry, account in JournalLine.objects.filter(
+            entry_id__in=[r.journal_entry_id for r in sources.values()], entry__hospital_id=hospital,
+            entry__status="posted", account__hospital_id=hospital, debit__gt=0
+    ).values_list("entry_id", "account_id"):
+        controls[entry].add(account)
+    candidates = events(hospital).filter(event_type__in=[BALANCE, PAY, REFUND],
+        payload__invoice_id__in=list(sources))
+    accepted = dict(IntegrationInbox.objects.filter(consumer_name=CONSUMER,
+        payload__hospital_id=str(hospital), status="processed", event_id__in=candidates.values("event_id")
+    ).values_list("event_id", "payload_sha256"))
+    verified = {str(e.event_id): e for e in candidates if accepted.get(e.event_id) == digest(e)}
+    entries = JournalEntry.objects.filter(hospital_id=hospital, status="posted",
+        source_system="FR-FIN-BILLING", source_reference__in=list(verified))
+    if as_of:
+        entries = entries.filter(entry_date__lte=as_of)
+    posted = {entry.source_reference: entry for entry in
+              entries.select_related("reversal_entry").prefetch_related("lines")}
+    for reference, entry in posted.items():
+        event = verified[reference]
+        row = sources[event.payload["invoice_id"]]
+        if event.event_type == REFUND and event.payload.get("original_event") not in posted:
+            continue
+        accounts = controls[row.journal_entry_id]
+        if (len(accounts) != 1 or event.payload.get("currency") != row.currency
+                or not entry.total_debit == entry.total_credit == Decimal(event.payload["amount"])):
+            continue
+        delta = sum((line.debit - line.credit for line in entry.lines.all()
+                     if line.account_id in accounts), Decimal("0.00"))
+        if not delta:
+            continue
+        reversal = getattr(entry, "reversal_entry", None)
+        movements = [(entry, delta)]
+        if (reversal and reversal.status == "posted" and reversal.hospital_id == hospital
+                and (not as_of or reversal.entry_date <= as_of)):
+            movements.append((reversal, -delta))
+        for movement, value in movements:
+            results[row.pk] += value
+            if statement is not None:
+                statement.append({"date": movement.entry_date, "type": "billing_adjustment",
+                    "reference": movement.entry_number, "description": row.invoice_number,
+                    "debit": max(value, Decimal("0.00")), "credit": max(-value, Decimal("0.00")),
+                    "amount": abs(value)})
+    return results
+
+
+def recognized_amount(row):
+    return row.amount + posted_effects([row])[row.pk]
+
+
+def sync_recognition(entry, actor):
+    from django.db.models import Sum
+    from .models import ReceivableInvoice, SubledgerAllocation
+
+    source = entry.reversal_of if entry.reversal_of_id else entry
+    if source.source_system == "FR-FIN-BILLING":
+        event = get_object_or_404(events(entry.hospital_id), event_id=source.source_reference)
+        key = event.payload["invoice_id"]
+    elif entry.source_system == "FR-FIN-SUBLEDGER":
+        key = ReceivableInvoice.objects.filter(hospital_id=entry.hospital_id,
+            journal_entry=entry, source_system="FR-BIL").values_list("source_reference", flat=True).first()
+    else:
+        return
+    if not key:
+        return
+    row = ReceivableInvoice.objects.select_for_update().filter(hospital_id=entry.hospital_id,
+        source_system="FR-BIL", source_reference=key, journal_entry__status="posted").exclude(
+        status="cancelled").first()
+    if not row:
+        return
+    allocated = SubledgerAllocation.objects.filter(hospital_id=row.hospital_id, receivable_invoice=row,
+        voucher__hospital_id=row.hospital_id, voucher__status="posted", reversed_at=None,
+        voucher__journal_entry__status="posted").exclude(voucher__journal_entry__reversal_entry__status="posted"
+        ).aggregate(amount=Sum("amount", default=Decimal("0.00")))["amount"]
+    due = recognized_amount(row) - allocated
+    if due < 0:
+        raise ValidationError("Reconcile excess allocations or refunds before posting.")
+    status = "paid" if not due else "partial" if due < row.amount else "posted"
+    if status != row.status:
+        row.status = status
+        row.updated_by_id = actor.pk
+        row.save(update_fields=["status", "updated_by_id", "updated_at"])
+
+
+def posted_voucher_refunds(voucher, cutoff=None):
+    """A returned receipt is no longer available as unallocated patient credit."""
+    from datetime import date
+    from .models import JournalEntry
+
+    zero = Decimal("0.00")
+    if voucher.voucher_type != "receipt" or not voucher.reference_number:
+        return zero
+    hospital = voucher.hospital_id
+    source = events(hospital).filter(event_type=PAY, payload__receipt=voucher.reference_number).first()
+    if not source or source.payload.get("currency") is None:
+        return zero
+    if not IntegrationInbox.objects.filter(consumer_name=CONSUMER, event_id=source.event_id,
+            payload__hospital_id=str(hospital), status="processed", payload_sha256=digest(source)).exists():
+        return zero
+    if cutoff and isinstance(cutoff, str):
+        cutoff = date.fromisoformat(cutoff)
+    returns = events(hospital).filter(event_type=REFUND, payload__original_event=str(source.event_id),
+        payload__invoice_id=source.payload["invoice_id"], payload__currency=source.payload["currency"])
+    total = zero
+    for event in returns:
+        if not IntegrationInbox.objects.filter(consumer_name=CONSUMER, event_id=event.event_id,
+                payload__hospital_id=str(hospital), status="processed", payload_sha256=digest(event)).exists():
+            continue
+        matches = JournalEntry.objects.filter(hospital_id=hospital, source_system="FR-FIN-BILLING",
+            source_reference=str(event.event_id), status="posted",
+            total_debit=event.payload["amount"], total_credit=event.payload["amount"])
+        if cutoff:
+            matches = matches.filter(entry_date__lte=cutoff).exclude(
+                reversal_entry__status="posted", reversal_entry__entry_date__lte=cutoff)
+        else:
+            matches = matches.exclude(reversal_entry__status="posted")
+        for entry in matches:
+            total += sum((line.debit - line.credit for line in entry.lines.filter(
+                account_id=voucher.credit_account_id, account__hospital_id=hospital)), zero)
+    if not zero <= total <= voucher.amount:
+        raise ValidationError("Receipt refund postings require review.")
+    return total

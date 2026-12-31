@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import source_reversals, corrections, governance, payable_support, payouts, reviews, tax_register
+from . import sync, source_reversals, corrections, governance, payable_support, payouts, reviews, tax_register
 from .views import (
     BalanceSheetView,
     CashFlowMovementView,
@@ -103,6 +103,8 @@ urlpatterns = [
     path("payables/<uuid:pk>/documents/", payable_support.DocumentsView.as_view()),
     path("payables/<uuid:pk>/documents/<uuid:document_id>/download/", payable_support.DownloadView.as_view()),
     path("payables/<uuid:pk>/documents/<uuid:document_id>/rescan/", payable_support.RescanView.as_view()),
+    path("settlement-retry/", sync.SettlementRetry.as_view()),
+    path("billing-sync/", sync.BillingSync.as_view()),
     path("release-catalog/", reviews.ReleaseCatalog.as_view()),
     path("policy-proposals/", reviews.PolicyView.as_view()),
     path("policy-proposals/<uuid:pk>/decisions/", governance.PolicyDecision.as_view()),
