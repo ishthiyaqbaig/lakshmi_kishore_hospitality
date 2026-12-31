@@ -25,9 +25,13 @@ from apps.common.queries import (
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission, check_portal_permission
-from apps.integration.models import IntegrationInbox
+from apps.integration.models import IntegrationInbox, IntegrationOutbox
 
-from .access import billing_permission_department, rejected_inbox_for_hospital, request_hospital_id
+from .access import (
+    billing_permission_department,
+    rejected_inbox_for_hospital,
+    request_hospital_id,
+)
 from .models import (
     BillingChargeRequest,
     BillingChargeStatus,
@@ -538,6 +542,7 @@ class BillingInvoiceListCreateView(APIView):
                     patient_id=data["patient_id"],
                     invoice_type=data["invoice_type"],
                     charge_request_ids=data["charge_request_ids"],
+                    consolidation_reason=data.get("consolidation_reason", ""),
                     actor_user=request.user,
                     hospital_id=hospital_id,
                     encounter_id=data.get("encounter_id"),
@@ -601,6 +606,136 @@ class BillingInvoiceDetailView(APIView):
             resource_id=invoice.id,
         )
         return api_success(InvoiceDetailSerializer(invoice).data, request=request)
+
+
+class BillingInvoiceFinanceHandoffView(APIView):
+    """Read-only status for the versioned source event; never claims GL posting."""
+
+    permission_classes = [PortalPermission]
+    required_permissions = [("FR-BIL", "invoice", PermissionAction.VIEW)]
+    allowed_workspaces = ("billing", "finance", "management")
+    allowed_role_codes = ("R-10", "R-11", "R-15")
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "Invoice"
+
+    @extend_schema(
+        summary="Get Billing-to-Finance event handoff status",
+        responses={200: dict, 401: dict, 403: dict, 404: dict},
+        tags=["Billing"],
+    )
+    def get(self, request, invoice_id):
+        hospital_id = request_hospital_id(request)
+        invoice = Invoice.objects.filter(
+            id=invoice_id, hospital_id=hospital_id
+        ).first()
+        if invoice is None:
+            _billing_resource_not_found(
+                request, resource_type="Invoice", resource_id=invoice_id
+            )
+        event = (
+            IntegrationOutbox.objects.filter(
+                event_type="billing.invoice.finalized.v1",
+                aggregate_type="billing_invoice",
+                aggregate_id=invoice.id,
+                payload__hospital_id=str(hospital_id),
+            )
+            .order_by("-occurred_at")
+            .first()
+        )
+        if event is None:
+            result = {
+                "invoice_id": str(invoice.id),
+                "event": None,
+                "state": "not_emitted",
+                "finance_acknowledged": False,
+                "message": (
+                    "No Finance event exists because the invoice is not finalized."
+                    if invoice.status == InvoiceStatus.DRAFT
+                    else "No Billing-to-Finance event was recorded for this invoice."
+                ),
+            }
+        else:
+            source_record = event.payload.get("source_record")
+            if not isinstance(source_record, dict):
+                source_record = {}
+            result = {
+                "invoice_id": str(invoice.id),
+                "event": {
+                    "event_id": str(event.event_id),
+                    "event_type": event.event_type,
+                    "schema_version": event.schema_version,
+                    "source_invoice_version": source_record.get("invoice_version"),
+                    "status": event.status,
+                    "last_error_code": event.last_error_code or None,
+                    "occurred_at": event.occurred_at,
+                    "published_at": event.published_at,
+                },
+                "state": event.status,
+                # Outbox publication alone does not prove that Finance posted a
+                # journal. The current event contract has no durable journal ack.
+                "finance_acknowledged": False,
+                "message": (
+                    "The source event was published, but no Finance journal acknowledgement is recorded."
+                    if event.status == "published"
+                    else "Awaiting authorized Finance receivable import."
+                ),
+            }
+        from apps.finance.models import ReceivableInvoice
+
+        matches = list(ReceivableInvoice.objects.filter(
+            hospital_id=hospital_id, debtor__hospital_id=hospital_id,
+            source_system="FR-BIL", source_reference=str(invoice.pk),
+        ).select_related("journal_entry")[:2])
+        ledger = "unmatched"
+        if matches:
+            ledger = "mismatch"
+            ar = matches[0]
+            if (len(matches) == 1 and ar.invoice_number == invoice.invoice_number
+                    and ar.amount == invoice.net_amount and ar.currency == invoice.currency):
+                ledger = "receivable_recorded"
+                journal = ar.journal_entry
+                if journal:
+                    ledger = "journal_unverified"
+                    if (journal.hospital_id == hospital_id and journal.status == "posted"
+                            and journal.posted_at and not journal.reversal_of_id
+                            and journal.source_system == "FR-FIN-SUBLEDGER"
+                            and journal.source_reference == str(ar.pk)
+                            and journal.total_debit == journal.total_credit == ar.amount
+                            and ar.status in ("posted", "partial", "paid", "overdue", "cancelled")):
+                        ledger = "original_journal_matched"
+                        if type(journal).objects.filter(
+                            hospital_id=hospital_id, reversal_of=journal, status="posted"
+                        ).exists():
+                            ledger = "journal_reversed"
+                        elif ar.status == "cancelled":
+                            ledger = "mismatch"
+                        elif not journal.approved_at and not IntegrationInbox.objects.filter(
+                            consumer_name="billing.finance.journal.v1", status="processed",
+                            payload__hospital_id=str(hospital_id), payload__invoice_id=str(invoice.pk),
+                            payload__journal_id=str(journal.pk), payload__state="posted",
+                        ).exists():
+                            ledger = "journal_unverified"
+        result["ledger_match"] = ledger
+        result["balance_review_required"] = invoice.balance_entries.filter(
+            hospital_id=hospital_id, decision="approved"
+        ).exists()
+        if event and len(matches) == 1 and ledger != "mismatch":
+            result["finance_acknowledged"] = IntegrationInbox.objects.filter(
+                consumer_name="finance.billing.receivable.v1", event_id=event.event_id,
+                status="processed", payload__hospital_id=str(hospital_id),
+                payload__invoice_id=str(invoice.pk), payload__receivable_id=str(matches[0].pk),
+            ).exists()
+            result["message"] = (
+                "Finance acknowledged receivable intake. Check journal status separately."
+                if result["finance_acknowledged"] else "Finance intake has no recorded acknowledgement."
+            )
+        _audit_billing_read(
+            request,
+            action="billing.invoice.finance_handoff_viewed",
+            resource_type="Invoice",
+            resource_id=invoice.id,
+        )
+        return api_success(result, request=request)
 
 
 class BillingInvoiceHistoryView(APIView):
@@ -798,6 +933,7 @@ class BillingInvoiceItemListCreateView(APIView):
                 item = add_charge_to_draft_invoice(
                     invoice_id=invoice_id,
                     charge_request_id=serializer.validated_data["charge_request_id"],
+                    consolidation_reason=serializer.validated_data.get("consolidation_reason", ""),
                     actor_user=request.user,
                     hospital_id=hospital_id,
                     request=request,
@@ -878,6 +1014,7 @@ class BillingInvoiceFinalizeView(APIView):
             serializer = InvoiceFinalizeSerializer(data=raw_payload)
             serializer.is_valid(raise_exception=True)
             invoice = finalize_invoice(
+                pricing_revision=serializer.validated_data.get("pricing_revision"),
                 invoice_id=invoice_id,
                 actor_user=request.user,
                 hospital_id=hospital_id,
@@ -1034,3 +1171,152 @@ class BillingInvoicePdfView(APIView):
         response["Content-Disposition"] = f'{disposition}; filename="{invoice.invoice_number}.pdf"'
         response["Cache-Control"] = "no-store"
         return response
+
+
+class BillingPackageListCreateView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {
+        "GET": [("FR-BIL", "invoice", PermissionAction.VIEW)],
+        "POST": [("FR-BIL", "invoice", PermissionAction.CREATE)],
+    }
+    allowed_workspaces_map = {"GET": ("billing", "finance", "management"), "POST": ("billing", "administration")}
+    allowed_role_codes_map = {"GET": ("R-10", "R-11", "R-15"), "POST": ("R-10", "R-01")}
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "BillingPackage"
+
+    def get(self, request):
+        from .models import BillingPackage
+        from .serializers import BillingPackageSerializer
+
+        hospital_id = request_hospital_id(request)
+        qs = BillingPackage.objects.filter(hospital_id=hospital_id).order_by("code")
+        return api_success(BillingPackageSerializer(qs, many=True).data, request=request)
+
+    def post(self, request):
+        from .models import BillingPackage
+        from .serializers import BillingPackageSerializer
+
+        hospital_id = request_hospital_id(request)
+        serializer = BillingPackageSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        v = serializer.validated_data
+        pkg = BillingPackage.objects.create(
+            hospital_id=hospital_id,
+            code=v["code"].strip(),
+            name=v["name"].strip(),
+            department_id=request.data.get("department_id"),
+            package_price=v["package_price"],
+            tax_code=v.get("tax_code", ""),
+            effective_from=v["effective_from"],
+            effective_to=v.get("effective_to"),
+            is_active=v.get("is_active", True),
+            is_hospital_approved=False,
+        )
+        return api_success(BillingPackageSerializer(pkg).data, request=request, status=201)
+
+
+class BillingPackageApproveView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-BIL", "invoice", PermissionAction.UPDATE)]}
+    allowed_workspaces = ("billing", "administration")
+    allowed_role_codes = ("R-01", "R-10")
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "BillingPackage"
+
+    def post(self, request, package_id):
+        from .serializers import BillingPackageSerializer
+        from .services import approve_billing_package
+
+        pkg = approve_billing_package(
+            hospital_id=request_hospital_id(request),
+            package_id=package_id,
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(BillingPackageSerializer(pkg).data, request=request)
+
+
+class BillingInvoiceApplyPackageView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-BIL", "invoice", PermissionAction.UPDATE)]}
+    allowed_workspaces = ("billing",)
+    allowed_role_codes = ("R-10",)
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "Invoice"
+
+    def post(self, request, invoice_id):
+        from .services import apply_billing_package_to_invoice
+
+        package_id = request.data.get("package_id")
+        if not package_id:
+            raise NextCareApiError(code="VALIDATION_ERROR", message="package_id is required.", status_code=400)
+        inv = apply_billing_package_to_invoice(
+            hospital_id=request_hospital_id(request),
+            invoice_id=invoice_id,
+            package_id=package_id,
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(InvoiceDetailSerializer(inv).data, request=request)
+
+
+class BillingAdjustmentNoteListCreateView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {
+        "GET": [("FR-BIL", "invoice", PermissionAction.VIEW)],
+        "POST": [("FR-BIL", "invoice", PermissionAction.UPDATE)],
+    }
+    allowed_workspaces_map = {"GET": ("billing", "finance", "management"), "POST": ("billing",)}
+    allowed_role_codes_map = {"GET": ("R-10", "R-11", "R-15"), "POST": ("R-10",)}
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "BillingAdjustmentNote"
+
+    def get(self, request, invoice_id):
+        from .models import BillingAdjustmentNote
+        from .serializers import BillingAdjustmentNoteSerializer
+
+        qs = BillingAdjustmentNote.objects.filter(
+            hospital_id=request_hospital_id(request), invoice_id=invoice_id
+        ).order_by("-created_at")
+        return api_success(BillingAdjustmentNoteSerializer(qs, many=True).data, request=request)
+
+    def post(self, request, invoice_id):
+        from .serializers import (
+            BillingAdjustmentNoteCreateSerializer,
+            BillingAdjustmentNoteSerializer,
+        )
+        from .services import create_adjustment_note
+
+        serializer = BillingAdjustmentNoteCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        note = create_adjustment_note(
+            hospital_id=request_hospital_id(request),
+            invoice_id=invoice_id,
+            note_type=serializer.validated_data["note_type"],
+            amount=serializer.validated_data["amount"],
+            reason=serializer.validated_data["reason"],
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(BillingAdjustmentNoteSerializer(note).data, request=request, status=201)
+
+
+class BillingAdjustmentNoteApproveView(APIView):
+    permission_classes = [PortalPermission]
+    permission_map = {"POST": [("FR-BIL", "invoice", PermissionAction.UPDATE)]}
+    allowed_workspaces = ("billing", "finance")
+    allowed_role_codes = ("R-10", "R-11")
+    audit_module_code = "FR-BIL"
+    audit_resource_type = "BillingAdjustmentNote"
+
+    def post(self, request, note_id):
+        from .serializers import BillingAdjustmentNoteSerializer
+        from .services import approve_adjustment_note
+
+        note = approve_adjustment_note(
+            hospital_id=request_hospital_id(request),
+            note_id=note_id,
+            actor_user=request.user,
+            request=request,
+        )
+        return api_success(BillingAdjustmentNoteSerializer(note).data, request=request)

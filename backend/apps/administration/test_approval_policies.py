@@ -1,15 +1,27 @@
 import uuid
 from types import SimpleNamespace
+
 import pytest
 from django.utils import timezone
-from rest_framework.test import APIClient
 from rest_framework.exceptions import PermissionDenied
-from apps.iam.models import Permission, RolePermission, ScopeType, User, UserRole, WorkspaceGrant
-from apps.iam.test_security_integration import iam_fixture, iam_admin_client
-from apps.administration.models import HospitalProfile, Department
+from rest_framework.test import APIClient
+
 from apps.administration.approval_models import DepartmentalApprovalVersion
+from apps.administration.models import Department, HospitalProfile
+from apps.iam.models import (
+    Permission,
+    RolePermission,
+    ScopeType,
+    User,
+    UserRole,
+    WorkspaceGrant,
+)
 from apps.procurement.models import PurchaseRequisition, RequisitionStatus
-from apps.procurement.services import approve_record, resolve_active_approved_policy, ProcurementPolicyPending
+from apps.procurement.services import (
+    ProcurementPolicyPending,
+    approve_record,
+    resolve_active_approved_policy,
+)
 
 
 @pytest.mark.django_db
@@ -92,3 +104,27 @@ def test_managed_purchase_policy_lifecycle_and_domain_consumption(iam_fixture, i
         "workspace_slug": "administration"}, format="json").status_code == 200
     assert outside.get(path).json()["data"]["versions"] == []
     assert outside.post(path + second_version + "/activate/").status_code == 404
+
+
+
+@pytest.mark.django_db
+def test_approval_policy_transition_denies_view_only_user(iam_fixture, iam_admin_client):
+    """GOV-035: ApprovalPolicyTransitionView must reject view-only users at the view layer."""
+    fx = iam_fixture
+    grant = fx["grant_admin"]
+    grant.user_role.department = fx["dept_rec"]
+    grant.user_role.save(update_fields=["department"])
+    for module, resource, action in (
+        ("FR-ADM", "master_data", "view"),
+        ("FR-PRO", "approval_policies", "view"),
+    ):
+        p, _ = Permission.objects.get_or_create(
+            module_code=module, resource_code=resource, action=action
+        )
+        RolePermission.objects.get_or_create(
+            role=grant.user_role.role, permission=p, scope_type=ScopeType.HOSPITAL
+        )
+    resp = iam_admin_client.post(
+        f"/api/v1/admin/approval-policies/{uuid.uuid4()}/activate/"
+    )
+    assert resp.status_code == 403

@@ -399,9 +399,10 @@ def _active_schedules_for_doctor_on_date(
 
 
 def _assert_department_open_for_date(*, department: Department, ist_date: date) -> None:
+    from django.db import connection
+
     from apps.administration.closure_models import OperationalClosure
     from apps.administration.models import HospitalProfile
-    from django.db import connection
 
     if connection.in_atomic_block:
         HospitalProfile.objects.select_for_update().get(id=department.hospital_id)

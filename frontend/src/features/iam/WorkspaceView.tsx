@@ -260,6 +260,7 @@ export function WorkspaceView({
       onNavigatePath={(targetPath) => navigate(targetPath)}
       activeModuleCode={isModuleRoute ? selectedModule?.code : undefined}
       activeTab={safeActiveTab}
+      pageTitle={portal.slug === "supply-chain" && safeActiveTab === "Purchase orders" ? "Procurement" : undefined}
       onSelectTab={handleSelectTab}
       additionalTabs={additionalTabs}
       grants={grants}

@@ -8,10 +8,9 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .test_security_integration import iam_fixture, iam_admin_client
-from .mfa import seal, totp, check_totp
+from .mfa import check_totp, seal, totp
 from .models import MfaDevice, PasswordRecoveryChallenge
-from .services import verify_password_recovery, PasswordRecoveryError
+from .services import PasswordRecoveryError, verify_password_recovery
 
 
 @pytest.mark.db
@@ -57,8 +56,9 @@ def test_recovery_requires_possession_and_invalidates_changed_contact(iam_fixtur
 
 @pytest.mark.db
 def test_recovery_failed_attempts_are_persisted(iam_fixture):
-    from django.contrib.auth.hashers import make_password
     from datetime import timedelta
+
+    from django.contrib.auth.hashers import make_password
     challenge = PasswordRecoveryChallenge.objects.create(user=iam_fixture["rec_user"], channel="email",
         secret_hash=make_password("correct"), expires_at=timezone.now() + timedelta(minutes=15))
     for _ in range(5):
@@ -96,6 +96,7 @@ def test_enrollment_recovery_codes_and_admin_reset_require_step_up(iam_fixture, 
 @pytest.mark.db
 def test_login_lockout_is_temporary_and_admin_unlock_is_audited(iam_fixture, iam_admin_client):
     from datetime import timedelta
+
     from apps.audit.models import AuditEvent
     user = iam_fixture["rec_user"]
     client = APIClient()

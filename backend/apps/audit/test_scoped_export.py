@@ -1,8 +1,8 @@
 import pytest
+
 from apps.administration.models import HospitalProfile
 from apps.audit.models import AuditEvent
-from apps.iam.models import Permission, RolePermission, PermissionAction, ScopeType
-from apps.iam.test_security_integration import iam_fixture, iam_admin_client
+from apps.iam.models import Permission, PermissionAction, RolePermission, ScopeType
 
 
 @pytest.mark.db

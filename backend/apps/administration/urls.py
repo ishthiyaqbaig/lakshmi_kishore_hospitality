@@ -1,8 +1,12 @@
 from django.urls import path
-from .closure_views import ClosureView
-from .approval_views import ApprovalPolicyView, ApprovalPolicyTransitionView
-from .presentation_views import PresentationView, PresentationPreviewView, CurrentBrandingView
 
+from .approval_views import ApprovalPolicyTransitionView, ApprovalPolicyView
+from .closure_views import ClosureView
+from .presentation_views import (
+    CurrentBrandingView,
+    PresentationPreviewView,
+    PresentationView,
+)
 from .views import (
     DepartmentDetailPatchView,
     DepartmentListCreateView,

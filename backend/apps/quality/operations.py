@@ -1,21 +1,29 @@
 """Quality-owned operational discovery, protected history and report adapters."""
 from django.db.models import Q
 from django.http import HttpResponse
-from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.views import APIView
-from apps.common.responses import api_success
-from apps.common.queries import paginate_queryset
-from apps.common.audit import record_audit_event
-from apps.audit.models import AuditOutcome
-from apps.iam.models import PermissionAction, User, IdentityType, AccountState
-from apps.iam.services import has_scoped_permission
+
 from apps.administration.models import Department
-from . import services as svc, serializers as ser, views as existing
+from apps.audit.models import AuditOutcome
+from apps.common.audit import record_audit_event
+from apps.common.queries import paginate_queryset
+from apps.common.responses import api_success
+from apps.iam.models import AccountState, IdentityType, PermissionAction, User
+from apps.iam.services import has_scoped_permission
+
+from . import serializers as ser
+from . import services as svc
+from . import views as existing
 from .models import QualityStatusHistory
-from .permissions import QualityPortalPermission, QLT_READ_WORKSPACES, QLT_READ_ROLE_CODES
+from .permissions import (
+    QLT_READ_ROLE_CODES,
+    QLT_READ_WORKSPACES,
+    QualityPortalPermission,
+)
 
 RESOURCES = {
     "incidents": ("incident", svc.list_incidents_queryset, ser.QualityIncidentSerializer),
@@ -76,7 +84,7 @@ class QualityOperationalMetadataView(APIView):
             workspaces = getattr(view, "allowed_workspaces_map", {}).get("POST", getattr(view, "allowed_workspaces", ("quality", "administration", "management")))
             if actor.role_code in roles and actor.workspace_slug in workspaces and any(has_scoped_permission(actor.user, actor.grant, module_code=m, resource_code=r, action=a, department_id=actor.department_id) for m, r, a in permissions):
                 forms[name] = [field_contract(n, f) for n, f in serializer().fields.items()]
-        from .workflows import QualityReviewInput, QualityInvestigationInput
+        from .workflows import QualityInvestigationInput, QualityReviewInput
         for name, code, action, serializer in [("incidents/start", "incident", PermissionAction.UPDATE, QualityReviewInput), ("incidents/review", "incident", PermissionAction.APPROVE, QualityReviewInput), ("grievances/investigate", "grievance", PermissionAction.UPDATE, QualityInvestigationInput), ("checklists/runs/complete", "audit_checklist", PermissionAction.APPROVE, QualityReviewInput)]:
             if has_scoped_permission(actor.user,actor.grant,module_code="FR-QLT",resource_code=code,action=action,department_id=actor.department_id):
                 forms[name]=[field_contract(n,f) for n,f in serializer().fields.items()]
@@ -152,16 +160,55 @@ class QualityFeedbackSerializer(serializers.Serializer):
     submitted_at = serializers.DateTimeField()
     patient_id = serializers.UUIDField()
     encounter_id = serializers.UUIDField(allow_null=True)
+    linked_grievance_id = serializers.SerializerMethodField()
+    linked_grievance_number = serializers.SerializerMethodField()
+    linked_grievance_status = serializers.SerializerMethodField()
+
+    def _linked_grievance(self, obj):
+        cache = self.context.setdefault("_grievance_cache", {})
+        if obj.id not in cache:
+            from .models import QualityGrievance
+
+            cache[obj.id] = (
+                QualityGrievance.objects.filter(source_portal_feedback_id=obj.id)
+                .only("id", "grievance_number", "status")
+                .first()
+            )
+        return cache[obj.id]
+
+    def get_linked_grievance_id(self, obj) -> str | None:
+        g = self._linked_grievance(obj)
+        return str(g.id) if g else None
+
+    def get_linked_grievance_number(self, obj) -> str | None:
+        g = self._linked_grievance(obj)
+        return g.grievance_number if g else None
+
+    def get_linked_grievance_status(self, obj) -> str | None:
+        g = self._linked_grievance(obj)
+        return g.status if g else None
+
+
+class QualityFeedbackCreateSerializer(serializers.Serializer):
+    patient_id = serializers.UUIDField()
+    encounter_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    rating = serializers.IntegerField(min_value=1, max_value=5)
+    category = serializers.CharField(max_length=60)
+    comments = serializers.CharField(max_length=2000, allow_blank=True, default="")
+
 
 class QualityFeedbackView(APIView):
     permission_classes = [QualityPortalPermission]
     allowed_workspaces = ("quality", "administration", "management")
     allowed_role_codes = QLT_READ_ROLE_CODES
-    required_permissions = [("FR-QLT", "grievance", PermissionAction.VIEW)]
+    permission_map = {
+        "GET": [("FR-QLT", "grievance", PermissionAction.VIEW)],
+        "POST": [("FR-QLT", "grievance", PermissionAction.CREATE)],
+    }
 
     @extend_schema(summary="Read authorized canonical Patient Portal feedback for Quality follow-up", responses={200:QualityFeedbackSerializer(many=True)}, tags=["Quality"])
     def get(self,request):
-        actor=svc.resolve_quality_actor_context(request,required_permissions=self.required_permissions)
+        actor=svc.resolve_quality_actor_context(request,required_permissions=[("FR-QLT", "grievance", PermissionAction.VIEW)])
         qs=svc.PatientPortalFeedback.objects.filter(hospital=actor.hospital)
         if not actor.is_hospital_scoped:
             qs=qs.filter(encounter__department_id=actor.department_id) if actor.department_id else qs.none()
@@ -170,3 +217,41 @@ class QualityFeedbackView(APIView):
         if term:=request.query_params.get("search","").strip():
             qs=qs.filter(Q(feedback_number__icontains=term)|Q(comments__icontains=term))
         return paginate_queryset(qs.order_by("-submitted_at","id"),request,QualityFeedbackSerializer)
+
+    @extend_schema(summary="Register patient feedback captured by authorized Quality staff (GOV-018)", request=QualityFeedbackCreateSerializer, responses={201: QualityFeedbackSerializer}, tags=["Quality"])
+    def post(self, request):
+        from django.utils import timezone
+
+        from apps.administration.services import allocate_sequence_number
+        from apps.patients.models import Patient
+
+        actor = svc.resolve_quality_actor_context(request, required_permissions=[("FR-QLT", "grievance", PermissionAction.CREATE)])
+        form = QualityFeedbackCreateSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        patient = Patient.objects.filter(id=data["patient_id"]).first()
+        if patient is None:
+            raise NotFound("Patient not found.")
+        number, _, _ = allocate_sequence_number("POR_FEEDBACK", default_prefix="FB", default_padding=6)
+        obj = svc.PatientPortalFeedback.objects.create(
+            hospital=actor.hospital,
+            patient=patient,
+            encounter_id=data.get("encounter_id"),
+            feedback_number=number,
+            rating=data["rating"],
+            category=data["category"],
+            comments=data.get("comments", ""),
+            submitted_at=timezone.now(),
+        )
+        record_audit_event(
+            request=request,
+            actor_user=actor.user,
+            actor_role_code=actor.role_code,
+            action="qlt.feedback.registered",
+            module_code="FR-QLT",
+            resource_type="PatientPortalFeedback",
+            resource_id=obj.id,
+            outcome=AuditOutcome.SUCCESS,
+            after_snapshot={"feedback_number": obj.feedback_number, "category": obj.category},
+        )
+        return api_success(QualityFeedbackSerializer(obj).data, request=request, status=201)

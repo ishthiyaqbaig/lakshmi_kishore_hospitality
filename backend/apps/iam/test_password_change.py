@@ -1,6 +1,6 @@
 import pytest
+
 from apps.iam.models import UserSession
-from apps.iam.test_security_integration import iam_fixture, iam_admin_client
 
 
 @pytest.mark.db

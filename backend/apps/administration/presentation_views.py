@@ -1,5 +1,4 @@
 import base64
-from io import BytesIO
 from xml.sax.saxutils import escape
 
 from rest_framework import serializers
@@ -9,7 +8,15 @@ from rest_framework.views import APIView
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission
-from .presentation import KINDS, LANGUAGES, resolve_presentation, save_version, validate_text, validate_colors
+
+from .presentation import (
+    KINDS,
+    LANGUAGES,
+    resolve_presentation,
+    save_version,
+    validate_colors,
+    validate_text,
+)
 from .presentation_models import DocumentPresentationVersion
 from .services import active_hospital_for_grant
 

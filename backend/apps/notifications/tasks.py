@@ -1,13 +1,24 @@
 """Recoverable FR-COM delivery worker. Network I/O occurs outside transactions."""
 from datetime import datetime, timedelta
+
 from celery import shared_task
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
 from apps.common.exceptions import NextCareApiError
-from .com_services import _attempt_external_delivery, _resolve_recipient_and_preferences, _is_suppressed_by_preference
-from .models import CommunicationAttempt, CommunicationDispatch, DeliveryStatus, CommunicationChannel
+
+from .com_services import (
+    _attempt_external_delivery,
+    _is_suppressed_by_preference,
+    _resolve_recipient_and_preferences,
+)
+from .models import (
+    CommunicationAttempt,
+    CommunicationChannel,
+    CommunicationDispatch,
+    DeliveryStatus,
+)
 
 
 @shared_task(name="apps.notifications.tasks.process_pending_deliveries", ignore_result=True)
@@ -94,8 +105,8 @@ def process_pending_deliveries(limit=50):
 
 @shared_task(name="apps.notifications.tasks.process_reminders", ignore_result=True)
 def process_reminders():
-    from django.conf import settings
     from apps.administration.models import HospitalProfile
+
     from .reminder_config import reminder_settings
     for hospital in HospitalProfile.objects.filter(is_active=True).iterator():
         cfg = reminder_settings(hospital.id)
@@ -103,13 +114,15 @@ def process_reminders():
 
 
 def _process_reminders_for_hospital(hospital_id, offsets, followup_days, maintenance_days):
+    import uuid
+
     from apps.appointments.models import Appointment, AppointmentStatus
     from apps.appointments.services import _emit_appointment_notification_outbox
+    from apps.assets.models import AssetStatus, MaintenancePlan
     from apps.integration.models import IntegrationOutbox
-    from apps.opd.models import OpdFollowUpPlan, FollowUpPlanStatus
-    from apps.assets.models import MaintenancePlan, AssetStatus
+    from apps.opd.models import FollowUpPlanStatus, OpdFollowUpPlan
+
     from .services import create_notifications_for_users, resolve_scoped_recipients
-    import uuid
 
     now = timezone.now()
     today = timezone.localdate()
@@ -169,9 +182,15 @@ def _process_reminders_for_hospital(hospital_id, offsets, followup_days, mainten
 
 
     if days >= 0:
-        from apps.assets.models import CalibrationRecord, MaintenanceWorkOrder, WorkOrderStatus
-        from .services import notify_asset_alert
         from django.db.models import Exists, OuterRef
+
+        from apps.assets.models import (
+            CalibrationRecord,
+            MaintenanceWorkOrder,
+            WorkOrderStatus,
+        )
+
+        from .services import notify_asset_alert
         newer = CalibrationRecord.objects.filter(asset_id=OuterRef("asset_id"), calibration_date__gt=OuterRef("calibration_date"))
         calibrations = CalibrationRecord.objects.annotate(has_newer=Exists(newer)).filter(
             asset__current_department__hospital_id=hospital_id, has_newer=False, due_date__lte=today + timedelta(days=days), asset__current_department__isnull=False
@@ -193,13 +212,16 @@ def _process_reminders_for_hospital(hospital_id, offsets, followup_days, mainten
 
 @shared_task(name="apps.notifications.tasks.process_announcements", ignore_result=True)
 def process_announcements():
+    import logging
+    import uuid
     from types import SimpleNamespace
-    from apps.iam.services import active_grants_for_user
+
     from apps.audit.models import AuditOutcome
     from apps.common.audit import record_audit_event
-    from .models import AnnouncementStatus, HospitalAnnouncement
+    from apps.iam.services import active_grants_for_user
+
     from .announcement_services import transition
-    import logging, uuid
+    from .models import AnnouncementStatus, HospitalAnnouncement
     now = timezone.now()
     for pk in list(HospitalAnnouncement.objects.filter(status=AnnouncementStatus.PUBLISHED,
             expires_at__lte=now).values_list("pk", flat=True)):

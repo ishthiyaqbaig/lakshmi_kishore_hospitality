@@ -3,6 +3,7 @@ from django.urls import path
 from .views import (
     EmployeeCompensationListCreateView,
     EmployeeDeductionAdvanceListCreateView,
+    EmployeePayrollProfileDetailPatchView,
     EmployeePayrollProfileListCreateView,
     PayrollAccountingBatchListView,
     PayrollEmployeeRecordListView,
@@ -30,6 +31,7 @@ urlpatterns = [
     ),
     path("statutory-configs/", StatutoryConfigurationListCreateView.as_view(), name="prl-statutory"),
     path("profiles/", EmployeePayrollProfileListCreateView.as_view(), name="prl-profiles"),
+    path("profiles/<uuid:profile_id>/", EmployeePayrollProfileDetailPatchView.as_view(), name="prl-profile-detail"),
     path("compensations/", EmployeeCompensationListCreateView.as_view(), name="prl-compensations"),
     path("deductions/", EmployeeDeductionAdvanceListCreateView.as_view(), name="prl-deductions"),
     path("periods/", PayrollPeriodListCreateView.as_view(), name="prl-periods"),

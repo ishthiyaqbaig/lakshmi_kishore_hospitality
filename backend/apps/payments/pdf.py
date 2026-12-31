@@ -17,8 +17,9 @@ def _format_inr(amount: Decimal) -> str:
 
 def render_payment_receipt_pdf(payment: Payment) -> bytes:
     """Render an immutable A4 ReportLab payment receipt using historical transaction snapshots."""
-    from apps.administration.presentation import resolve_presentation
     from django.utils import timezone
+
+    from apps.administration.presentation import resolve_presentation
     hospital = payment.invoice.hospital
     hospital_name, hospital_lines = _resolve_hospital_header(hospital)
     presentation = resolve_presentation(hospital, "branding", at=payment.paid_at or timezone.now())
@@ -101,8 +102,9 @@ def render_payment_receipt_pdf(payment: Payment) -> bytes:
 
 def render_refund_acknowledgement_pdf(refund: Refund) -> bytes:
     """Render an authorized A4 ReportLab refund acknowledgement record."""
-    from apps.administration.presentation import resolve_presentation
     from django.utils import timezone
+
+    from apps.administration.presentation import resolve_presentation
     hospital = refund.invoice.hospital
     hospital_name, hospital_lines = _resolve_hospital_header(hospital)
     presentation = resolve_presentation(hospital, "branding", at=refund.approved_at or refund.requested_at or timezone.now())

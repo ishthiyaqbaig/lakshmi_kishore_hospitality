@@ -662,3 +662,65 @@ def test_prl_blocks_unapproved_leave_and_enforces_self_payslip_isolation():
     assert own_pdf.status_code == 200
     other_pdf = emp2_client.get(f"/api/v1/payroll/records/{rec.id}/payslip.pdf")
     assert other_pdf.status_code == 403
+
+
+
+@pytest.mark.django_db
+def test_payroll_records_payslip_payments_and_register_are_hospital_scoped():
+    """PRL-006/010/011/013: Payroll records, payslips, payments & register must enforce hospital isolation."""
+    _create_prl_context()
+    maker_client = _login_client("prl_maker", "hrms")
+    period = PayrollPeriod.objects.create(
+        code=f"2026-05-{uuid.uuid4().hex[:4]}",
+        name="May 2026",
+        period_year=2026,
+        period_month=5,
+        start_date=date(2026, 5, 1),
+        end_date=date(2026, 5, 31),
+        standard_working_days=31,
+    )
+    run_id = maker_client.post(
+        "/api/v1/payroll/runs/", {"period_id": str(period.id)}, format="json"
+    ).data["data"]["id"]
+    maker_client.post(f"/api/v1/payroll/runs/{run_id}/calculate/", {}, format="json")
+    rec = PayrollEmployeeRecord.objects.filter(payroll_run_id=run_id).first()
+    assert rec is not None
+
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"PRL-H-{uuid.uuid4().hex[:6]}",
+        hospital_name="Foreign Payroll Hospital",
+    )
+    other_dept = Department.objects.create(
+        hospital=other_hospital,
+        code=f"PRL-D-{uuid.uuid4().hex[:6]}",
+        name="Foreign Dept",
+    )
+    other_user = User.objects.create_user(
+        username=f"prl_foreign_{uuid.uuid4().hex[:6]}",
+        email="foreign@lksh.test",
+        password="StrongPass123!",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_staff=True,
+        is_active=True,
+    )
+    maker_role = Role.objects.get(code="PRL_MAKER")
+    hrms_ws = Workspace.objects.get(slug="hrms")
+    ur = UserRole.objects.create(
+        user=other_user,
+        role=maker_role,
+        department=other_dept,
+        valid_from=timezone.now(),
+        assigned_by=other_user,
+    )
+    WorkspaceGrant.objects.create(
+        user_role=ur,
+        workspace=hrms_ws,
+        valid_from=timezone.now(),
+        approved_by=other_user,
+    )
+    foreign_client = _login_client(other_user.username, "StrongPass123!", "hrms")
+    assert foreign_client.get("/api/v1/payroll/records/").json()["data"] == []
+    assert foreign_client.get(f"/api/v1/payroll/records/{rec.id}/payslip.pdf").status_code == 404
+    assert foreign_client.get("/api/v1/payroll/payments/").json()["data"] == []
+    assert foreign_client.get(f"/api/v1/payroll/runs/{run_id}/register.csv").status_code == 404

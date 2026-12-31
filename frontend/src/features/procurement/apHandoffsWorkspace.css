@@ -1,0 +1,21 @@
+.aph-workspace { gap: 18px; }
+.aph-workspace .inv-overview-header { padding: 20px 22px; }
+.aph-workspace .inv-header-title { align-items: center; gap: 14px; }
+.aph-workspace .supplier-directory, .aph-workspace .supplier-editor { padding: 22px; gap: 18px; border-radius: 12px; box-shadow: none; }
+.aph-workspace .inv-request-section-heading { align-items: center; gap: 12px; }
+.aph-workspace .supplier-filter-form { max-width: 440px; }
+.aph-workspace .aph-empty { display: grid; justify-items: center; gap: 8px; padding: 32px 16px; text-align: center; border: 1px dashed var(--nc-line); border-radius: 10px; background: var(--nc-bg); color: var(--nc-muted); }
+.aph-empty-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--nc-card); color: var(--nc-muted); margin-bottom: 3px; }
+.aph-empty strong { color: var(--nc-ink); font-size: 14px; }
+.aph-empty p { font-size: 13px; line-height: 1.5; max-width: 34rem; }
+.aph-register small { display: block; color: var(--nc-muted); }
+.aph-note { margin-top: 14px; color: var(--nc-muted); }
+@media (max-width: 640px) {
+  .aph-workspace .inv-overview-header, .aph-workspace .supplier-directory, .aph-workspace .supplier-editor { padding: 14px; }
+  .aph-register, .aph-register tbody { display: block; width: 100%; min-width: 0; }
+  .aph-register thead { display: none; }
+  .aph-register tbody { display: grid; gap: 12px; }
+  .aph-register tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; border: 1px solid var(--nc-line); border-radius: 10px; padding: 14px; }
+  .aph-register td { display: block; border: 0; padding: 0; overflow-wrap: anywhere; }
+  .aph-register td:first-child, .aph-register td:last-child { grid-column: 1 / -1; }
+}

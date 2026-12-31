@@ -1,8 +1,7 @@
 import os
+from urllib.parse import urlparse
 
 from .base import *  # noqa: F403
-import os
-from urllib.parse import urlparse
 
 if os.environ.get("NEXTCARE_TEST_MODE") != "isolated":
     raise RuntimeError("Test settings require NEXTCARE_TEST_MODE=isolated")
@@ -10,11 +9,24 @@ test_database_url = os.environ.get("TEST_DATABASE_URL")
 if not test_database_url:
     raise RuntimeError("TEST_DATABASE_URL is required; refusing shared or local database fallback")
 parsed = urlparse(test_database_url)
-if parsed.hostname in {"ep-aged-glitter-bimsnodm-pooler.c-5.ap-southeast-1.aws.neon.tech", "localhost", "127.0.0.1"} and parsed.hostname != "postgres-test":
-    raise RuntimeError("TEST_DATABASE_URL must target the dedicated postgres-test service")
-if parsed.hostname != "postgres-test" or (parsed.path or "").lstrip("/") != "nextcare_test":
-    raise RuntimeError("TEST_DATABASE_URL target is not the approved isolated test database")
-DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": "nextcare_test", "USER": "nextcare_test_runner", "PASSWORD": parsed.password or "", "HOST": "postgres-test", "PORT": parsed.port or "5432", "TEST": {"NAME": "nextcare_test_run"}}}
+ci_service = os.environ.get("GITHUB_ACTIONS") == "true" and parsed.hostname == "127.0.0.1"
+if (parsed.hostname != "postgres-test" and not ci_service) or (parsed.path or "").lstrip("/") != "nextcare_test":
+    raise RuntimeError("TEST_DATABASE_URL must target the dedicated isolated test service")
+test_db_hostaddr = os.environ.get("NEXTCARE_TEST_DB_HOSTADDR", "").strip()
+if test_db_hostaddr and test_db_hostaddr not in {"127.0.0.1", "::1"}:
+    raise RuntimeError("NEXTCARE_TEST_DB_HOSTADDR may only select an explicit loopback address")
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": "nextcare_test",
+        "USER": parsed.username or "nextcare_test_runner",
+        "PASSWORD": parsed.password or "",
+        "HOST": parsed.hostname,
+        "PORT": parsed.port or "5432",
+        "TEST": {"NAME": "nextcare_test_run"},
+        "OPTIONS": {"hostaddr": test_db_hostaddr} if test_db_hostaddr else {},
+    }
+}
 
 DEBUG = False
 PASSWORD_HASHERS = [

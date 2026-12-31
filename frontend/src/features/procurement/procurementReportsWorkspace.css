@@ -1,0 +1,23 @@
+.prpt-workspace { gap: 18px; }
+.prpt-workspace .prpt-section { padding: 22px; display: grid; gap: 18px; border-radius: 12px; box-shadow: none; }
+.prpt-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 12px; }
+.prpt-metrics > div { display: grid; gap: 7px; padding: 14px; border: 1px solid var(--nc-line); border-radius: 9px; }
+.prpt-metrics span, .prpt-reconciliation dt { color: var(--nc-muted); font-size: 13px; }
+.prpt-metrics strong { color: var(--nc-ink); font-size: 21px; font-weight: 700; }
+.prpt-reconciliation { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 24px; }
+.prpt-reconciliation > div, .prpt-exports > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--nc-line); }
+.prpt-reconciliation dd { font-weight: 600; color: var(--nc-ink); }
+.prpt-exports > div > div { display: flex; gap: 8px; }
+.prpt-exports > div:last-child { border-bottom: 0; }
+@media (max-width: 640px) {
+  .prpt-workspace .prpt-section { padding: 14px; }
+  .prpt-reconciliation { grid-template-columns: minmax(0,1fr); }
+  .prpt-exports > div { flex-wrap: wrap; }
+}
+
+.prpt-date-range { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.prpt-date-range label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--nc-muted); }
+.prpt-date-range input { min-height: 38px; border: 1px solid var(--nc-line); border-radius: 7px; background: var(--nc-card); color: var(--nc-ink); padding: 7px 10px; }
+.prpt-date-help { color: var(--nc-muted); font-size: 12px; line-height: 1.5; }
+
+.prpt-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; }

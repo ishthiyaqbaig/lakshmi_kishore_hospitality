@@ -118,3 +118,81 @@ def consume_pending_charge_outbox(
         "deduplicated": deduplicated,
         "rejected": rejected,
     }
+
+
+@shared_task(name="apps.billing.tasks.queue_completed_nursing", ignore_result=True)
+def queue_completed_nursing(limit=50):
+    """Only explicitly released task types produce automatic requests."""
+    import uuid
+    from datetime import date
+
+    from django.conf import settings
+
+    from apps.nursing.models import NursingCareTask
+
+    from .clinical import nursing_event
+    from .models import BillingChargeRequest
+
+    for hospital, config in settings.BILLING_POLICY.items():
+        for title, rule in config.get("nursing_tasks", {}).items():
+            if (rule.get("approved") is not True or rule.get("automatic") is not True
+                    or not rule.get("approval") or not rule.get("service") or not rule.get("quantity")):
+                continue
+            start, end = date.fromisoformat(rule["from"]), date.fromisoformat(rule["until"])
+            prior = IntegrationOutbox.objects.filter(event_type="billing.charge_requested.v1",
+                aggregate_type="billing_nursing_task").values("aggregate_id")
+            billed = BillingChargeRequest.objects.filter(hospital_id=hospital, source_module="FR-NUR").values("source_record_id")
+            with transaction.atomic():
+                tasks = NursingCareTask.objects.select_for_update(skip_locked=True, of=("self",)).filter(
+                    title=title, status="completed", completed_at__date__range=(start, end),
+                    completed_at__lte=timezone.now(), completed_by__isnull=False,
+                    admission__hospital_id=hospital, admission__patient__hospital_id=hospital,
+                    admission__cancelled_at=None).exclude(pk__in=prior).exclude(pk__in=billed).order_by("completed_at", "pk")
+                for task in tasks[:limit]:
+                    admission = task.admission
+                    plan = task.care_plan
+                    if (plan.admission_id != admission.pk or plan.patient_id != admission.patient_id
+                            or plan.encounter_id != admission.encounter_id):
+                        continue
+                    payload = nursing_event(uuid.UUID(hospital), admission, task, rule)
+                    IntegrationOutbox.objects.get_or_create(event_id=payload["event_id"], defaults={
+                        "event_type": "billing.charge_requested.v1", "schema_version": 1,
+                        "aggregate_type": "billing_nursing_task", "aggregate_id": task.pk,
+                        "occurred_at": task.completed_at, "available_at": timezone.now(),
+                        "correlation_id": payload["correlation_id"], "payload": payload,
+                    })
+
+
+@shared_task(name="apps.billing.tasks.scheduled_beds", ignore_result=True)
+def scheduled_beds():
+    import logging
+    from datetime import timedelta
+
+    from django.conf import settings
+    from django.db.models import Q
+    from rest_framework.exceptions import APIException
+
+    from apps.common.exceptions import NextCareApiError
+    from apps.iam.models import WorkspaceGrant
+    from apps.ipd.models import Admission
+
+    from .occupancy import generate
+
+    day = timezone.localdate() - timedelta(days=1)
+    for hospital, config in settings.BILLING_POLICY.items():
+        schedule = config.get("bed_schedule", {})
+        if not schedule.get("approval") or schedule.get("approved") is not True:
+            continue
+        grant = WorkspaceGrant.objects.filter(pk=schedule.get("grant")).first()
+        if not grant:
+            continue
+        admissions = Admission.objects.filter(hospital_id=hospital, cancelled_at=None,
+            admitted_at__date__lte=day).filter(Q(discharged_at__date__gte=day) | Q(discharged_at=None))
+        for admission in admissions.iterator():
+            try:
+                generate(admission.pk, admission.hospital_id, day, grant)
+            except (APIException, NextCareApiError) as exc:
+                logging.getLogger(__name__).warning("Occupancy needs review %s %s %s", admission.pk, day, type(exc).__name__)
+
+
+from apps.payments.refund_dispatch import deliver as deliver_advance_refunds  # noqa: E402,F401

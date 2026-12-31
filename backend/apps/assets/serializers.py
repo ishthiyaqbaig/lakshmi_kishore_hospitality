@@ -150,11 +150,11 @@ class AssetSerializer(serializers.ModelSerializer):
             return ("due_soon", latest)
         return ("current", latest)
 
-    def get_latest_calibration_date(self, obj: Asset):
+    def get_latest_calibration_date(self, obj: Asset) -> str | None:
         _, latest = self._compute_calibration_status(obj)
         return latest.calibration_date.isoformat() if latest else None
 
-    def get_next_calibration_due_date(self, obj: Asset):
+    def get_next_calibration_due_date(self, obj: Asset) -> str | None:
         _, latest = self._compute_calibration_status(obj)
         return latest.due_date.isoformat() if latest else None
 

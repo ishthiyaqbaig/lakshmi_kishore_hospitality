@@ -1,10 +1,17 @@
 from datetime import timedelta
+
 import pytest
 from django.test import override_settings
 from django.utils import timezone
+
 from apps.audit.models import SystemBackupRun
-from apps.iam.models import Permission, PermissionAction, RolePermission, ScopeType, UserSession
-from apps.iam.test_security_integration import iam_fixture, iam_admin_client
+from apps.iam.models import (
+    Permission,
+    PermissionAction,
+    RolePermission,
+    ScopeType,
+    UserSession,
+)
 
 
 @pytest.mark.db

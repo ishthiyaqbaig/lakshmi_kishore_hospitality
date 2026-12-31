@@ -364,10 +364,20 @@ def create_notifications_for_users(
     created_rows: list[Notification] = []
     result_rows: list[Notification] = []
 
-    from .com_services import (_is_suppressed_by_preference, record_domain_delivery, hospital_default_language,
-        notification_template_context, _validate_and_render_in_app_template)
+    from .com_services import (
+        _is_suppressed_by_preference,
+        _validate_and_render_in_app_template,
+        hospital_default_language,
+        notification_template_context,
+        record_domain_delivery,
+    )
     from .contracts import FR_COM_SUBSCRIBED_DOMAIN_EVENTS
-    from .models import CommunicationChannel, NotificationPreference, NotificationTemplate, CommunicationDispatch
+    from .models import (
+        CommunicationChannel,
+        CommunicationDispatch,
+        NotificationPreference,
+        NotificationTemplate,
+    )
 
     subscribed = record_delivery and clean_event_type in FR_COM_SUBSCRIBED_DOMAIN_EVENTS.get(
         (module_code or "").removeprefix("FR-"), ()
@@ -394,7 +404,7 @@ def create_notifications_for_users(
                     # Preserve the original rendered version on replay after template edits.
                     rendered_title, rendered_message = existing.title, existing.message
             elif subscribed:
-                from apps.administration.models import HospitalProfile, Department
+                from apps.administration.models import Department, HospitalProfile
                 hospital = HospitalProfile.objects.filter(pk=hospital_id, is_active=True).first() if hospital_id else None
                 if hospital is None and norm_dept_id:
                     hospital = Department.objects.select_related("hospital").filter(pk=norm_dept_id).values_list("hospital_id", flat=True).first()
@@ -559,7 +569,7 @@ def scoped_notifications_queryset(user: User, grant: WorkspaceGrant):
     qs = Notification.objects.filter(recipient_user=user).filter(
         Q(workspace_slug="") | Q(workspace_slug=grant.workspace.slug)
     )
-    from .models import HospitalAnnouncement, AnnouncementStatus
+    from .models import AnnouncementStatus, HospitalAnnouncement
     visible_announcements = HospitalAnnouncement.objects.filter(status=AnnouncementStatus.PUBLISHED).filter(
         Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())).values("id")
     qs = qs.exclude(Q(resource_type="HospitalAnnouncement") & ~Q(resource_id__in=visible_announcements))
@@ -673,7 +683,7 @@ def mark_all_notifications_read(
 
 def notify_patient_event(*, patient_id, hospital_id, department_id, **kwargs):
     """Resolve the linked portal identity from the canonical hospital patient record."""
-    from apps.patients.models import Patient, IdentityStatus
+    from apps.patients.models import IdentityStatus, Patient
     patient = Patient.objects.select_related("portal_user").filter(pk=patient_id, hospital_id=hospital_id).exclude(
         identity_status=IdentityStatus.MERGED).first()
     if not patient or not patient.portal_user_id:

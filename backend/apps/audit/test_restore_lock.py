@@ -1,5 +1,6 @@
-import pytest
 from unittest.mock import patch
+
+import pytest
 
 from apps.audit.backup_services import run_restore
 from apps.audit.models import SystemBackupRun, SystemRestoreRequest, SystemRestoreStatus

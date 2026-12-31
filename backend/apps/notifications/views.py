@@ -352,12 +352,14 @@ class CommunicationEventIngestView(APIView):
 class TemplateHistoryView(APIView):
     @extend_schema(responses={200: dict}, tags=["Communication"])
     def get(self, request, template_id):
-        from .com_services import resolve_com_actor_context
         from apps.iam.models import PermissionAction
+
+        from .com_services import resolve_com_actor_context
         from .serializers import TemplateHistorySerializer
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "template", PermissionAction.CONFIGURE)])
-        from .models import NotificationTemplate
         from django.shortcuts import get_object_or_404
+
+        from .models import NotificationTemplate
         template = get_object_or_404(NotificationTemplate, pk=template_id, hospital=actor.hospital)
         return api_success(TemplateHistorySerializer(template.history.all(), many=True).data, request=request)
 
@@ -365,10 +367,15 @@ class TemplateHistoryView(APIView):
 class TemplatePreviewView(APIView):
     @extend_schema(request=None, responses={200: dict}, tags=["Communication"])
     def post(self, request):
-        from .com_services import resolve_com_actor_context, _validate_and_render_external_template, _validate_and_render_in_app_template
-        from .serializers import TemplatePreviewSerializer
-        from .models import NotificationTemplate
         from apps.iam.models import PermissionAction
+
+        from .com_services import (
+            _validate_and_render_external_template,
+            _validate_and_render_in_app_template,
+            resolve_com_actor_context,
+        )
+        from .models import NotificationTemplate
+        from .serializers import TemplatePreviewSerializer
         resolve_com_actor_context(request, required_permissions=[("FR-COM", "template", PermissionAction.CONFIGURE)])
         serializer = TemplatePreviewSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -382,14 +389,23 @@ class TemplatePreviewView(APIView):
 class CommunicationOverviewView(APIView):
     @extend_schema(responses={200: dict}, tags=["Communication"])
     def get(self, request):
-        from django.db.models import Count, Avg, F, ExpressionWrapper, DurationField, Sum
+        from django.db.models import (
+            Avg,
+            Count,
+            DurationField,
+            ExpressionWrapper,
+            F,
+            Sum,
+        )
         from django.db.models.functions import TruncDate
         qs = list_dispatches_queryset(request)
-        counts = lambda field: list(qs.order_by().values(field).annotate(count=Count("id")).order_by(field))
+        def counts(field):
+            return list(qs.order_by().values(field).annotate(count=Count("id")).order_by(field))
         trend = list(qs.order_by().annotate(day=TruncDate("created_at")).values("day").annotate(count=Count("id")).order_by("day"))
-        from .models import DeliveryStatus, HospitalAnnouncement, AnnouncementStatus
-        from .com_services import resolve_com_actor_context
         from apps.iam.models import PermissionAction
+
+        from .com_services import resolve_com_actor_context
+        from .models import AnnouncementStatus, DeliveryStatus, HospitalAnnouncement
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "dispatch", PermissionAction.VIEW)])
         attempts = qs.filter(attempts__isnull=False).values("attempts__outcome", "attempts__error_code").annotate(
             count=Count("attempts", distinct=True)).order_by("attempts__outcome", "attempts__error_code")
@@ -414,9 +430,15 @@ class CommunicationOverviewView(APIView):
 class ProviderHealthView(APIView):
     @extend_schema(responses={200: dict}, tags=["Communication"])
     def get(self, request):
-        from .com_services import resolve_com_actor_context
-        from .adapters import channel_config, get_external_channel_adapter, FailClosedExternalChannelAdapter, hospital_channel_enabled
         from apps.iam.models import PermissionAction
+
+        from .adapters import (
+            FailClosedExternalChannelAdapter,
+            channel_config,
+            get_external_channel_adapter,
+            hospital_channel_enabled,
+        )
+        from .com_services import resolve_com_actor_context
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "template", PermissionAction.CONFIGURE)])
         result = []
         for channel in ("email", "sms", "whatsapp"):
@@ -430,14 +452,19 @@ class ProviderHealthView(APIView):
 
     @extend_schema(request=None, responses={200: dict}, tags=["Communication"])
     def put(self, request):
-        from .com_services import resolve_com_actor_context
-        from .adapters import get_external_channel_adapter, FailClosedExternalChannelAdapter
-        from apps.iam.models import PermissionAction
-        from apps.administration.models import SystemConfiguration
-        from apps.common.audit import record_audit_event
         from django.db import transaction
         from django.utils import timezone
         from rest_framework.exceptions import ValidationError
+
+        from apps.administration.models import SystemConfiguration
+        from apps.common.audit import record_audit_event
+        from apps.iam.models import PermissionAction
+
+        from .adapters import (
+            FailClosedExternalChannelAdapter,
+            get_external_channel_adapter,
+        )
+        from .com_services import resolve_com_actor_context
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "template", PermissionAction.CONFIGURE)])
         channel, enabled = request.data.get("channel"), request.data.get("enabled")
         if channel not in ("email", "sms", "whatsapp") or not isinstance(enabled, bool):
@@ -469,14 +496,16 @@ class DispatchDetailView(APIView):
 
     @extend_schema(responses={200: CommunicationDispatchSerializer}, tags=["Communication"])
     def delete(self, request, dispatch_id):
-        from .com_services import resolve_com_actor_context
-        from .models import CommunicationDispatch
-        from apps.iam.models import PermissionAction
         from django.db import transaction
         from django.shortcuts import get_object_or_404
         from rest_framework.exceptions import ValidationError
-        from apps.common.audit import record_audit_event
+
         from apps.audit.models import AuditOutcome
+        from apps.common.audit import record_audit_event
+        from apps.iam.models import PermissionAction
+
+        from .com_services import resolve_com_actor_context
+        from .models import CommunicationDispatch
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "dispatch", PermissionAction.UPDATE)])
         with transaction.atomic():
             row = get_object_or_404(CommunicationDispatch.objects.select_for_update(), pk=dispatch_id, hospital=actor.hospital)
@@ -499,11 +528,15 @@ class DeliveryReceiptView(APIView):
     permission_classes = []
     @extend_schema(request=None, responses={200: dict, 403: dict}, tags=["Communication"])
     def post(self, request, channel):
-        import hashlib, hmac, time
-        from .adapters import channel_config
-        from .models import CommunicationDispatch
+        import hashlib
+        import hmac
+        import time
+
         from django.db import transaction
         from rest_framework.exceptions import PermissionDenied, ValidationError
+
+        from .adapters import channel_config
+        from .models import CommunicationDispatch
         cfg = channel_config(channel)
         secret = cfg.get("callback_secret", "")
         stamp = request.headers.get("X-NextCare-Timestamp", "")
@@ -545,11 +578,15 @@ class DeliveryReceiptView(APIView):
 class CommunicationOptionsView(APIView):
     @extend_schema(responses={200: dict}, tags=["Communication"])
     def get(self, request):
-        from .com_services import resolve_com_actor_context, SAFE_EXTERNAL_TEMPLATE_PLACEHOLDERS
         from apps.iam.models import PermissionAction
+
+        from .com_services import (
+            SAFE_EXTERNAL_TEMPLATE_PLACEHOLDERS,
+            resolve_com_actor_context,
+        )
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "template", PermissionAction.CONFIGURE)])
         from apps.administration.models import Department
-        from apps.iam.models import Workspace, Role
+        from apps.iam.models import Role, Workspace
         departments = Department.objects.filter(hospital=actor.hospital, is_active=True)
         if not actor.is_hospital_scoped:
             departments = departments.filter(pk=actor.department_id)
@@ -591,9 +628,10 @@ class AnnouncementTransitionView(APIView):
 class AnnouncementHistoryView(APIView):
     @extend_schema(responses={200: dict}, tags=["Communication"])
     def get(self, request, announcement_id):
-        from .announcement_services import actor_for, scoped_row
-        from apps.iam.models import PermissionAction
         from apps.audit.models import AuditEvent
+        from apps.iam.models import PermissionAction
+
+        from .announcement_services import actor_for, scoped_row
         actor = actor_for(request, PermissionAction.VIEW)
         row = scoped_row(actor, announcement_id)
         events = AuditEvent.objects.filter(module_code="FR-COM", resource_type="HospitalAnnouncement", resource_id=row.id)
@@ -604,10 +642,11 @@ class CommunicationReportExportView(APIView):
     """Export scoped operational metadata without message content or destinations."""
     @extend_schema(request=None, responses={200: dict}, tags=["Communication"])
     def post(self, request):
-        from .com_services import resolve_com_actor_context
-        from apps.iam.models import PermissionAction
         from apps.audit.models import AuditOutcome
         from apps.common.audit import record_audit_event
+        from apps.iam.models import PermissionAction
+
+        from .com_services import resolve_com_actor_context
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "report", PermissionAction.EXPORT)])
         qs = list_dispatches_queryset(request)
         fields = ("dispatch_number", "event_type", "channel", "status", "retry_count", "created_at", "dispatched_at", "delivered_at", "last_error_code")
@@ -624,8 +663,9 @@ class StaffCommunicationView(APIView):
     """HRMS-only access to staff announcements and their delivery history."""
 
     def actor(self, request, action):
-        from .com_services import resolve_com_actor_context
         from rest_framework.exceptions import PermissionDenied
+
+        from .com_services import resolve_com_actor_context
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "staff_announcement", action)])
         if actor.workspace_slug != "hrms":
             raise PermissionDenied("An HRMS grant is required.")
@@ -633,6 +673,7 @@ class StaffCommunicationView(APIView):
 
     def row(self, actor, pk):
         from django.shortcuts import get_object_or_404
+
         from .models import HospitalAnnouncement
         qs = HospitalAnnouncement.objects.filter(hospital=actor.hospital, target_workspace_slug="hrms")
         if not actor.is_hospital_scoped:
@@ -640,11 +681,12 @@ class StaffCommunicationView(APIView):
         return get_object_or_404(qs, pk=pk)
 
     def get(self, request, pk=None, operation=None):
-        from apps.iam.models import PermissionAction, IdentityType
+
+        from apps.administration.models import Department
+        from apps.iam.models import IdentityType, PermissionAction
+
         from .models import HospitalAnnouncement, Notification
         from .serializers import HospitalAnnouncementSerializer, TemplateLanguage
-        from apps.administration.models import Department
-        from rest_framework.exceptions import ValidationError
         actor = self.actor(request, PermissionAction.VIEW)
         if operation == "options":
             depts = Department.objects.filter(hospital=actor.hospital, is_active=True)
@@ -675,10 +717,15 @@ class StaffCommunicationView(APIView):
         return paginate_queryset(rows.order_by("-created_at"), request, HospitalAnnouncementSerializer)
 
     def post(self, request, pk=None, operation=None):
-        from apps.iam.models import PermissionAction
-        from .announcement_services import save_draft, transition
-        from .serializers import HospitalAnnouncementCreateSerializer, AnnouncementTransitionSerializer
         from rest_framework.exceptions import ValidationError
+
+        from apps.iam.models import PermissionAction
+
+        from .announcement_services import save_draft, transition
+        from .serializers import (
+            AnnouncementTransitionSerializer,
+            HospitalAnnouncementCreateSerializer,
+        )
         actor = self.actor(request, PermissionAction.UPDATE if pk else PermissionAction.CREATE)
         if pk:
             self.row(actor, pk)
@@ -697,10 +744,15 @@ class StaffCommunicationView(APIView):
         return api_success(HospitalAnnouncementSerializer(row).data, request=request, status=200 if pk else 201)
 
     def put(self, request, pk):
-        from apps.iam.models import PermissionAction
-        from .announcement_services import save_draft
-        from .serializers import HospitalAnnouncementCreateSerializer, HospitalAnnouncementSerializer
         from rest_framework.exceptions import ValidationError
+
+        from apps.iam.models import PermissionAction
+
+        from .announcement_services import save_draft
+        from .serializers import (
+            HospitalAnnouncementCreateSerializer,
+            HospitalAnnouncementSerializer,
+        )
         actor = self.actor(request, PermissionAction.UPDATE)
         self.row(actor, pk)
         data = request.data.copy()
@@ -716,9 +768,11 @@ class CommunicationReminderConfigView(APIView):
     """Hospital-wide operational reminder settings used by the scheduled worker."""
 
     def actor(self, request):
-        from apps.iam.models import PermissionAction
-        from .com_services import resolve_com_actor_context
         from rest_framework.exceptions import PermissionDenied
+
+        from apps.iam.models import PermissionAction
+
+        from .com_services import resolve_com_actor_context
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "template", PermissionAction.CONFIGURE)])
         if not actor.is_hospital_scoped:
             raise PermissionDenied("Hospital scope is required for reminder configuration.")
@@ -730,12 +784,13 @@ class CommunicationReminderConfigView(APIView):
         return api_success(reminder_settings(actor.hospital.id), request=request)
 
     def put(self, request):
-        from rest_framework import serializers
         from django.db import transaction
         from django.utils import timezone
+        from rest_framework import serializers
+
         from apps.administration.models import SystemConfiguration
-        from apps.common.audit import record_audit_event
         from apps.audit.models import AuditOutcome
+        from apps.common.audit import record_audit_event
         class SettingsSerializer(serializers.Serializer):
             appointment_minutes = serializers.ListField(child=serializers.IntegerField(min_value=1, max_value=525600), max_length=20)
             followup_days = serializers.IntegerField(min_value=-1, max_value=365)
@@ -764,10 +819,12 @@ class CommunicationReminderConfigView(APIView):
 
 class CommunicationConfigurationHistoryView(APIView):
     def get(self, request):
-        from apps.iam.models import PermissionAction
-        from apps.audit.models import AuditEvent
-        from .com_services import resolve_com_actor_context
         from rest_framework.exceptions import PermissionDenied
+
+        from apps.audit.models import AuditEvent
+        from apps.iam.models import PermissionAction
+
+        from .com_services import resolve_com_actor_context
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "template", PermissionAction.CONFIGURE)])
         if not actor.is_hospital_scoped:
             raise PermissionDenied()
@@ -785,9 +842,11 @@ class CommunicationDiagnosticsView(APIView):
         from django.conf import settings
         from django.db.models import Count, Max
         from rest_framework.exceptions import PermissionDenied
+
         from apps.iam.models import PermissionAction
+
         from .com_services import resolve_com_actor_context
-        from .models import CommunicationDispatch, CommunicationAttempt
+        from .models import CommunicationAttempt, CommunicationDispatch
         actor = resolve_com_actor_context(request, required_permissions=[("FR-COM", "template", PermissionAction.CONFIGURE)])
         if not actor.is_hospital_scoped:
             raise PermissionDenied()

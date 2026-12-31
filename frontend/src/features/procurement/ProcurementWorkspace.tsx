@@ -4,6 +4,16 @@ import "./requisitionsWorkspace.css";
 import "./rfqsWorkspace.css";
 import "./quotationsWorkspace.css";
 import "./purchaseOrdersWorkspace.css";
+import "./goodsReceiptsWorkspace.css";
+import "./purchaseReturnsWorkspace.css";
+import "./supplierInvoicesWorkspace.css";
+import "./apHandoffsWorkspace.css";
+import "./procurementReportsWorkspace.css";
+import { ProcurementReportsWorkspace } from "./ProcurementReportsWorkspace";
+import { ApHandoffsWorkspace } from "./ApHandoffsWorkspace";
+import { SupplierInvoicesWorkspace } from "./SupplierInvoicesWorkspace";
+import { PurchaseReturnsWorkspace } from "./PurchaseReturnsWorkspace";
+import { GoodsReceiptsWorkspace } from "./GoodsReceiptsWorkspace";
 import { PurchaseOrdersWorkspace } from "./PurchaseOrdersWorkspace";
 import { QuotationsWorkspace } from "./QuotationsWorkspace";
 import { RfqsWorkspace } from "./RfqsWorkspace";
@@ -13,7 +23,7 @@ import { SuppliersWorkspace } from "./SuppliersWorkspace";
 import { useCallback, useEffect, useState } from "react";
 
 import { Card } from "@/components/ui/card";
-import { apiRequest, apiUrl } from "@/lib/api/client";
+import { apiRequest } from "@/lib/api/client";
 import type { PreferredLanguage } from "@/features/patients/types";
 import {
   procurementApi, rowsOf, type ApHandoff, type ApprovalPolicy, type GoodsReceipt,
@@ -115,7 +125,6 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   const [targetId, setTargetId] = useState("");
   const [reason, setReason] = useState("");
   const [comparison, setComparison] = useState<unknown>(null);
-  const [reportData, setReportData] = useState<{ summary?: Record<string, unknown>; reconciliation?: Record<string, unknown> } | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [requisitions, setRequisitions] = useState<Requisition[]>([]);
@@ -126,23 +135,8 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   useEffect(() => { setTab(TABS.some(t => t === activeTab) ? activeTab : "Requisitions"); }, [activeTab]);
 
   const refresh = useCallback(async () => {
-    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions" || tab === "RFQs" || tab === "Quotations" || tab === "Purchase orders") { setLoading(false); return; }
-      if (tab === "Overview" || tab === "Reports") {
-      setLoading(true); setError("");
-      try {
-        const [summary, rec] = await Promise.all([
-          procurementApi.reportSummary().catch(() => ({})),
-          procurementApi.reconciliation().catch(() => ({})),
-        ]);
-        setReportData({
-          summary: ((summary as { data?: Record<string, unknown> }).data ?? summary) as Record<string, unknown>,
-          reconciliation: ((rec as { data?: Record<string, unknown> }).data ?? rec) as Record<string, unknown>,
-        });
-        setRows([]);
-      } catch (cause) { setError(errorMessage(cause)); }
-      finally { setLoading(false); }
-      return;
-    }
+    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions" || tab === "RFQs" || tab === "Quotations" || tab === "Purchase orders" || tab === "Goods receipts" || tab === "Purchase returns" || tab === "Invoices" || tab === "AP handoffs" || tab === "Reports") { setLoading(false); return; }
+    if (tab === "Overview") { setLoading(false); return; }
     const endpoint = RESOURCE_ENDPOINT[tab];
     if (!endpoint) { setRows([]); setLoading(false); return; }
     setLoading(true); setError("");
@@ -161,7 +155,7 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   useEffect(() => { void refresh(); setNotice(""); setComparison(null); setTargetId(""); setReason(""); setForm({}); }, [tab, refresh]);
 
   useEffect(() => {
-    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions" || tab === "RFQs" || tab === "Quotations" || tab === "Purchase orders") return;
+    if (tab === "Suppliers" || tab === "Approval policies" || tab === "Requisitions" || tab === "RFQs" || tab === "Quotations" || tab === "Purchase orders" || tab === "Goods receipts" || tab === "Purchase returns" || tab === "Invoices" || tab === "AP handoffs" || tab === "Reports") return;
     let live = true;
     void Promise.all([
       procurementApi.suppliers().catch(() => ({ data: [] })),
@@ -221,18 +215,6 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
     finally { setBusy(false); }
   };
 
-  const downloadExport = async (resource: string, fileType: "pdf" | "xlsx") => {
-    setBusy(true); setError("");
-    try {
-      const response = await fetch(apiUrl(`/procurement/reports/${resource}/export/?file_type=${fileType}`), { credentials: "include", headers: { Accept: "application/json" } });
-      if (!response.ok) throw new Error("Export was rejected.");
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a"); link.href = url; link.download = `procurement-${resource}.${fileType}`; link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-    } catch (cause) { setError(errorMessage(cause)); }
-    finally { setBusy(false); }
-  };
-
   const navBar = (
     <nav aria-label="Procurement sections" className="inv-navigation flex flex-wrap gap-2">
       {TABS.map((item) => {
@@ -252,6 +234,11 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
     </nav>
   );
 
+  if (tab === "Reports") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<ProcurementReportsWorkspace permissions={permissions} /></section>;
+  if (tab === "AP handoffs") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<ApHandoffsWorkspace permissions={permissions} /></section>;
+  if (tab === "Invoices") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<SupplierInvoicesWorkspace permissions={permissions} /></section>;
+  if (tab === "Purchase returns") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<PurchaseReturnsWorkspace permissions={permissions} /></section>;
+  if (tab === "Goods receipts") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<GoodsReceiptsWorkspace permissions={permissions} /></section>;
   if (tab === "Purchase orders") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<PurchaseOrdersWorkspace permissions={permissions} /></section>;
   if (tab === "Quotations") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<QuotationsWorkspace permissions={permissions} /></section>;
   if (tab === "RFQs") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<RfqsWorkspace permissions={permissions} /></section>;
@@ -259,77 +246,9 @@ export function ProcurementWorkspace({ activeTab, language = "en", permissions =
   if (tab === "Approval policies") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<ApprovalPoliciesWorkspace permissions={permissions} currentUserId={currentUserId} /></section>;
   if (tab === "Suppliers") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">{navBar}<SuppliersWorkspace permissions={permissions} /></section>;
 
-  if (tab === "Overview" || tab === "Reports") {
-    const summaryEntries = Object.entries(reportData?.summary || {});
-    const recEntries = Object.entries(reportData?.reconciliation || {}).filter(([k]) => k !== "summary" && k !== "ap_handoffs");
-    return (
-      <section className="inv-workspace" aria-label="Procurement management">
-        {navBar}
-        <Card className="inv-scope space-y-4 p-5">
-          <div className="inv-heading">
-            <div>
-              <div className="inv-eyebrow">{tab === "Reports" ? "PROCUREMENT REPORTS" : "PROCUREMENT OVERVIEW"}</div>
-              <h2>{tab === "Reports" ? "Procurement reports & reconciliation" : "Procurement at a glance"}</h2>
-              <p>End-to-end PO → GRN → FR-INV stock posting → Supplier invoice matching → Finance AP handoff.</p>
-            </div>
-            <button type="button" className="inv-secondary" onClick={() => void refresh()}>
-              {isTe ? "రిఫ్రెష్" : "Refresh"}
-            </button>
-          </div>
-        </Card>
-
-        {error && <Card className="inv-error" role="alert">{error}</Card>}
-        {loading ? (
-          <Card className="p-6" role="status">Loading procurement summary…</Card>
-        ) : (
-          <>
-            {summaryEntries.length > 0 && (
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                {summaryEntries.slice(0, 8).map(([key, val]) => (
-                  <Card key={key} className="inv-metric p-5">
-                    <span className="text-sm capitalize text-muted-foreground">{readable(key)}</span>
-                    {val != null && typeof val === "object" ? (
-                      formatSummaryValue(val)
-                    ) : (
-                      <strong className="mt-2 block text-2xl">{String(val ?? "—")}</strong>
-                    )}
-                  </Card>
-                ))}
-              </div>
-            )}
-            {recEntries.length > 0 && (
-              <Card className="inv-panel space-y-3 p-5">
-                <h3 className="text-base font-semibold">End-to-end reconciliation</h3>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {recEntries.map(([key, val]) => (
-                    <div key={key} className="rounded-lg border border-line p-3">
-                      <span className="text-xs font-semibold uppercase text-muted-foreground">{readable(key)}</span>
-                      <p className="mt-1 text-lg font-semibold">{String(val ?? "—")}</p>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            )}
-          </>
-        )}
-
-        {tab === "Reports" && (
-          <Card className="inv-panel space-y-3 p-5">
-            <h3 className="text-base font-semibold">Export procurement reports</h3>
-            <div className="flex flex-wrap gap-3 text-sm">
-              {(["requisitions", "orders", "goods-receipts", "returns", "supplier-invoices"] as const).map((res) => (
-                <div key={res} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2">
-                  <span className="font-medium capitalize">{res.replace("-", " ")}</span>
-                  <button type="button" disabled={busy} onClick={() => void downloadExport(res, "pdf")} className="inv-secondary">PDF</button>
-                  <button type="button" disabled={busy} onClick={() => void downloadExport(res, "xlsx")} className="inv-secondary">Excel</button>
-                </div>
-              ))}
-            </div>
-          </Card>
-        )}
-      </section>
-    );
-  }
+  if (tab === "Overview") return <section className="inv-workspace inv-request-screen" aria-label="Procurement management">
+    {navBar}<ProcurementReportsWorkspace permissions={permissions} overview onNavigate={item => { setTab(item); onNavigateTab?.(item); }} />
+  </section>;
 
   const selectedOrder = orders.find((o) => o.id === form.purchase_order_id);
   const selectedReceipt = receipts.find((r) => r.id === (targetId || form.goods_receipt_id));

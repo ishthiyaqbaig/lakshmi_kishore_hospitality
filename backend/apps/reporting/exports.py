@@ -20,8 +20,6 @@ from rest_framework.renderers import BaseRenderer
 
 from apps.common.pdf import (
     BORDER_LINE,
-    BRAND_NAVY,
-    BRAND_TEAL,
     SURFACE_MUTED,
     format_ist_datetime,
 )

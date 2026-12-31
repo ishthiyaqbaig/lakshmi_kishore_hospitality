@@ -5,7 +5,6 @@ import pytest
 
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.audit.operational_errors import record_operational_error
-from apps.iam.test_security_integration import iam_fixture
 
 
 @pytest.mark.db

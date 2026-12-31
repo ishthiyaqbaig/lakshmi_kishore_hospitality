@@ -1900,3 +1900,110 @@ def test_gov_hospital_resolution_fails_closed_for_ambiguous_unscoped_grant():
     )
     assert resolve_hospital(request).id == second.id
     assert resolve_hospital(request).id != first.id
+
+
+
+@pytest.mark.django_db
+def test_gov_scheme_lifecycle_package_beneficiary_auth_resubmit_and_utilization_export():
+    env = _setup_gov_env()
+    sch = _data(
+        env["gov_client"].post(
+            "/api/v1/government-schemes/schemes/",
+            {
+                "scheme_code": "STATE-EHS",
+                "name_en": "State Employee Health Scheme",
+                "official_authority": "State Health Authority",
+                "effective_from": (date.today() - timedelta(days=5)).isoformat(),
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"gov-sch-life-{uuid.uuid4()}",
+        )
+    )
+    scheme_id = sch["id"]
+    scheme_info_id = sch["scheme_info"]
+
+    sus = env["gov_client"].post(
+        f"/api/v1/government-schemes/schemes/{scheme_id}/suspend/",
+        {"reason": "Periodic review"},
+        format="json",
+    )
+    assert sus.status_code == 200
+    assert _data(sus)["is_active"] is False
+
+    act = env["gov_client"].post(
+        f"/api/v1/government-schemes/schemes/{scheme_id}/activate/",
+        {"reason": "Re-activated"},
+        format="json",
+    )
+    assert act.status_code == 200
+    assert _data(act)["is_active"] is True
+
+    pkg = _data(
+        env["gov_client"].post(
+            "/api/v1/government-schemes/packages/",
+            {
+                "scheme_info_id": scheme_info_id,
+                "package_code": "EHS-GEN-01",
+                "package_name_en": "General Ward Package",
+                "approved_package_rate": "3000.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"gov-pkg-patch-{uuid.uuid4()}",
+        )
+    )
+    pkg_patch = env["gov_client"].patch(
+        f"/api/v1/government-schemes/packages/{pkg['id']}/",
+        {"approved_package_rate": "3500.00"},
+        format="json",
+    )
+    assert pkg_patch.status_code == 200
+    assert _data(pkg_patch)["approved_package_rate"] == "3500.00"
+
+    ben = _data(
+        env["rec_client"].post(
+            "/api/v1/government-schemes/beneficiaries/",
+            {
+                "patient_id": str(env["patient_1"].id),
+                "scheme_info_id": scheme_info_id,
+                "beneficiary_scheme_id": "EHS-EMP-001",
+                "valid_from": (date.today() - timedelta(days=2)).isoformat(),
+                "valid_to": (date.today() + timedelta(days=60)).isoformat(),
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"gov-ben-patch-{uuid.uuid4()}",
+        )
+    )
+    ben_patch = env["rec_client"].patch(
+        f"/api/v1/government-schemes/beneficiaries/{ben['id']}/",
+        {"family_card_number": "FAM-8899"},
+        format="json",
+    )
+    assert ben_patch.status_code == 200
+    assert _data(ben_patch)["family_card_number"] == "FAM-8899"
+
+    au = _data(
+        env["rec_client"].post(
+            "/api/v1/government-schemes/authorizations/",
+            {
+                "patient_id": str(env["patient_1"].id),
+                "beneficiary_id": ben["id"],
+                "package_id": pkg["id"],
+                "requested_amount": "3000.00",
+                "clinical_justification": "Initial justification",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=f"gov-au-resub-{uuid.uuid4()}",
+        )
+    )
+    resub = env["rec_client"].post(
+        f"/api/v1/government-schemes/authorizations/{au['id']}/resubmit/",
+        {"requested_amount": "3200.00", "clinical_justification": "Corrected justification"},
+        format="json",
+    )
+    assert resub.status_code == 200
+    assert _data(resub)["status"] == "submitted"
+    assert _data(resub)["requested_amount"] == "3200.00"
+
+    exp_csv = env["gov_client"].get("/api/v1/government-schemes/utilization/export/?format=csv")
+    assert exp_csv.status_code == 200
+    assert "text/csv" in exp_csv["Content-Type"]

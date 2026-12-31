@@ -1,11 +1,13 @@
-from .unlock_views import UserUnlockView
-from .mfa_admin import AdminMfaResetView
 from django.urls import path
 
 from .governance_views import BreakGlassGovernanceView
-from .oversight_views import BreakGlassOversightCapabilitiesView, BreakGlassGrantDetailView
+from .mfa_admin import AdminMfaResetView
+from .oversight_views import (
+    BreakGlassGrantDetailView,
+    BreakGlassOversightCapabilitiesView,
+)
+from .unlock_views import UserUnlockView
 from .views import (
-    UserRoleBreakGlassEligibilityView,
     AdminWorkspaceCatalogView,
     BreakGlassActivateView,
     BreakGlassActiveView,
@@ -22,12 +24,12 @@ from .views import (
     BreakGlassReviewView,
     PermissionListView,
     RoleListView,
-    UserDetailView,
-    UserRoleBreakGlassEligibilityView,
     UserActivityView,
+    UserDetailView,
     UserListView,
     UserRoleAssignmentDetailView,
     UserRoleAssignmentsView,
+    UserRoleBreakGlassEligibilityView,
     UserSessionRevokeView,
     UserSessionsView,
     UserWorkspaceGrantDetailView,

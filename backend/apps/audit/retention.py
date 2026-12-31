@@ -1,18 +1,20 @@
 """Explicit, opt-in retirement of expired backup artifacts."""
 from datetime import timedelta
+
 from django.conf import settings
 from django.core.files.storage import storages
 from django.db import connection, transaction
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.views import APIView
-from django.shortcuts import get_object_or_404
 
 from apps.common.audit import record_audit_event
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission
+
 from .models import SystemBackupRun, SystemBackupStatus
 
 
@@ -56,7 +58,7 @@ class RetireBackupView(APIView):
             SystemBackupRun.objects.filter(id=run.id).update(verification_status="retirement_failed")
             record_audit_event(request=request, action="sys.backup.retirement_failed", module_code="FR-SYS",
                 resource_type="SystemBackupRun", resource_id=run.id, outcome="failure")
-            raise ValidationError("Artifact retirement failed. Review storage availability before retrying.")
+            raise ValidationError("Artifact retirement failed. Review storage availability before retrying.") from None
         SystemBackupRun.objects.filter(id=run.id).update(verification_status="retired")
         record_audit_event(request=request, action="sys.backup.retired", module_code="FR-SYS",
             resource_type="SystemBackupRun", resource_id=run.id, reason=reason)

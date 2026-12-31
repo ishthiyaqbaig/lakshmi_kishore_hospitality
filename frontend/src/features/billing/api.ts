@@ -83,6 +83,33 @@ export interface BillingInvoice {
   patient_id: string;
   encounter_id: string | null;
   admission_id: string | null;
+  billing_date?: string;
+  corrections?: {invoice_id: string; number: string; status: string}[];
+  pricing?: {
+    packages?: Record<string, {price:string; actual:string; difference:string}>;
+    breakdown?: {component: string; rate: string; treatment: string; amount: string}[];
+    ready: boolean;
+    message?: string;
+    revision?: string;
+    tax?: string;
+    net?: string;
+    lines?: Record<string, { payer: string; treatment: string; basis?: string; reverse_tax?: string; withheld?: string; payable?: string; tax: string; net: string; discount: string; allocation?: { kind: string; reference: string; package_id?: string; version?: string } | null }>;
+  } | null;
+  settlement?: {
+    patient_due?: string|null; payer_due?:string; allocation_review?:boolean;
+    claims?: {source:string;settlement?:string|null;journal?:string|null;offset?:string|null;id:string; version:number; payer:string; reference:string; claim:string; status:string; eligibility:string|null;
+      authorization:string|null; preapproved:string|null; claimed:string; approved:string; contribution:string;
+      disallowed:string; settled:string; receivable:string}[];
+    advance: string;
+    credit: string;
+    debit: string;
+    collected: string;
+    refunded: string;
+    paid: string;
+    payer_credit: string;
+    outstanding: string;
+    reconciled: boolean;
+  } | null;
   invoice_type: BillingInvoiceType;
   gross_amount: string;
   discount_amount: string;
@@ -98,6 +125,25 @@ export interface BillingInvoice {
   cancel_reason?: string;
   created_at: string;
   items?: BillingInvoiceItem[];
+}
+
+export interface BillingFinanceHandoff {
+  invoice_id: string;
+  state: "not_emitted" | "pending" | "processing" | "published" | "dead";
+  finance_acknowledged: boolean;
+  ledger_match?: string;
+  balance_review_required?: boolean;
+  message: string;
+  event: null | {
+    event_id: string;
+    event_type: string;
+    schema_version: number;
+    source_invoice_version: number | null;
+    status: "pending" | "processing" | "published" | "dead";
+    last_error_code: string | null;
+    occurred_at: string;
+    published_at: string | null;
+  };
 }
 
 function makeQuery(params: Record<string, string | undefined>): string {
@@ -262,11 +308,22 @@ export async function getBillingInvoiceDetail(
   return res.data;
 }
 
+export async function getBillingFinanceHandoff(
+  invoiceId: string,
+): Promise<BillingFinanceHandoff> {
+  const res = await apiRequest<BillingFinanceHandoff>(
+    `/billing/invoices/${invoiceId}/finance-handoff/`,
+  );
+  return res.data;
+}
+
 export async function createDraftBillingInvoice(
   payload: {
     patient_id: string;
     invoice_type: BillingInvoiceType;
     charge_request_ids: string[];
+    consolidation_reason?: string;
+    admission_id?: string | null;
     encounter_id?: string | null;
   },
   idempotencyKey: string,
@@ -279,16 +336,35 @@ export async function createDraftBillingInvoice(
   return res.data;
 }
 
+export type DraftCandidate = {id:string; episode:string|null; description:string; amount:string; currency:string; performed:string; reason:string};
+export async function draftCandidates(invoiceId: string, offset: number) {
+  return (await apiRequest<DraftCandidate[]>(`/billing/invoices/${invoiceId}/draft-charges/?offset=${offset}`)).data;
+}
+export async function releaseDraftLine(invoiceId:string, item:string, reason:string) {
+  await apiRequest(`/billing/invoices/${invoiceId}/draft-charges/`, {
+    method: "POST", body: JSON.stringify({item, reason}),
+  });
+}
+
+export async function appendBillingCharge(invoiceId: string, chargeId: string, key: string, reason: string) {
+  await apiRequest<unknown>(`/billing/invoices/${invoiceId}/items/`, {
+    method: "POST",
+    headers: { "Idempotency-Key": key },
+    body: JSON.stringify({ charge_request_id: chargeId, consolidation_reason: reason }),
+  });
+}
+
 export async function finalizeBillingInvoice(
   invoiceId: string,
   idempotencyKey: string,
+  pricingRevision?: string,
 ): Promise<BillingInvoice> {
   const res = await apiRequest<BillingInvoice>(
     `/billing/invoices/${invoiceId}/finalize/`,
     {
       method: "POST",
       headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ pricing_revision: pricingRevision }),
     },
   );
   return res.data;
@@ -332,4 +408,66 @@ export async function downloadBillingInvoicePdf(
     throw errPayload;
   }
   return await response.blob();
+}
+
+export async function getOutpatientPayerSelection(encounterId: string) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/encounters/${encounterId}/payer-selection/`,
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function saveOutpatientPayerSelection(
+  encounterId: string,
+  payload: { payer_category: string; insurance_policy_id?: string | null },
+) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/encounters/${encounterId}/payer-selection/`,
+    { method: "PUT", body: JSON.stringify(payload) },
+  );
+  return res.data;
+}
+
+export async function listBillingPackages() {
+  const res = await apiRequest<{ data: Array<Record<string, unknown>> }>(
+    "/billing/packages/",
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function applyBillingPackageToInvoice(invoiceId: string, packageId: string) {
+  const res = await apiRequest<{ data: BillingInvoice }>(
+    `/billing/invoices/${invoiceId}/apply-package/`,
+    { method: "POST", body: JSON.stringify({ package_id: packageId }) },
+  );
+  return res.data;
+}
+
+export async function listInvoiceAdjustmentNotes(invoiceId: string) {
+  const res = await apiRequest<{ data: Array<Record<string, unknown>> }>(
+    `/billing/invoices/${invoiceId}/adjustment-notes/`,
+    { method: "GET" },
+  );
+  return res.data;
+}
+
+export async function createInvoiceAdjustmentNote(
+  invoiceId: string,
+  payload: { note_type: "credit" | "debit"; amount: string; reason: string },
+) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/invoices/${invoiceId}/adjustment-notes/`,
+    { method: "POST", body: JSON.stringify(payload) },
+  );
+  return res.data;
+}
+
+export async function approveAdjustmentNote(noteId: string) {
+  const res = await apiRequest<{ data: Record<string, unknown> }>(
+    `/billing/adjustment-notes/${noteId}/approve/`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  return res.data;
 }

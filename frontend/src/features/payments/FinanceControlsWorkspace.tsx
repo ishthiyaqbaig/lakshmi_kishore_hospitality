@@ -8,8 +8,19 @@ type Row = {
   id: string;
   status?: string;
   voucher_number?: string;
+  reversal_status?: string | null;
   voucher_type?: string;
+  voucher_date?: string;
+  counterparty?: string;
+  purpose?: string;
+  reference_number?: string;
+  payment_mode?: string;
+  journal_entry?: string;
   movement_type?: string;
+  outstanding?: string | null;
+  advance_id?: string | null;
+  posted_offset?: string | null;
+  journal_entry_id?: string | null;
   amount?: string;
   description?: string;
   original_journal_id?: string;
@@ -17,6 +28,43 @@ type Row = {
   reason?: string;
 };
 type Permission = (resource: string, action: string) => boolean;
+
+function printVoucher(voucher: Row) {
+  const preview = window.open("", "_blank", "width=720,height=680");
+  if (!preview) return false;
+  preview.opener = null;
+  const doc = preview.document;
+  doc.title = voucher.voucher_number ?? voucher.id;
+  const heading = doc.createElement("h1");
+  heading.textContent = (voucher.voucher_type ?? "Finance") + " voucher · " + doc.title;
+  doc.body.append(heading);
+  for (const [label, value] of Object.entries({
+    Date: voucher.voucher_date, Party: voucher.counterparty, Amount: voucher.amount,
+    Method: voucher.payment_mode, Reference: voucher.reference_number, Purpose: voucher.purpose,
+    Status: voucher.status, Journal: voucher.journal_entry,
+  })) {
+    const line = doc.createElement("p");
+    line.textContent = label + ": " + (value || "—");
+    doc.body.append(line);
+  }
+  preview.print();
+  return true;
+}
+
+function RejectForm({ busy, onReject }: { busy: boolean; onReject: (reason: string) => void }) {
+  const [reason, setReason] = useState("");
+  return (
+    <form className="flex gap-2" onSubmit={(event) => {
+      event.preventDefault();
+      if (reason.trim() && !busy) onReject(reason.trim());
+    }}>
+      <input aria-label="Rejection reason" placeholder="Rejection reason"
+        required maxLength={500} disabled={busy} value={reason}
+        onChange={(event) => setReason(event.target.value)} />
+      <Button type="submit" disabled={busy || !reason.trim()}>Reject</Button>
+    </form>
+  );
+}
 
 async function getRows(path: string): Promise<Row[]> {
   const response = await apiRequest<Row[] | { results: Row[] }>(path);
@@ -67,6 +115,7 @@ export function SpecializedVoucherSubmit({
           <input
             required
             name="period_id"
+            list="voucher-periods"
             className="mt-1 w-full rounded border p-2"
           />
         </label>
@@ -77,6 +126,7 @@ export function SpecializedVoucherSubmit({
               <input
                 required
                 name="debit_account_id"
+                list="voucher-accounts"
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
@@ -85,6 +135,7 @@ export function SpecializedVoucherSubmit({
               <input
                 required
                 name="credit_account_id"
+                list="voucher-accounts"
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
@@ -103,7 +154,12 @@ export function SpecializedVoucherSubmit({
   );
 }
 
-export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
+export function FinanceControlsWorkspace({ allowed, accounts=[], periods=[], journals=[] }: {
+  allowed: Permission;
+  accounts?: Array<{id:string; code:string; name:string}>;
+  periods?: Array<{id:string; name:string}>;
+  journals?: Array<{id:string; entry_number:string; status:string}>;
+}) {
   const [vouchers, setVouchers] = useState<Row[]>([]);
   const [movements, setMovements] = useState<Row[]>([]);
   const [adjustments, setAdjustments] = useState<Row[]>([]);
@@ -111,6 +167,7 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState("issue");
+  const [advanced, setAdvanced] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -161,6 +218,9 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
     const values = Object.fromEntries(
       new FormData(event.currentTarget).entries(),
     );
+    for (const field of ["custodian_assignment_id", "counterpart_account_id", "advance_id"]) {
+      if (!values[field]) delete values[field];
+    }
     await act("/finance/petty-cash-movements/", values);
   }
 
@@ -168,7 +228,14 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     try {
-      const lines = JSON.parse(String(form.get("lines")));
+      const lines = form.has("lines") ? JSON.parse(String(form.get("lines"))) : [
+        {account_id:form.get("debit"),debit:form.get("adjustment_amount"),credit:"0.00"},
+        {account_id:form.get("credit"),credit:form.get("adjustment_amount"),debit:"0.00"},
+      ];
+      if (!form.has("lines") && form.get("debit")===form.get("credit")){
+        setError("Choose different debit and credit accounts.");
+        return;
+      }
       await act("/finance/financial-adjustments/", {
         original_journal_id: form.get("original_journal_id"),
         entry_number: form.get("entry_number"),
@@ -184,6 +251,12 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
 
   return (
     <div className="space-y-4">
+      <datalist id="control-periods">{periods.map(period=>
+        <option key={period.id} value={period.id}>{period.name}</option>)}</datalist>
+      <datalist id="control-accounts">{accounts.map(account=>
+        <option key={account.id} value={account.id}>{account.code} · {account.name}</option>)}</datalist>
+      <datalist id="control-journals">{journals.filter(j=>j.status==="posted").map(journal=>
+        <option key={journal.id} value={journal.id}>{journal.entry_number}</option>)}</datalist>
       {error && (
         <p role="alert" className="text-sm text-red-700">
           {error}
@@ -205,9 +278,37 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
               >
                 <span>
                   {v.voucher_number ?? v.id} · {v.voucher_type ?? "voucher"} ·{" "}
-                  {v.status}
+                  {v.status} · {v.amount} · {v.counterparty}
                 </span>
                 <div className="flex gap-2">
+                  {v.reversal_status && <span>Reversal · {v.reversal_status}</span>}
+                  {v.status === "posted" && v.journal_entry && !v.reversal_status && (
+                    <Button onClick={() => {
+                      if (!printVoucher(v)) setError("Allow the print window for this site and retry.");
+                    }}>Print voucher</Button>
+                  )}
+                  {v.status === "posted" && v.journal_entry && !v.reversal_status &&
+                    allowed("journal_entry","reverse") && allowed("journal_entry","view") && (
+                    <details>
+                      <summary>Create reversal draft</summary>
+                      <p>Reverse active allocations first. The journal requires separate approval and posting.</p>
+                      <form className="grid gap-2" onSubmit={e=>{
+                        e.preventDefault();
+                        void act("/finance/journal-entries/"+v.journal_entry+"/reverse/",
+                          Object.fromEntries(new FormData(e.currentTarget)));
+                      }}>
+                        <label>Open period <input required list="control-periods" name="period_id"/></label>
+                        <label>Reversal date <input required type="date" name="reversal_date"/></label>
+                        <label>Reason <input required name="reason" maxLength={500}/></label>
+                        <Button disabled={busy} type="submit">Prepare reversal</Button>
+                      </form>
+                    </details>
+                  )}
+                  {v.status === "draft" && allowed("voucher", "submit") && (
+                    <Button disabled={busy} onClick={() => void act(`/finance/vouchers/${v.id}/submit/`)}>
+                      Submit for approval
+                    </Button>
+                  )}
                   {v.status === "submitted" &&
                     allowed("voucher_approval", "approve") && (
                       <Button
@@ -221,16 +322,9 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
                     )}
                   {v.status === "submitted" &&
                     allowed("voucher_approval", "reject") && (
-                      <Button
-                        disabled={busy}
-                        onClick={() =>
-                          void act(`/finance/vouchers/${v.id}/reject/`, {
-                            reason: "Rejected in Finance review",
-                          })
-                        }
-                      >
-                        Reject
-                      </Button>
+                    <RejectForm busy={busy} onReject={(reason) =>
+                      void act(`/finance/vouchers/${v.id}/reject/`, { reason })
+                    } />
                     )}
                   {v.status === "approved" &&
                     allowed("voucher_post", "approve") && (
@@ -268,6 +362,7 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
               <input
                 required
                 name="period_id"
+                list="control-periods"
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
@@ -318,9 +413,17 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
               <input
                 required={kind !== "cash_count"}
                 name="counterpart_account_id"
+                list="control-accounts"
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
+            {(kind === "return" || kind === "settlement") && (
+              <label className="text-sm">
+                {kind === "return" ? "Original advance ID" : "Advance ID (leave blank for direct cash expense)"}
+                <input name="advance_id" required={kind === "return"}
+                  className="mt-1 w-full rounded border p-2" />
+              </label>
+            )}
             {kind === "cash_count" && (
               <label className="text-sm">
                 Physical cash
@@ -373,8 +476,26 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
             >
               <span>
                 {m.movement_type} · {m.amount} · {m.status} · {m.description}
+                {m.journal_entry_id && <span className="block break-all">Journal {m.journal_entry_id}</span>}
+                {m.posted_offset && <strong className="block break-all">Reversed by {m.posted_offset}</strong>}
+                {m.outstanding != null && <span className="block break-all">Advance {m.id} · outstanding {m.outstanding}</span>}
+                {m.advance_id && <span className="block break-all">Clears advance {m.advance_id}</span>}
               </span>
               <div className="flex flex-wrap gap-2">
+                {m.movement_type === "return" && m.status === "posted" && !m.advance_id &&
+                  !m.posted_offset && allowed("petty_cash_finance_approval","approve") && (
+                    <form onSubmit={event => {
+                      event.preventDefault();
+                      void act("/finance/petty-cash-movements/link-return/", {
+                        movement: m.id, advance: new FormData(event.currentTarget).get("advance"),
+                      });
+                    }}>
+                      <label className="block break-all">Historical return {m.id}
+                        <input name="advance" required placeholder="Original advance ID" className="block rounded border p-2" />
+                      </label>
+                      <Button disabled={busy} type="submit">Link reviewed return</Button>
+                    </form>
+                  )}
                 {m.status === "draft" &&
                   allowed("petty_cash_movement", "submit") && (
                     <Button
@@ -427,17 +548,9 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
                   )}
                 {m.status === "department_approved" &&
                   allowed("petty_cash_finance_approval", "reject") && (
-                    <Button
-                      disabled={busy}
-                      onClick={() =>
-                        void act(
-                          `/finance/petty-cash-movements/${m.id}/reject/`,
-                          { reason: "Rejected in Finance review" },
-                        )
-                      }
-                    >
-                      Reject
-                    </Button>
+                    <RejectForm busy={busy} onReject={(reason) =>
+                      void act(`/finance/petty-cash-movements/${m.id}/reject/`, { reason })
+                    } />
                   )}
               </div>
             </div>
@@ -460,6 +573,7 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
               <input
                 required
                 name="original_journal_id"
+                list="control-journals"
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
@@ -476,6 +590,7 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
               <input
                 required
                 name="period_id"
+                list="control-periods"
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
@@ -496,7 +611,18 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
                 className="mt-1 w-full rounded border p-2"
               />
             </label>
-            <label className="text-sm md:col-span-3">
+            {accounts.length>=2 && <label className="text-sm md:col-span-3">
+              <input type="checkbox" checked={advanced} onChange={e=>setAdvanced(e.target.checked)} /> Use multiple lines (JSON)
+            </label>}
+            {accounts.length>=2 && !advanced ? <>
+              {["debit","credit"].map(side=><label key={side}>Adjustment {side}
+                <select className="block w-full rounded border p-2" name={side} required>
+                  <option value="">Select account</option>
+                  {accounts.map(a=><option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}
+                </select></label>)}
+              <label>Adjustment amount<input className="block w-full rounded border p-2"
+                type="number" min="0.01" step="0.01" name="adjustment_amount" required /></label>
+            </> : <label className="text-sm md:col-span-3">
               Journal lines JSON
               <textarea
                 required
@@ -506,7 +632,7 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
                 }
                 className="mt-1 min-h-24 w-full rounded border p-2 font-mono"
               />
-            </label>
+            </label>}
             <div>
               <Button disabled={busy}>Create adjustment draft</Button>
             </div>
@@ -565,17 +691,9 @@ export function FinanceControlsWorkspace({ allowed }: { allowed: Permission }) {
                   )}
                 {a.adjustment_status === "submitted" &&
                   allowed("financial_adjustment_approval", "reject") && (
-                    <Button
-                      disabled={busy}
-                      onClick={() =>
-                        void act(
-                          `/finance/financial-adjustments/${a.id}/reject/`,
-                          { reason: "Rejected in Finance review" },
-                        )
-                      }
-                    >
-                      Reject
-                    </Button>
+                    <RejectForm busy={busy} onReject={(reason) =>
+                      void act(`/finance/financial-adjustments/${a.id}/reject/`, { reason })
+                    } />
                   )}
               </div>
             </div>

@@ -46,6 +46,7 @@ from ...services import (
     decide_finance_voucher,
     post_finance_voucher,
     post_journal_entry,
+    submit_finance_voucher,
     submit_journal_entry,
 )
 
@@ -169,17 +170,17 @@ class Command(BaseCommand):
         hospital, _ = HospitalProfile.objects.get_or_create(
             hospital_code=HOSPITAL_CODE,
             defaults={
-                "hospital_name": "Lakshmi Kishore Super Speciality Hospital – DEMO",
-                "registration_number": "DEMO / SYNTHETIC DATA – NOT REAL HOSPITAL RECORDS",
+                "hospital_name": "Lakshmi Kishore Super Speciality Hospital â€“ DEMO",
+                "registration_number": "DEMO / SYNTHETIC DATA â€“ NOT REAL HOSPITAL RECORDS",
                 "currency_code": "INR",
                 "timezone_name": "Asia/Kolkata",
                 "is_active": True,
             },
         )
         if (
-            hospital.hospital_name != "Lakshmi Kishore Super Speciality Hospital – DEMO"
+            hospital.hospital_name != "Lakshmi Kishore Super Speciality Hospital â€“ DEMO"
             or hospital.registration_number
-            != "DEMO / SYNTHETIC DATA – NOT REAL HOSPITAL RECORDS"
+            != "DEMO / SYNTHETIC DATA â€“ NOT REAL HOSPITAL RECORDS"
         ):
             raise CommandError(
                 "The FIN demo hospital code exists with different identity data; refusing to seed or reset it."
@@ -395,23 +396,23 @@ class Command(BaseCommand):
         # only on the dedicated local demo role above.
 
         account_specs = (
-            ("DEMO-CASH", "DEMO · Cash", AccountType.ASSET),
-            ("DEMO-BANK", "DEMO · Bank", AccountType.ASSET),
-            ("DEMO-AR", "DEMO · Patient receivables", AccountType.ASSET),
-            ("DEMO-SUP-ADV", "DEMO · Supplier advances", AccountType.ASSET),
-            ("DEMO-AP", "DEMO · Supplier payables", AccountType.LIABILITY),
-            ("DEMO-CUST-ADV", "DEMO · Customer advances", AccountType.LIABILITY),
-            ("DEMO-EQUITY", "DEMO · Illustrative opening equity", AccountType.EQUITY),
-            ("DEMO-REV", "DEMO · Illustrative service revenue", AccountType.REVENUE),
-            ("DEMO-SALARY", "DEMO · Illustrative salary expense", AccountType.EXPENSE),
+            ("DEMO-CASH", "DEMO Â· Cash", AccountType.ASSET),
+            ("DEMO-BANK", "DEMO Â· Bank", AccountType.ASSET),
+            ("DEMO-AR", "DEMO Â· Patient receivables", AccountType.ASSET),
+            ("DEMO-SUP-ADV", "DEMO Â· Supplier advances", AccountType.ASSET),
+            ("DEMO-AP", "DEMO Â· Supplier payables", AccountType.LIABILITY),
+            ("DEMO-CUST-ADV", "DEMO Â· Customer advances", AccountType.LIABILITY),
+            ("DEMO-EQUITY", "DEMO Â· Illustrative opening equity", AccountType.EQUITY),
+            ("DEMO-REV", "DEMO Â· Illustrative service revenue", AccountType.REVENUE),
+            ("DEMO-SALARY", "DEMO Â· Illustrative salary expense", AccountType.EXPENSE),
             (
                 "DEMO-SALARY-AP",
-                "DEMO · Illustrative salary payable",
+                "DEMO Â· Illustrative salary payable",
                 AccountType.LIABILITY,
             ),
             (
                 "DEMO-ADMIN",
-                "DEMO · Illustrative administrative expense",
+                "DEMO Â· Illustrative administrative expense",
                 AccountType.EXPENSE,
             ),
         )
@@ -453,42 +454,42 @@ class Command(BaseCommand):
         transactions = (
             (
                 "DEMO-OPENING",
-                "Illustrative capital funding – synthetic demo only",
+                "Illustrative capital funding â€“ synthetic demo only",
                 "DEMO-CASH",
                 "DEMO-EQUITY",
                 Decimal("500000.00"),
             ),
             (
                 "DEMO-SERVICE-001",
-                "Illustrative service revenue – synthetic demo only",
+                "Illustrative service revenue â€“ synthetic demo only",
                 "DEMO-AR",
                 "DEMO-REV",
                 Decimal("125000.00"),
             ),
             (
                 "DEMO-RECEIPT-001",
-                "Illustrative partial receipt – synthetic demo only",
+                "Illustrative partial receipt â€“ synthetic demo only",
                 "DEMO-BANK",
                 "DEMO-AR",
                 Decimal("50000.00"),
             ),
             (
                 "DEMO-EXPENSE-001",
-                "Illustrative administrative expense – synthetic demo only",
+                "Illustrative administrative expense â€“ synthetic demo only",
                 "DEMO-ADMIN",
                 "DEMO-BANK",
                 Decimal("12000.00"),
             ),
             (
                 "DEMO-PAYABLE-001",
-                "Illustrative supplier payable – synthetic demo only",
+                "Illustrative supplier payable â€“ synthetic demo only",
                 "DEMO-ADMIN",
                 "DEMO-AP",
                 Decimal("20000.00"),
             ),
             (
                 "DEMO-PAYROLL-001",
-                "Illustrative salary accrual – synthetic demo only",
+                "Illustrative salary accrual â€“ synthetic demo only",
                 "DEMO-SALARY",
                 "DEMO-SALARY-AP",
                 Decimal("20000.00"),
@@ -566,7 +567,7 @@ class Command(BaseCommand):
                     "entry_number": "DEMO-JE-D-0001",
                     "period_id": period.id,
                     "entry_date": entry_date,
-                    "description": "Illustrative draft journal – synthetic demo only",
+                    "description": "Illustrative draft journal â€“ synthetic demo only",
                     "source_system": "FIN-DEMO",
                     "source_reference": draft_ref,
                     "lines": [

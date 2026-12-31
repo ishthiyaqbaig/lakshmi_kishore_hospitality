@@ -1,15 +1,16 @@
 """Resolve immutable presentation versions for the existing document renderers."""
-from django.conf import settings
-from threading import Lock
 from io import BytesIO
 from string import Formatter
+from threading import Lock
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from PIL import Image, UnidentifiedImageError
 from rest_framework.exceptions import ValidationError
 
 from apps.common.audit import record_audit_event
+
 from .models import HospitalProfile
 from .presentation_models import DocumentPresentationVersion
 
@@ -21,10 +22,12 @@ _font_lock = Lock()
 def document_font(language):
     if language == "en":
         return "Helvetica"
+    import hashlib
+    import os
+    from pathlib import Path
+
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    import os, hashlib
-    from pathlib import Path
     defaults = {"te": "NotoSansTelugu", "hi": "NotoSansDevanagari", "ur": "NotoNaskhArabic"}
     configured = getattr(settings, "NEXTCARE_DOCUMENT_FONTS", {}).get(language)
     path = configured or (str(Path(__file__).parent / "document_fonts" / (defaults[language] + "-Regular.ttf"))
@@ -70,7 +73,7 @@ def validate_text(value, *, template):
             if field is not None and (not template or field not in VARIABLES or spec or conversion):
                 raise ValueError()
     except ValueError:
-        raise ValidationError("Only approved plain placeholders are permitted.")
+        raise ValidationError("Only approved plain placeholders are permitted.") from None
     return value
 
 
@@ -88,7 +91,7 @@ def clean_logo(upload):
                 raise ValidationError("Normalized logo is too large.")
             return output.getvalue()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
-        raise ValidationError("Invalid image.")
+        raise ValidationError("Invalid image.") from None
 
 
 def save_version(request, hospital, values):

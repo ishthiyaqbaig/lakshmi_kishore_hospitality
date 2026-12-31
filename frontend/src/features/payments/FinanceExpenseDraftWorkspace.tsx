@@ -165,6 +165,7 @@ function statusLabel(status: ExpenseDraft["status"]) {
 }
 
 export function FinanceExpenseDraftWorkspace({
+  canViewAccounts = false,
   canView,
   canCreate,
   canEdit,
@@ -179,6 +180,7 @@ export function FinanceExpenseDraftWorkspace({
   canReject = false,
   currentUserId = null,
 }: {
+  canViewAccounts?: boolean;
   canView: boolean;
   canCreate: boolean;
   canEdit: boolean;
@@ -300,7 +302,7 @@ export function FinanceExpenseDraftWorkspace({
   }, [canViewCostCentres]);
 
   useEffect(() => {
-    if (!canSubmit) return;
+    if (!canSubmit || !canViewAccounts) return;
     let active = true;
     void apiRequest<ExpenseAccount[] | { results: ExpenseAccount[] }>(
       "/finance/accounts/?is_active=true&page_size=500",
@@ -321,7 +323,7 @@ export function FinanceExpenseDraftWorkspace({
     return () => {
       active = false;
     };
-  }, [canSubmit]);
+  }, [canSubmit, canViewAccounts]);
 
   useEffect(() => {
     if (!canViewEvidencePolicy || !activeCategoryId) {
@@ -576,7 +578,7 @@ export function FinanceExpenseDraftWorkspace({
   }
 
   async function submitExpense() {
-    if (!selected || submitting.current || selected.status !== "draft") return;
+    if (!selected || submitting.current || !["draft", "rejected"].includes(selected.status)) return;
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -1004,7 +1006,7 @@ export function FinanceExpenseDraftWorkspace({
           <form className="grid gap-3 sm:grid-cols-2" onSubmit={save}>
             {fields()}
             <Button type="submit" disabled={busy}>
-              {busy ? "Savingâ€¦" : "Save expense draft"}
+              {busy ? "Saving…" : "Save expense draft"}
             </Button>
           </form>
         </Card>
@@ -1056,7 +1058,7 @@ export function FinanceExpenseDraftWorkspace({
           <h3 className="font-semibold">Expense register</h3>
           {loading ? (
             <p role="status" className="text-sm text-muted">
-              Loading expense draftsâ€¦
+              Loading expense drafts…
             </p>
           ) : rows.length ? (
             <div className="overflow-x-auto">
@@ -1081,12 +1083,12 @@ export function FinanceExpenseDraftWorkspace({
                   {rows.map((expense) => (
                     <tr key={expense.id} className="border-t">
                       <td className="p-2">
-                        {expense.reference_number || "â€”"}
+                        {expense.reference_number || "—"}
                       </td>
                       <td className="p-2">{expense.payee_name}</td>
                       <td className="p-2">{expense.expense_date}</td>
                       <td className="p-2">{expense.description}</td>
-                      <td className="p-2">â‚¹{expense.amount}</td>
+                      <td className="p-2">₹{expense.amount}</td>
                       <td className="p-2">
                         <Button
                           type="button"
@@ -1148,7 +1150,9 @@ export function FinanceExpenseDraftWorkspace({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold">Expense details</h3>
             <span className="text-sm">
-              {statusLabel(selected.status)} · {selected.id}
+              {selected.status === "approved" && selected.accounting_journal_id
+                ? "Finance approved"
+                : statusLabel(selected.status)} · {selected.id}
             </span>
           </div>
           {editing ? (
@@ -1156,7 +1160,7 @@ export function FinanceExpenseDraftWorkspace({
               {fields(selected)}
               <div className="flex gap-2">
                 <Button type="submit" disabled={busy}>
-                  {busy ? "Savingâ€¦" : "Save changes"}
+                  {busy ? "Saving…" : "Save changes"}
                 </Button>
                 <Button
                   type="button"
@@ -1169,13 +1173,13 @@ export function FinanceExpenseDraftWorkspace({
             </form>
           ) : (
             canEdit &&
-            selected.status === "draft" && (
+            ["draft", "rejected"].includes(selected.status) && (
               <Button type="button" onClick={() => setEditing(true)}>
                 Edit draft
               </Button>
             )
           )}
-          {selected.status === "draft" && canSubmit && (
+          {["draft", "rejected"].includes(selected.status) && canSubmit && (
             <div className="space-y-2 border-t pt-3">
               {editing && (
                 <p className="text-sm text-amber-800">
@@ -1281,7 +1285,7 @@ export function FinanceExpenseDraftWorkspace({
               </Button>
             </div>
           )}
-          {selected.status === "draft" && !canSubmit && (
+          {["draft", "rejected"].includes(selected.status) && !canSubmit && (
             <p className="text-sm text-muted">
               Expense submission permission is not available for this user.
             </p>
@@ -1289,8 +1293,7 @@ export function FinanceExpenseDraftWorkspace({
           {selected.status !== "draft" && (
             <div className="text-sm">
               <p>
-                Approval is separate from payout and accounting posting. This
-                expense is marked paid only after its payment journal posts.
+                Accounting settlement reflects the journal. Confirm bank payment separately.
               </p>
               {selected.status === "approved" && !selected.accounting_journal_id && (
                 <p aria-label="Payment provider integration placeholder" className="text-muted">
@@ -1299,7 +1302,7 @@ export function FinanceExpenseDraftWorkspace({
               )}
               {selected.payment_status && (
                 <p>
-                  Accounting settlement: {selected.payment_status}
+                  Accounting settlement: {selected.payment_status === "paid" ? "posted" : selected.payment_status}
                   {selected.accounting_journal_id
                     ? ` · journal ${selected.accounting_journal_id}`
                     : ""}
@@ -1309,6 +1312,7 @@ export function FinanceExpenseDraftWorkspace({
           )}
           {selected.status === "approved" &&
             !selected.accounting_journal_id &&
+            canViewAccounts &&
             canSubmit && (
               <form
                 className="grid gap-2 border-t pt-3 md:grid-cols-3"
@@ -1463,8 +1467,8 @@ export function FinanceExpenseDraftWorkspace({
                         className="flex flex-wrap items-center gap-2"
                       >
                         <span>
-                          {item.evidence_type} Â· {item.document_reference} Â·{" "}
-                          {item.original_filename} Â· {item.status}
+                          {item.evidence_type} · {item.document_reference} ·{" "}
+                          {item.original_filename} · {item.status}
                         </span>
                         {item.status === "safe" && (
                           <a
@@ -1482,7 +1486,7 @@ export function FinanceExpenseDraftWorkspace({
                     No evidence files are attached.
                   </p>
                 ))}
-              {canUploadEvidence && (
+              {canUploadEvidence && ["draft", "rejected"].includes(selected.status) && (
                 <form
                   className="grid gap-2 sm:grid-cols-2"
                   onSubmit={uploadEvidence}
@@ -1569,7 +1573,7 @@ export function FinanceExpenseDraftWorkspace({
                     />
                   </label>
                   <Button type="submit" disabled={evidenceBusy}>
-                    {evidenceBusy ? "Uploadingâ€¦" : "Upload evidence"}
+                    {evidenceBusy ? "Uploading…" : "Upload evidence"}
                   </Button>
                 </form>
               )}
@@ -1626,7 +1630,7 @@ export function FinanceExpenseDraftWorkspace({
               <ul className="space-y-1 text-sm">
                 {selected.audit_history.map((event) => (
                   <li key={event.id}>
-                    {event.action} Â· {event.actor ?? "System"} Â·{" "}
+                    {event.action} · {event.actor ?? "System"} ·{" "}
                     {event.event_time}
                   </li>
                 ))}

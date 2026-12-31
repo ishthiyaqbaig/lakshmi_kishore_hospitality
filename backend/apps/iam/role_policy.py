@@ -1,4 +1,5 @@
 from datetime import timedelta
+
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -8,6 +9,7 @@ from rest_framework.views import APIView
 from apps.administration.services import active_hospital_for_grant
 from apps.common.audit import record_audit_event
 from apps.common.responses import api_success
+
 from .models import Permission, PermissionAction, Role, RolePermission, ScopeType
 from .permissions import PortalPermission
 from .role_policy_models import HospitalRolePermission
@@ -79,7 +81,7 @@ class RolePolicyView(APIView):
             import uuid
             value = uuid.UUID(str(value))
         except (ValueError, TypeError):
-            raise serializers.ValidationError({"role": "Use a valid role ID."})
+            raise serializers.ValidationError({"role": "Use a valid role ID."}) from None
         from rest_framework.generics import get_object_or_404
         return get_object_or_404(Role, id=value)
 
@@ -130,7 +132,9 @@ class RoleDashboardCatalogView(APIView):
 
     def get(self, request):
         from django.db.models import Q
+
         from apps.administration.models import HospitalProfile
+
         from .models import AccountState, WorkspaceGrant
         from .services import scoped_iam_users
         hospital = active_hospital_for_grant(request.active_grant)

@@ -5,6 +5,7 @@ import { ErrorState, LoadingState } from "@/components/shared/StateViews";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import type { DashboardLanguage } from "@/lib/i18n/translations";
 import { getReportingDashboard, type ReportingDashboardPayload, type ReportingSection } from "./api";
+import { ReportingWorkspace } from "./ReportingWorkspace";
 
 const COPY: Record<DashboardLanguage, { title: string; subtitle: string; source: string; scope: string; aggregate: string; restricted: string; unavailable: string; noMetrics: string }> = {
   en: { title: "Live management reporting", subtitle: "Role-scoped operational summaries from the hospital system.", source: "Data status", scope: "Scope", aggregate: "Aggregate-only view. Patient records are not shown here.", restricted: "Sections hidden by your current role", unavailable: "Unavailable data sources", noMetrics: "No aggregate metrics are available for this section." },
@@ -92,5 +93,6 @@ export function ReportingDashboard({ language = "en", sectionKeys }: { language?
     })}</div>
 
     {payload.unavailable_dependencies.length > 0 && <Card><h3 className="font-semibold">{t.unavailable}</h3><ul className="mt-2 list-inside list-disc text-sm text-muted">{payload.unavailable_dependencies.map((dependency) => <li key={`${dependency.module_code}-${dependency.app_label}`}>{dependency.module_code} · {dependency.app_label}</li>)}</ul></Card>}
+    {!sectionKeys && <ReportingWorkspace />}
   </div>;
 }

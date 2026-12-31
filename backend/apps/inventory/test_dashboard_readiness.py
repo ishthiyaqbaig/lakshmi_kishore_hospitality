@@ -4,7 +4,11 @@ from unittest.mock import Mock
 import pytest
 from rest_framework.exceptions import PermissionDenied
 
-from .services import assert_store_operator_access, resolve_inventory_hospital, scope_store_queryset_for_actor
+from .services import (
+    assert_store_operator_access,
+    resolve_inventory_hospital,
+    scope_store_queryset_for_actor,
+)
 
 
 def actor(role="R-01", hospital_id="hospital-a"):

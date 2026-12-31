@@ -2,10 +2,10 @@
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from django.db.models import Q
 from django.core.exceptions import FieldDoesNotExist
+from django.db.models import Q
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError, PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 
 def apply_list_filters(qs, request, actor, *, department_fields, dates, priorities):
@@ -45,7 +45,7 @@ def apply_list_filters(qs, request, actor, *, department_fields, dates, prioriti
             try:
                 field = qs.model._meta.get_field(name)
             except FieldDoesNotExist:
-                raise ValidationError({name: "Unsupported filter for this resource."})
+                raise ValidationError({name: "Unsupported filter for this resource."}) from None
             if raw not in dict(field.flatchoices):
                 raise ValidationError({name: "Unsupported value."})
             qs = qs.filter(**{name: raw})
@@ -54,7 +54,7 @@ def apply_list_filters(qs, request, actor, *, department_fields, dates, prioriti
         try:
             field = qs.model._meta.get_field("category_config")
         except FieldDoesNotExist:
-            raise ValidationError({"category_id": "Unsupported filter for this resource."})
+            raise ValidationError({"category_id": "Unsupported filter for this resource."}) from None
         category_id = parse_uuid_or_404(raw, "QualityCategoryConfig")
         if not field.related_model.objects.filter(id=category_id, hospital=actor.hospital).exists():
             raise ValidationError({"category_id": "Unknown category."})
@@ -67,7 +67,7 @@ def apply_list_filters(qs, request, actor, *, department_fields, dates, prioriti
             try:
                 value = datetime.strptime(raw, "%Y-%m-%d").date() if raw else None
             except ValueError:
-                raise ValidationError({name: "Use YYYY-MM-DD."})
+                raise ValidationError({name: "Use YYYY-MM-DD."}) from None
             bounds.append(value)
         start, end = bounds
         if start and end and start > end:

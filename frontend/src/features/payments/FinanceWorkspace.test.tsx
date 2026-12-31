@@ -135,6 +135,8 @@ function makeAuthValue(userId: string): AuthContextValue {
     user: {
       id: userId,
       username: "demo.finance",
+      effective_permissions: [["payment","view"],["refund","view"],["refund","approve"],["refund","reject"]]
+        .map(([resource_code, action]) => ({module_code:"FR-PAY",resource_code,action,scope_type:"hospital" as const})),
       full_name: "Demo Accountant",
       identity_type: "staff",
     },
@@ -262,8 +264,12 @@ describe("FinanceWorkspace (Portal 16)", () => {
     });
   });
 
-  it("applies Ledger filters, Reports range with net breakdown, and keeps Expenses inactive", async () => {
-    const { rerender } = render(<FinanceWorkspace portal={financePortal} activeTab="Ledger" />);
+  function Wrapper({ children }: { children: React.ReactNode }) {
+    return <AuthContext.Provider value={makeAuthValue("usr-finance-1")}>{children}</AuthContext.Provider>;
+  }
+
+  it("applies Ledger filters, Reports range and denies Expenses without its grant", async () => {
+    const { rerender } = render(<FinanceWorkspace portal={financePortal} activeTab="Ledger" />, {wrapper:Wrapper});
     expect(await screen.findByText(/Payments & Receipts Ledger/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Method"), {
@@ -300,13 +306,13 @@ describe("FinanceWorkspace (Portal 16)", () => {
     });
 
     rerender(<FinanceWorkspace portal={financePortal} activeTab="Expenses" />);
-    expect(await screen.findByText("Expenses API unavailable")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add expense unavailable" })).toBeDisabled();
+    expect(await screen.findByText("Expense access is required.")).toBeInTheDocument();
   });
 
   it("renders a single v4-hero banner only on Overview", async () => {
     const { container, rerender } = render(
       <FinanceWorkspace portal={financePortal} activeTab="Overview" />,
+      {wrapper:Wrapper},
     );
     await screen.findByText(/Today's Collections \(IST\)/i);
     expect(container.querySelectorAll(".v4-hero")).toHaveLength(1);

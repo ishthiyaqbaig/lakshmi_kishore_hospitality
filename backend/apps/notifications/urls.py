@@ -1,9 +1,20 @@
 from django.urls import path
 
 from .views import (
+    AnnouncementDraftView,
+    AnnouncementHistoryView,
+    AnnouncementTransitionView,
+    CommunicationConfigurationHistoryView,
+    CommunicationDiagnosticsView,
     CommunicationDispatchCollectionView,
     CommunicationDispatchRetryView,
     CommunicationEventIngestView,
+    CommunicationOptionsView,
+    CommunicationOverviewView,
+    CommunicationReminderConfigView,
+    CommunicationReportExportView,
+    DeliveryReceiptView,
+    DispatchDetailView,
     HospitalAnnouncementCollectionView,
     NotificationListView,
     NotificationMarkAllReadView,
@@ -11,15 +22,11 @@ from .views import (
     NotificationPreferenceView,
     NotificationTemplateCollectionView,
     NotificationUnreadCountView,
+    ProviderHealthView,
+    StaffCommunicationView,
+    TemplateHistoryView,
+    TemplatePreviewView,
 )
-
-from .views import AnnouncementDraftView, AnnouncementTransitionView, AnnouncementHistoryView
-from .views import (TemplateHistoryView, TemplatePreviewView, CommunicationOverviewView,
-                    ProviderHealthView, DispatchDetailView, DeliveryReceiptView, CommunicationOptionsView, CommunicationReportExportView)
-
-from .views import StaffCommunicationView
-
-from .views import CommunicationReminderConfigView, CommunicationConfigurationHistoryView, CommunicationDiagnosticsView
 
 urlpatterns = [
     path("configuration/diagnostics/", CommunicationDiagnosticsView.as_view()),

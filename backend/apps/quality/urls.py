@@ -1,10 +1,18 @@
 from django.urls import path
 
+from .measurements import QualityMeasurementView
+from .operations import (
+    QualityEntityHistoryView,
+    QualityExportView,
+    QualityFeedbackView,
+    QualityOperationalMetadataView,
+)
 from .views import (
     InfectionControlCollectionView,
     InfectionControlStatusUpdateView,
     QualityAuditRunCollectionView,
     QualityAuditTemplateCollectionView,
+    QualityAuditTemplateLifecycleView,
     QualityCapaCollectionView,
     QualityCapaStatusUpdateView,
     QualityCategoryCollectionView,
@@ -20,12 +28,7 @@ from .views import (
     QualityIncidentInvestigateView,
     QualityIndicatorReportView,
 )
-
-from .operations import QualityOperationalMetadataView, QualityEntityHistoryView, QualityExportView, QualityFeedbackView
-
 from .workflows import QualityWorkflowView
-
-from .measurements import QualityMeasurementView
 
 urlpatterns = [
     path("measurements/", QualityMeasurementView.as_view(), name="qlt-measurements"),
@@ -50,6 +53,7 @@ urlpatterns = [
     path("capas/", QualityCapaCollectionView.as_view(), name="qlt-capas"),
     path("capas/<str:capa_id>/status/", QualityCapaStatusUpdateView.as_view(), name="qlt-capa-status"),
     path("checklists/templates/", QualityAuditTemplateCollectionView.as_view(), name="qlt-checklist-templates"),
+    path("checklists/templates/<str:template_id>/<str:action_name>/", QualityAuditTemplateLifecycleView.as_view(), name="qlt-checklist-template-lifecycle"),
     path("checklists/runs/", QualityAuditRunCollectionView.as_view(), name="qlt-checklist-runs"),
     path("indicators/", QualityIndicatorReportView.as_view(), name="qlt-indicators"),
 ]

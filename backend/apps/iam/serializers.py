@@ -276,7 +276,7 @@ class BreakGlassPolicyWriteSerializer(serializers.Serializer):
 class BreakGlassPolicySerializer(serializers.ModelSerializer):
     governance_approved = serializers.SerializerMethodField()
 
-    def get_governance_approved(self, policy):
+    def get_governance_approved(self, policy) -> bool:
         from .services import break_glass_governance_approved
         return break_glass_governance_approved(policy.id)
 

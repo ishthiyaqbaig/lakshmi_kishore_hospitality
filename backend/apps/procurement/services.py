@@ -663,8 +663,8 @@ def approve_record(*, request, record, record_type, decision_notes: str = ""):
         authorized_hospital = active_hospital_for_grant(getattr(request, "active_grant", None))
         if not hospital or not authorized_hospital or authorized_hospital.id != hospital.id:
             raise PermissionDenied("A matching hospital assignment is required.")
-        from apps.iam.services import has_scoped_permission
         from apps.iam.models import PermissionAction
+        from apps.iam.services import has_scoped_permission
         source = record if isinstance(record, PurchaseRequisition) else getattr(record, "requisition", None)
         department = getattr(source, "department", None)
         resource = "requisitions" if isinstance(record, PurchaseRequisition) else "purchase_orders"

@@ -1,3 +1,4 @@
+import json as _com_json
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -205,6 +206,7 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 FINANCE_ATTACHMENT_SCANNER = os.environ.get("FINANCE_ATTACHMENT_SCANNER", "").strip()
+FINANCE_CLAMSCAN_PATH = os.environ.get("FINANCE_CLAMSCAN_PATH", "").strip()
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -304,7 +306,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
-    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_SCHEMA_CLASS": "apps.common.schema.NextCareAutoSchema",
     "EXCEPTION_HANDLER": "apps.common.exceptions.nextcare_exception_handler",
     "DEFAULT_PAGINATION_CLASS": "apps.common.pagination.NextCarePageNumberPagination",
     "PAGE_SIZE": 20,
@@ -320,6 +322,7 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "ENUM_NAME_OVERRIDES": {
+        "FinanceExpenseAuthorityRequestStatusEnum": "apps.finance.models.FinanceExpenseAuthorityRequestStatus",
         "BillingChargeStatusEnum": "apps.billing.models.BillingChargeStatus",
         "BillingInvoiceStatusEnum": "apps.billing.models.InvoiceStatus",
         "ImagingPriorityEnum": "apps.radiology.models.ImagingPriority",
@@ -801,6 +804,17 @@ FR_SYS_BACKUP_SCHEDULER_POLL_SECONDS = _positive_int_env(
     "NEXTCARE_FR_SYS_BACKUP_SCHEDULER_POLL_SECONDS", 60
 )
 CELERY_BEAT_SCHEDULE = {
+    "approved-completed-bed-days": {
+        "task": "apps.billing.tasks.scheduled_beds",
+        "schedule": 3600.0,
+        "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+    },
+    "queue-approved-nursing-charges": {
+        "task": "apps.billing.tasks.queue_completed_nursing",
+        "schedule": float(OUTBOX_RECOVERY_INTERVAL_SECONDS),
+        "kwargs": {"limit": OUTBOX_RECOVERY_BATCH_SIZE},
+        "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+    },
     "process-com-deliveries": {
         "task": "apps.notifications.tasks.process_pending_deliveries",
         "schedule": 30.0,
@@ -831,8 +845,51 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
+# Deployment-controlled evidence, never populated from invoice API input.
+def _billing_configuration(name):
+    import json
+
+    data = json.loads(os.environ.get(name) or "{}")
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        raise ValueError(f"{name} must contain hospital-scoped configuration objects.")
+    return data
+
+
+BILLING_TAX_BINDINGS = _billing_configuration("BILLING_TAX_BINDINGS")
+BILLING_APPROVED_ALLOCATIONS = _billing_configuration("BILLING_APPROVED_ALLOCATIONS")
+
+BILLING_CLINICAL_SOURCES = _billing_configuration("BILLING_CLINICAL_SOURCES")
+BILLING_FINANCIAL_AUTHORITIES = _billing_configuration("BILLING_FINANCIAL_AUTHORITIES")
+PAYMENT_ADVANCE_RECEIPTS = _billing_configuration("PAYMENT_ADVANCE_RECEIPTS")
+BILLING_NOTE_ALLOCATIONS = _billing_configuration("BILLING_NOTE_ALLOCATIONS")
+
+BILLING_ADVANCE_PROVIDER = os.environ.get("BILLING_ADVANCE_PROVIDER", "")
+
+BILLING_POLICY = _billing_configuration("BILLING_POLICY")
+
+# Opt-in read-only feeds. Keep credentials and signed payloads outside the checkout.
+PAYMENT_EVIDENCE_FEEDS = _billing_configuration("PAYMENT_EVIDENCE_FEEDS")
+FINANCE_PAYOUT_READER = os.environ.get("FINANCE_PAYOUT_READER", "")
+FINANCE_RELEASE_FILE = os.environ.get("FINANCE_RELEASE_FILE", "")
+FINANCE_BILLING_JOURNALS = _billing_configuration("FINANCE_BILLING_JOURNALS")
+
+BILLING_RELEASE_EVIDENCE = _billing_configuration("BILLING_RELEASE_EVIDENCE")
+
+PAYMENT_REFUND_PROVIDERS = _billing_configuration("PAYMENT_REFUND_PROVIDERS")
+CELERY_BEAT_SCHEDULE["approved-advance-refunds"] = {
+    "task": "apps.payments.refund_dispatch.deliver", "schedule": 60.0,
+    "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+}
+
+
+FINANCE_INTAKE_SCHEDULES = _billing_configuration("FINANCE_INTAKE_SCHEDULES")
+if FINANCE_INTAKE_SCHEDULES:
+    CELERY_BEAT_SCHEDULE["finance-billing-intake"] = {
+        "task": "apps.finance.tasks.receive_billing", "schedule": float(OUTBOX_RECOVERY_INTERVAL_SECONDS),
+        "options": {"queue": CELERY_TASK_DEFAULT_QUEUE, "ignore_result": True},
+    }
 # FR-COM provider configuration is supplied by deployment secrets. Never expose tokens.
-import json as _com_json
+
 NEXTCARE_COM_GATEWAYS = _com_json.loads(os.environ.get("NEXTCARE_COM_GATEWAYS_JSON", "{}"))
 if not isinstance(NEXTCARE_COM_GATEWAYS, dict):
     raise RuntimeError("NEXTCARE_COM_GATEWAYS_JSON must be an object")

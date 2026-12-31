@@ -31,11 +31,40 @@ describe("FinanceSubledgerPanel", () => {
       if (path.includes("/suppliers/")) return { data: [supplier] };
       if (path.includes("/reports/"))
         return {
-          data: { side: "receivable", rows: [], total_outstanding: "0.00" },
+          data: [], meta: { summary: { side: "receivable", total_outstanding: "0.00" } },
         };
       if (path.includes("/ageing/"))
         return { data: [], meta: { pagination: { page: 1, total_pages: 1 } } };
       return { data: {} };
+    });
+  });
+
+  it("renders paginated ageing rows with the full server total", async () => {
+    apiMock.apiRequest.mockImplementation(async (path: string) => path.includes("/reports/")
+      ? { data: [{ invoice_id: "1", party: "Fixture", invoice_number: "AR1", outstanding: "2.00",
+          age_bucket: "current" }], meta: { summary: {total_outstanding: "95.00"} } }
+      : { data: [], meta: {pagination: null} });
+    render(<FinanceSubledgerPanel side="ar" canCreate={false} canApprove={false} canReport />);
+    expect(await screen.findByText(/outstanding 95.00 INR/)).toBeInTheDocument();
+    expect(screen.getByText(/Fixture · AR1/)).toBeInTheDocument();
+  });
+
+  it("submits the supplier reference, plan date and exact rounded amount", async () => {
+    render(<FinanceSubledgerPanel side="ap" canCreate canApprove={false} canReport={false} />);
+    await screen.findAllByRole("option", { name: /Synthetic Supplier/ });
+    for (const [name, value] of Object.entries({
+      "Customer or supplier": supplier.id, "Invoice number": "FIX",
+      "Invoice date": "2026-12-01", "Due date": "2026-12-31",
+      "Evidence reference": "DOC-1", "Planned payment date": "2026-12-20",
+      Description: "Fixture", "Line 1 description": "Item",
+      "Line 1 quantity": "1.005", "Line 1 unit price": "1.00",
+    })) fireEvent.change(screen.getByLabelText(name), { target: { value } });
+    fireEvent.click(screen.getByText("Register supplier invoice"));
+    await waitFor(() => expect(apiMock.apiRequest).toHaveBeenCalledWith(
+      "/finance/subledger/ap/invoices/", expect.objectContaining({ method: "POST" })));
+    const call = apiMock.apiRequest.mock.calls.find(([, options]) => options?.method === "POST");
+    expect(JSON.parse(call![1].body)).toMatchObject({
+      source_reference: "DOC-1", planned_payment_date: "2026-12-20", amount: "1.01",
     });
   });
 

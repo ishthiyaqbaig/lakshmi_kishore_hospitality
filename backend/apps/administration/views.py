@@ -1,4 +1,3 @@
-from .services import scoped_service_catalog
 import uuid
 
 from django.apps import apps as django_apps
@@ -56,14 +55,15 @@ from .services import (
     create_document_sequence,
     create_service,
     create_specialization,
-    update_specialization,
     create_tariff,
     create_tariff_revision,
     resolve_active_tariff,
+    scoped_service_catalog,
     update_department,
     update_document_sequence,
     update_hospital_profile,
     update_service,
+    update_specialization,
     update_tariff,
 )
 

@@ -682,3 +682,67 @@ class QualityIndicatorReportView(APIView):
     )
     def get(self, request):
         return api_success(get_quality_indicators(request), request=request)
+
+
+
+class QualityAuditTemplateLifecycleView(APIView):
+    """Activate or retire a quality audit checklist template without altering historical runs."""
+
+    permission_classes = [QualityPortalPermission]
+    audit_resource_type = "QualityAuditTemplate"
+    required_permissions = [("FR-QLT", "audit_checklist", PermissionAction.CONFIGURE)]
+    allowed_workspaces = QLT_CORE_WORKSPACES
+    allowed_role_codes = QLT_CORE_ROLE_CODES
+
+    @extend_schema(
+        summary="Activate or retire a quality audit checklist template",
+        responses={200: QualityAuditTemplateSerializer, 400: dict, 403: dict, 404: dict},
+        tags=["Quality"],
+    )
+    def post(self, request, template_id: str, action_name: str):
+        from django.db import transaction
+
+        from apps.audit.models import AuditOutcome
+        from apps.common.audit import record_audit_event
+        from apps.common.exceptions import NextCareApiError
+
+        from .models import QualityAuditTemplate
+        from .services import parse_uuid_or_404, resolve_quality_actor_context
+
+        if action_name not in {"activate", "retire"}:
+            raise NextCareApiError(
+                code="INVALID_TEMPLATE_ACTION",
+                message="Supported template actions are activate and retire.",
+                status_code=400,
+            )
+        actor = resolve_quality_actor_context(
+            request, required_permissions=[("FR-QLT", "audit_checklist", PermissionAction.CONFIGURE)]
+        )
+        tpl_uuid = parse_uuid_or_404(template_id, "QualityAuditTemplate")
+        with transaction.atomic():
+            tpl = (
+                QualityAuditTemplate.objects.select_for_update()
+                .filter(id=tpl_uuid, hospital=actor.hospital)
+                .first()
+            )
+            if tpl is None:
+                raise NextCareApiError(
+                    code="RESOURCE_NOT_FOUND", message="Checklist template not found.", status_code=404
+                )
+            before_active = tpl.is_active
+            tpl.is_active = action_name == "activate"
+            tpl.updated_by = actor.user
+            tpl.save(update_fields=["is_active", "updated_by", "updated_at"])
+            record_audit_event(
+                request=request,
+                actor_user=actor.user,
+                actor_role_code=actor.role_code,
+                action=f"qlt.audit_template.{action_name}",
+                module_code="FR-QLT",
+                resource_type="QualityAuditTemplate",
+                resource_id=tpl.id,
+                outcome=AuditOutcome.SUCCESS,
+                before_snapshot={"is_active": before_active},
+                after_snapshot={"is_active": tpl.is_active, "version": tpl.version},
+            )
+        return api_success(QualityAuditTemplateSerializer(tpl).data, request=request)

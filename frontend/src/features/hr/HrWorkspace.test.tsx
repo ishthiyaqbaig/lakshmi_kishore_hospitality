@@ -255,7 +255,7 @@ describe("HrWorkspace (FR-HR)", () => {
     });
   });
 
-  it("renders the FR-ATT boundary notice", async () => {
+  it("renders the live FR-ATT AttendanceWorkspace on the Attendance tab", async () => {
     render(
       <HrWorkspace
         portal={hrmsPortal}
@@ -264,6 +264,6 @@ describe("HrWorkspace (FR-HR)", () => {
       />,
     );
 
-    expect(await screen.findByText(/upcoming FR-ATT module/)).toBeInTheDocument();
+    expect(await screen.findByText(/Attendance and shifts/i)).toBeInTheDocument();
   });
 });

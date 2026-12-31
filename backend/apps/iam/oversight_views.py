@@ -1,11 +1,17 @@
 from django.conf import settings
+from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
-from rest_framework.exceptions import PermissionDenied, NotFound
+
 from apps.common.responses import api_success
+
 from .models import BreakGlassEvent, PermissionAction
-from .services import active_grants_for_user, has_scoped_permission, hospital_break_glass_governance_approved
 from .serializers import BreakGlassGrantSerializer
+from .services import (
+    active_grants_for_user,
+    has_scoped_permission,
+    hospital_break_glass_governance_approved,
+)
 
 
 def oversight_capabilities(request):

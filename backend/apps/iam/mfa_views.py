@@ -1,12 +1,11 @@
 """Authenticated MFA management and password-verified login challenge."""
 import base64
 import secrets
-from uuid import UUID
 from datetime import timedelta
 from urllib.parse import quote
+from uuid import UUID
 
 from django.conf import settings
-from django.contrib.auth.hashers import check_password
 from django.db import transaction
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -17,8 +16,9 @@ from rest_framework.views import APIView
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import api_error
 from apps.common.responses import api_success
-from .models import MfaDevice, User
+
 from .mfa import check_totp, finish_login, new_recovery_codes, seal, verify_factor
+from .models import MfaDevice, User
 
 
 def failure(request):

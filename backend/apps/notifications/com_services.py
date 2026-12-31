@@ -33,7 +33,6 @@ from apps.iam.models import (
     ScopeType,
     User,
     Workspace,
-    WorkspaceGrant,
 )
 from apps.iam.services import active_grants_for_user, has_scoped_permission
 from apps.integration.models import (
@@ -46,16 +45,15 @@ from apps.integration.services import schedule_outbox_dispatch
 from apps.patients.models import IdentityStatus, Patient
 
 from .adapters import (
-    assert_external_channel_gateway_available,
     get_external_channel_adapter,
 )
 from .contracts import APPROVED_DEFAULT_TEMPLATES, FR_COM_SUBSCRIBED_DOMAIN_EVENTS
 from .models import (
+    AnnouncementStatus,
     CommunicationChannel,
     CommunicationDispatch,
     DeliveryStatus,
     HospitalAnnouncement,
-    AnnouncementStatus,
     Notification,
     NotificationPreference,
     NotificationPriority,
@@ -1729,7 +1727,12 @@ def notification_template_context(notification, hospital):
         if row:
             context.update(receipt=row.receipt_number, amount=str(row.amount))
     elif notification.event_type == "ast.maintenance_alert":
-        from apps.assets.models import Asset, MaintenancePlan, CalibrationRecord, MaintenanceWorkOrder, BreakdownRecord
+        from apps.assets.models import (
+            BreakdownRecord,
+            CalibrationRecord,
+            MaintenancePlan,
+            MaintenanceWorkOrder,
+        )
         models = {"MaintenancePlan": MaintenancePlan, "CalibrationRecord": CalibrationRecord,
                   "MaintenanceWorkOrder": MaintenanceWorkOrder, "BreakdownRecord": BreakdownRecord}
         model = models.get(notification.resource_type)

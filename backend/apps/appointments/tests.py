@@ -22,18 +22,6 @@ from apps.appointments.models import (
 )
 from apps.appointments.services import require_clinical_patient_for_appointment
 from apps.audit.models import AuditEvent, AuditOutcome
-
-
-def test_pre_registration_appointment_cannot_cross_clinical_boundary():
-    class DepartmentStub:
-        hospital_id = uuid.uuid4()
-
-    class AppointmentStub:
-        patient_id = None
-        department = DepartmentStub()
-
-    with pytest.raises(Exception, match="Clinical patient verification is required"):
-        require_clinical_patient_for_appointment(AppointmentStub())
 from apps.iam.models import (
     AccountState,
     IdentityType,
@@ -53,6 +41,18 @@ from apps.integration.models import IntegrationOutbox
 from apps.patients.models import IdentityStatus, Patient, PatientType
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
+
+
+def test_pre_registration_appointment_cannot_cross_clinical_boundary():
+    class DepartmentStub:
+        hospital_id = uuid.uuid4()
+
+    class AppointmentStub:
+        patient_id = None
+        department = DepartmentStub()
+
+    with pytest.raises(Exception, match="Clinical patient verification is required"):
+        require_clinical_patient_for_appointment(AppointmentStub())
 
 
 def _attach_session(client: APIClient, user: User, grant: WorkspaceGrant) -> UserSession:

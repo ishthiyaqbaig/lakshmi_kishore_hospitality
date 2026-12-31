@@ -5,12 +5,13 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect
 from rest_framework import serializers
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from apps.common.audit import record_audit_event
 from apps.common.responses import api_success
+
 from .models import User, UserSession
 
 
@@ -36,7 +37,7 @@ class PasswordChangeView(APIView):
             try:
                 validate_password(new, user)
             except DjangoValidationError as exc:
-                raise ValidationError({"new_password": exc.messages})
+                raise ValidationError({"new_password": exc.messages}) from None
             user.set_password(new)
             user.password_changed_at = timezone.now()
             user.save(update_fields=["password", "password_changed_at", "updated_at"])
