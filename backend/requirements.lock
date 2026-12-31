@@ -4,6 +4,7 @@ asgiref==3.13.0
 attrs==26.1.0
 billiard==4.3.2
 celery==5.7.0
+cffi==2.1.1
 channels==4.3.2
 channels_redis==4.3.0
 charset-normalizer==3.5.3
@@ -12,6 +13,7 @@ click-didyoumean==0.3.1
 click-plugins==1.1.1.2
 click-repl==0.4.1
 colorama==0.4.6
+cryptography==46.0.7
 Django==5.2.20
 django-cors-headers==4.9.0
 djangorestframework==3.16.1
@@ -36,6 +38,7 @@ pluggy==1.7.0
 prompt_toolkit==3.0.53
 psycopg==3.3.9
 psycopg-binary==3.3.9
+pycparser==3.12
 Pygments==2.21.0
 PyJWT==2.15.1
 pytest==8.4.2
