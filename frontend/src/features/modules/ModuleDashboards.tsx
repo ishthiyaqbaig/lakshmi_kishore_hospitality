@@ -136,7 +136,9 @@ export function ModuleDashboard({
   grants,
   effectivePermissions,
   onNavigatePath,
+  currentUserId,
 }: {
+  currentUserId?: string;
   module: FunctionalModule;
   portal: V4PortalMeta;
   roleCode: string;
@@ -242,6 +244,18 @@ export function ModuleDashboard({
             refreshTrigger={patientRevision}
             externalPatientId={selectedPatient}
             onClearExternalPatient={() => setSelectedPatient(null)}
+            canRequestPortalEnrollment={
+              portal.slug === "reception" && roleCode === "R-05" &&
+              effectivePermissions.some((permission) =>
+                permission.module_code === "FR-PAT" && permission.resource_code === "patient" && permission.action === "update"
+              )
+            }
+            canProvisionPortalAccount={
+              portal.slug === "reception" && roleCode === "R-05" &&
+              effectivePermissions.some((permission) =>
+                permission.module_code === "FR-IAM" && permission.resource_code === "patient_portal_account" && permission.action === "create"
+              )
+            }
           />
         </div>
       );
@@ -463,7 +477,17 @@ export function ModuleDashboard({
       );
       break;
     case "INV":
-      content = <InventoryWorkspace activeTab="Overview" permissions={effectivePermissions} />;
+      content = <InventoryWorkspace
+        activeTab={searchParams.get("inventory_view") ? "Stock" : "Overview"}
+        section={searchParams.get("inventory_view")}
+        permissions={effectivePermissions}
+        currentUserId={currentUserId}
+        onNavigateSection={section => {
+          const params = new URLSearchParams();
+          if (section !== "Overview") params.set("inventory_view", section);
+          onNavigatePath(`/portal/${portal.slug}/modules/INV${params.size ? `?${params}` : ""}`);
+        }}
+      />;
       break;
     case "ER":
     case "IPD":

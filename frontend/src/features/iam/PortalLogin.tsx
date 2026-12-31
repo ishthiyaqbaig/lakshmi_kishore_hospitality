@@ -211,6 +211,9 @@ export function PortalLogin() {
     "email",
   );
   const [accountOpen, setAccountOpen] = useState(false);
+  const [activationOpen, setActivationOpen] = useState(false);
+  const [activationCredential, setActivationCredential] = useState("");
+  const [activationPassword, setActivationPassword] = useState("");
   const [recoveryValue, setRecoveryValue] = useState("");
   const [registrationName, setRegistrationName] = useState("");
   const [registrationPhone, setRegistrationPhone] = useState("");
@@ -317,6 +320,7 @@ export function PortalLogin() {
   const closeModal = () => {
     setRecoveryOpen(false);
     setAccountOpen(false);
+    setActivationOpen(false);
     setOtpStage("details");
     setOtpCode("");
     setOtpError("");
@@ -325,8 +329,45 @@ export function PortalLogin() {
     setResetProof("");
     setNewPassword("");
     setRegistrationPassword("");
+    setActivationCredential("");
+    setActivationPassword("");
     setEnrollmentChallengeId("");
     setResendSeconds(0);
+  };
+  const activatePatientPortalAccount = async (event: FormEvent) => {
+    event.preventDefault();
+    if (activationCredential.trim().length < 32 || activationPassword.length < 15) {
+      setOtpError(activationCredential.trim().length < 32
+        ? "Enter the one-time activation credential provided by Reception."
+        : "Choose a password or passphrase of at least 15 characters.");
+      return;
+    }
+    setEnrollmentSubmitting(true);
+    setOtpError("");
+    try {
+      await bootstrapEnrollmentCsrf();
+      const response = await apiRequestLive<{ activated: boolean; username: string }>(
+        "/auth/patient/enrollment/activate/",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            activation_credential: activationCredential.trim(),
+            password: activationPassword,
+          }),
+        },
+      );
+      setIdentifier(response.data.username);
+      setPassword("");
+      setAccountCreatedNotice("Patient Portal activated. Sign in with the username provided by Reception and your new password.");
+      setActivationCredential("");
+      setActivationPassword("");
+      setActivationOpen(false);
+      setOtpStage("details");
+    } catch (error) {
+      setOtpError(extractApiErrorMessage(error));
+    } finally {
+      setEnrollmentSubmitting(false);
+    }
   };
   const bootstrapEnrollmentCsrf = async () => {
     await apiRequestLive<{ csrf_token: string }>("/auth/csrf/");
@@ -590,6 +631,20 @@ export function PortalLogin() {
                   >
                     {copy.create}
                   </button>
+                  <button
+                    type="button"
+                    className="mt-3 ml-4 font-extrabold text-[#7ce4e7] underline underline-offset-4 hover:text-white"
+                    onClick={() => {
+                      setActivationOpen(true);
+                      setRecoveryOpen(false);
+                      setAccountOpen(false);
+                      setOtpStage("details");
+                      setOtpError("");
+                      setOtpSuccess("");
+                    }}
+                  >
+                    Activate an existing Patient Portal account
+                  </button>
                 </section>
               )}
               {mfaRequired ? <label className="block text-sm font-extrabold text-[#d4eaff]">Authenticator or recovery code
@@ -684,7 +739,7 @@ export function PortalLogin() {
             </form>
           </section>
         </section>
-        {(recoveryOpen || accountOpen) && (
+        {(recoveryOpen || accountOpen || activationOpen) && (
           <div
             className="auth-modal"
             role="dialog"
@@ -703,7 +758,9 @@ export function PortalLogin() {
               </button>
               <span className="auth-modal__eyebrow">SECURE PATIENT ACCESS</span>
               <h3 id="otp-modal-title">
-                {accountOpen
+                {activationOpen
+                  ? "Activate Patient Portal account"
+                  : accountOpen
                   ? modal.create
                   : otpStage === "verify"
                     ? modal.enterOtp
@@ -711,7 +768,36 @@ export function PortalLogin() {
                       ? "Choose a new password"
                       : copy.recover}
               </h3>
-              {otpStage === "details" ? (
+              {activationOpen ? (
+                <form onSubmit={activatePatientPortalAccount} noValidate>
+                  <p>Enter the one-time credential provided to you by Reception and choose a password. The credential is single-use and expires.</p>
+                  <label>
+                    One-time activation credential
+                    <input
+                      value={activationCredential}
+                      onChange={(event) => setActivationCredential(event.target.value)}
+                      autoComplete="one-time-code"
+                      minLength={32}
+                      maxLength={128}
+                    />
+                  </label>
+                  <label>
+                    Choose password
+                    <input
+                      type="password"
+                      value={activationPassword}
+                      onChange={(event) => setActivationPassword(event.target.value)}
+                      minLength={15}
+                      maxLength={128}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                  {otpError && <p className="auth-modal__error" role="alert">{otpError}</p>}
+                  <button className="auth-modal__submit" type="submit" disabled={enrollmentSubmitting}>
+                    {enrollmentSubmitting ? "Activating..." : "Activate account"}
+                  </button>
+                </form>
+              ) : otpStage === "details" ? (
                   <form onSubmit={beginOtp} noValidate>
                   {accountOpen ? (
                     <>

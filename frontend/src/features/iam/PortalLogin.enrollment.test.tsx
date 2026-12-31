@@ -102,4 +102,36 @@ describe("PortalLogin patient enrollment", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/verification is unavailable/i);
     expect(within(dialog).queryByLabelText("One-time password")).not.toBeInTheDocument();
   });
+
+  it("activates a Reception-provisioned account using the existing activation contract", async () => {
+    vi.mocked(apiRequestLive)
+      .mockResolvedValueOnce({ data: { csrf_token: "csrf" }, meta, links: null })
+      .mockResolvedValueOnce({
+      data: { activated: true, username: "asha.rao2" },
+      meta,
+      links: null,
+      });
+    render(<MemoryRouter initialEntries={["/login"]}><PortalLogin /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "Activate an existing Patient Portal account" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("One-time activation credential"), {
+      target: { value: "a-single-use-long-activation-credential" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Choose password"), {
+      target: { value: "A-long-patient-passphrase-2026" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Activate account" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("status")).toHaveTextContent("Patient Portal activated.");
+    expect(screen.getByLabelText("Email or username")).toHaveValue("asha.rao2");
+    expect(apiRequestLive).toHaveBeenNthCalledWith(1, "/auth/csrf/");
+    expect(apiRequestLive).toHaveBeenNthCalledWith(2, "/auth/patient/enrollment/activate/", {
+      method: "POST",
+      body: JSON.stringify({
+        activation_credential: "a-single-use-long-activation-credential",
+        password: "A-long-patient-passphrase-2026",
+      }),
+    });
+  });
 });
