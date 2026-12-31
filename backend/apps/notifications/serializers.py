@@ -87,6 +87,7 @@ class NotificationPreferenceSerializer(serializers.ModelSerializer):
             "allow_sms",
             "allow_email",
             "allow_whatsapp",
+            "email_opt_in", "sms_opt_in", "whatsapp_opt_in",
             "muted_event_types",
             "quiet_hours_start",
             "quiet_hours_end",
@@ -101,6 +102,9 @@ class NotificationPreferenceUpdateSerializer(serializers.Serializer):
     allow_sms = serializers.BooleanField(required=False)
     allow_email = serializers.BooleanField(required=False)
     allow_whatsapp = serializers.BooleanField(required=False)
+    email_opt_in = serializers.BooleanField(required=False)
+    sms_opt_in = serializers.BooleanField(required=False)
+    whatsapp_opt_in = serializers.BooleanField(required=False)
     muted_event_types = serializers.ListField(
         child=serializers.CharField(max_length=80), required=False
     )
@@ -170,6 +174,7 @@ class CommunicationDispatchSerializer(serializers.ModelSerializer):
             "dispatch_number",
             "hospital",
             "template",
+            "template_version",
             "notification",
             "dedup_key",
             "event_type",
@@ -193,6 +198,7 @@ class CommunicationDispatchSerializer(serializers.ModelSerializer):
             "last_error_message",
             "dispatched_at",
             "delivered_at",
+            "scheduled_at",
             "next_retry_at",
             "correlation_id",
             "dispatched_by",
@@ -227,6 +233,7 @@ class CommunicationDispatchCreateSerializer(serializers.Serializer):
     subject = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
     body = serializers.CharField(max_length=1000, required=False, allow_blank=True, default="")
     destination_override = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    scheduled_at = serializers.DateTimeField(required=False, allow_null=True)
     max_retries = serializers.IntegerField(min_value=0, max_value=10, required=False, default=3)
 
     def validate(self, attrs):
@@ -266,6 +273,7 @@ class HospitalAnnouncementSerializer(serializers.ModelSerializer):
             "publish_externally",
             "recipient_count",
             "outbox_event_id",
+            "status", "scheduled_for", "expires_at", "created_by",
             "published_by",
             "published_at",
             "created_at",
@@ -292,6 +300,7 @@ class HospitalAnnouncementCreateSerializer(serializers.Serializer):
         default=NotificationPriority.NORMAL,
     )
     publish_externally = serializers.BooleanField(required=False, default=False)
+    expires_at = serializers.DateTimeField(required=False, allow_null=True)
 
 
 class CommunicationEventIngestSerializer(serializers.Serializer):
@@ -304,7 +313,7 @@ class CommunicationEventIngestSerializer(serializers.Serializer):
     recipient_user_id = serializers.UUIDField(required=False, allow_null=True)
     recipient_patient_id = serializers.UUIDField(required=False, allow_null=True)
     language = serializers.ChoiceField(
-        choices=TemplateLanguage.choices, required=False, default=TemplateLanguage.EN
+        choices=TemplateLanguage.choices, required=False, allow_null=True, default=None
     )
     channels = serializers.ListField(
         child=serializers.ChoiceField(choices=CommunicationChannel.choices),
@@ -319,3 +328,22 @@ class CommunicationEventIngestResponseSerializer(serializers.Serializer):
     status = serializers.CharField()
     deduplicated = serializers.BooleanField()
     dispatches = serializers.ListField(child=serializers.DictField())
+
+
+class TemplatePreviewSerializer(serializers.Serializer):
+    channel = serializers.ChoiceField(choices=CommunicationChannel.choices)
+    subject_template = serializers.CharField(max_length=160)
+    body_template = serializers.CharField(max_length=1000)
+    context = serializers.DictField(default=dict)
+
+
+class TemplateHistorySerializer(serializers.Serializer):
+    version = serializers.IntegerField()
+    snapshot = serializers.JSONField()
+    recorded_at = serializers.DateTimeField()
+    recorded_by = serializers.UUIDField(source="recorded_by_id")
+
+
+class AnnouncementTransitionSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["publish", "schedule", "withdraw", "archive"])
+    scheduled_for = serializers.DateTimeField(required=False)

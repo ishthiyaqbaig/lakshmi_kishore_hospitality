@@ -11,8 +11,10 @@ from apps.common.pdf import PdfBinaryRenderer
 from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
+from apps.iam.permissions import record_permission_department
+from apps.opd.models import Encounter
 
-from .models import Medicine, PharmacyBillingServiceMapping
+from .models import Medicine, PharmacyBillingServiceMapping, Prescription
 from .pdf import render_prescription_pdf
 from .permissions import PrescriptionPortalPermission
 from .serializers import (
@@ -40,6 +42,24 @@ from .services import (
     update_medicine_record,
     update_prescription,
 )
+
+
+def prescription_read_department(request, prescription_id):
+    grant = getattr(getattr(request, "auth", None), "active_grant", None)
+    if grant and grant.user_role.role.code == "R-06":
+        import uuid
+        try:
+            pk = uuid.UUID(str(prescription_id))
+        except (ValueError, TypeError):
+            return None
+        department = grant.user_role.department
+        if not department:
+            return None
+        exists = Prescription.objects.filter(id=pk, patient__hospital_id=department.hospital_id,
+            department__hospital_id=department.hospital_id,
+            encounter__department__hospital_id=department.hospital_id).exists()
+        return department.id if exists else None
+    return record_permission_department(request, Prescription, prescription_id)
 
 
 class PharmacyBillingMappingSerializer(serializers.Serializer):
@@ -259,8 +279,10 @@ class PrescriptionCollectionView(APIView):
 
     def get_permission_department_id(self, request):
         if request.method.upper() == "GET":
-            return request.query_params.get("department_id") or None
-        return None
+            grant = getattr(getattr(request, "auth", None), "active_grant", None)
+            assigned = getattr(getattr(grant, "user_role", None), "department_id", None)
+            return request.query_params.get("department_id") or assigned
+        return record_permission_department(request, Encounter, request.data.get("encounter_id") if hasattr(request.data, "get") else None)
 
     @extend_schema(
         summary="List prescriptions (assigned doctor own rows; pharmacist finalized/cancelled)",
@@ -306,6 +328,11 @@ class PrescriptionCollectionView(APIView):
 
 class PrescriptionDetailView(APIView):
     """Retrieve prescription detail or update draft prescription (`GET/PATCH /api/v1/prescriptions/{prescription_id}/`)."""
+
+    def get_permission_department_id(self, request):
+        if request.method.upper() == "GET":
+            return prescription_read_department(request, self.kwargs.get("prescription_id"))
+        return record_permission_department(request, Prescription, self.kwargs.get("prescription_id"))
 
     permission_classes = [PrescriptionPortalPermission]
     audit_module_code = "FR-RX"
@@ -361,6 +388,9 @@ class PrescriptionDetailView(APIView):
 class PrescriptionFinalizeView(APIView):
     """Finalize draft prescription (`POST /api/v1/prescriptions/{prescription_id}/finalize/`)."""
 
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, Prescription, self.kwargs.get("prescription_id"))
+
     permission_classes = [PrescriptionPortalPermission]
     audit_module_code = "FR-RX"
     audit_resource_type = "Prescription"
@@ -396,6 +426,9 @@ class PrescriptionFinalizeView(APIView):
 
 class PrescriptionCancelView(APIView):
     """Cancel prescription with mandatory reason preserving history (`POST /api/v1/prescriptions/{prescription_id}/cancel/`)."""
+
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, Prescription, self.kwargs.get("prescription_id"))
 
     permission_classes = [PrescriptionPortalPermission]
     audit_module_code = "FR-RX"
@@ -472,6 +505,11 @@ class PrescriptionAmendView(APIView):
 class PrescriptionPdfView(APIView):
     """Render authenticated ReportLab PDF for an authorized prescription."""
 
+    def get_permission_department_id(self, request):
+        if request.method.upper() == "GET":
+            return prescription_read_department(request, self.kwargs.get("prescription_id"))
+        return record_permission_department(request, Prescription, self.kwargs.get("prescription_id"))
+
     permission_classes = [PrescriptionPortalPermission]
     renderer_classes = [PdfBinaryRenderer]
     audit_module_code = "FR-RX"
@@ -487,7 +525,7 @@ class PrescriptionPdfView(APIView):
     )
     def get(self, request, prescription_id: str):
         prescription = get_authorized_prescription(request, prescription_id)
-        pdf_bytes = render_prescription_pdf(prescription)
+        pdf_bytes = render_prescription_pdf(prescription, language=request.query_params.get("language", "en"))
         record_audit_event(
             request=request,
             actor_user=request.user,

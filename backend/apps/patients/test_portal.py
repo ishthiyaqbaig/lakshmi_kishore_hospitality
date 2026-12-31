@@ -391,6 +391,7 @@ def test_patient_portal_identity_isolation_release_gates_and_pdfs():
 
     inv_a_final = Invoice.objects.create(
         invoice_number="INV-PT-A-FINAL",
+        hospital=hospital,
         patient_id=patient_a.id,
         gross_amount=Decimal("500.00"),
         net_amount=Decimal("500.00"),
@@ -411,6 +412,7 @@ def test_patient_portal_identity_isolation_release_gates_and_pdfs():
     )
     inv_a_draft = Invoice.objects.create(
         invoice_number="INV-PT-A-DRAFT",
+        hospital=hospital,
         patient_id=patient_a.id,
         gross_amount=Decimal("900.00"),
         net_amount=Decimal("900.00"),
@@ -419,6 +421,7 @@ def test_patient_portal_identity_isolation_release_gates_and_pdfs():
     )
     inv_b_final = Invoice.objects.create(
         invoice_number="INV-PT-B-FINAL",
+        hospital=hospital,
         patient_id=patient_b.id,
         gross_amount=Decimal("800.00"),
         net_amount=Decimal("800.00"),
@@ -538,6 +541,21 @@ def test_patient_portal_identity_isolation_release_gates_and_pdfs():
         assert pdf_res["Content-Type"] == "application/pdf"
         assert pdf_res["Cache-Control"] == "no-store"
         assert pdf_res.content.startswith(b"%PDF-")
+
+    # Legacy invoices without a hospital must not disclose a receipt or crash.
+    orphan_invoice = Invoice.objects.create(
+        invoice_number="INV-PT-UNSCOPED", patient_id=patient_a.id,
+        gross_amount=Decimal("300.00"), net_amount=Decimal("300.00"),
+        balance_due=Decimal("0.00"), status=InvoiceStatus.PAID,
+    )
+    orphan_payment = Payment.objects.create(
+        payment_number="PAY-PT-UNSCOPED", receipt_number="RCP-PT-UNSCOPED",
+        invoice=orphan_invoice, patient_id=patient_a.id, payment_method=PaymentMethod.CASH,
+        amount=Decimal("300.00"), status=PaymentStatus.COMPLETED,
+        invoice_net_amount_snapshot=Decimal("300.00"), invoice_balance_before=Decimal("300.00"),
+        invoice_balance_after=Decimal("0.00"), recorded_by=doc_user, paid_at=now,
+    )
+    assert client_a.get(f"/api/v1/patient/payments/{orphan_payment.id}/pdf/").status_code == 403
 
     # 6. Cross-patient and draft PDF access strictly denied (403 + AuditEvent)
     assert client_a.get(f"/api/v1/patient/prescriptions/{rx_b_final.id}/pdf/").status_code == 403

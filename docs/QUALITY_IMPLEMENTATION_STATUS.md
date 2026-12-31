@@ -67,3 +67,18 @@ Focused Quality type check passed. Eight targeted frontend tests passed (Quality
 qualityFilters, QualityOverview), including navigation/history/remount persistence. Frontend source
 is bind-mounted into the running canonical runtime. Live browser verification is still pending;
 QLT-UI-001 is CHANGE, not approved. Retest section navigation and reload before acceptance.
+
+
+## Integrated Quality verification
+
+The user confirmed the integrated website visualization. Quality TypeScript validation
+and 14 focused frontend tests passed. The isolated backend Quality suite passed 60 tests
+with temporary Finance startup and migration overlays. The standard runner fails on the
+unresolved Finance model import. These overlays exclude Finance routes and reconcile duplicate
+migration branches for the local runtime only; the complete unmodified application remains
+blocked. No Neon migrations or seeding were performed. The connected website used Neon
+for normal authentication and read access. The default branch was not merged.
+
+The test corrections use relative CAPA dates and the current restricted measurement response.
+FR-QLT implementation and user visual acceptance are complete. Standard full-stack startup
+and unmodified regression remain dependent on resolving the Finance integration defects.

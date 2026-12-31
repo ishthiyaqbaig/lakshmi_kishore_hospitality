@@ -71,8 +71,8 @@ def get_default_inventory_gl_policy(*, hospital_id: uuid.UUID) -> dict[str, Any]
     )
     if cfg is not None and isinstance(cfg.config_value, dict):
         merged = {**DEFAULT_INVENTORY_GL_POLICY, **{k: str(v) for k, v in cfg.config_value.items() if v}}
-        return {"source": "system_configuration", "accounts": merged}
-    return {"source": "default_policy", "accounts": dict(DEFAULT_INVENTORY_GL_POLICY)}
+        return {"source": "system_configuration", "symbolic_only": True, "requires_chart_validation": True, "accounts": merged}
+    return {"source": "default_policy", "symbolic_only": True, "requires_chart_validation": True, "accounts": dict(DEFAULT_INVENTORY_GL_POLICY)}
 
 
 def _resolve_active_hospital(hospital_id: uuid.UUID) -> HospitalProfile:
@@ -719,12 +719,15 @@ def consume_stock_for_department(
             aggregate_id=movements[0].id,
             payload={
                 "event_id": str(uuid.uuid4()),
+                "hospital_id": str(hospital_id),
+                "store_id": str(store.id),
                 "movement_ids": [str(m.id) for m in movements],
                 "movement_numbers": [m.movement_number for m in movements],
                 "source_module": source_module,
                 "reference_number": reference_number,
                 "item_code": item.item_code,
                 "quantity": format(quantity, "f"),
+                "total_value_inr": format(sum((abs(m.total_value) for m in movements), Decimal("0.00")), "f"),
                 "default_gl_policy": get_default_inventory_gl_policy(hospital_id=hospital_id)["accounts"],
                 "occurred_at": now.isoformat(),
                 "correlation_id": str(correlation_id),

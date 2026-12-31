@@ -751,7 +751,8 @@ class PatientPortalPaymentPdfView(BasePatientPortalView):
                 message="Payment was not found.",
                 status_code=404,
             )
-        if payment.patient_id != patient.id or payment.status not in PATIENT_VISIBLE_PAYMENT_STATUSES:
+        if (payment.patient_id != patient.id or payment.invoice.hospital_id != patient.hospital_id
+                or payment.status not in PATIENT_VISIBLE_PAYMENT_STATUSES):
             record_audit_event(
                 request=request,
                 actor_user=request.user,

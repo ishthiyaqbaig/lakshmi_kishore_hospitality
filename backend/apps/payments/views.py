@@ -21,6 +21,7 @@ from apps.common.queries import paginate_queryset, parse_ordering_param
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission, check_portal_permission
+from apps.billing.access import billing_permission_department
 
 from .models import Payment, PaymentMethod, PaymentStatus, Refund, RefundStatus
 from .pdf import render_payment_receipt_pdf, render_refund_acknowledgement_pdf
@@ -104,6 +105,9 @@ def _apply_ist_date_window(
 
 
 class PaymentListCreateView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     permission_map = {
         "GET": [("FR-PAY", "payment", PermissionAction.VIEW)],
@@ -235,6 +239,7 @@ class PaymentListCreateView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-PAY", "payment", PermissionAction.CREATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-PAY",
@@ -413,6 +418,9 @@ class CollectionsSummaryView(APIView):
 
 
 class RefundListCreateView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     permission_map = {
         "GET": [("FR-PAY", "refund", PermissionAction.VIEW)],
@@ -545,6 +553,7 @@ class RefundListCreateView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-PAY", "refund", PermissionAction.CREATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-PAY",
@@ -614,6 +623,9 @@ class RefundDetailView(APIView):
 
 
 class RefundApproveView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     required_permissions = [("FR-PAY", "refund", PermissionAction.APPROVE)]
     allowed_workspaces = ("finance",)
@@ -642,6 +654,7 @@ class RefundApproveView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-PAY", "refund", PermissionAction.APPROVE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("finance",),
                 allowed_role_codes=("R-11",),
                 audit_module_code="FR-PAY",
@@ -685,6 +698,9 @@ class RefundApproveView(APIView):
 
 
 class RefundRejectView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     required_permissions = [("FR-PAY", "refund", PermissionAction.REJECT)]
     allowed_workspaces = ("finance",)
@@ -712,6 +728,7 @@ class RefundRejectView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-PAY", "refund", PermissionAction.REJECT)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("finance",),
                 allowed_role_codes=("R-11",),
                 audit_module_code="FR-PAY",
@@ -755,6 +772,9 @@ class RefundRejectView(APIView):
 
 
 class RefundCompleteView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     required_permissions = [("FR-PAY", "refund", PermissionAction.UPDATE)]
     allowed_workspaces = ("billing",)
@@ -783,6 +803,7 @@ class RefundCompleteView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-PAY", "refund", PermissionAction.UPDATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-PAY",

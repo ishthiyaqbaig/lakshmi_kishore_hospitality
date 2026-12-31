@@ -6,6 +6,8 @@ import { LoadingState } from "@/components/shared/StateViews";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Card } from "@/components/ui/card";
 
+import { BreakGlassPolicyPanel } from "@/features/administration/BreakGlassPolicyPanel";
+import { CommunicationWorkspace } from "@/features/notifications/CommunicationWorkspace";
 import { AdministrationWorkspace } from "@/features/administration/AdministrationWorkspace";
 import { ManagementWorkspace } from "@/features/management/ManagementWorkspace";
 import { MockWorkspace } from "@/features/mock/MockWorkspace";
@@ -137,7 +139,7 @@ export function WorkspaceView({
       permission.resource_code === resourceCode &&
       permission.action === action,
     ));
-  const additionalTabs =
+  const contextualTabs =
     portal?.slug === "reception" && authorizedGrant?.role_code === "R-05"
       ? [
           ...(hasPermission("FR-PAT", "patient", "view") &&
@@ -152,6 +154,12 @@ export function WorkspaceView({
             "Emergency Access",
           ]
         : [];
+  const additionalTabs = [
+    ...contextualTabs,
+    ...(portal?.slug === "administration" && hasPermission("FR-IAM", "users", "administer_access") ? ["Emergency policy"] : []),
+    ...(portal?.slug === "administration" && hasPermission("FR-COM", "dispatch", "view") ? ["Communications"] : []),
+    ...(portal?.slug === "hrms" && hasPermission("FR-COM", "staff_announcement", "view") ? ["Staff Communications"] : []),
+  ];
   useEffect(() => {
     if (!loading && authorizedGrantId && activeWorkspace?.grant_id !== authorizedGrantId) {
       void switchWorkspace(authorizedGrantId).catch(() => undefined);
@@ -235,7 +243,16 @@ export function WorkspaceView({
       ? "Overview"
       : emergencyRouteTab ??
         urlControlledTab ??
-        (portal.slug === "doctor" && encounterId ? "Consultations" : activeTab);
+        (portal.slug === "doctor" && encounterId
+          ? "Consultations"
+          : portal.slug === "administration" || portal.slug === "hrms" || portal.slug === "supply-chain"
+            ? (rawUrlTab ?? activeTab)
+            : activeTab);
+  if (portal.slug === "administration" && routeTab === "Communication configuration" &&
+      hasPermission("FR-SYS", "audit", "view") && hasPermission("FR-COM", "template", "configure") &&
+      hasPermission("FR-COM", "dispatch", "view")) {
+    return <Navigate to="/portal/administration?tab=Communications&section=Configuration" replace />;
+  }
   const availableTabs = [...portal.tabs, ...additionalTabs];
   const safeActiveTab = availableTabs.includes(routeTab) ? routeTab : "Overview";
 
@@ -320,6 +337,7 @@ export function WorkspaceView({
       {isModuleRoute && selectedModule ? (
         <ModuleDashboard
           key={selectedModule.code}
+          currentUserId={user.id}
           module={selectedModule}
           portal={portal}
           roleCode={authorizedGrant.role_code}
@@ -331,6 +349,21 @@ export function WorkspaceView({
         />
       ) : isModuleDirectory ? (
         <ModuleDirectory portal={portal} effectivePermissions={user.effective_permissions ?? []} />
+      ) : portal.slug === "administration" && safeActiveTab === "Emergency policy" ? (
+        <BreakGlassPolicyPanel />
+      ) : portal.slug === "administration" && safeActiveTab === "Communications" ? (
+        <CommunicationWorkspace permissions={user.effective_permissions ?? []} allowedPages={[
+          "Overview",
+          ...(hasPermission("FR-COM", "template", "configure") ? ["Templates" as const, "Reminders" as const] : []),
+          ...(hasPermission("FR-COM", "announcement", "view") ? ["Announcements" as const] : []),
+          "Deliveries", "Scheduled",
+          ...(hasPermission("FR-COM", "report", "view") ? ["Reports" as const] : []),
+          ...(hasPermission("FR-SYS", "audit", "view") && hasPermission("FR-COM", "template", "configure") ? ["Configuration" as const] : []),
+        ]} initialPage={query.get("section") === "Configuration" ? "Configuration" : undefined} />
+      ) : portal.slug === "administration" && safeActiveTab === "Communication configuration" ? (
+        <CommunicationWorkspace mode="system" permissions={user.effective_permissions ?? []} />
+      ) : portal.slug === "hrms" && safeActiveTab === "Staff Communications" ? (
+        <CommunicationWorkspace mode="staff" permissions={user.effective_permissions ?? []} />
       ) : portal.slug === "administration" ? (
         <AdministrationWorkspace
           portal={portal}
@@ -504,8 +537,15 @@ export function WorkspaceView({
         />
       ) : portal.slug === "supply-chain" ? (
         safeActiveTab === "Purchase orders"
-          ? <ProcurementWorkspace activeTab="Requisitions" language={dashboardLanguage === "te" ? "te" : "en"} />
-          : <InventoryWorkspace activeTab={safeActiveTab} />
+          ? <ProcurementWorkspace currentUserId={user.id} activeTab={query.get("procurement_view") || "Requisitions"} language={dashboardLanguage === "te" ? "te" : "en"} permissions={user.effective_permissions ?? []} onNavigateTab={tab => { const params = new URLSearchParams({ tab: "Purchase orders", procurement_view: tab }); navigate("/portal/supply-chain?" + params.toString()); }} />
+          : <InventoryWorkspace activeTab={safeActiveTab} permissions={user.effective_permissions ?? []} currentUserId={user.id}
+              section={query.get("inventory_view")}
+              onNavigateSection={section => {
+                const params = new URLSearchParams();
+                params.set("tab", section === "Overview" ? "Overview" : "Stock");
+                if (section !== "Overview" && section !== "Stock register") params.set("inventory_view", section);
+                navigate(`/portal/supply-chain?${params}`);
+              }} />
       ) : safeActiveTab === "Overview" ? (
         <div className="space-y-5">
           <section

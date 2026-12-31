@@ -614,9 +614,13 @@ export async function amendPrescriptionApi(
 export async function downloadPrescriptionPdfApi(
   prescriptionId: string,
   download = false,
+  language = "en",
 ): Promise<Blob> {
   const base = import.meta.env.VITE_API_BASE_URL || "/api/v1";
-  const qs = download ? "?download=true" : "";
+  const query = new URLSearchParams();
+  if (download) query.set("download", "true");
+  if (language !== "en") query.set("language", language);
+  const qs = query.size ? "?" + query.toString() : "";
   const response = await fetch(
     `${base}/prescriptions/${prescriptionId}/pdf/${qs}`,
     {

@@ -1,6 +1,6 @@
 # FR-IAM-12 — Break-Glass API handoff
 
-**Status: policy API implemented; cross-owner clinical-grant contract pending joint approval.**
+**Status: policy and grant controls implemented; administrative oversight is disabled pending governance approval.**
 The policy routes below are operational. The Doctor/clinical-grant owner must
 approve the grant routes and security tests before emergency patient-record
 access is enabled.
@@ -30,11 +30,15 @@ The lifecycle is `draft → submitted → approved → published`; a submitter c
 approve their own policy. Publishing supersedes the previous published policy
 for that hospital. All lifecycle transitions emit shared IAM audit events.
 
-The policy routes require the existing canonical permission
-`FR-IAM:users:administer_access` in the Administration workspace. Monitoring,
-revocation and per-grant event-history permissions are **owned by the clinical
-grant implementation and are not yet approved**; that owner must propose and
-add their canonical permissions without duplicating the policy permission.
+The policy routes require `FR-IAM:users:administer_access` in Administration.
+Administrative oversight is separately gated by
+`NEXTCARE_ENABLE_BREAK_GLASS_ADMIN_ACCESS` (default false). The proposed
+hospital-wide permissions are `FR-IAM:break_glass_grant:view`,
+`FR-IAM:break_glass_grant:cancel` and `FR-IAM:break_glass_event_history:view`.
+The catalog migration registers definitions without granting them. An approved
+hospital role binding and explicit activation are required. No cross-hospital
+access is provided. Administrative revocation requires a reason and prohibits
+self-revocation. The clinician may still end their own grant.
 
 ## Supported effective scope
 
@@ -49,8 +53,9 @@ governance approval.
 ## Non-negotiable enforcement
 
 - Doctor identity, session, workspace grant, hospital and role are server-derived.
-- Every active Doctor workspace grant is eligible under the published role policy;
-  individual-doctor eligibility lists are not part of this interface.
+- Activation requires both the published role policy and an unrevoked
+  individually approved role assignment. Revoking eligibility ends its active
+  grants and prevents subsequent reads or activation.
 - Missing/disabled/unpublished policy denies activation. Frontend policy reads are
   informational only.
 - Grants are patient-specific, temporary, same-hospital and initially read-only.
@@ -60,3 +65,8 @@ governance approval.
   category and action. Activation, use, denial, expiry and revocation use shared
   audit infrastructure.
 - Unsupported MFA and cross-hospital capabilities are denied; neither is simulated.
+
+Notification groups and timed escalation have no execution mechanism. The
+policy API rejects these settings, and the UI leaves them unavailable. The
+proposed oversight permissions and activation require hospital governance
+approval before production use.

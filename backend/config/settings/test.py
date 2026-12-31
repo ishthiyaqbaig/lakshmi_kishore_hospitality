@@ -35,3 +35,9 @@ CELERY_RESULT_BACKEND = "cache+memory://"
 # NEXTCARE_TEST_DB_NAME; production settings are not affected.
 if os.getenv("NEXTCARE_TEST_DB_NAME"):
     DATABASES["default"]["TEST"] = {"NAME": os.environ["NEXTCARE_TEST_DB_NAME"]}  # noqa: F405
+
+CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+
+NEXTCARE_LOGIN_SOURCE_LIMIT = 10000
+NEXTCARE_RECOVERY_SOURCE_LIMIT = 10000
+NEXTCARE_RECOVERY_VERIFY_SOURCE_LIMIT = 10000

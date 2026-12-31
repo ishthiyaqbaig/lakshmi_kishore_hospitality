@@ -543,6 +543,10 @@ def report_breakdown(
         actor_user=actor_user,
         request=request,
     )
+    from apps.notifications.services import notify_asset_alert
+    notify_asset_alert(department=locked.current_department, event_key=f"ast-breakdown-{bd.id}",
+        resource_id=bd.id, resource_type="BreakdownRecord", message="A breakdown was reported for asset " + locked.asset_code + ".",
+        created_by=actor_user)
     return bd
 
 

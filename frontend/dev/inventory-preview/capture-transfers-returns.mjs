@@ -1,0 +1,34 @@
+import { chromium } from "@playwright/test";
+import { mkdir } from "node:fs/promises";
+import assert from "node:assert/strict";
+const output = process.argv[2];
+if (!output || !process.env.PREVIEW_PASSWORD) throw new Error("Provide output and PREVIEW_PASSWORD");
+await mkdir(output, { recursive: true });
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto("http://127.0.0.1:5210/login");
+  await page.getByLabel(/email or username/i).fill("demo.inventory");
+  await page.getByLabel(/^password$/i).fill(process.env.PREVIEW_PASSWORD);
+  await page.getByRole("button", { name: /login|sign in/i }).click();
+  await page.waitForURL("**/portal/**");
+  await page.getByRole("button", { name: "Transfers & Returns", exact: true }).click();
+  await page.getByRole("heading", { name: "Transfers & Returns", exact: true }).waitFor();
+  await page.getByText("No transfers recorded").waitFor();
+  await page.screenshot({ path: output + "/desktop-light.png", fullPage: true });
+  await page.getByRole("button", { name: "Dispatch transfer" }).click();
+  await page.getByRole("region", { name: "Dispatch transfer" }).getByLabel("Source store").waitFor();
+  await page.screenshot({ path: output + "/desktop-dispatch.png", fullPage: true });
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Returns", exact: true }).click();
+  await page.getByText("No returns recorded").waitFor();
+  await page.screenshot({ path: output + "/desktop-returns.png", fullPage: true });
+  await page.getByRole("button", { name: "Dark mode" }).click();
+  await page.screenshot({ path: output + "/desktop-dark.png", fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.screenshot({ path: output + "/mobile-dark.png", fullPage: true });
+  await page.getByRole("button", { name: "Light mode" }).click();
+  await page.screenshot({ path: output + "/mobile-light.png", fullPage: true });
+  console.log("Transfer preview, return view, themes and mobile overflow verified");
+} finally { await browser.close(); }

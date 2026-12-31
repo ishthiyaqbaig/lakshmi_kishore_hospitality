@@ -1568,6 +1568,7 @@ def finalize_prescription(
 
                         try_notify_scoped_recipients(
                             workspace_slug="pharmacy",
+                            hospital_id=prescription.department.hospital_id,
                             required_permission=(
                                 "FR-RX",
                                 "prescription",

@@ -102,6 +102,7 @@ class SupplierPatchSerializer(serializers.Serializer):
 
 
 class ProcurementApprovalPolicySerializer(serializers.ModelSerializer):
+    managed_by_administration = serializers.SerializerMethodField()
     hospital_id = serializers.UUIDField(read_only=True, allow_null=True)
     configured_by_id = serializers.UUIDField(read_only=True)
     approved_by_id = serializers.UUIDField(read_only=True, allow_null=True)
@@ -118,6 +119,7 @@ class ProcurementApprovalPolicySerializer(serializers.ModelSerializer):
             "require_maker_checker",
             "is_approved",
             "is_active",
+            "managed_by_administration",
             "configured_by_id",
             "approved_by_id",
             "approved_at",
@@ -126,6 +128,9 @@ class ProcurementApprovalPolicySerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = fields
+
+    def get_managed_by_administration(self, obj):
+        return hasattr(obj, "departmentalapprovalversion")
 
 
 class ProcurementApprovalPolicyCreateSerializer(serializers.Serializer):
@@ -228,6 +233,8 @@ class PurchaseRequisitionCreateSerializer(serializers.Serializer):
 
 
 class RequestForQuotationSerializer(serializers.ModelSerializer):
+    requisition_number = serializers.CharField(source="requisition.requisition_number", read_only=True)
+    invited_suppliers = serializers.SerializerMethodField()
     requisition_id = serializers.UUIDField(read_only=True)
     issued_by_id = serializers.UUIDField(read_only=True)
     invited_supplier_ids = serializers.SerializerMethodField()
@@ -238,8 +245,10 @@ class RequestForQuotationSerializer(serializers.ModelSerializer):
             "id",
             "rfq_number",
             "requisition_id",
+            "requisition_number",
             "title",
             "invited_supplier_ids",
+            "invited_suppliers",
             "status",
             "issued_by_id",
             "issued_at",
@@ -250,6 +259,9 @@ class RequestForQuotationSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = fields
+
+    def get_invited_suppliers(self, obj):
+        return [{"id": str(s.id), "supplier_code": s.supplier_code, "name": s.name} for s in obj.invited_suppliers.all()]
 
     def get_invited_supplier_ids(self, obj: RequestForQuotation) -> list[str]:
         return [str(s.id) for s in obj.invited_suppliers.all()]
@@ -286,6 +298,10 @@ class SupplierQuotationLineSerializer(serializers.ModelSerializer):
 
 
 class SupplierQuotationSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    supplier_code = serializers.CharField(source="supplier.supplier_code", read_only=True)
+    requisition_number = serializers.CharField(source="requisition.requisition_number", read_only=True)
+    rfq_number = serializers.CharField(source="rfq.rfq_number", read_only=True, allow_null=True)
     rfq_id = serializers.UUIDField(read_only=True, allow_null=True)
     requisition_id = serializers.UUIDField(read_only=True)
     supplier_id = serializers.UUIDField(read_only=True)
@@ -298,6 +314,10 @@ class SupplierQuotationSerializer(serializers.ModelSerializer):
             "rfq_id",
             "requisition_id",
             "supplier_id",
+            "supplier_name",
+            "supplier_code",
+            "requisition_number",
+            "rfq_number",
             "quotation_reference",
             "quoted_at",
             "valid_until",
@@ -380,6 +400,9 @@ class PurchaseOrderLineSerializer(serializers.ModelSerializer):
 
 
 class PurchaseOrderSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    requisition_number = serializers.CharField(source="requisition.requisition_number", read_only=True, allow_null=True)
+    quotation_reference = serializers.CharField(source="quotation.quotation_reference", read_only=True, allow_null=True)
     supplier_id = serializers.UUIDField(read_only=True)
     requisition_id = serializers.UUIDField(read_only=True, allow_null=True)
     quotation_id = serializers.UUIDField(read_only=True, allow_null=True)
@@ -395,8 +418,11 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "id",
             "po_number",
             "supplier_id",
+            "supplier_name",
             "requisition_id",
+            "requisition_number",
             "quotation_id",
+            "quotation_reference",
             "target_store_id",
             "status",
             "receipt_status",

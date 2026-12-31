@@ -575,6 +575,11 @@ def test_com_external_privacy_guard_fail_closed_and_preferences():
     pat1_cli = env["pat1_client"]
     p1 = env["patient_1"]
 
+    from .tasks import process_pending_deliveries
+    NotificationPreference.objects.update_or_create(user=env["pat_user"], defaults={
+        "sms_opt_in": True, "email_opt_in": True, "whatsapp_opt_in": True,
+    })
+
     # Req 8: External SMS/Email/WhatsApp require approved template, fail closed & mask destination
     for ch in ("sms", "email", "whatsapp"):
         resp = rec.post(
@@ -600,8 +605,15 @@ def test_com_external_privacy_guard_fail_closed_and_preferences():
         )
         assert resp.status_code == 201, _err_ctx(resp)
         d = _data(resp)
-        assert d["status"] == DeliveryStatus.BLOCKED_PROVIDER_UNAVAILABLE
-        assert d["provider_key"] == "fail_closed"
+        assert d["status"] == DeliveryStatus.PENDING
+        assert d["delivered_at"] is None
+        process_pending_deliveries()
+        dispatch = CommunicationDispatch.objects.get(pk=d["id"])
+        assert dispatch.status == DeliveryStatus.BLOCKED_PROVIDER_UNAVAILABLE
+        assert dispatch.provider_key == "fail_closed"
+        assert dispatch.attempts.count() == 1
+        process_pending_deliveries()
+        assert dispatch.attempts.count() == 1
         assert "9848011223" not in str(d)
         assert "patient1@nextcare.local" not in str(d)
         assert "*" in d["destination_masked"]
@@ -825,7 +837,9 @@ def test_com_external_privacy_guard_fail_closed_and_preferences():
         HTTP_IDEMPOTENCY_KEY=f"crit-{uuid.uuid4()}",
     )
     assert crit_resp.status_code == 201, _err_ctx(crit_resp)
-    assert _data(crit_resp)["status"] == DeliveryStatus.BLOCKED_PROVIDER_UNAVAILABLE
+    assert _data(crit_resp)["status"] == DeliveryStatus.PENDING
+    process_pending_deliveries()
+    assert CommunicationDispatch.objects.get(pk=_data(crit_resp)["id"]).status == DeliveryStatus.BLOCKED_PROVIDER_UNAVAILABLE
 
 
 @pytest.mark.django_db
@@ -834,6 +848,9 @@ def test_com_retry_delivery_event_dedup_and_transaction_isolation():
     admin = env["admin_client"]
     rec = env["rec_client"]
     p1 = env["patient_1"]
+
+    from .tasks import process_pending_deliveries
+    NotificationPreference.objects.update_or_create(user=env["pat_user"], defaults={"sms_opt_in": True})
 
     dsp_resp = rec.post(
         "/api/v1/notifications/dispatches/",
@@ -858,37 +875,29 @@ def test_com_retry_delivery_event_dedup_and_transaction_isolation():
     )
     assert dsp_resp.status_code == 201, _err_ctx(dsp_resp)
     dsp_id = _data(dsp_resp)["id"]
-    assert _data(dsp_resp)["status"] == DeliveryStatus.BLOCKED_PROVIDER_UNAVAILABLE
-
-    class _FlakyAdapter:
-        adapter_key = "approved_sms_mock"
-
-        def __init__(self, fail=True):
-            self.fail = fail
-
-        def send(self, **_kwargs):
-            if self.fail:
-                raise RuntimeError("Gateway timeout")
-            return {"provider_message_id": "sms-msg-1001"}
-
-    with patch(
-        "apps.notifications.com_services.get_external_channel_adapter",
-        return_value=_FlakyAdapter(fail=True),
+    assert _data(dsp_resp)["status"] == DeliveryStatus.PENDING
+    dispatch = CommunicationDispatch.objects.get(pk=dsp_id)
+    assert dispatch.delivered_at is None
+    process_pending_deliveries()
+    dispatch.refresh_from_db()
+    assert dispatch.status == DeliveryStatus.BLOCKED_PROVIDER_UNAVAILABLE
+    assert dispatch.attempts.count() == 1
+    retry = admin.post(f"/api/v1/notifications/dispatches/{dsp_id}/retry/", {}, format="json")
+    assert retry.status_code == 200, _err_ctx(retry)
+    assert _data(retry)["status"] == DeliveryStatus.PENDING
+    adapter = type("TestAdapter", (), {"adapter_key": "test", "send": lambda self, **kw: {
+        "provider_message_id": "sms-msg-1001", "delivery_confirmed": False,
+    }})()
+    with patch("apps.notifications.com_services.get_external_channel_adapter", return_value=adapter), patch(
+        "apps.notifications.adapters.hospital_channel_enabled", return_value=True
     ):
-        r1 = admin.post(f"/api/v1/notifications/dispatches/{dsp_id}/retry/", {}, format="json")
-        assert r1.status_code == 200, _err_ctx(r1)
-        assert _data(r1)["status"] == DeliveryStatus.FAILED
-        assert _data(r1)["retry_count"] == 1
-
-    with patch(
-        "apps.notifications.com_services.get_external_channel_adapter",
-        return_value=_FlakyAdapter(fail=False),
-    ):
-        r2 = admin.post(f"/api/v1/notifications/dispatches/{dsp_id}/retry/", {}, format="json")
-        assert r2.status_code == 200, _err_ctx(r2)
-        assert _data(r2)["status"] == DeliveryStatus.DELIVERED
-        assert _data(r2)["retry_count"] == 2
-        assert _data(r2)["provider_message_id"] == "sms-msg-1001"
+        process_pending_deliveries()
+        process_pending_deliveries()
+    dispatch.refresh_from_db()
+    assert dispatch.status == DeliveryStatus.SENT
+    assert dispatch.delivered_at is None
+    assert dispatch.provider_message_id == "sms-msg-1001"
+    assert dispatch.attempts.count() == 2
 
     # IntegrationInbox deduplication on duplicate event_id
     ev_id = str(uuid.uuid4())
@@ -1255,8 +1264,8 @@ def test_com_seed_demo_idempotency():
     call_command("seed_demo")
 
     assert Workspace.objects.count() == len(V4_PORTALS)
-    assert first_perm_count == 8
-    assert Permission.objects.filter(module_code="FR-COM").count() == 8
+    assert first_perm_count == 11
+    assert Permission.objects.filter(module_code="FR-COM").count() == 11
     assert first_tpl_count == NotificationTemplate.objects.count()
     assert set(
         NotificationTemplate.objects.values_list("language", flat=True).distinct()

@@ -10,6 +10,7 @@ from .views import (
     GoodsReceiptInspectView,
     GoodsReceiptListCreateView,
     GoodsReceiptPostInventoryView,
+    ProcurementExportView,
     ProcurementReconciliationView,
     ProcurementSummaryReportView,
     PurchaseOrderApproveView,
@@ -18,6 +19,7 @@ from .views import (
     PurchaseOrderListCreateView,
     PurchaseOrderRejectView,
     PurchaseOrderSubmitView,
+    RequisitionDepartmentLookupView,
     PurchaseRequisitionApproveView,
     PurchaseRequisitionCancelView,
     PurchaseRequisitionDetailView,
@@ -66,6 +68,7 @@ urlpatterns = [
         SupplierDetailView.as_view(),
         name="procurement-supplier-detail",
     ),
+    path("requisition-departments/", RequisitionDepartmentLookupView.as_view(), name="procurement-requisition-departments"),
     path(
         "requisitions/",
         PurchaseRequisitionListCreateView.as_view(),
@@ -191,5 +194,10 @@ urlpatterns = [
         "reconciliation/",
         ProcurementReconciliationView.as_view(),
         name="procurement-reconciliation",
+    ),
+    path(
+        "reports/<str:resource>/export/",
+        ProcurementExportView.as_view(),
+        name="procurement-report-export",
     ),
 ]

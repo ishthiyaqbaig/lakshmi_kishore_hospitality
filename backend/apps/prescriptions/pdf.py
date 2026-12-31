@@ -15,10 +15,16 @@ def _format_decimal_clean(val: Decimal | None) -> str:
     return s.rstrip("0").rstrip(".") if "." in s else s
 
 
-def render_prescription_pdf(prescription: Prescription) -> bytes:
+def render_prescription_pdf(prescription: Prescription, *, language="en") -> bytes:
     """Render an authorized A4 ReportLab prescription using immutable prescribed snapshots."""
     patient = prescription.patient
     hospital_name, hospital_lines = _resolve_hospital_header(patient.hospital)
+    from apps.administration.presentation import resolve_presentation
+    from django.utils import timezone
+    presentation = resolve_presentation(patient.hospital, "prescription", language=language,
+        at=prescription.finalized_at or timezone.now(), title="Prescription", number=prescription.prescription_number)
+    if presentation.get("display_name"):
+        hospital_name = escape(presentation["display_name"])
     patient_name, uhid_label = patient.full_name, patient.uhid
 
     watermark_text: str | None = None
@@ -183,4 +189,5 @@ def render_prescription_pdf(prescription: Prescription) -> bytes:
         summary_rows=summary_rows,
         notes=notes,
         watermark_text=watermark_text,
+        presentation=presentation,
     )
