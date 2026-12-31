@@ -236,4 +236,19 @@ describe("DoctorRadiologyOrderPanel", () => {
     expect(await screen.findByText(/RADR-26-000001/)).toBeInTheDocument();
     expect(screen.getByText(/Normal brain/)).toBeInTheDocument();
   });
+
+  it("allows placing radiology orders when optional report read returns AUTH_PERMISSION_DENIED", async () => {
+    vi.mocked(radApi.listRadiologyOrders).mockResolvedValue({ items: [], pagination: null });
+    vi.mocked(radApi.listRadiologyReports).mockRejectedValue({
+      error: {
+        code: "AUTH_PERMISSION_DENIED",
+        message: "Required permission scope is not granted.",
+      },
+    });
+
+    render(<DoctorRadiologyOrderPanel patientId="pat-1" encounterId="enc-1" />);
+    const procSelect = await screen.findByLabelText("Imaging procedure");
+    expect(procSelect).toBeInTheDocument();
+    expect(screen.queryByText(/Required permission scope is not granted/)).toBeNull();
+  });
 });

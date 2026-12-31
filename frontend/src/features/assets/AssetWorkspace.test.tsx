@@ -570,4 +570,45 @@ describe("AssetWorkspace (FR-AST)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm Reject" }));
     await waitFor(() => expect(api.rejectDisposal).toHaveBeenCalledWith("disp1", "Retain as backup unit"));
   });
+
+  it("renders read-only asset overview cleanly when secondary endpoints return AUTH_PERMISSION_DENIED", async () => {
+    const authDenied = {
+      error: {
+        code: "AUTH_PERMISSION_DENIED",
+        message: "Required permission scope is not granted.",
+        details: null,
+        request_id: null,
+        retryable: false,
+        field_errors: null,
+      },
+    };
+    vi.mocked(api.fetchAssetOverview).mockResolvedValue({
+      total_assets: 4,
+      operational_assets: 4,
+      under_maintenance_assets: 0,
+      quarantined_assets: 0,
+      disposed_assets: 0,
+      total_net_book_value: "120000.00",
+      open_work_orders: 0,
+      open_breakdowns: 0,
+      overdue_pm_plans: 0,
+      overdue_calibrations: 0,
+      expiring_contracts_30d: 0,
+    });
+    vi.mocked(api.fetchAstDepartments).mockResolvedValue([]);
+    vi.mocked(api.fetchAssetCategories).mockRejectedValue(authDenied);
+    vi.mocked(api.fetchAssets).mockResolvedValue([]);
+    vi.mocked(api.fetchAssetTransfers).mockRejectedValue(authDenied);
+    vi.mocked(api.fetchMaintenancePlans).mockRejectedValue(authDenied);
+    vi.mocked(api.fetchWorkOrders).mockRejectedValue(authDenied);
+    vi.mocked(api.fetchBreakdowns).mockRejectedValue(authDenied);
+    vi.mocked(api.fetchCalibrations).mockRejectedValue(authDenied);
+    vi.mocked(api.fetchContracts).mockRejectedValue(authDenied);
+    vi.mocked(api.fetchVerifications).mockRejectedValue(authDenied);
+    vi.mocked(api.fetchDisposals).mockRejectedValue(authDenied);
+
+    render(<AssetWorkspace portal={facilitiesPortal} />);
+    expect(await screen.findByText("Biomedical, IT & Facility Asset Lifecycle")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

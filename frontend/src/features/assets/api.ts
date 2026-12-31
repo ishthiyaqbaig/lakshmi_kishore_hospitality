@@ -46,7 +46,12 @@ export async function fetchAstDepartments(): Promise<AstDepartmentOption[]> {
   } catch (err) {
     if (err && typeof err === "object" && "error" in err) {
       const code = (err as ApiErrorEnvelope).error.code;
-      if (code === "PERMISSION_DENIED" || code === "FORBIDDEN") {
+      if (
+        code === "AUTH_PERMISSION_DENIED" ||
+        code === "PERMISSION_DENIED" ||
+        code === "FORBIDDEN" ||
+        code === "permission_denied"
+      ) {
         return [];
       }
     }

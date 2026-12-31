@@ -48,10 +48,24 @@ export function DoctorRadiologyOrderPanel({
 
   const loadData = useCallback(async () => {
     try {
+      const reportsPromise = listRadiologyReports({ encounterId }).catch((reportErr: unknown) => {
+        if (reportErr && typeof reportErr === "object" && "error" in reportErr) {
+          const code = (reportErr as { error?: { code?: string } }).error?.code;
+          if (
+            code === "AUTH_PERMISSION_DENIED" ||
+            code === "PERMISSION_DENIED" ||
+            code === "FORBIDDEN" ||
+            code === "permission_denied"
+          ) {
+            return { items: [], pagination: null };
+          }
+        }
+        throw reportErr;
+      });
       const [procRows, orderPage, reportPage] = await Promise.all([
         listRadiologyProcedures(),
         listRadiologyOrders({ encounterId }),
-        listRadiologyReports({ encounterId }),
+        reportsPromise,
       ]);
       setProcedures(procRows);
       setOrders(orderPage.items.filter((row) => row.encounter === encounterId));
