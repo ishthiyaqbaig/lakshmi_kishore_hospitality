@@ -5,7 +5,6 @@ import type {
   QueueDisplayBoard,
   PublicQueueDisplayBoard,
   QueueTokenItem,
-  PublicQueueDisplayBoard,
 } from "./types";
 
 function extractCount(res: ApiSuccessEnvelope<unknown[]>): number {

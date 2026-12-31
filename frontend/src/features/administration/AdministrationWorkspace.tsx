@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, Eye, EyeOff, Pencil, UserCheck, UserX } from "lucide-react";
 
 import { DataTable } from "@/components/shared/DataTable";
