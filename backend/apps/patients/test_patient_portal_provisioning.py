@@ -141,6 +141,19 @@ def test_reception_provision_once_patient_activates_and_logs_in_with_canonical_p
         for event in AuditEvent.objects.all()
     )
 
+    # The released-record endpoint requires the canonical patient self-scope
+    # grant. Restricted access still cannot use this grant before activation.
+    own_records_permission, _ = Permission.objects.get_or_create(
+        module_code="FR-POR",
+        resource_code="own_records",
+        action=PermissionAction.VIEW,
+    )
+    RolePermission.objects.get_or_create(
+        role=grant.user_role.role,
+        permission=own_records_permission,
+        scope_type=ScopeType.SELF,
+    )
+
     replay = client.post(
         f"/api/v1/patients/enrollments/{enrollment.id}/provision/",
         {},
@@ -247,6 +260,7 @@ def test_expired_activation_credential_cannot_activate_or_login_and_can_be_reiss
     assert first.status_code == 201, first.content
     expired_credential = first.json()["data"]["activation_credential"]
     assert expired_credential
+    patient.refresh_from_db()
     account = User.objects.get(id=patient.portal_user_id)
     challenge = PatientPortalActivationChallenge.objects.get(user=account)
     PatientPortalActivationChallenge.objects.filter(id=challenge.id).update(
