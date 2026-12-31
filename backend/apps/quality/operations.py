@@ -1,21 +1,29 @@
 """Quality-owned operational discovery, protected history and report adapters."""
 from django.db.models import Q
 from django.http import HttpResponse
-from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.views import APIView
-from apps.common.responses import api_success
-from apps.common.queries import paginate_queryset
-from apps.common.audit import record_audit_event
-from apps.audit.models import AuditOutcome
-from apps.iam.models import PermissionAction, User, IdentityType, AccountState
-from apps.iam.services import has_scoped_permission
+
 from apps.administration.models import Department
-from . import services as svc, serializers as ser, views as existing
+from apps.audit.models import AuditOutcome
+from apps.common.audit import record_audit_event
+from apps.common.queries import paginate_queryset
+from apps.common.responses import api_success
+from apps.iam.models import AccountState, IdentityType, PermissionAction, User
+from apps.iam.services import has_scoped_permission
+
+from . import serializers as ser
+from . import services as svc
+from . import views as existing
 from .models import QualityStatusHistory
-from .permissions import QualityPortalPermission, QLT_READ_WORKSPACES, QLT_READ_ROLE_CODES
+from .permissions import (
+    QLT_READ_ROLE_CODES,
+    QLT_READ_WORKSPACES,
+    QualityPortalPermission,
+)
 
 RESOURCES = {
     "incidents": ("incident", svc.list_incidents_queryset, ser.QualityIncidentSerializer),
@@ -76,7 +84,7 @@ class QualityOperationalMetadataView(APIView):
             workspaces = getattr(view, "allowed_workspaces_map", {}).get("POST", getattr(view, "allowed_workspaces", ("quality", "administration", "management")))
             if actor.role_code in roles and actor.workspace_slug in workspaces and any(has_scoped_permission(actor.user, actor.grant, module_code=m, resource_code=r, action=a, department_id=actor.department_id) for m, r, a in permissions):
                 forms[name] = [field_contract(n, f) for n, f in serializer().fields.items()]
-        from .workflows import QualityReviewInput, QualityInvestigationInput
+        from .workflows import QualityInvestigationInput, QualityReviewInput
         for name, code, action, serializer in [("incidents/start", "incident", PermissionAction.UPDATE, QualityReviewInput), ("incidents/review", "incident", PermissionAction.APPROVE, QualityReviewInput), ("grievances/investigate", "grievance", PermissionAction.UPDATE, QualityInvestigationInput), ("checklists/runs/complete", "audit_checklist", PermissionAction.APPROVE, QualityReviewInput)]:
             if has_scoped_permission(actor.user,actor.grant,module_code="FR-QLT",resource_code=code,action=action,department_id=actor.department_id):
                 forms[name]=[field_contract(n,f) for n,f in serializer().fields.items()]

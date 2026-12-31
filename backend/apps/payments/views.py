@@ -13,6 +13,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
 
 from apps.audit.models import AuditOutcome
+from apps.billing.access import billing_permission_department
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import execute_idempotent_operation
@@ -21,7 +22,6 @@ from apps.common.queries import paginate_queryset, parse_ordering_param
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission, check_portal_permission
-from apps.billing.access import billing_permission_department
 
 from .models import Payment, PaymentMethod, PaymentStatus, Refund, RefundStatus
 from .pdf import render_payment_receipt_pdf, render_refund_acknowledgement_pdf

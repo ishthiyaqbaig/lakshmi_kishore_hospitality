@@ -1,10 +1,10 @@
 """Targeted regression source for FR-INV completion fixes. Consolidated execution deferred."""
-from datetime import timedelta
 import uuid
+from datetime import timedelta
+
 from django.test import TestCase
 from django.utils import timezone
 
-from apps.iam.models import Permission, PermissionAction, RolePermission, ScopeType
 from .models import IssueRequestStatus, TransferStatus
 from .tests import _data, _setup_inv_env
 
@@ -177,7 +177,11 @@ class InventoryCompletionTests(TestCase):
 
     def test_default_gl_policy_and_departmental_consumption_contract(self):
         from decimal import Decimal
-        from .contracts import consume_stock_for_department, get_default_inventory_gl_policy
+
+        from .contracts import (
+            consume_stock_for_department,
+            get_default_inventory_gl_policy,
+        )
         env = _setup_inventory_env()
         k1_c = env["k1_client"]
         store_a = env["store_a"]

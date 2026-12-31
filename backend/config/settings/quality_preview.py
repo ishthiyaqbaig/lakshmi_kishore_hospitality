@@ -1,11 +1,13 @@
 """Fail-closed settings for the dedicated persistent synthetic Quality preview."""
 import os
 from pathlib import Path
+
 if os.environ.get("NEXTCARE_QUALITY_PREVIEW") != "isolated":
     raise RuntimeError("Quality preview requires explicit isolated mode")
 if os.environ.get("DATABASE_URL") or os.environ.get("TEST_DATABASE_URL"):
     raise RuntimeError("External/test database URLs are forbidden in Quality preview")
 from .base import *  # noqa: F403,E402
+
 DATABASES = {"default": {
     "ENGINE": "django.db.backends.postgresql", "NAME": "nextcare_quality_preview",
     "USER": "quality_preview", "HOST": "preview-db", "PORT": "5432",

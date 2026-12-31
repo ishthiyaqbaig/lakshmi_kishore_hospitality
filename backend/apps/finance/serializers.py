@@ -4,12 +4,10 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from apps.iam.models import AccountState, IdentityType, User
 from apps.payroll.models import PayrollPaymentMode
 from apps.procurement.models import Supplier
 
 from .models import (
-    FinancePettyCashMovementType,
     FinanceAccount,
     FinanceBankAccount,
     FinanceBankStatementLine,
@@ -27,17 +25,18 @@ from .models import (
     FinanceExpensePayout,
     FinanceExpensePayoutStatus,
     FinanceExpenseType,
+    FinanceFinancialAdjustment,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
     FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
+    FinancePettyCashMovement,
+    FinancePettyCashMovementType,
     FinancePettyCashReconciliation,
     FinancePettyCashTransaction,
     FinancePettyCashTransactionType,
     FinancePostingMapping,
     FinanceReceiptVoucher,
-    FinancePettyCashMovement,
-    FinanceFinancialAdjustment,
     FinanceVoucher,
     FinancialPeriod,
     FiscalYear,
@@ -130,21 +129,6 @@ class FinanceReceiptVoucherSerializer(serializers.ModelSerializer):
             "workflow_status",
             "workflow_journal_id",
         ]
-
-    def _workflow(self, obj):
-        return JournalEntry.objects.filter(
-            hospital_id=obj.hospital_id,
-            source_system="FR-FIN-VOUCHER",
-            source_reference=f"receipt:{obj.id}",
-        ).values("id", "status").first()
-
-    def get_workflow_status(self, obj):
-        workflow = self._workflow(obj)
-        return workflow["status"] if workflow else "draft"
-
-    def get_workflow_journal_id(self, obj):
-        workflow = self._workflow(obj)
-        return str(workflow["id"]) if workflow else None
         read_only_fields = [
             "id",
             "status",
@@ -153,6 +137,21 @@ class FinanceReceiptVoucherSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def _workflow(self, obj):
+        return JournalEntry.objects.filter(
+            hospital_id=obj.hospital_id,
+            source_system="FR-FIN-VOUCHER",
+            source_reference=f"receipt:{obj.id}",
+        ).values("id", "status").first()
+
+    def get_workflow_status(self, obj) -> str:
+        workflow = self._workflow(obj)
+        return workflow["status"] if workflow else "draft"
+
+    def get_workflow_journal_id(self, obj) -> str | None:
+        workflow = self._workflow(obj)
+        return str(workflow["id"]) if workflow else None
 
     def validate_received_from(self, value):
         value = value.strip()
@@ -227,21 +226,6 @@ class FinancePaymentVoucherSerializer(serializers.ModelSerializer):
             "workflow_status",
             "workflow_journal_id",
         ]
-
-    def _workflow(self, obj):
-        return JournalEntry.objects.filter(
-            hospital_id=obj.hospital_id,
-            source_system="FR-FIN-VOUCHER",
-            source_reference=f"payment:{obj.id}",
-        ).values("id", "status").first()
-
-    def get_workflow_status(self, obj):
-        workflow = self._workflow(obj)
-        return workflow["status"] if workflow else "draft"
-
-    def get_workflow_journal_id(self, obj):
-        workflow = self._workflow(obj)
-        return str(workflow["id"]) if workflow else None
         read_only_fields = [
             "id",
             "currency_code",
@@ -251,6 +235,21 @@ class FinancePaymentVoucherSerializer(serializers.ModelSerializer):
             "updated_by_id",
             "updated_at",
         ]
+
+    def _workflow(self, obj):
+        return JournalEntry.objects.filter(
+            hospital_id=obj.hospital_id,
+            source_system="FR-FIN-VOUCHER",
+            source_reference=f"payment:{obj.id}",
+        ).values("id", "status").first()
+
+    def get_workflow_status(self, obj) -> str:
+        workflow = self._workflow(obj)
+        return workflow["status"] if workflow else "draft"
+
+    def get_workflow_journal_id(self, obj) -> str | None:
+        workflow = self._workflow(obj)
+        return str(workflow["id"]) if workflow else None
 
     def validate_payee_name(self, value):
         value = value.strip()
@@ -356,21 +355,6 @@ class FinanceContraVoucherSerializer(serializers.ModelSerializer):
             "workflow_status",
             "workflow_journal_id",
         ]
-
-    def _workflow(self, obj):
-        return JournalEntry.objects.filter(
-            hospital_id=obj.hospital_id,
-            source_system="FR-FIN-VOUCHER",
-            source_reference=f"contra:{obj.id}",
-        ).values("id", "status").first()
-
-    def get_workflow_status(self, obj):
-        workflow = self._workflow(obj)
-        return workflow["status"] if workflow else "draft"
-
-    def get_workflow_journal_id(self, obj):
-        workflow = self._workflow(obj)
-        return str(workflow["id"]) if workflow else None
         read_only_fields = [
             "id",
             "source_bank_account_code",
@@ -382,6 +366,21 @@ class FinanceContraVoucherSerializer(serializers.ModelSerializer):
             "updated_by_id",
             "updated_at",
         ]
+
+    def _workflow(self, obj):
+        return JournalEntry.objects.filter(
+            hospital_id=obj.hospital_id,
+            source_system="FR-FIN-VOUCHER",
+            source_reference=f"contra:{obj.id}",
+        ).values("id", "status").first()
+
+    def get_workflow_status(self, obj) -> str:
+        workflow = self._workflow(obj)
+        return workflow["status"] if workflow else "draft"
+
+    def get_workflow_journal_id(self, obj) -> str | None:
+        workflow = self._workflow(obj)
+        return str(workflow["id"]) if workflow else None
 
     def validate_amount(self, value):
         if value <= 0:
@@ -490,13 +489,13 @@ class FinanceExpenseDraftSerializer(serializers.ModelSerializer):
             "updated_by_id", "updated_at", "accounting_journal_id", "payment_status",
         ]
 
-    def get_accounting_journal_id(self, obj):
+    def get_accounting_journal_id(self, obj) -> str | None:
         return JournalEntry.objects.filter(
             hospital_id=obj.hospital_id, source_system="FR-FIN-EXPENSE",
             source_reference=f"expense:{obj.id}",
         ).values_list("id", flat=True).first()
 
-    def get_payment_status(self, obj):
+    def get_payment_status(self, obj) -> str:
         status = JournalEntry.objects.filter(
             hospital_id=obj.hospital_id, source_system="FR-FIN-EXPENSE",
             source_reference=f"expense:{obj.id}",

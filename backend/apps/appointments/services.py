@@ -40,6 +40,7 @@ from .models import (
     DoctorSchedule,
     VisitType,
 )
+from .serializers import AppointmentDetailSerializer
 
 
 def require_clinical_patient_for_appointment(appointment: Appointment) -> Patient:
@@ -54,7 +55,6 @@ def require_clinical_patient_for_appointment(appointment: Appointment) -> Patien
     if patient.hospital_id != appointment.department.hospital_id:
         raise NextCareApiError(code="PATIENT_HOSPITAL_MISMATCH", message="Patient is outside the appointment hospital scope.", status_code=403)
     return patient
-from .serializers import AppointmentDetailSerializer
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
 TRANSIENT_PG_SQLSTATES = frozenset({"40001", "40P01"})
@@ -399,9 +399,10 @@ def _active_schedules_for_doctor_on_date(
 
 
 def _assert_department_open_for_date(*, department: Department, ist_date: date) -> None:
+    from django.db import connection
+
     from apps.administration.closure_models import OperationalClosure
     from apps.administration.models import HospitalProfile
-    from django.db import connection
 
     if connection.in_atomic_block:
         HospitalProfile.objects.select_for_update().get(id=department.hospital_id)

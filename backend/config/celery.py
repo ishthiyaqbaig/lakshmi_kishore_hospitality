@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 from celery import Celery
+from celery.signals import task_failure
 
 from config.env import load_nextcare_env
 
@@ -15,7 +16,6 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 app.autodiscover_tasks()
 
 
-from celery.signals import task_failure
 
 
 @task_failure.connect

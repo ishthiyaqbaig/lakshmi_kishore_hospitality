@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from django.core.serializers.json import DjangoJSONEncoder
 import logging
 import uuid
 from contextlib import suppress
@@ -12,9 +11,9 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from django.db import IntegrityError, connection, transaction
-from django.db import models
-from django.db.models import Avg, Count, Q, F, Case, When, Value
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import IntegrityError, connection, models, transaction
+from django.db.models import Avg, Case, Count, F, Q, Value, When
 from django.db.models.functions import TruncDay
 from django.utils import timezone
 from redis.exceptions import RedisError

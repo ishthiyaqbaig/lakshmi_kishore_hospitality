@@ -24,7 +24,7 @@ from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -33,7 +33,6 @@ from apps.administration.models import Department, HospitalProfile
 from apps.audit.models import AuditEvent
 from apps.billing.access import hospital_id_for_grant, request_hospital_id
 from apps.common.audit import record_audit_event
-from apps.common.exceptions import NextCareApiError
 from apps.common.idempotency import execute_idempotent_operation
 from apps.common.pagination import NextCarePageNumberPagination
 from apps.common.responses import api_success
@@ -43,8 +42,6 @@ from apps.iam.services import active_grants_for_user
 
 from .attachment_services import upload_expense_evidence, upload_journal_attachment
 from .models import (
-    FinancePettyCashMovement,
-    FinancePettyCashMovementStatus,
     DebtorAccount,
     FinanceAccount,
     FinanceAttachmentStatus,
@@ -60,16 +57,17 @@ from .models import (
     FinanceExpenseDecision,
     FinanceExpenseDraft,
     FinanceExpenseDraftStatus,
-    FinanceFinancialAdjustment,
     FinanceExpenseEvidence,
     FinanceExpenseEvidencePolicy,
+    FinanceFinancialAdjustment,
     FinanceJournalAttachment,
     FinancePaymentVoucher,
     FinancePaymentVoucherStatus,
     FinancePettyCashCustodianAssignment,
     FinancePettyCashFund,
+    FinancePettyCashMovement,
+    FinancePettyCashMovementStatus,
     FinancePettyCashReconciliation,
-    FinancePettyCashReconciliationStatus,
     FinancePettyCashTransaction,
     FinancePettyCashTransactionStatus,
     FinancePostingMapping,
@@ -90,11 +88,6 @@ from .models import (
     SubledgerStatus,
 )
 from .serializers import (
-    FinancePettyCashMovementSerializer,
-    FinancePettyCashDecisionSerializer,
-    FinanceFinancialAdjustmentInputSerializer,
-    FinanceFinancialAdjustmentSerializer,
-    SpecializedVoucherSubmitSerializer,
     FinanceAccountPatchSerializer,
     FinanceAccountSerializer,
     FinanceActiveStateSerializer,
@@ -112,26 +105,27 @@ from .serializers import (
     FinanceExpenseCategorySerializer,
     FinanceExpenseDecisionRequestSerializer,
     FinanceExpenseDraftSerializer,
-    FinanceOpeningBalanceSerializer,
-    FinanceProcurementApImportSerializer,
     FinanceExpenseEvidencePolicySerializer,
     FinanceExpenseEvidenceSerializer,
     FinanceExpenseEvidenceUploadSerializer,
-    FinanceExpensePayoutReconcileSerializer,
-    FinanceExpensePayoutSerializer,
-    FinanceExpensePayoutUpdateSerializer,
+    FinanceFinancialAdjustmentInputSerializer,
+    FinanceFinancialAdjustmentSerializer,
     FinanceJournalAttachmentSerializer,
     FinanceJournalAttachmentUploadSerializer,
+    FinanceOpeningBalanceSerializer,
     FinancePaymentVoucherSerializer,
     FinancePettyCashCustodianAssignmentSerializer,
     FinancePettyCashCustodianAssignRequestSerializer,
     FinancePettyCashCustodianRevokeRequestSerializer,
+    FinancePettyCashDecisionSerializer,
     FinancePettyCashFundSerializer,
+    FinancePettyCashMovementSerializer,
     FinancePettyCashReconciliationCreateSerializer,
     FinancePettyCashReconciliationDecisionSerializer,
     FinancePettyCashReconciliationSerializer,
     FinancePettyCashTransactionSerializer,
     FinancePostingMappingSerializer,
+    FinanceProcurementApImportSerializer,
     FinanceReceiptVoucherSerializer,
     FinanceVoucherInputSerializer,
     FinanceVoucherRejectSerializer,
@@ -145,62 +139,58 @@ from .serializers import (
     JournalEntryUpdateSerializer,
     JournalRejectionSerializer,
     JournalReversalSerializer,
+    SpecializedVoucherSubmitSerializer,
     SubledgerInvoiceInputSerializer,
 )
 from .services import (
-    post_financial_adjustment,
-    create_financial_adjustment,
-    submit_specialized_voucher,
-    create_petty_cash_movement,
-    post_petty_cash_movement,
-    transition_petty_cash_movement,
     approve_journal_entry,
     close_financial_period,
     close_fiscal_year,
     create_contra_voucher_draft,
-    create_expense_accounting_entry,
     create_expense_draft,
     create_finance_voucher,
-    create_petty_cash_reconciliation,
-    create_petty_cash_transaction,
+    create_financial_adjustment,
     create_fiscal_year,
     create_journal_entry,
     create_payment_voucher_draft,
+    create_petty_cash_movement,
+    create_petty_cash_reconciliation,
+    create_petty_cash_transaction,
     create_receipt_voucher_draft,
     decide_expense,
+    decide_finance_voucher,
     decide_petty_cash_reconciliation,
     decide_petty_cash_transaction,
     import_bank_statement,
+    import_procurement_ap_handoff,
     match_bank_statement_line,
     post_finance_voucher,
-    submit_finance_voucher,
-    decide_finance_voucher,
-    post_petty_cash_transaction,
+    post_financial_adjustment,
     post_journal_entry,
     post_payroll_accounting_batch,
+    post_petty_cash_movement,
+    post_petty_cash_transaction,
     reconcile_bank_statement_line,
-    reconcile_expense_payout,
     reject_journal_entry,
-    request_expense_authority_change,
-    request_expense_payout,
-    reverse_journal_entry,
     reopen_financial_period,
-    submit_expense,
-    submit_approved_expense_for_payment,
-    submit_opening_balances,
-    import_procurement_ap_handoff,
-    scoped_ap_handoffs,
-    verify_ap_acknowledgement,
     require_procurement_contract,
-    submit_petty_cash_transaction,
+    reverse_journal_entry,
+    scoped_ap_handoffs,
+    submit_approved_expense_for_payment,
+    submit_expense,
     submit_finance_draft_voucher,
+    submit_finance_voucher,
     submit_journal_entry,
+    submit_opening_balances,
+    submit_petty_cash_transaction,
+    submit_specialized_voucher,
+    transition_petty_cash_movement,
     update_contra_voucher_draft,
     update_draft_journal_entry,
     update_expense_draft,
-    update_expense_payout,
     update_payment_voucher_draft,
     update_receipt_voucher_draft,
+    verify_ap_acknowledgement,
 )
 
 
@@ -4512,11 +4502,15 @@ class FinancialPeriodCloseView(FinanceScopedView):
         return api_success(FinancialPeriodSerializer(period).data, request=request)
 
 
+class FinancialPeriodReopenRequestSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=1000)
+
+
 class FinancialPeriodReopenView(FinanceScopedView):
     audit_resource_type = "FinancialPeriod"
     permission_map = {"POST": [("FR-FIN", "period", PermissionAction.CONFIGURE)]}
 
-    @extend_schema(request={"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}, responses={200: FinancialPeriodSerializer})
+    @extend_schema(request=FinancialPeriodReopenRequestSerializer, responses={200: FinancialPeriodSerializer})
     def post(self, request, period_id):
         reason = str(request.data.get("reason", "")).strip()
         if not reason or len(reason) > 1000:

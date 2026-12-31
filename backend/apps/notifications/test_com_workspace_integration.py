@@ -1,11 +1,12 @@
 import pytest
-from rest_framework.test import APIClient
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from apps.appointments.tests import _attach_session
-from apps.iam.models import Workspace, WorkspaceGrant, Role, PermissionAction, ScopeType
-from .test_fr_com import _setup_com_env, _grant_perm, _get_portal_ws
+from apps.iam.models import PermissionAction, Role, ScopeType, WorkspaceGrant
+
 from .models import HospitalAnnouncement, Notification
+from .test_fr_com import _get_portal_ws, _grant_perm, _setup_com_env
 
 
 @pytest.mark.django_db
@@ -59,6 +60,7 @@ def test_reminder_settings_are_permission_checked_and_persisted():
     assert client.get("/api/v1/notifications/configuration/history/").status_code == 200
     assert client.get("/api/v1/notifications/configuration/diagnostics/").status_code == 200
     from unittest.mock import patch
+
     from .tasks import process_reminders
     with patch("apps.notifications.tasks._process_reminders_for_hospital") as worker:
         process_reminders()

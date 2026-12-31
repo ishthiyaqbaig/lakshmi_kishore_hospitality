@@ -1,5 +1,5 @@
 from django.conf import settings
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
@@ -31,7 +31,6 @@ from .models import (
     Permission,
     PermissionAction,
     Role,
-    RolePermission,
     ScopeType,
     User,
     UserRole,
@@ -75,7 +74,6 @@ from .serializers import (
     WorkspaceGrantSummarySerializer,
     WorkspaceSelectSerializer,
 )
-from .services import scoped_iam_users
 from .services import (
     BreakGlassDisabled,
     BreakGlassEligibilityRequired,
@@ -97,6 +95,7 @@ from .services import (
     has_scoped_permission,
     logout_session,
     request_password_recovery,
+    scoped_iam_users,
     select_workspace_grant,
     verify_password_recovery,
 )
@@ -507,7 +506,7 @@ class BreakGlassActiveView(APIView):
         if grant is None:
             return api_error(code="BREAK_GLASS_ACCESS_FORBIDDEN", message="An active authorized workspace grant is required.", status_code=403, request=request)
         if grant.workspace.slug == "doctor" and grant.user_role.role.code == "R-03":
-            from .services import has_scoped_permission, break_glass_governance_approved
+            from .services import has_scoped_permission
             eligible = BreakGlassEligibility.objects.filter(user_role=grant.user_role, revoked_at__isnull=True).exists()
             permitted = has_scoped_permission(request.user, grant, module_code="FR-IAM", resource_code="break_glass",
                 action=PermissionAction.ADMINISTER, department_id=grant.user_role.department_id)
@@ -1222,9 +1221,9 @@ class UserActivityView(IAMAccessAdminAPIView):
     """Redacted activity for a scoped account. Cross-module access requires audit permission."""
 
     def get(self, request, user_id):
+        from apps.administration.services import active_hospital_for_grant
         from apps.audit.models import AuditEvent
         from apps.audit.serializers import AuditEventReadSerializer
-        from apps.administration.services import active_hospital_for_grant
         from apps.iam.services import has_scoped_permission
 
         target = get_object_or_404(scoped_iam_users(request.active_grant), id=user_id)

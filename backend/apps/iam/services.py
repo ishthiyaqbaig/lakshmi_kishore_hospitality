@@ -22,8 +22,8 @@ from apps.common.audit import record_audit_event
 from .authentication import hash_session_token
 from .models import (
     AccountState,
-    BreakGlassEvent,
     BreakGlassEligibility,
+    BreakGlassEvent,
     BreakGlassPolicy,
     IdentityType,
     PasswordRecoveryChallenge,
@@ -63,8 +63,9 @@ def _recovery_user_for_identifier(identifier: str, channel: str) -> User | None:
     user = candidates.first()
     if not user or not user.is_active or user.account_state != AccountState.ACTIVE:
         return None
-    from .security_controls import contact_digest
     import hmac
+
+    from .security_controls import contact_digest
     if channel == PasswordRecoveryChannel.EMAIL:
         value, verified = user.email, user.email_recovery_digest
     elif channel == PasswordRecoveryChannel.MOBILE:
@@ -572,7 +573,7 @@ def activate_break_glass(request, *, patient_id, reason_code: str, reason_text: 
     if patient is None or patient.hospital_id != hospital_id:
         _record_audit(request, actor_user=user, actor_role_code=grant.user_role.role.code, action="break_glass.activation_denied", resource_type="Patient", resource_id=patient_id, outcome=AuditOutcome.DENIED, reason="cross_hospital_or_missing_patient")
         raise BreakGlassError("Emergency access is limited to a patient in your hospital.")
-    from apps.emergency.models import EmergencyVisit, ACTIVE_ER_VISIT_STATUSES
+    from apps.emergency.models import ACTIVE_ER_VISIT_STATUSES, EmergencyVisit
     visits = EmergencyVisit.objects.filter(hospital_id=hospital_id, patient_id=patient.id,
         encounter__patient_id=patient.id, status__in=ACTIVE_ER_VISIT_STATUSES, is_temporary_identity=False)
     if patient.identity_status != "verified":
@@ -673,7 +674,7 @@ def active_break_glass_for_request(
     )
     if not event:
         return None
-    from apps.emergency.models import EmergencyVisit, ACTIVE_ER_VISIT_STATUSES
+    from apps.emergency.models import ACTIVE_ER_VISIT_STATUSES, EmergencyVisit
     if not event.encounter_id or not EmergencyVisit.objects.filter(
         encounter_id=event.encounter_id, patient_id=patient_id, hospital_id=hospital_id,
         patient__identity_status="verified", is_temporary_identity=False,
@@ -1004,7 +1005,7 @@ def authenticate_portal_login(
             403,
         )
 
-    from .mfa import needs_factor, begin_login
+    from .mfa import begin_login, needs_factor
     if needs_factor(user, matching_grant):
         begin_login(request, user, matching_grant)
         raise LoginError("MFA_REQUIRED", "Enter your authenticator or recovery code.", 403)
@@ -1189,8 +1190,9 @@ def scoped_iam_users(grant):
 
 
 def _hospital_users(hospital):
-    from apps.administration.models import HospitalProfile
     from django.db.models import Exists, OuterRef
+
+    from apps.administration.models import HospitalProfile
     matching = UserRole.objects.filter(user_id=OuterRef("pk"), department__hospital=hospital)
     other = UserRole.objects.filter(user_id=OuterRef("pk"), department__isnull=False).exclude(department__hospital=hospital)
     qs = User.objects.annotate(_in_hospital=Exists(matching), _other_hospital=Exists(other))
@@ -1203,8 +1205,8 @@ def _hospital_users(hospital):
 
 
 def assert_assignment_hospital(department, grant):
-    from apps.administration.services import active_hospital_for_grant
     from apps.administration.models import HospitalProfile
+    from apps.administration.services import active_hospital_for_grant
     hospital = active_hospital_for_grant(grant)
     if department is None:
         if HospitalProfile.objects.filter(is_active=True).count() != 1:

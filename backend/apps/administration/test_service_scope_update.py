@@ -1,10 +1,10 @@
-import pytest
 from types import SimpleNamespace
+
+import pytest
 from rest_framework.exceptions import ValidationError
 
 from apps.administration.models import Department, HospitalProfile, ServiceCatalog
 from apps.administration.services import update_service
-from apps.iam.test_security_integration import iam_fixture
 
 
 @pytest.mark.db

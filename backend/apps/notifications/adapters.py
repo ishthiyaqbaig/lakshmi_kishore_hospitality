@@ -3,9 +3,8 @@ from __future__ import annotations
 
 import json
 import re
-import uuid
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -102,9 +101,10 @@ def assert_external_channel_gateway_available(channel):
 
 
 def hospital_channel_enabled(hospital_id, channel):
-    from apps.administration.models import SystemConfiguration
-    from django.utils import timezone
     from django.db.models import Q
+    from django.utils import timezone
+
+    from apps.administration.models import SystemConfiguration
     cfg = SystemConfiguration.objects.filter(config_key="FR_COM_CHANNELS_" + str(hospital_id),
         effective_from__lte=timezone.now()).filter(Q(effective_to__isnull=True) | Q(effective_to__gt=timezone.now())).first()
     return bool((cfg.config_value if cfg else {}).get(channel, True))

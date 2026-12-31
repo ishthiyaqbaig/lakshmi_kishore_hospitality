@@ -11,8 +11,8 @@ from apps.administration.models import Department, HospitalProfile
 from apps.audit.models import AuditEvent
 from apps.iam.models import (
     AccountState,
-    BreakGlassEvent,
     BreakGlassEligibility,
+    BreakGlassEvent,
     BreakGlassPolicy,
     Permission,
     Role,
@@ -103,10 +103,9 @@ def break_glass_context(db):
     RolePermission.objects.get_or_create(
         role=admin_role, permission=permission, scope_type=ScopeType.HOSPITAL
     )
-    from apps.iam.break_glass_governance import BreakGlassGovernanceApproval
     from apps.emergency.models import EmergencyVisit, ErVisitStatus
+    from apps.iam.break_glass_governance import BreakGlassGovernanceApproval
     from apps.opd.models import Encounter, EncounterStatus
-    from apps.iam.models import PermissionAction
     BreakGlassGovernanceApproval.objects.create(policy=policy, approved_by=admin, reason="Synthetic test approval")
     permission, _ = Permission.objects.get_or_create(module_code="FR-IAM", resource_code="break_glass", action="administer")
     RolePermission.objects.get_or_create(role=doctor_role, permission=permission, scope_type=ScopeType.DEPARTMENT)

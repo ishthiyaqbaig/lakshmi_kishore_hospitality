@@ -6,6 +6,11 @@ import * as opdApi from "./api";
 import { DoctorOpdActionsPanel } from "./DoctorOpdActionsPanel";
 import type { OpdEncounterItem, OpdReferralTargets } from "./types";
 
+vi.mock("@/services/mock/provider", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/mock/provider")>(),
+  isMockMode: false,
+}));
+
 const encounter: OpdEncounterItem = {
   id: "enc-1", encounter_number: "ENC-TEST-001", patient_id: "patient-1", uhid: "NC-TEST-001",
   patient_name: "Synthetic Patient", appointment_id: "apt-1", appointment_status: "checked_in",
@@ -34,6 +39,7 @@ describe("DoctorOpdActionsPanel", () => {
     vi.spyOn(opdApi, "getOpdFollowUpPlanApi").mockResolvedValue(null);
     vi.spyOn(labApi, "listLabTests").mockResolvedValue([]);
     vi.spyOn(labApi, "listLabTestPackages").mockResolvedValue([]);
+    vi.spyOn(labApi, "listLabOrders").mockResolvedValue([]);
   });
 
   it("loads the persisted OPD action contracts and shows empty states", async () => {
@@ -170,7 +176,7 @@ describe("DoctorOpdActionsPanel", () => {
       processing_instructions: "", unit: "", result_type: "numeric", result_options: [], reference_range: {},
       is_critical_capable: false, turnaround_minutes: null, samples_required: 1,
     }] as never);
-    const create = vi.spyOn(labApi, "createLabOrder").mockResolvedValue({ order_number: "LAB-1" } as never);
+    const create = vi.spyOn(labApi, "createLabOrder").mockResolvedValue({ id: "lab-order-1", order_number: "LAB-1", items: [], priority: "routine", status: "ordered" } as never);
     render(<DoctorOpdActionsPanel encounter={encounter} language="en" />);
     const label = await screen.findByText("Complete blood count");
     const checkbox = label.closest("label")?.querySelector("input[type=checkbox]");

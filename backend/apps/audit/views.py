@@ -44,8 +44,8 @@ class AuditEventListView(APIView):
         return paginate_queryset(self.filtered_queryset(request), request, AuditEventReadSerializer)
 
     def filtered_queryset(self, request):
-        from apps.administration.services import active_hospital_for_grant
         from apps.administration.models import HospitalProfile
+        from apps.administration.services import active_hospital_for_grant
         hospital = active_hospital_for_grant(request.active_grant)
         queryset = AuditEvent.objects.select_related("actor_user").order_by("-event_time", "id")
         scope = Q(hospital_id=hospital.id)
@@ -118,7 +118,7 @@ class AuditEventListView(APIView):
             try:
                 department_id = UUID(department_id)
             except ValueError:
-                raise ValidationError({"department_id": "Use a valid UUID."})
+                raise ValidationError({"department_id": "Use a valid UUID."}) from None
             queryset = queryset.filter(department_id=department_id)
         resource_type = (request.query_params.get("resource_type") or "").strip()
         if resource_type:
@@ -154,9 +154,12 @@ class AuditEventExportView(AuditEventListView):
 
     def get(self, request):
         import csv
+
         from django.http import HttpResponse
-        from apps.common.audit import record_audit_event
         from rest_framework.exceptions import ValidationError
+
+        from apps.common.audit import record_audit_event
+
         # Both read and export privileges are required.
         from apps.iam.services import has_scoped_permission
         if not has_scoped_permission(request.user, request.active_grant, module_code="FR-SYS",

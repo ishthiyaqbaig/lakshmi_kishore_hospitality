@@ -72,8 +72,9 @@ def _actor_label(user) -> str:
 def render_invoice_pdf(invoice: Invoice, *, language="en") -> bytes:
     """Render an immutable A4 ReportLab PDF for an Invoice using stored line snapshots."""
     hospital_name, hospital_lines = _resolve_hospital_header(invoice.hospital)
-    from apps.administration.presentation import resolve_presentation
     from django.utils import timezone
+
+    from apps.administration.presentation import resolve_presentation
     presentation = resolve_presentation(invoice.hospital, "invoice", language=language,
         at=invoice.finalized_at or timezone.now(), title="Invoice", number=invoice.invoice_number)
     from xml.sax.saxutils import escape

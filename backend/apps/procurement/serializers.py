@@ -129,7 +129,7 @@ class ProcurementApprovalPolicySerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
-    def get_managed_by_administration(self, obj):
+    def get_managed_by_administration(self, obj) -> bool:
         return hasattr(obj, "departmentalapprovalversion")
 
 
@@ -260,7 +260,7 @@ class RequestForQuotationSerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
-    def get_invited_suppliers(self, obj):
+    def get_invited_suppliers(self, obj) -> list[dict]:
         return [{"id": str(s.id), "supplier_code": s.supplier_code, "name": s.name} for s in obj.invited_suppliers.all()]
 
     def get_invited_supplier_ids(self, obj: RequestForQuotation) -> list[str]:

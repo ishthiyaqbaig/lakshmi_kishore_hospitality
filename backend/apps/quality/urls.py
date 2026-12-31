@@ -1,5 +1,12 @@
 from django.urls import path
 
+from .measurements import QualityMeasurementView
+from .operations import (
+    QualityEntityHistoryView,
+    QualityExportView,
+    QualityFeedbackView,
+    QualityOperationalMetadataView,
+)
 from .views import (
     InfectionControlCollectionView,
     InfectionControlStatusUpdateView,
@@ -20,12 +27,7 @@ from .views import (
     QualityIncidentInvestigateView,
     QualityIndicatorReportView,
 )
-
-from .operations import QualityOperationalMetadataView, QualityEntityHistoryView, QualityExportView, QualityFeedbackView
-
 from .workflows import QualityWorkflowView
-
-from .measurements import QualityMeasurementView
 
 urlpatterns = [
     path("measurements/", QualityMeasurementView.as_view(), name="qlt-measurements"),

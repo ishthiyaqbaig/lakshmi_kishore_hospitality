@@ -10,7 +10,6 @@ FR_COM_OUTBOX_EVENTS = (
 
 FR_COM_SUBSCRIBED_DOMAIN_EVENTS = {
     "APT": ("apt.requested", "apt.confirmed", "apt.rejected", "apt.rescheduled", "apt.cancelled", "apt.reminder"),
-    "QUE": ("que.checked_in", "que.called", "que.recalled"),
     "QUE": ("que.checked_in", "que.called", "que.recalled", "que.cancelled"),
     "POR": ("por.patient_context_alert", "opd.followup_reminder"),
     "WEB": ("web.enquiry_received", "apt.requested"),

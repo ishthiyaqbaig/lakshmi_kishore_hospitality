@@ -27,7 +27,11 @@ from apps.iam.models import PermissionAction
 from apps.iam.permissions import PortalPermission, check_portal_permission
 from apps.integration.models import IntegrationInbox
 
-from .access import billing_permission_department, rejected_inbox_for_hospital, request_hospital_id
+from .access import (
+    billing_permission_department,
+    rejected_inbox_for_hospital,
+    request_hospital_id,
+)
 from .models import (
     BillingChargeRequest,
     BillingChargeStatus,

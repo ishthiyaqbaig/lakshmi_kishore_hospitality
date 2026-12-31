@@ -7,7 +7,6 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.views import APIView
 
-from apps.inventory.models import Store
 from apps.administration.models import Department
 from apps.administration.services import active_hospital_for_grant
 from apps.common.exceptions import api_error
@@ -16,6 +15,7 @@ from apps.common.responses import api_success
 from apps.iam.models import PermissionAction, RolePermission, ScopeType
 from apps.iam.permissions import PortalPermission
 from apps.iam.services import active_grants_for_user
+from apps.inventory.models import Store
 from apps.notifications.models import NotificationPriority
 from apps.notifications.services import try_notify_scoped_recipients
 
@@ -26,7 +26,6 @@ from .contracts import (
 from .models import (
     AccountsPayableHandoff,
     GoodsReceipt,
-    ProcurementApprovalPolicy,
     PurchaseOrder,
     PurchaseRequisition,
     PurchaseReturn,
@@ -76,7 +75,6 @@ from .services import (
     compare_quotations,
     compare_supplier_invoice,
     create_approval_policy,
-    visible_approval_policies,
     create_goods_receipt,
     create_purchase_order,
     create_purchase_return,
@@ -94,6 +92,7 @@ from .services import (
     submit_purchase_order,
     submit_requisition,
     update_supplier,
+    visible_approval_policies,
 )
 
 ROLES = ("R-01", "R-02", "R-11", "R-13", "R-15", "R-16")
@@ -2176,10 +2175,11 @@ class ProcurementExportView(APIView):
             headers = ["Invoice #", "PO #", "Supplier", "Match Status", "Submitted Amount"]
             rows = [[i.invoice_number, i.purchase_order.po_number, i.supplier.name, i.match_status, str(i.submitted_amount)] for i in qs[:10000]]
 
-        from apps.reporting.exports import build_reporting_pdf, build_reporting_xlsx
-        from apps.common.audit import record_audit_event
-        from apps.audit.models import AuditOutcome
         import uuid as _uuid
+
+        from apps.audit.models import AuditOutcome
+        from apps.common.audit import record_audit_event
+        from apps.reporting.exports import build_reporting_pdf, build_reporting_xlsx
 
         ref = str(_uuid.uuid4())
         hospital_name = hospital.hospital_name if hospital else "NextCare Hospital"

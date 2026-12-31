@@ -1,15 +1,27 @@
 import uuid
 from types import SimpleNamespace
+
 import pytest
 from django.utils import timezone
-from rest_framework.test import APIClient
 from rest_framework.exceptions import PermissionDenied
-from apps.iam.models import Permission, RolePermission, ScopeType, User, UserRole, WorkspaceGrant
-from apps.iam.test_security_integration import iam_fixture, iam_admin_client
-from apps.administration.models import HospitalProfile, Department
+from rest_framework.test import APIClient
+
 from apps.administration.approval_models import DepartmentalApprovalVersion
+from apps.administration.models import Department, HospitalProfile
+from apps.iam.models import (
+    Permission,
+    RolePermission,
+    ScopeType,
+    User,
+    UserRole,
+    WorkspaceGrant,
+)
 from apps.procurement.models import PurchaseRequisition, RequisitionStatus
-from apps.procurement.services import approve_record, resolve_active_approved_policy, ProcurementPolicyPending
+from apps.procurement.services import (
+    ProcurementPolicyPending,
+    approve_record,
+    resolve_active_approved_policy,
+)
 
 
 @pytest.mark.django_db

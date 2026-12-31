@@ -1896,8 +1896,9 @@ def test_rpt_hospital_resolution_fails_closed_when_unscoped_grant_is_ambiguous()
 
 @pytest.mark.django_db
 def test_regional_report_export_uses_hospital_template_for_pdf_and_xlsx():
-    from apps.administration.presentation_models import DocumentPresentationVersion
     from unittest.mock import patch
+
+    from apps.administration.presentation_models import DocumentPresentationVersion
     from apps.common.regional_pdf import render_regional_pdf
     env = _setup_rpt_env()
     client = env["client_for"](env["fin_user"], env["fin_grant"])

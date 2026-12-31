@@ -43,7 +43,11 @@ def probe_health(hospital_id=None):
         run("worker", worker)
     if hospital_id:
         try:
-            from apps.notifications.adapters import get_external_channel_adapter, FailClosedExternalChannelAdapter, hospital_channel_enabled
+            from apps.notifications.adapters import (
+                FailClosedExternalChannelAdapter,
+                get_external_channel_adapter,
+                hospital_channel_enabled,
+            )
             for channel in ("email", "sms", "whatsapp"):
                 adapter = get_external_channel_adapter(channel)
                 checks["provider_" + channel] = ("disabled" if not hospital_channel_enabled(hospital_id, channel)
@@ -124,12 +128,13 @@ class SystemConfigurationRollbackView(SystemAccess):
     required_permissions = [("FR-SYS", "audit", PermissionAction.CONFIGURE)]
 
     def post(self, request):
-        from django.shortcuts import get_object_or_404
         from uuid import UUID
+
+        from django.shortcuts import get_object_or_404
         try:
             event_id = UUID(str(request.data.get("event_id", "")))
         except (ValueError, TypeError):
-            raise serializers.ValidationError({"event_id": "Use a valid event identifier."})
+            raise serializers.ValidationError({"event_id": "Use a valid event identifier."}) from None
         event = get_object_or_404(AuditEvent, id=event_id, module_code="FR-SYS",
             action="sys.configuration.changed", resource_type="SystemConfiguration")
         previous = event.before_snapshot or {}

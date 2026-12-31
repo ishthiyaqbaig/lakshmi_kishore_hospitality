@@ -1,8 +1,13 @@
 import pytest
-from django.utils import timezone
-from apps.iam.models import Permission, PermissionAction, RolePermission, ScopeType, UserSession
+
+from apps.iam.models import (
+    Permission,
+    PermissionAction,
+    RolePermission,
+    ScopeType,
+    UserSession,
+)
 from apps.iam.services import has_scoped_permission
-from apps.iam.test_security_integration import iam_fixture, iam_admin_client
 
 
 @pytest.mark.db

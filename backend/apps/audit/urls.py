@@ -8,10 +8,15 @@ from .backup_views import (
     SystemRestoreRejectView,
     SystemRestoreRequestListCreateView,
 )
-from .views import AuditEventListView, AuditEventExportView
-from .retention import RetireBackupView
+from .health import (
+    SystemConfigurationHistoryView,
+    SystemConfigurationRollbackView,
+    SystemConfigurationView,
+    SystemHealthView,
+)
 from .notice import OperationalNoticeView
-from .health import SystemHealthView, SystemConfigurationView, SystemConfigurationHistoryView, SystemConfigurationRollbackView
+from .retention import RetireBackupView
+from .views import AuditEventExportView, AuditEventListView
 
 urlpatterns = [
     path("notice/", OperationalNoticeView.as_view(), name="system-operational-notice"),

@@ -1,5 +1,6 @@
 """Explicit clinical governance approval of a published hospital policy."""
 import uuid
+
 from django.conf import settings
 from django.db import models
 

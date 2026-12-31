@@ -19,8 +19,9 @@ def render_prescription_pdf(prescription: Prescription, *, language="en") -> byt
     """Render an authorized A4 ReportLab prescription using immutable prescribed snapshots."""
     patient = prescription.patient
     hospital_name, hospital_lines = _resolve_hospital_header(patient.hospital)
-    from apps.administration.presentation import resolve_presentation
     from django.utils import timezone
+
+    from apps.administration.presentation import resolve_presentation
     presentation = resolve_presentation(patient.hospital, "prescription", language=language,
         at=prescription.finalized_at or timezone.now(), title="Prescription", number=prescription.prescription_number)
     if presentation.get("display_name"):

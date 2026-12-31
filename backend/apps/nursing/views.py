@@ -6,8 +6,8 @@ from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 from apps.iam.permissions import record_permission_department
 from apps.opd.models import Encounter
-from .models import NursingAssessment
 
+from .models import NursingAssessment
 from .permissions import NursingPortalPermission
 from .serializers import (
     NursingAssessmentCompleteSerializer,

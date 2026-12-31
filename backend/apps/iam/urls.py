@@ -1,10 +1,14 @@
 from django.urls import path
 
+from .contact_views import RecoveryContactVerifyView, RecoveryContactView
+from .mfa_views import (
+    MfaDeviceView,
+    MfaLoginView,
+    MfaRecoveryCodesView,
+    MfaVerifyEnrollmentView,
+)
 from .password_change import PasswordChangeView
-from .role_policy import RolePolicyView, RoleDashboardCatalogView
-from .contact_views import RecoveryContactView, RecoveryContactVerifyView
-from .mfa_views import MfaLoginView, MfaDeviceView, MfaVerifyEnrollmentView, MfaRecoveryCodesView
-
+from .role_policy import RoleDashboardCatalogView, RolePolicyView
 from .views import (
     CsrfBootstrapView,
     DemoPatientRegistrationView,

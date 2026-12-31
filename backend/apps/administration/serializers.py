@@ -84,7 +84,7 @@ class HospitalProfilePatchSerializer(serializers.Serializer):
         try:
             ZoneInfo(value)
         except (ZoneInfoNotFoundError, ValueError):
-            raise serializers.ValidationError("Use a valid IANA timezone.")
+            raise serializers.ValidationError("Use a valid IANA timezone.") from None
         return value
 
     def validate(self, attrs):

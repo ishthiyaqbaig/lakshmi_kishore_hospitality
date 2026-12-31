@@ -1,5 +1,5 @@
+import json as _com_json
 import os
-from urllib.parse import parse_qs, unquote, urlparse
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -273,7 +273,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
-    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_SCHEMA_CLASS": "apps.common.schema.NextCareAutoSchema",
     "EXCEPTION_HANDLER": "apps.common.exceptions.nextcare_exception_handler",
     "DEFAULT_PAGINATION_CLASS": "apps.common.pagination.NextCarePageNumberPagination",
     "PAGE_SIZE": 20,
@@ -801,7 +801,7 @@ CELERY_BEAT_SCHEDULE = {
 }
 
 # FR-COM provider configuration is supplied by deployment secrets. Never expose tokens.
-import json as _com_json
+
 NEXTCARE_COM_GATEWAYS = _com_json.loads(os.environ.get("NEXTCARE_COM_GATEWAYS_JSON", "{}"))
 if not isinstance(NEXTCARE_COM_GATEWAYS, dict):
     raise RuntimeError("NEXTCARE_COM_GATEWAYS_JSON must be an object")
