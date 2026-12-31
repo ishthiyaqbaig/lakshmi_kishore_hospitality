@@ -418,6 +418,9 @@ class OpdReferralAcknowledgeView(APIView):
 class OpdAdmissionRecommendationCollectionView(APIView):
     """List or create inpatient admission recommendation on an assigned OPD Encounter."""
 
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, Encounter, self.kwargs.get("encounter_id"))
+
     permission_classes = [OpdEncounterPortalPermission]
     permission_map = {
         "GET": [("FR-OPD", "encounter", PermissionAction.VIEW)],

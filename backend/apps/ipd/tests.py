@@ -153,6 +153,36 @@ def _grant_ipd_permissions():
             )
 
 
+def _configure_synthetic_billing_tariffs(env, settings):
+    """Supply isolated test-only approval evidence for the two fixture services."""
+    from copy import deepcopy
+
+    from apps.finance.models import FinanceTaxConfiguration
+
+    FinanceTaxConfiguration.objects.create(
+        hospital=env["hospital"], tax_code="SYNTHETIC-TAX",
+        tax_name="Synthetic test tax", rate_percent=Decimal("0.0000"),
+        effective_from=timezone.localdate() - timedelta(days=365),
+        is_active=True, is_hospital_approved=True,
+        approved_by_id=env["admin_user"].id, approved_at=timezone.now(),
+    )
+    policy = deepcopy(settings.BILLING_POLICY)
+    tariffs = policy.setdefault(str(env["hospital"].id), {}).setdefault("tariffs", {})
+    for service in (env["bed_svc"], env["proc_svc"]):
+        service.tax_code = "SYNTHETIC-TAX"
+        service.save(update_fields=["tax_code"])
+        for tariff in Tariff.objects.filter(service=service):
+            tariff.effective_to = timezone.now() + timedelta(days=365)
+            tariff.save(update_fields=["effective_to"])
+            tariffs[str(tariff.pk)] = {
+                "approved": True, "approval": "SYNTHETIC-TEST-ONLY",
+                "version": "test-1", "unit": "each", "price": str(tariff.unit_price),
+                "service": service.service_code, "payer": tariff.payer_category,
+                "tax_code": service.tax_code, "department": str(service.department_id),
+            }
+    settings.BILLING_POLICY = policy
+
+
 def _seed_ipd_sequences():
     for doc_type, prefix in (
         ("ENCOUNTER", "ENC"),
@@ -661,6 +691,11 @@ def test_ipd_recommendation_inbox_is_scoped_and_ack_is_separate_from_admission()
     assert doctor_view.status_code == 200, doctor_view.data
     assert doctor_view.json()["data"][0]["id"] == str(env["adm_rec"].id)
     assert doctor_view.json()["data"][0]["status"] == AdmissionRecommendationStatus.IPD_ACKNOWLEDGED
+    other_doctor = APIClient()
+    _attach_session(other_doctor, env["doc_user_2"], env["doc2_grant"])
+    assert other_doctor.get(
+        f"/api/v1/opd/encounters/{env['opd_enc'].id}/admission-recommendation/"
+    ).status_code == 403
 
     replay = client.post(
         f"/api/v1/ipd/recommendations/{env['adm_rec'].id}/acknowledge/",
@@ -1033,8 +1068,9 @@ def test_atomic_ipd_bed_transfer_progress_notes_orders_and_emr_sync():
 
 
 @pytest.mark.django_db
-def test_daily_bed_charges_idempotency_and_billing_consumer_integration():
+def test_daily_bed_charges_idempotency_and_billing_consumer_integration(settings):
     env = _setup_ipd_env()
+    _configure_synthetic_billing_tariffs(env, settings)
     doc_client = env["doc_client"]
     nurse_client = env["nurse_client"]
 
@@ -1368,9 +1404,10 @@ def test_concurrent_admission_and_daily_charge_concurrency_safety():
 
 @pytest.mark.django_db
 def test_specialty_contracts_insurance_inbox_and_zero_phi_realtime(
-    monkeypatch, django_capture_on_commit_callbacks
+    monkeypatch, django_capture_on_commit_callbacks, settings
 ):
     env = _setup_ipd_env()
+    _configure_synthetic_billing_tariffs(env, settings)
     layer = Mock()
     layer.group_send = AsyncMock()
     monkeypatch.setattr("apps.common.realtime.get_channel_layer", lambda: layer)
@@ -1470,3 +1507,34 @@ def test_seed_demo_provisions_fr_ipd_idempotently(settings):
         assert DocumentNumberSequence.objects.filter(document_type=seq_type).exists()
     call_command("seed_demo")
     assert Permission.objects.filter(module_code="FR-IPD").count() == 9
+
+@pytest.mark.django_db
+def test_ipd_department_permission_targets_are_bound_to_admission_and_list():
+    env = _setup_ipd_env()
+    response = env["doc_client"].post(
+        "/api/v1/ipd/admissions/",
+        data={
+            "admission_source": AdmissionSource.EMERGENCY_REFERRAL,
+            "er_referral_reference": "SYNTHETIC-SCOPE-TEST",
+            "patient_id": str(env["patient_2"].id),
+            "department_id": str(env["opd_dept"].id),
+            "attending_doctor_id": str(env["doc_profile_1"].id),
+            "bed_id": str(env["bed_1"].id),
+            "provisional_diagnosis": "Synthetic scope verification",
+        },
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"scope-{uuid.uuid4().hex}",
+    )
+    assert response.status_code == 201, response.data
+    admission_id = response.json()["data"]["id"]
+    detail = f"/api/v1/ipd/admissions/{admission_id}/"
+    assert env["doc_client"].get(detail).status_code == 200
+    assert env["doc2_client"].get(detail).status_code == 403
+    assert env["doc2_client"].get(
+        "/api/v1/ipd/admissions/", {"department_id": str(env["opd_dept"].id)}
+    ).status_code == 403
+    own = env["doc_client"].get("/api/v1/ipd/admissions/")
+    assert own.status_code == 200
+    other = env["doc2_client"].get("/api/v1/ipd/admissions/")
+    assert other.status_code == 200
+    assert admission_id not in {row["id"] for row in other.json()["data"]}

@@ -10,7 +10,7 @@ from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 
 from .pdf import render_ipd_discharge_summary_pdf
-from .permissions import IpdPortalPermission
+from .permissions import IpdPortalPermission, ipd_permission_department
 from .serializers import (
     AdmissionBedTransferSerializer,
     AdmissionChargeCreateSerializer,
@@ -54,7 +54,22 @@ from .services import (
 class AdmissionListCreateView(APIView):
     """List inpatient admissions or admit a patient (`GET,POST /api/v1/ipd/admissions/`)."""
 
+    def get_permission_department_id(self, request):
+        if request.method == "GET":
+            return ipd_permission_department(
+                request, department_id=request.query_params.get("department_id"), use_assigned=True
+            )
+        data = request.data if isinstance(request.data, dict) else {}
+        if data.get("department_id"):
+            return ipd_permission_department(request, department_id=data["department_id"])
+        if data.get("admission_recommendation_id"):
+            return ipd_permission_department(request, recommendation_id=data["admission_recommendation_id"])
+        return ipd_permission_department(request, use_assigned=True)
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "GET": [("FR-IPD", "admission", PermissionAction.VIEW)],
         "POST": [("FR-IPD", "admission", PermissionAction.CREATE)],
@@ -118,7 +133,13 @@ class AdmissionListCreateView(APIView):
 class AdmissionRecommendationInboxView(APIView):
     """List OPD admission recommendations received by the active IPD scope."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, use_assigned=True)
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {"GET": [("FR-IPD", "admission", PermissionAction.VIEW)]}
 
     @extend_schema(
@@ -135,7 +156,13 @@ class AdmissionRecommendationInboxView(APIView):
 class AdmissionDetailView(APIView):
     """Retrieve full inpatient admission record (`GET /api/v1/ipd/admissions/<id>/`)."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     required_permissions = [("FR-IPD", "admission", PermissionAction.VIEW)]
 
     @extend_schema(
@@ -151,7 +178,13 @@ class AdmissionDetailView(APIView):
 class AdmissionTeamCollectionView(APIView):
     """Assign treating clinical team member to an active admission."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "POST": [("FR-IPD", "admission", PermissionAction.UPDATE)],
     }
@@ -172,7 +205,13 @@ class AdmissionTeamCollectionView(APIView):
 class AdmissionTransferBedView(APIView):
     """Atomically transfer an inpatient between beds using FR-BED (`POST .../transfer-bed/`)."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "POST": [("FR-IPD", "admission", PermissionAction.TRANSFER)],
     }
@@ -208,7 +247,13 @@ class AdmissionTransferBedView(APIView):
 class AdmissionProgressNoteCollectionView(APIView):
     """List or record inpatient ward round / nursing progress notes."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "GET": [("FR-IPD", "admission", PermissionAction.VIEW)],
         "POST": [("FR-IPD", "progress_note", PermissionAction.CREATE)],
@@ -238,7 +283,13 @@ class AdmissionProgressNoteCollectionView(APIView):
 class AdmissionOrderCollectionView(APIView):
     """List or place inpatient clinical & specialty orders."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "GET": [("FR-IPD", "admission", PermissionAction.VIEW)],
         "POST": [("FR-IPD", "order", PermissionAction.CREATE)],
@@ -270,7 +321,13 @@ class AdmissionOrderCollectionView(APIView):
 class InpatientOrderDetailView(APIView):
     """Update inpatient order execution status."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, order_id=self.kwargs.get("order_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "PATCH": [("FR-IPD", "order", PermissionAction.UPDATE)],
     }
@@ -291,7 +348,13 @@ class InpatientOrderDetailView(APIView):
 class AdmissionChargeCollectionView(APIView):
     """List or post approved inpatient service charges."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "GET": [("FR-IPD", "admission", PermissionAction.VIEW)],
         "POST": [("FR-IPD", "charge", PermissionAction.CREATE)],
@@ -336,7 +399,13 @@ class AdmissionChargeCollectionView(APIView):
 class AdmissionDailyBedChargeView(APIView):
     """Post idempotent daily bed charge for an active admission."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "POST": [("FR-IPD", "charge", PermissionAction.CREATE)],
     }
@@ -372,7 +441,13 @@ class AdmissionDailyBedChargeView(APIView):
 class AdmissionInitiateDischargeView(APIView):
     """Initiate discharge readiness workflow (`POST .../initiate-discharge/`)."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "POST": [("FR-IPD", "admission", PermissionAction.UPDATE)],
     }
@@ -395,7 +470,13 @@ class AdmissionInitiateDischargeView(APIView):
 class AdmissionCompleteDischargeView(APIView):
     """Finalize authorized discharge, summary, EMR note, and bed cleaning release."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "POST": [("FR-IPD", "admission", PermissionAction.RELEASE)],
     }
@@ -431,7 +512,13 @@ class AdmissionCompleteDischargeView(APIView):
 class AdmissionDischargeSummaryPdfView(APIView):
     """Download A4 Inpatient Discharge Summary PDF."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, admission_id=self.kwargs.get("admission_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     renderer_classes = [PdfBinaryRenderer, JSONRenderer]
     required_permissions = [("FR-IPD", "admission", PermissionAction.VIEW)]
 
@@ -455,7 +542,13 @@ class AdmissionDischargeSummaryPdfView(APIView):
 class OpdRecommendationAcknowledgeView(APIView):
     """Acknowledge a pending OPD admission recommendation before bed/admission completion."""
 
+    def get_permission_department_id(self, request):
+        return ipd_permission_department(request, recommendation_id=self.kwargs.get("recommendation_id"))
+
+
     permission_classes = [IpdPortalPermission]
+    audit_module_code = "FR-IPD"
+    audit_resource_type = "Admission"
     permission_map = {
         "POST": [("FR-IPD", "admission", PermissionAction.CREATE)],
     }

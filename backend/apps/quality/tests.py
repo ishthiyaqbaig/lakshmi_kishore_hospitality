@@ -1276,8 +1276,8 @@ def test_qlt_seed_demo_idempotency():
     call_command("seed_demo")
 
     assert Workspace.objects.count() == len(V4_PORTALS)
-    assert first_perm_count == 22
-    assert Permission.objects.filter(module_code="FR-QLT").count() == 22
+    assert first_perm_count == 26
+    assert Permission.objects.filter(module_code="FR-QLT").count() == 26
     assert first_cat_count > 0
     assert first_cat_count == QualityCategoryConfig.objects.count()
     assert first_tpl_count == QualityAuditTemplate.objects.count()

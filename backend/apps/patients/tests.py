@@ -608,7 +608,7 @@ def test_api_auth_permissions_header_validation_and_shared_dep_gate():
             outcome=AuditOutcome.DENIED,
         ).exists()
 
-    # 3. Revoked grant -> 403
+    # 3. Revoked grant invalidates the session (401)
     fx["rec_grant"].revoked_at = timezone.now()
     fx["rec_grant"].save(update_fields=["revoked_at"])
     _attach_session(client, fx["rec_user"], fx["rec_grant"])
@@ -618,7 +618,7 @@ def test_api_auth_permissions_header_validation_and_shared_dep_gate():
         format="json",
         HTTP_IDEMPOTENCY_KEY="idem-revoked",
     )
-    assert r_rev.status_code == 403
+    assert r_rev.status_code == 401
     fx["rec_grant"].revoked_at = None
     fx["rec_grant"].save(update_fields=["revoked_at"])
 

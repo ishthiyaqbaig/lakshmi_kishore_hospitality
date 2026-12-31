@@ -14,6 +14,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from apps.administration.models import HospitalProfile
 from apps.audit.models import (
     AuditEvent,
     SystemBackupRun,
@@ -160,6 +161,9 @@ class BackupConfigurationTests(SimpleTestCase):
 
 class SystemBackupWorkflowTests(TestCase):
     def _actor(self, username, permissions=()):
+        # Hospital-wide grants require exactly one active hospital.
+        if not HospitalProfile.objects.filter(is_active=True).exists():
+            HospitalProfile.objects.create(hospital_code="TEST-SYS", hospital_name="Synthetic System Hospital")
         user = User.objects.create_user(
             username=username,
             password="TestOnly!9876",

@@ -149,6 +149,9 @@ class OutpatientPayerSelectionView(APIView):
 
 
 class BillingChargeListCreateView(APIView):
+    def get_permission_department_id(self, request):
+        return billing_permission_department(request)
+
     permission_classes = [PortalPermission]
     permission_map = {
         "GET": [("FR-BIL", "charge", PermissionAction.VIEW)],
@@ -242,6 +245,7 @@ class BillingChargeListCreateView(APIView):
             check_portal_permission(
                 request,
                 required_permissions=[("FR-BIL", "charge", PermissionAction.CREATE)],
+                department_id=billing_permission_department(request),
                 allowed_workspaces=("billing",),
                 allowed_role_codes=("R-10",),
                 audit_module_code="FR-BIL",

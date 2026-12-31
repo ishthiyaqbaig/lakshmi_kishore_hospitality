@@ -1133,14 +1133,14 @@ def consume_billing_charge_requested_event(
                                     discount_amount=cleaned["discount_amount"],
                                     tax_code=cleaned["tax_code"] or tariff.service.tax_code,
                                     tax_amount=_resolve_charge_tax_amount(
-                                        hospital_id=tariff.hospital_id,
+                                        hospital_id=charge_hospital.pk,
                                         tax_code=cleaned["tax_code"] or tariff.service.tax_code,
                                         taxable_amount=net_amount,
                                     ),
                                     net_amount=(
                                         net_amount
                                         + _resolve_charge_tax_amount(
-                                            hospital_id=tariff.hospital_id,
+                                            hospital_id=charge_hospital.pk,
                                             tax_code=cleaned["tax_code"] or tariff.service.tax_code,
                                             taxable_amount=net_amount,
                                         )
@@ -1455,14 +1455,14 @@ def create_manual_charge(
                 discount_amount=discount_amount,
                 tax_code=tariff.service.tax_code,
                 tax_amount=_resolve_charge_tax_amount(
-                    hospital_id=tariff.hospital_id,
+                    hospital_id=hospital_id,
                     tax_code=tariff.service.tax_code,
                     taxable_amount=net_amount,
                 ),
                 net_amount=(
                     net_amount
                     + _resolve_charge_tax_amount(
-                        hospital_id=tariff.hospital_id,
+                        hospital_id=hospital_id,
                         tax_code=tariff.service.tax_code,
                         taxable_amount=net_amount,
                     )

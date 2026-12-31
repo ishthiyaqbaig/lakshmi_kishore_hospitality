@@ -479,10 +479,14 @@ def list_admissions(
     search: str | None = None,
 ):
     target_dept_uuid = _parse_uuid_or_404(department_id, "Department") if department_id else None
+    scope = resolve_ipd_actor_context(request)
+    permission_department = target_dept_uuid or (
+        scope.department_id if not scope.is_hospital_scoped else None
+    )
     ctx = resolve_ipd_actor_context(
         request,
         required_permissions=[("FR-IPD", "admission", PermissionAction.VIEW)],
-        target_department_id=target_dept_uuid,
+        target_department_id=permission_department,
     )
     qs = _admission_prefetched_qs(ctx.hospital.id)
     if not ctx.is_hospital_scoped and ctx.department_id is not None:
@@ -507,9 +511,11 @@ def list_admissions(
 
 def list_admission_recommendations(request, *, status_filter: str | None = None):
     """Return the department-scoped IPD inbox using the canonical OPD records."""
+    scope = resolve_ipd_actor_context(request)
     ctx = resolve_ipd_actor_context(
         request,
         required_permissions=[("FR-IPD", "admission", PermissionAction.VIEW)],
+        target_department_id=scope.department_id if not scope.is_hospital_scoped else None,
         audit_resource_type="OpdAdmissionRecommendation",
     )
     qs = OpdAdmissionRecommendation.objects.select_related(
