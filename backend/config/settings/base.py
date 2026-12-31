@@ -264,6 +264,9 @@ PATIENT_FINAL_LINKAGE_IAM_TRANSITION_PROVIDER = (
     ).strip()
     or None
 )
+NEXTCARE_PATIENT_PORTAL_ACTIVATION_CREDENTIAL_TTL_SECONDS = int(
+    os.environ.get("NEXTCARE_PATIENT_PORTAL_ACTIVATION_CREDENTIAL_TTL_SECONDS", "0")
+)
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "")
 EMAIL_BACKEND = os.environ.get("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "")

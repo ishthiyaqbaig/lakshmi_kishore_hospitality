@@ -1002,7 +1002,7 @@ def _restricted_patient_hospital(request):
             status_code=403,
         ) from exc
     phone = "".join(character for character in str(user.phone or "") if character.isdigit())
-    if challenge.enrollment_identifier != phone or str(user.username) != challenge.enrollment_identifier:
+    if challenge.enrollment_identifier != phone:
         _audit_restricted_appointment_denial(
             request, reason="restricted_patient_enrollment_identity_mismatch"
         )
@@ -1581,7 +1581,6 @@ def create_preregistration_appointment(
             not challenge.hospital_id
             or not normalized_phone
             or challenge.enrollment_identifier != normalized_phone
-            or str(user.username) != challenge.enrollment_identifier
         ):
             raise NextCareApiError(
                 code="PATIENT_ENROLLMENT_REQUIRED",
@@ -3103,7 +3102,6 @@ def approve_appointment(
                 if (
                     enrollment.consumed_at is None
                     or enrollment.enrollment_identifier != phone
-                    or str(appt.portal_user.username) != enrollment.enrollment_identifier
                     or Patient.objects.filter(portal_user_id=appt.portal_user_id).exists()
                 ):
                     raise NextCareApiError(

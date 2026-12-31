@@ -216,10 +216,14 @@ class PatientEnrollmentApiBoundaryTests(SimpleTestCase):
         hospital_id = uuid4()
         requested_at = "2026-12-30T10:00:00Z"
         patient = SimpleNamespace(id=patient_id, hospital_id=hospital_id)
-        record = SimpleNamespace(state="requested", requested_at=requested_at)
+        record = SimpleNamespace(id=uuid4(), state="requested", requested_at=requested_at)
         request = APIRequestFactory().get(
             "/api/v1/patients/enrollments/",
             {"patient_id": str(patient_id)},
+        )
+        request.active_grant = SimpleNamespace(
+            workspace=SimpleNamespace(slug="reception"),
+            user_role=SimpleNamespace(role=SimpleNamespace(code="R-05")),
         )
         with (
             patch.object(PatientPortalEnrollmentRequestView, "permission_classes", []),
@@ -231,7 +235,11 @@ class PatientEnrollmentApiBoundaryTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.data["data"],
-            {"state": "requested", "requested_at": requested_at},
+            {
+                "enrollment_request_id": str(record.id),
+                "state": "requested",
+                "requested_at": requested_at,
+            },
         )
         self.assertNotIn("username", response.data["data"])
         self.assertNotIn("portal_user_id", response.data["data"])
@@ -250,7 +258,33 @@ class PatientEnrollmentApiBoundaryTests(SimpleTestCase):
             patch("apps.patients.enrollment_views.record_audit_event"),
         ):
             response = PatientPortalEnrollmentRequestView.as_view()(request)
-        self.assertEqual(response.data["data"], {"state": None, "requested_at": None})
+        self.assertEqual(
+            response.data["data"],
+            {"enrollment_request_id": None, "state": None, "requested_at": None},
+        )
+
+    def test_enrollment_status_keeps_provisioning_request_id_reception_scoped(self):
+        patient_id = uuid4()
+        patient = SimpleNamespace(id=patient_id, hospital_id=uuid4())
+        record = SimpleNamespace(id=uuid4(), state="requested", requested_at="2026-12-30T10:00:00Z")
+        request = APIRequestFactory().get(
+            "/api/v1/patients/enrollments/",
+            {"patient_id": str(patient_id)},
+        )
+        request.active_grant = SimpleNamespace(
+            workspace=SimpleNamespace(slug="doctor"),
+            user_role=SimpleNamespace(role=SimpleNamespace(code="R-03")),
+        )
+        with (
+            patch.object(PatientPortalEnrollmentRequestView, "permission_classes", []),
+            patch("apps.patients.enrollment_views.get_patient_detail_or_404", return_value=patient),
+            patch("apps.patients.enrollment_views.get_patient_portal_enrollment_status", return_value=record),
+            patch("apps.patients.enrollment_views.record_audit_event"),
+        ):
+            response = PatientPortalEnrollmentRequestView.as_view()(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["data"]["enrollment_request_id"])
+        self.assertEqual(response.data["data"]["state"], "requested")
 
     def test_reception_link_policy_blocker_uses_structured_service_unavailable(self):
         response = FirstVisitClinicalLinkView._domain_error(

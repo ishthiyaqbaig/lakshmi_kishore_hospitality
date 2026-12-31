@@ -10,6 +10,7 @@ from .enrollment_views import (
     PatientIdentityVerificationDecisionView,
     PatientIdentityVerificationRequestView,
     PatientPortalEnrollmentRequestView,
+    PatientPortalProvisionView,
 )
 from .views import (
     PatientCollectionView,
@@ -63,6 +64,11 @@ urlpatterns = [
         "enrollments/",
         PatientPortalEnrollmentRequestView.as_view(),
         name="patients-portal-enrollment-request",
+    ),
+    path(
+        "enrollments/<uuid:enrollment_request_id>/provision/",
+        PatientPortalProvisionView.as_view(),
+        name="patients-portal-enrollment-provision",
     ),
     path(
         "duplicate-candidates/",

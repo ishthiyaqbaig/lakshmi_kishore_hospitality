@@ -1652,6 +1652,6 @@ def get_patient_portal_enrollment_status(*, patient: Patient):
             hospital_id=patient.hospital_id,
         )
         .order_by("-requested_at", "-id")
-        .only("state", "requested_at")
+        .only("id", "state", "requested_at")
         .first()
     )

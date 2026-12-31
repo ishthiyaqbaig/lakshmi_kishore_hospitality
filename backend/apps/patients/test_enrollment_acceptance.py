@@ -44,8 +44,12 @@ from apps.patients.test_first_visit_verification import _r01_verifier
 
 def _login(client: APIClient, username: str, password: str, workspace: str):
     response = client.post(
-        "/api/v1/auth/login/",
-        {"username": username, "password": password, "workspace_slug": workspace},
+        "/api/v1/auth/unified-login/",
+        {
+            "identifier": username,
+            "password": password,
+            "audience": "patient" if workspace == "patient" else "staff",
+        },
         format="json",
     )
     assert response.status_code == 200, response.content
@@ -103,7 +107,7 @@ def test_continuous_enrollment_to_linked_patient_portal_acceptance():
             format="json",
         )
         assert completed.status_code == 201, completed.content
-        portal_user = User.objects.get(username=phone)
+        portal_user = User.objects.get(phone=phone)
         restricted_grant = active_grants_for_user(portal_user).get(workspace__slug="patient")
         own_records_permission, _ = Permission.objects.get_or_create(
             module_code="FR-POR",

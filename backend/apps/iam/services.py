@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 import unicodedata
 import uuid
@@ -12,7 +13,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import PermissionDenied
 from django.core.mail import send_mail
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Exists, OuterRef, Q, Sum
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -24,14 +25,15 @@ from apps.common.audit import record_audit_event
 from .authentication import hash_session_token
 from .models import (
     AccountState,
-    BreakGlassEvent,
     BreakGlassEligibility,
+    BreakGlassEvent,
     BreakGlassPolicy,
     IdentityType,
     PasswordRecoveryChallenge,
     PasswordRecoveryChannel,
     PatientEnrollmentChallenge,
     PatientEnrollmentPurpose,
+    PatientPortalActivationChallenge,
     PermissionAction,
     PortalAudience,
     Role,
@@ -46,6 +48,7 @@ from .models import (
 
 RECOVERY_MAX_ATTEMPTS = 5
 RECOVERY_MAX_REQUESTS_PER_WINDOW = 3
+RECOVERY_MAX_REQUESTS_PER_HOUR = 5
 BREAK_GLASS_DURATION = timedelta(minutes=30)
 BREAK_GLASS_ELIGIBLE_ROLE_CODES = ("R-03", "R-04")
 
@@ -66,8 +69,9 @@ def _recovery_user_for_identifier(identifier: str, channel: str) -> User | None:
     user = candidates.first()
     if not user or not user.is_active or user.account_state != AccountState.ACTIVE:
         return None
-    from .security_controls import contact_digest
     import hmac
+
+    from .security_controls import contact_digest
     if channel == PasswordRecoveryChannel.EMAIL:
         value, verified = user.email, user.email_recovery_digest
     elif channel == PasswordRecoveryChannel.MOBILE:
@@ -359,6 +363,8 @@ def create_patient_user_with_name_based_username(
     first_name: str,
     last_name: str = "",
     create_user: Callable[[str], User],
+    account_state: str = AccountState.INVITED,
+    is_active: bool = False,
 ) -> User:
     """Create a patient user with a collision-safe normalized name username.
 
@@ -381,11 +387,11 @@ def create_patient_user_with_name_based_username(
                 if (
                     user.username != username
                     or user.identity_type != IdentityType.PATIENT
-                    or user.account_state != AccountState.INVITED
-                    or user.is_active
+                    or user.account_state != account_state
+                    or user.is_active != is_active
                 ):
                     raise PatientEnrollmentError(
-                        "patient provisioning must keep the account invited and inactive"
+                        "patient provisioning account state does not match the requested lifecycle"
                     )
                 return user
         except IntegrityError:
@@ -801,10 +807,37 @@ def provision_restricted_patient_workspace(*, user: User, hospital, request=None
     actor = User.objects.filter(username=actor_name, is_active=True, account_state=AccountState.ACTIVE).first() if actor_name else None
     if actor is None or actor.identity_type != IdentityType.STAFF:
         raise PatientEnrollmentUnavailable("restricted patient grant provisioning is not configured")
+    actor_grant = None
     try:
-        actor_role_code = _assert_iam_admin_actor(actor)
+        if actor.is_superuser:
+            actor_role_code = _assert_iam_admin_actor(actor)
+        else:
+            for candidate in active_grants_for_user(actor).filter(
+                workspace__slug="administration",
+                user_role__role__code__in=IAM_ADMIN_ROLE_CODES,
+            ).select_related("user_role__department"):
+                department = candidate.user_role.department
+                scoped_hospital_id = (
+                    department.hospital_id if department is not None else candidate.hospital_id
+                )
+                if scoped_hospital_id != hospital.id:
+                    continue
+                try:
+                    actor_role_code = _assert_iam_admin_actor(
+                        actor, active_grant=candidate
+                    )
+                except PermissionDenied:
+                    continue
+                actor_grant = candidate
+                break
+            else:
+                raise PermissionDenied(
+                    "A hospital-scoped FR-IAM administrator grant is required."
+                )
     except PermissionDenied as exc:
-        raise PatientEnrollmentUnavailable("restricted patient grant provisioning is not configured") from exc
+        raise PatientEnrollmentUnavailable(
+            "restricted patient grant provisioning is not configured"
+        ) from exc
 
     role = Role.objects.filter(code="R-14", is_active=True).first()
     workspace = Workspace.objects.filter(slug="patient", audience=PortalAudience.PATIENT, is_enabled=True, requires_grant=True).first()
@@ -823,7 +856,13 @@ def provision_restricted_patient_workspace(*, user: User, hospital, request=None
             assigned_by=actor,
             is_active=True,
         )
-        admin_save_user_role(actor_user=actor, user_role=existing_assignment, request=request)
+        admin_save_user_role(
+            actor_user=actor,
+            user_role=existing_assignment,
+            active_grant=actor_grant,
+            hospital_context=hospital,
+            request=request,
+        )
 
     existing_grant = WorkspaceGrant.objects.filter(
         user_role=existing_assignment,
@@ -844,7 +883,11 @@ def provision_restricted_patient_workspace(*, user: User, hospital, request=None
         hospital=hospital,
     )
     admin_save_workspace_grant(
-        actor_user=actor, grant=grant, change=False, request=request
+        actor_user=actor,
+        grant=grant,
+        change=False,
+        active_grant=actor_grant,
+        request=request,
     )
     _record_audit(
         request,
@@ -1014,6 +1057,14 @@ def create_unlinked_patient_portal_account(*, challenge_id, identifier: str, otp
     validate_password(password)
     normalized = "".join(ch for ch in str(identifier) if ch.isdigit())
     with transaction.atomic():
+        # Serialize account creation for this globally unique contact identity;
+        # username allocation alone cannot prevent concurrent duplicate phones.
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    [f"nextcare:patient-enrollment:{normalized}"],
+                )
         verify_patient_enrollment_challenge(
             challenge_id=challenge_id,
             identifier=normalized,
@@ -1024,15 +1075,21 @@ def create_unlinked_patient_portal_account(*, challenge_id, identifier: str, otp
         challenge = PatientEnrollmentChallenge.objects.select_for_update().get(id=challenge_id)
         if User.objects.filter(phone=normalized).exists() or User.objects.filter(username=normalized).exists():
             raise PatientEnrollmentError("account cannot be created")
-        user = User.objects.create_user(
-            username=normalized,
-            first_name=first_name.strip(),
-            last_name=last_name.strip(),
-            phone=normalized,
-            identity_type=IdentityType.PATIENT,
+        user = create_patient_user_with_name_based_username(
+            first_name=first_name,
+            last_name=last_name,
             account_state=AccountState.ACTIVE,
             is_active=True,
-            password=password,
+            create_user=lambda username: User.objects.create_user(
+                username=username,
+                first_name=first_name.strip(),
+                last_name=last_name.strip(),
+                phone=normalized,
+                identity_type=IdentityType.PATIENT,
+                account_state=AccountState.ACTIVE,
+                is_active=True,
+                password=password,
+            ),
         )
         challenge.enrolled_user = user
         challenge.save(update_fields=["enrolled_user"])
@@ -1040,6 +1097,420 @@ def create_unlinked_patient_portal_account(*, challenge_id, identifier: str, otp
         provision_restricted_patient_workspace(user=user, hospital=hospital, request=request)
         _record_audit(request, actor_user=user, action="auth.patient_enrollment_account_created", resource_type="PatientPortalAccount", resource_id=user.id)
     return user
+
+
+def provision_patient_portal_account_for_verified_patient(
+    request,
+    *,
+    enrollment_request_id,
+    actor: User,
+    idempotency_key: str,
+) -> dict:
+    """Provision an inactive account against one already verified PAT record.
+
+    Reception authorization is evaluated against the active, hospital-scoped
+    FR-IAM account-provisioning permission. This service never adopts an
+    unlinked online account based on name, phone, or email.
+    """
+    from apps.administration.models import HospitalProfile
+    from apps.patients.enrollment_services import validate_enrollment_transition
+    from apps.patients.models import (
+        IdentityStatus,
+        Patient,
+        PatientPortalEnrollmentRequest,
+        PatientPortalEnrollmentState,
+    )
+
+    grant = getattr(request, "active_grant", None)
+    if (
+        actor is None
+        or not getattr(actor, "is_authenticated", False)
+        or actor.identity_type != IdentityType.STAFF
+        or grant is None
+        or grant.user_role.user_id != actor.id
+        or grant.workspace.slug != "reception"
+        or grant.user_role.role.code != "R-05"
+    ):
+        raise PermissionDenied("authorized Reception provisioning is required")
+    department = grant.user_role.department
+    department_hospital_id = department.hospital_id if department is not None else None
+    if (
+        grant.hospital_id
+        and department_hospital_id
+        and grant.hospital_id != department_hospital_id
+    ):
+        raise PermissionDenied("Reception grant hospital scope is inconsistent")
+    hospital_id = grant.hospital_id or department_hospital_id
+    hospital = HospitalProfile.objects.filter(id=hospital_id, is_active=True).first()
+    if hospital is None:
+        raise PatientEnrollmentUnavailable("active Reception hospital scope is required")
+    active_grant = active_grants_for_user(actor).filter(
+        id=grant.id,
+        hospital_id=hospital.id,
+        workspace__slug="reception",
+        user_role__role__code="R-05",
+    ).first()
+    if active_grant is None or not has_scoped_permission(
+        actor,
+        active_grant,
+        module_code="FR-IAM",
+        resource_code="patient_portal_account",
+        action=PermissionAction.CREATE,
+        department_id=None,
+    ):
+        raise PermissionDenied(
+            "FR-IAM patient_portal_account create permission is required"
+        )
+
+    policy_version = str(
+        getattr(settings, "PATIENT_ENROLLMENT_POLICY_VERSION", "")
+    ).strip()
+    provider_path = getattr(settings, "PATIENT_ENROLLMENT_POLICY_PROVIDER", None)
+    if (
+        not getattr(settings, "PATIENT_ENROLLMENT_POLICY_APPROVED", False)
+        or not policy_version
+        or not provider_path
+    ):
+        raise PatientEnrollmentUnavailable("approved Patient enrollment policy is unavailable")
+    try:
+        policy = import_string(provider_path)
+        policy = policy() if isinstance(policy, type) else policy
+    except Exception as exc:
+        raise PatientEnrollmentUnavailable("Patient enrollment policy could not be loaded") from exc
+    authorize_request = getattr(policy, "authorize_enrollment_request", None)
+    if not callable(authorize_request):
+        raise PatientEnrollmentUnavailable("Patient enrollment policy lacks Reception authorization")
+
+    normalized_key = str(idempotency_key or "").strip()
+    if not 8 <= len(normalized_key) <= 180:
+        raise PatientEnrollmentError("a valid provisioning idempotency key is required")
+    key_hash = hashlib.sha256(normalized_key.encode("utf-8")).hexdigest()
+    ttl = int(
+        getattr(settings, "NEXTCARE_PATIENT_PORTAL_ACTIVATION_CREDENTIAL_TTL_SECONDS", 0)
+        or 0
+    )
+    if ttl < 300 or ttl > 7 * 24 * 60 * 60:
+        raise PatientEnrollmentUnavailable("Patient Portal activation credential expiry is not configured")
+
+    try:
+        with transaction.atomic():
+            enrollment = (
+                PatientPortalEnrollmentRequest.objects.select_for_update()
+                .filter(id=enrollment_request_id, hospital_id=hospital.id)
+                .first()
+            )
+            if enrollment is None:
+                raise PatientEnrollmentError("Patient Portal enrollment request was not found")
+            patient = Patient.objects.select_for_update().get(id=enrollment.patient_id)
+            if (
+                patient.hospital_id != hospital.id
+                or enrollment.hospital_id != hospital.id
+                or patient.identity_status != IdentityStatus.VERIFIED
+                or patient.merged_into_patient_id is not None
+            ):
+                raise PatientEnrollmentError("verified same-hospital Patient is required")
+            authorize_request(
+                actor=actor,
+                request=request,
+                patient=patient,
+                hospital_id=hospital.id,
+            )
+
+            existing_key = PatientPortalActivationChallenge.objects.filter(
+                hospital=hospital, idempotency_key_hash=key_hash
+            ).first()
+            if existing_key:
+                if (
+                    existing_key.patient_id != patient.id
+                    or existing_key.enrollment_request_id != enrollment.id
+                ):
+                    raise PatientEnrollmentError("provisioning key conflicts with another Patient")
+                return {
+                    "enrollment_request_id": enrollment.id,
+                    "state": enrollment.state,
+                    "patient_id": patient.id,
+                    "user_id": existing_key.user_id,
+                    "username": existing_key.user.username,
+                    "activation_credential": "",
+                    "created": False,
+                }
+
+            now = timezone.now()
+            if patient.portal_user_id is not None:
+                linked_user = User.objects.select_for_update().get(id=patient.portal_user_id)
+                if (
+                    enrollment.state == PatientPortalEnrollmentState.ACTIVE
+                    and linked_user.identity_type == IdentityType.PATIENT
+                    and linked_user.account_state == AccountState.ACTIVE
+                    and linked_user.is_active
+                ):
+                    return {
+                        "enrollment_request_id": enrollment.id,
+                        "state": enrollment.state,
+                        "patient_id": patient.id,
+                        "user_id": linked_user.id,
+                        "username": linked_user.username,
+                        "activation_credential": "",
+                        "created": False,
+                    }
+                if (
+                    enrollment.state != PatientPortalEnrollmentState.ACTIVATION_PENDING
+                    or linked_user.identity_type != IdentityType.PATIENT
+                    or linked_user.account_state != AccountState.INVITED
+                    or linked_user.is_active
+                ):
+                    raise PatientEnrollmentError("Patient account is already linked or not eligible")
+                prior = PatientPortalActivationChallenge.objects.select_for_update().filter(
+                    patient_id=patient.id,
+                    enrollment_request_id=enrollment.id,
+                    consumed_at__isnull=True,
+                    revoked_at__isnull=True,
+                ).order_by("-created_at").first()
+                if prior is not None and prior.expires_at > now:
+                    return {
+                        "enrollment_request_id": enrollment.id,
+                        "state": enrollment.state,
+                        "patient_id": patient.id,
+                        "user_id": linked_user.id,
+                        "username": linked_user.username,
+                        "activation_credential": "",
+                        "created": False,
+                    }
+                if prior is not None:
+                    prior.revoked_at = now
+                    prior.save(update_fields=["revoked_at"])
+                user = linked_user
+            else:
+                if enrollment.state != PatientPortalEnrollmentState.REQUESTED:
+                    raise PatientEnrollmentError("Patient Portal enrollment request is not provisionable")
+                phone = "".join(ch for ch in str(patient.mobile_primary or "") if ch.isdigit())
+                if phone and User.objects.filter(phone=phone).exists():
+                    raise PatientEnrollmentError(
+                        "an account with this contact already exists; verified account ownership is required"
+                    )
+                first_name = (patient.first_name or "").strip()
+                last_name = " ".join(
+                    part.strip()
+                    for part in (patient.middle_name or "", patient.last_name or "")
+                    if part and part.strip()
+                )
+                user = create_patient_user_with_name_based_username(
+                    first_name=first_name,
+                    last_name=last_name,
+                    create_user=lambda username: User.objects.create_user(
+                        username=username,
+                        first_name=first_name,
+                        last_name=last_name,
+                        phone=phone or None,
+                        identity_type=IdentityType.PATIENT,
+                        account_state=AccountState.INVITED,
+                        is_active=False,
+                    ),
+                )
+                role = Role.objects.filter(code="R-14", is_active=True).first()
+                workspace = Workspace.objects.filter(
+                    slug="patient",
+                    audience=PortalAudience.PATIENT,
+                    is_enabled=True,
+                    requires_grant=True,
+                ).first()
+                if role is None or workspace is None:
+                    raise PatientEnrollmentUnavailable("Patient Portal role or workspace is unavailable")
+                assignment = UserRole.objects.create(
+                    user=user,
+                    role=role,
+                    department=None,
+                    valid_from=now,
+                    assigned_by=actor,
+                    is_active=True,
+                )
+                WorkspaceGrant.objects.create(
+                    user_role=assignment,
+                    workspace=workspace,
+                    hospital=hospital,
+                    access_class="clinical",
+                    valid_from=now,
+                    approved_by=actor,
+                )
+                patient.portal_user = user
+                patient.save(update_fields=["portal_user", "updated_at"])
+                validate_enrollment_transition(
+                    enrollment.state, PatientPortalEnrollmentState.ACTIVATION_PENDING
+                )
+                enrollment.state = PatientPortalEnrollmentState.ACTIVATION_PENDING
+                enrollment.save(update_fields=["state", "updated_at"])
+
+            activation_credential = secrets.token_urlsafe(32)
+            PatientPortalActivationChallenge.objects.create(
+                user=user,
+                patient_id=patient.id,
+                hospital=hospital,
+                enrollment_request_id=enrollment.id,
+                idempotency_key_hash=key_hash,
+                credential_hash=hashlib.sha256(
+                    activation_credential.encode("utf-8")
+                ).hexdigest(),
+                policy_version=policy_version,
+                issued_by=actor,
+                expires_at=now + timedelta(seconds=ttl),
+            )
+            record_audit_event(
+                request=request,
+                actor_user=actor,
+                actor_role_code="R-05",
+                action="patient.portal_account.provisioned",
+                module_code="FR-IAM",
+                resource_type="PatientPortalEnrollmentRequest",
+                resource_id=enrollment.id,
+                patient_id=patient.id,
+                after_snapshot={
+                    "state": enrollment.state,
+                    "policy_version": policy_version,
+                    "activation_credential_issued": True,
+                },
+            )
+            return {
+                "enrollment_request_id": enrollment.id,
+                "state": enrollment.state,
+                "patient_id": patient.id,
+                "user_id": user.id,
+                "username": user.username,
+                "activation_credential": activation_credential,
+                "created": True,
+            }
+    except Exception as exc:
+        record_audit_event(
+            request=request,
+            actor_user=actor,
+            actor_role_code="R-05",
+            action="patient.portal_account.provision_denied",
+            module_code="FR-IAM",
+            resource_type="PatientPortalEnrollmentRequest",
+            resource_id=enrollment_request_id,
+            outcome=AuditOutcome.DENIED,
+            reason=type(exc).__name__,
+        )
+        raise
+
+
+def activate_patient_portal_account(*, activation_credential: str, password: str, request=None) -> User:
+    """Consume one activation credential after the patient selects a password."""
+    from django.core.exceptions import ValidationError as DjangoValidationError
+
+    from apps.patients.enrollment_services import validate_enrollment_transition
+    from apps.patients.models import (
+        IdentityStatus,
+        Patient,
+        PatientPortalEnrollmentRequest,
+        PatientPortalEnrollmentState,
+    )
+
+    digest = hashlib.sha256(str(activation_credential or "").encode("utf-8")).hexdigest()
+    now = timezone.now()
+    failure = None
+    activated_user = None
+    with transaction.atomic():
+        challenge = (
+            PatientPortalActivationChallenge.objects.select_for_update()
+            .filter(credential_hash=digest)
+            .first()
+        )
+        if challenge is None or challenge.consumed_at or challenge.revoked_at:
+            raise PatientEnrollmentError("Activation credential is invalid or expired")
+        if challenge.expires_at <= now or challenge.attempt_count >= challenge.max_attempts:
+            if challenge.revoked_at is None:
+                challenge.revoked_at = now
+                challenge.save(update_fields=["revoked_at"])
+            raise PatientEnrollmentError("Activation credential is invalid or expired")
+
+        user = User.objects.select_for_update().get(id=challenge.user_id)
+        patient = Patient.objects.select_for_update().filter(
+            id=challenge.patient_id,
+            hospital_id=challenge.hospital_id,
+            portal_user_id=user.id,
+            identity_status=IdentityStatus.VERIFIED,
+            merged_into_patient__isnull=True,
+        ).first()
+        enrollment = PatientPortalEnrollmentRequest.objects.select_for_update().filter(
+            id=challenge.enrollment_request_id,
+            patient_id=challenge.patient_id,
+            hospital_id=challenge.hospital_id,
+            state=PatientPortalEnrollmentState.ACTIVATION_PENDING,
+        ).first()
+        grant = WorkspaceGrant.objects.select_for_update().filter(
+            user_role__user_id=user.id,
+            user_role__role__code="R-14",
+            workspace__slug="patient",
+            hospital_id=challenge.hospital_id,
+            access_class="clinical",
+            revoked_at__isnull=True,
+        ).first()
+        if (
+            patient is None
+            or enrollment is None
+            or grant is None
+            or user.identity_type != IdentityType.PATIENT
+            or user.account_state != AccountState.INVITED
+            or user.is_active
+            or not getattr(settings, "PATIENT_ENROLLMENT_POLICY_APPROVED", False)
+            or str(getattr(settings, "PATIENT_ENROLLMENT_POLICY_VERSION", "")).strip()
+            != challenge.policy_version
+        ):
+            raise PatientEnrollmentError("Patient account is no longer eligible for activation")
+        try:
+            validate_password(password, user=user)
+        except DjangoValidationError:
+            challenge.attempt_count += 1
+            if challenge.attempt_count >= challenge.max_attempts:
+                challenge.revoked_at = now
+            challenge.save(update_fields=["attempt_count", "revoked_at"])
+            failure = "Password does not meet the current IAM requirements"
+        else:
+            validate_enrollment_transition(
+                enrollment.state, PatientPortalEnrollmentState.ACTIVE
+            )
+            user.set_password(password)
+            user.account_state = AccountState.ACTIVE
+            user.is_active = True
+            user.password_changed_at = now
+            user.save(
+                update_fields=[
+                    "password",
+                    "account_state",
+                    "is_active",
+                    "password_changed_at",
+                    "updated_at",
+                ]
+            )
+            challenge.consumed_at = now
+            challenge.save(update_fields=["consumed_at"])
+            enrollment.state = PatientPortalEnrollmentState.ACTIVE
+            enrollment.save(update_fields=["state", "updated_at"])
+            _revoke_user_sessions(user, reason="patient_portal_activation")
+            record_audit_event(
+                request=request,
+                actor_user=user,
+                actor_role_code="R-14",
+                action="patient.portal_account.activated",
+                module_code="FR-IAM",
+                resource_type="PatientPortalEnrollmentRequest",
+                resource_id=enrollment.id,
+                patient_id=patient.id,
+                outcome=AuditOutcome.SUCCESS,
+                after_snapshot={"state": enrollment.state, "policy_version": challenge.policy_version},
+            )
+            activated_user = user
+    if failure:
+        record_audit_event(
+            request=request,
+            action="patient.portal_account.activation_denied",
+            module_code="FR-IAM",
+            resource_type="PatientPortalActivationChallenge",
+            outcome=AuditOutcome.DENIED,
+            reason="password_policy_rejected",
+        )
+        raise PatientEnrollmentError(failure)
+    return activated_user
 
 
 class BreakGlassEligibilityRequired(BreakGlassError):
@@ -1162,7 +1633,7 @@ def activate_break_glass(request, *, patient_id, reason_code: str, reason_text: 
     if patient is None or patient.hospital_id != hospital_id:
         _record_audit(request, actor_user=user, actor_role_code=grant.user_role.role.code, action="break_glass.activation_denied", resource_type="Patient", resource_id=patient_id, outcome=AuditOutcome.DENIED, reason="cross_hospital_or_missing_patient")
         raise BreakGlassError("Emergency access is limited to a patient in your hospital.")
-    from apps.emergency.models import EmergencyVisit, ACTIVE_ER_VISIT_STATUSES
+    from apps.emergency.models import ACTIVE_ER_VISIT_STATUSES, EmergencyVisit
     visits = EmergencyVisit.objects.filter(hospital_id=hospital_id, patient_id=patient.id,
         encounter__patient_id=patient.id, status__in=ACTIVE_ER_VISIT_STATUSES, is_temporary_identity=False)
     if patient.identity_status != "verified":
@@ -1263,7 +1734,7 @@ def active_break_glass_for_request(
     )
     if not event:
         return None
-    from apps.emergency.models import EmergencyVisit, ACTIVE_ER_VISIT_STATUSES
+    from apps.emergency.models import ACTIVE_ER_VISIT_STATUSES, EmergencyVisit
     if not event.encounter_id or not EmergencyVisit.objects.filter(
         encounter_id=event.encounter_id, patient_id=patient_id, hospital_id=hospital_id,
         patient__identity_status="verified", is_temporary_identity=False,
@@ -1634,7 +2105,7 @@ def authenticate_portal_login(
             403,
         )
 
-    from .mfa import needs_factor, begin_login
+    from .mfa import begin_login, needs_factor
     if needs_factor(user, matching_grant):
         begin_login(request, user, matching_grant)
         raise LoginError("MFA_REQUIRED", "Enter your authenticator or recovery code.", 403)
@@ -1726,6 +2197,7 @@ def authenticate_unified_login(
         # authorized workspace. Unified login uses non-enumerating failures.
         _record_audit(
             request,
+            actor_user=user,
             action="auth.login_failed",
             resource_type="User",
             resource_id=user.id,
@@ -1828,8 +2300,9 @@ def scoped_iam_users(grant):
 
 
 def _hospital_users(hospital):
-    from apps.administration.models import HospitalProfile
     from django.db.models import Exists, OuterRef
+
+    from apps.administration.models import HospitalProfile
     matching = UserRole.objects.filter(user_id=OuterRef("pk"), department__hospital=hospital)
     other = UserRole.objects.filter(user_id=OuterRef("pk"), department__isnull=False).exclude(department__hospital=hospital)
     qs = User.objects.annotate(_in_hospital=Exists(matching), _other_hospital=Exists(other))
@@ -1842,8 +2315,8 @@ def _hospital_users(hospital):
 
 
 def assert_assignment_hospital(department, grant):
-    from apps.administration.services import active_hospital_for_grant
     from apps.administration.models import HospitalProfile
+    from apps.administration.services import active_hospital_for_grant
     hospital = active_hospital_for_grant(grant)
     if department is None:
         if HospitalProfile.objects.filter(is_active=True).count() != 1:
@@ -1989,11 +2462,32 @@ def admin_save_user_role(
     actor_user: User | None,
     user_role: UserRole,
     active_grant: WorkspaceGrant | None = None,
+    hospital_context=None,
     request=None,
 ) -> UserRole:
     """Create a user-role assignment with an immutable IAM audit event."""
     actor_role_code = _assert_iam_admin_actor(actor_user, active_grant=active_grant)
-    assert_assignment_hospital(user_role.department, active_grant)
+    if hospital_context is None:
+        assert_assignment_hospital(user_role.department, active_grant)
+    else:
+        if not hospital_context.is_active:
+            raise PermissionDenied("An active hospital scope is required.")
+        if (
+            user_role.department_id
+            and user_role.department.hospital_id != hospital_context.id
+        ):
+            raise PermissionDenied("Department is outside the requested hospital.")
+        if active_grant is not None:
+            grant_department = active_grant.user_role.department
+            grant_hospital_id = (
+                grant_department.hospital_id
+                if grant_department is not None
+                else active_grant.hospital_id
+            )
+            if grant_hospital_id != hospital_context.id:
+                raise PermissionDenied("IAM grant is outside the requested hospital.")
+        elif actor_user is None or not actor_user.is_superuser:
+            raise PermissionDenied("A hospital-scoped IAM grant is required.")
     assert actor_user is not None
     with transaction.atomic():
         user_role.assigned_by = actor_user

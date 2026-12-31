@@ -470,6 +470,62 @@ class PatientEnrollmentChallenge(models.Model):
         ]
 
 
+class PatientPortalActivationChallenge(models.Model):
+    """One-time, in-person Patient Portal activation credential (digest only)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        "User", on_delete=models.CASCADE, related_name="patient_portal_activations"
+    )
+    patient_id = models.UUIDField(db_index=True)
+    hospital = models.ForeignKey(
+        "administration.HospitalProfile",
+        on_delete=models.PROTECT,
+        related_name="patient_portal_activations",
+    )
+    enrollment_request_id = models.UUIDField(db_index=True)
+    idempotency_key_hash = models.CharField(max_length=64)
+    credential_hash = models.CharField(max_length=64, unique=True)
+    policy_version = models.CharField(max_length=80)
+    issued_by = models.ForeignKey(
+        "User", on_delete=models.PROTECT, related_name="issued_patient_portal_activations"
+    )
+    expires_at = models.DateTimeField(db_index=True)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    max_attempts = models.PositiveSmallIntegerField(default=5)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "iam_patient_portal_activation_challenges"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(max_attempts__gt=0),
+                name="ck_iam_portal_activation_attempts_pos",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attempt_count__lte=models.F("max_attempts")),
+                name="ck_iam_portal_activation_attempts_lte_max",
+            ),
+            models.UniqueConstraint(
+                fields=["patient_id"],
+                condition=models.Q(consumed_at__isnull=True, revoked_at__isnull=True),
+                name="uq_iam_patient_portal_activation_open",
+            ),
+            models.UniqueConstraint(
+                fields=["hospital", "idempotency_key_hash"],
+                name="uq_iam_patient_portal_activation_key",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["user", "expires_at", "consumed_at"],
+                name="idx_iam_portal_activation_user",
+            ),
+        ]
+
+
 class BreakGlassEligibility(models.Model):
     """An explicit, individually approved emergency-access eligibility grant."""
 

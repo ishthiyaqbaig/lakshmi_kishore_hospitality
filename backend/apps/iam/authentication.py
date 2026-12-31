@@ -124,8 +124,15 @@ class NextCareSessionAuthentication(SessionAuthentication):
                 from apps.audit.models import AuditOutcome
                 from apps.common.audit import record_audit_event
 
+                # Authentication is still in progress here. Passing DRF's
+                # Request wrapper to audit_scope would read request.auth,
+                # re-enter this authenticator, and recurse until a 500.
+                # Use the underlying Django request and preserve the verified
+                # grant explicitly so the denial remains hospital-scoped.
+                audit_request = request._request
+                audit_request.active_grant = grant
                 record_audit_event(
-                    request=request,
+                    request=audit_request,
                     actor_user=user,
                     actor_role_code=grant.user_role.role.code,
                     action="auth.permission_denied",

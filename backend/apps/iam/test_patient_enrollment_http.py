@@ -42,6 +42,13 @@ def test_enrollment_http_request_verify_complete_and_status_contract():
     )
     phone = "9" + str(uuid4().int % 1_000_000_000).zfill(9)
     patient_password = "Synthetic!PatientPassword91"
+    User.objects.create_user(
+        username="syntheticpatient",
+        first_name="Existing",
+        identity_type=IdentityType.PATIENT,
+        account_state=AccountState.INVITED,
+        is_active=False,
+    )
     delivered = Mock(return_value={"id": "synthetic-provider-reference"})
     client = APIClient()
 
@@ -103,10 +110,11 @@ def test_enrollment_http_request_verify_complete_and_status_contract():
         )
         assert completed.status_code == 201
         assert completed.json()["data"]["enrollment_status"] == "restricted"
+        assert completed.json()["data"]["username"] == "syntheticpatient2"
         assert "otp" not in completed.json()["data"]
         assert "password" not in completed.json()["data"]
 
-    patient = User.objects.get(username=phone)
+    patient = User.objects.get(username="syntheticpatient2")
     patient_role = Role.objects.get(code="R-14")
     patient_workspace = Workspace.objects.get(slug="patient")
     grant = WorkspaceGrant.objects.get(
@@ -120,7 +128,7 @@ def test_enrollment_http_request_verify_complete_and_status_contract():
 
     login = client.post(
         "/api/v1/auth/login/",
-        {"username": phone, "password": patient_password, "workspace_slug": "patient"},
+        {"username": patient.username, "password": patient_password, "workspace_slug": "patient"},
         format="json",
     )
     assert login.status_code == 200

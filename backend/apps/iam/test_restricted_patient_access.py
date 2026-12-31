@@ -95,12 +95,8 @@ class RestrictedPatientAccessTests(TestCase):
 
         client = APIClient()
         response = client.post(
-            "/api/v1/auth/login/",
-            {
-                "username": self.identifier,
-                "password": self.password,
-                "workspace_slug": "patient",
-            },
+            "/api/v1/auth/unified-login/",
+            {"identifier": self.identifier, "password": self.password, "audience": "patient"},
             format="json",
         )
         self.assertEqual(response.status_code, 200)
@@ -151,6 +147,37 @@ class RestrictedPatientAccessTests(TestCase):
                 hospital=self.hospital,
             )
         self.assertFalse(User.objects.filter(username=self.identifier).exists())
+        self.challenge.refresh_from_db()
+        self.assertIsNone(self.challenge.consumed_at)
+
+    def test_non_superuser_service_actor_requires_hospital_scoped_iam_grant(self):
+        from django.contrib.auth.hashers import make_password
+
+        self.challenge.otp_hash = make_password("314159")
+        self.challenge.save(update_fields=["otp_hash"])
+        actor = User.objects.create_user(
+            username=f"unscoped-service-actor-{self.identifier}",
+            password="Service!ActorPassword44",
+            identity_type=IdentityType.STAFF,
+            account_state=AccountState.ACTIVE,
+            is_active=True,
+            is_staff=True,
+        )
+        with (
+            override_settings(
+                NEXTCARE_PATIENT_RESTRICTED_GRANT_ACTOR_USERNAME=actor.username
+            ),
+            self.assertRaises(PatientEnrollmentError),
+        ):
+            create_unlinked_patient_portal_account(
+                challenge_id=self.challenge.id,
+                identifier=self.identifier,
+                otp="314159",
+                first_name="Synthetic",
+                password=self.password,
+                hospital=self.hospital,
+            )
+        self.assertFalse(User.objects.filter(phone=self.identifier).exists())
         self.challenge.refresh_from_db()
         self.assertIsNone(self.challenge.consumed_at)
 

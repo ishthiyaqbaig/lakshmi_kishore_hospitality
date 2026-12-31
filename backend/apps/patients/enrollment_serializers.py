@@ -71,11 +71,21 @@ class PatientPortalEnrollmentResponseSerializer(serializers.Serializer):
 class PatientPortalEnrollmentStatusSerializer(serializers.Serializer):
     """Minimum persisted operational state for an authorized PAT detail view."""
 
+    enrollment_request_id = serializers.UUIDField(allow_null=True)
     state = serializers.ChoiceField(
         choices=PatientPortalEnrollmentState.choices,
         allow_null=True,
     )
     requested_at = serializers.DateTimeField(allow_null=True)
+
+
+class PatientPortalProvisionResponseSerializer(serializers.Serializer):
+    enrollment_request_id = serializers.UUIDField()
+    patient_id = serializers.UUIDField()
+    state = serializers.ChoiceField(choices=PatientPortalEnrollmentState.choices)
+    username = serializers.CharField()
+    activation_credential = serializers.CharField(allow_blank=True, read_only=True)
+    created = serializers.BooleanField()
 
 
 class FirstVisitVerificationRequestSerializer(serializers.Serializer):

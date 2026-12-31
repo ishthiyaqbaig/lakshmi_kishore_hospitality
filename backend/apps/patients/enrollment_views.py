@@ -11,6 +11,11 @@ from apps.common.exceptions import api_error
 from apps.common.responses import api_success
 from apps.iam.models import IdentityType, PermissionAction
 from apps.iam.permissions import PortalPermission
+from apps.iam.services import (
+    PatientEnrollmentError,
+    PatientEnrollmentUnavailable,
+    provision_patient_portal_account_for_verified_patient,
+)
 
 from .dependencies import validate_idempotency_key_header
 from .enrollment_serializers import (
@@ -27,6 +32,7 @@ from .enrollment_serializers import (
     PatientPortalEnrollmentResponseSerializer,
     PatientPortalEnrollmentStatusQuerySerializer,
     PatientPortalEnrollmentStatusSerializer,
+    PatientPortalProvisionResponseSerializer,
 )
 from .enrollment_services import (
     EnrollmentConflict,
@@ -237,6 +243,14 @@ class PatientPortalEnrollmentRequestView(_PatientEnrollmentStaffView):
             outcome=AuditOutcome.SUCCESS,
         )
         response_data = {
+            "enrollment_request_id": (
+                record.id
+                if record
+                and grant is not None
+                and grant.workspace.slug == "reception"
+                and grant.user_role.role.code == "R-05"
+                else None
+            ),
             "state": record.state if record else None,
             "requested_at": record.requested_at if record else None,
         }
@@ -280,6 +294,64 @@ class PatientPortalEnrollmentRequestView(_PatientEnrollmentStaffView):
             PatientPortalEnrollmentResponseSerializer(response_data).data,
             request=request,
             status=201 if created else 200,
+        )
+
+
+class PatientPortalProvisionView(APIView):
+    """Provision a single verified PAT record under an authorized Reception grant."""
+
+    permission_classes = [PortalPermission]
+    permission_map = {
+        "POST": [("FR-IAM", "patient_portal_account", PermissionAction.CREATE)],
+    }
+    allowed_workspaces = ("reception",)
+    allowed_role_codes = ("R-05",)
+
+    @extend_schema(
+        summary="Provision an inactive Patient Portal account for a verified Patient",
+        parameters=[IDEMPOTENCY_PARAMETER],
+        responses={201: PatientPortalProvisionResponseSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict, 503: dict},
+        tags=["Patients"],
+    )
+    def post(self, request, enrollment_request_id):
+        try:
+            idempotency_key = validate_idempotency_key_header(
+                request.headers.get("Idempotency-Key")
+            )
+            result = provision_patient_portal_account_for_verified_patient(
+                request,
+                enrollment_request_id=enrollment_request_id,
+                actor=request.user,
+                idempotency_key=idempotency_key,
+            )
+        except PatientEnrollmentUnavailable as exc:
+            return api_error(
+                code="PATIENT_ENROLLMENT_POLICY_UNAVAILABLE",
+                message=str(exc),
+                status_code=503,
+                request=request,
+                retryable=False,
+            )
+        except PatientEnrollmentError as exc:
+            return api_error(
+                code="PATIENT_PORTAL_PROVISIONING_REJECTED",
+                message=str(exc),
+                status_code=409,
+                request=request,
+                retryable=False,
+            )
+        response_data = {
+            "enrollment_request_id": result["enrollment_request_id"],
+            "patient_id": result["patient_id"],
+            "state": result["state"],
+            "username": result["username"],
+            "activation_credential": result["activation_credential"],
+            "created": result["created"],
+        }
+        return api_success(
+            PatientPortalProvisionResponseSerializer(response_data).data,
+            request=request,
+            status=201 if result["created"] else 200,
         )
 
 

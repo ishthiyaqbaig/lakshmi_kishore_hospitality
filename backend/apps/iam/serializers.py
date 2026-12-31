@@ -84,6 +84,27 @@ class PatientEnrollmentCompleteResponseSerializer(serializers.Serializer):
     workspace_slug = serializers.ChoiceField(choices=("patient",))
 
 
+class PatientPortalActivationSerializer(serializers.Serializer):
+    activation_credential = serializers.CharField(
+        min_length=32, max_length=128, trim_whitespace=False, write_only=True
+    )
+    password = serializers.CharField(
+        min_length=15, max_length=128, trim_whitespace=False, write_only=True
+    )
+
+    def validate_password(self, value):
+        try:
+            validate_password(value)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(list(exc.messages)) from exc
+        return value
+
+
+class PatientPortalActivationResponseSerializer(serializers.Serializer):
+    activated = serializers.BooleanField()
+    username = serializers.CharField()
+
+
 class PasswordResetRequestSerializer(serializers.Serializer):
     identifier = serializers.CharField(max_length=254)
     channel = serializers.ChoiceField(choices=("email", "mobile"))
