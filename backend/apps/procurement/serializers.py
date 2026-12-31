@@ -459,6 +459,7 @@ class GoodsReceiptLineInputSerializer(serializers.Serializer):
 
 
 class GoodsReceiptLineSerializer(serializers.ModelSerializer):
+    inventory_item_id = serializers.UUIDField(source="purchase_order_line.inventory_item_id", read_only=True, allow_null=True)
     purchase_order_line_id = serializers.UUIDField(read_only=True)
     inspected_by_id = serializers.UUIDField(read_only=True, allow_null=True)
     description = serializers.CharField(
@@ -470,6 +471,7 @@ class GoodsReceiptLineSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "purchase_order_line_id",
+            "inventory_item_id",
             "description",
             "quantity_received",
             "accepted_quantity",
@@ -490,6 +492,9 @@ class GoodsReceiptLineSerializer(serializers.ModelSerializer):
 
 
 class GoodsReceiptSerializer(serializers.ModelSerializer):
+    po_number = serializers.CharField(source="purchase_order.po_number", read_only=True)
+    supplier_name = serializers.CharField(source="purchase_order.supplier.name", read_only=True)
+    target_store_name = serializers.CharField(source="target_store.name", read_only=True, allow_null=True)
     purchase_order_id = serializers.UUIDField(read_only=True)
     target_store_id = serializers.UUIDField(read_only=True, allow_null=True)
     received_by_id = serializers.UUIDField(read_only=True)
@@ -501,6 +506,9 @@ class GoodsReceiptSerializer(serializers.ModelSerializer):
             "id",
             "grn_number",
             "purchase_order_id",
+            "po_number",
+            "supplier_name",
+            "target_store_name",
             "target_store_id",
             "delivery_reference",
             "received_at",
@@ -549,6 +557,7 @@ class GoodsReceiptInspectionSerializer(serializers.Serializer):
 
 
 class PurchaseReturnLineSerializer(serializers.ModelSerializer):
+    description = serializers.CharField(source="goods_receipt_line.purchase_order_line.description", read_only=True)
     goods_receipt_line_id = serializers.UUIDField(read_only=True)
 
     class Meta:
@@ -556,6 +565,7 @@ class PurchaseReturnLineSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "goods_receipt_line_id",
+            "description",
             "return_source",
             "quantity_returned",
             "unit_price",
@@ -569,6 +579,9 @@ class PurchaseReturnLineSerializer(serializers.ModelSerializer):
 
 
 class PurchaseReturnSerializer(serializers.ModelSerializer):
+    grn_number = serializers.CharField(source="goods_receipt.grn_number", read_only=True)
+    po_number = serializers.CharField(source="purchase_order.po_number", read_only=True)
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     goods_receipt_id = serializers.UUIDField(read_only=True)
     purchase_order_id = serializers.UUIDField(read_only=True)
     supplier_id = serializers.UUIDField(read_only=True)
@@ -581,6 +594,9 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "return_number",
+            "grn_number",
+            "po_number",
+            "supplier_name",
             "goods_receipt_id",
             "purchase_order_id",
             "supplier_id",
@@ -647,6 +663,8 @@ class SupplierInvoiceLineSerializer(serializers.ModelSerializer):
 
 
 class SupplierInvoiceSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    po_number = serializers.CharField(source="purchase_order.po_number", read_only=True)
     hospital_id = serializers.UUIDField(read_only=True, allow_null=True)
     supplier_id = serializers.UUIDField(read_only=True)
     purchase_order_id = serializers.UUIDField(read_only=True)
@@ -659,7 +677,9 @@ class SupplierInvoiceSerializer(serializers.ModelSerializer):
             "id",
             "hospital_id",
             "supplier_id",
+            "supplier_name",
             "purchase_order_id",
+            "po_number",
             "invoice_number",
             "invoice_date",
             "submitted_amount",

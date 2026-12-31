@@ -1,0 +1,12 @@
+.sinv-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.sinv-line { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--nc-line); border-radius: 10px; }
+.sinv-line small, .sinv-register small { display: block; color: var(--nc-muted); }
+@media (max-width: 640px) {
+  .sinv-fields { grid-template-columns: minmax(0,1fr); }
+  .sinv-register, .sinv-register tbody { display: block; width: 100%; min-width: 0; }
+  .sinv-register thead { display: none; }
+  .sinv-register tbody { display: grid; gap: 12px; }
+  .sinv-register tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; padding: 14px; border: 1px solid var(--nc-line); border-radius: 10px; }
+  .sinv-register td { display: block; border: 0; padding: 0; overflow-wrap: anywhere; }
+  .sinv-register td:first-child, .sinv-register td:last-child { grid-column: 1 / -1; }
+}

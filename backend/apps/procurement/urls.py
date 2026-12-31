@@ -9,6 +9,7 @@ from .views import (
     GoodsReceiptDetailView,
     GoodsReceiptInspectView,
     GoodsReceiptListCreateView,
+    GoodsReceiptStoreLookupView,
     GoodsReceiptPostInventoryView,
     ProcurementExportView,
     ProcurementReconciliationView,
@@ -26,6 +27,7 @@ from .views import (
     PurchaseRequisitionListCreateView,
     PurchaseRequisitionRejectView,
     PurchaseRequisitionSubmitView,
+    PurchaseReturnOptionsView,
     PurchaseReturnDetailView,
     PurchaseReturnDispatchView,
     PurchaseReturnListCreateView,
@@ -138,6 +140,7 @@ urlpatterns = [
         PurchaseOrderCancelView.as_view(),
         name="procurement-order-cancel",
     ),
+    path("goods-receipt-stores/", GoodsReceiptStoreLookupView.as_view(), name="procurement-goods-receipt-stores"),
     path(
         "goods-receipts/",
         GoodsReceiptListCreateView.as_view(),
@@ -158,6 +161,7 @@ urlpatterns = [
         GoodsReceiptPostInventoryView.as_view(),
         name="procurement-goods-receipt-post-inventory",
     ),
+    path("goods-receipts/<uuid:receipt_id>/return-options/", PurchaseReturnOptionsView.as_view(), name="procurement-return-options"),
     path("returns/", PurchaseReturnListCreateView.as_view(), name="procurement-returns"),
     path(
         "returns/<uuid:return_id>/",

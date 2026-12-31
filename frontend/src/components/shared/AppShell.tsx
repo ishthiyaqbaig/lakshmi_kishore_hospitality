@@ -25,6 +25,7 @@ export interface AppShellProps {
   onNavigatePath?: (path: string) => void;
   activeModuleCode?: string;
   activeTab: string;
+  pageTitle?: string;
   onSelectTab: (tab: string) => void;
   additionalTabs?: string[];
   grants: WorkspaceGrantSummary[];
@@ -41,6 +42,7 @@ export function AppShell({
   onNavigatePath,
   activeModuleCode,
   activeTab,
+  pageTitle,
   onSelectTab,
   additionalTabs,
   grants,
@@ -103,7 +105,7 @@ export function AppShell({
             <h1 className="text-2xl font-bold text-ink">
               {activeModuleCode?.toUpperCase() === "TEL"
                 ? "Telemedicine"
-                : getTabDisplayLabel(activeTab, dashboardLanguage)}
+                : pageTitle ?? getTabDisplayLabel(activeTab, dashboardLanguage)}
             </h1></div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
