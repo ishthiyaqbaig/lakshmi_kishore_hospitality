@@ -19,13 +19,13 @@ export function PharmacyReportsPanel() {
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<PharmacyStockReport | null>(null);
 
-  const loadReport = useCallback(async () => {
+  const loadReport = useCallback(async (fromDate: string, toDate: string) => {
     setLoading(true);
     setError(null);
     try {
       const res = await getPharmacyStockReportApi({
-        date_from: committedFrom || undefined,
-        date_to: committedTo || undefined,
+        date_from: fromDate || undefined,
+        date_to: toDate || undefined,
       });
       setReport(res);
     } catch (err) {
@@ -33,10 +33,10 @@ export function PharmacyReportsPanel() {
     } finally {
       setLoading(false);
     }
-  }, [committedFrom, committedTo]);
+  }, []);
 
   useEffect(() => {
-    void loadReport();
+    void loadReport("", "");
   }, [loadReport]);
 
   return (
@@ -49,7 +49,7 @@ export function PharmacyReportsPanel() {
               Live data from <code>/api/v1/reports/pharmacy-stock/</code>. Reports prescription and catalog counts separately from stock/dispense snapshots; financial sales revenue is not fabricated here.
             </p>
           </div>
-          <Button type="button" variant="secondary" onClick={() => void loadReport()}>
+          <Button type="button" variant="secondary" onClick={() => void loadReport(committedFrom, committedTo)}>
             Refresh report
           </Button>
         </div>
@@ -62,9 +62,9 @@ export function PharmacyReportsPanel() {
               setError("From date must be on or before To date.");
               return;
             }
-            setError(null);
             setCommittedFrom(dateFrom);
             setCommittedTo(dateTo);
+            void loadReport(dateFrom, dateTo);
           }}
         >
           <label className="text-xs font-medium text-ink">
@@ -91,7 +91,7 @@ export function PharmacyReportsPanel() {
         </form>
       </Card>
 
-      {error && <ErrorState message={error} onRetry={() => void loadReport()} />}
+      {error && <ErrorState message={error} onRetry={() => void loadReport(committedFrom, committedTo)} />}
       {loading && <LoadingState message="Loading pharmacy report..." />}
 
       {!loading && !error && report && (

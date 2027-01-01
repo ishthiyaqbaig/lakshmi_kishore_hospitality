@@ -1218,9 +1218,54 @@ def test_ot_safety_gates_cssd_fail_closed_consent_preop_and_who_checklist():
     assert env["ot_room_1"].status == OtRoomStatus.IN_USE
 
 
+def _configure_synthetic_ot_billing_tariffs(env, settings):
+    """Supply isolated test-only tariff approval evidence for FR-OT charges."""
+    from copy import deepcopy
+
+    from apps.finance.models import FinanceTaxConfiguration
+
+    now = timezone.now()
+    FinanceTaxConfiguration.objects.get_or_create(
+        hospital=env["hospital"],
+        tax_code="SYNTHETIC-TAX",
+        defaults={
+            "tax_name": "Synthetic test tax",
+            "rate_percent": Decimal("0.0000"),
+            "effective_from": timezone.localdate() - timedelta(days=365),
+            "is_active": True,
+            "is_hospital_approved": True,
+            "approved_by_id": env["admin_user"].id,
+            "approved_at": now,
+        },
+    )
+    policy = deepcopy(settings.BILLING_POLICY)
+    tariffs = policy.setdefault(str(env["hospital"].id), {}).setdefault("tariffs", {})
+    for service in ServiceCatalog.objects.filter(
+        service_code__in=("OT-PROC-APPEND", "OT-CONS-STAPLER")
+    ):
+        service.tax_code = "SYNTHETIC-TAX"
+        service.save(update_fields=["tax_code"])
+        for tariff in Tariff.objects.filter(service=service):
+            tariff.effective_to = now + timedelta(days=365)
+            tariff.save(update_fields=["effective_to"])
+            tariffs[str(tariff.pk)] = {
+                "approved": True,
+                "approval": "SYNTHETIC-TEST-ONLY",
+                "version": "test-1",
+                "unit": "each",
+                "price": str(tariff.unit_price),
+                "service": service.service_code,
+                "payer": tariff.payer_category,
+                "tax_code": service.tax_code,
+                "department": str(service.department_id),
+            }
+    settings.BILLING_POLICY = policy
+
+
 @pytest.mark.django_db
-def test_ot_intraop_consumables_billing_emr_recovery_and_deferred_icu(monkeypatch):
+def test_ot_intraop_consumables_billing_emr_recovery_and_deferred_icu(monkeypatch, settings):
     env = _setup_ot_env()
+    _configure_synthetic_ot_billing_tariffs(env, settings)
     surg_client = env["client_for"](env["surgeon_user"], env["surgeon_grant"])
     ana_client = env["client_for"](env["ana_user"], env["ana_grant"])
     nurse_client = env["client_for"](env["ot_nurse_user"], env["ot_nurse_grant"])

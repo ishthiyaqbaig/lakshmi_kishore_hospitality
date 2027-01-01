@@ -880,4 +880,19 @@ it("displays expired/quarantined/blocked and discontinued formulary warnings and
       date_to: "2026-12-20",
     }),
   );
+
+  // Refreshing or re-applying the same period preserves dates and still triggers a fresh fetch
+  const callsAfterApply = vi.mocked(getPharmacyStockReportApi).mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Apply period" }));
+  await waitFor(() =>
+    expect(vi.mocked(getPharmacyStockReportApi).mock.calls.length).toBe(callsAfterApply + 1),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Refresh report" }));
+  await waitFor(() => {
+    expect(vi.mocked(getPharmacyStockReportApi).mock.calls.length).toBe(callsAfterApply + 2);
+    expect(vi.mocked(getPharmacyStockReportApi)).toHaveBeenLastCalledWith({
+      date_from: "2026-12-01",
+      date_to: "2026-12-20",
+    });
+  });
 });

@@ -586,9 +586,58 @@ def _create_finalized_rx(env, *, suffix: str, quantity: Decimal = Decimal("5.000
     return rx, item
 
 
+def _configure_synthetic_phm_billing_tariffs(
+    settings, *, hospital, admin_user_id, service
+):
+    """Supply isolated test-only tariff approval evidence for FR-PHM charges."""
+    from copy import deepcopy
+
+    from apps.finance.models import FinanceTaxConfiguration
+
+    now = timezone.now()
+    FinanceTaxConfiguration.objects.get_or_create(
+        hospital=hospital,
+        tax_code="SYNTHETIC-TAX",
+        defaults={
+            "tax_name": "Synthetic test tax",
+            "rate_percent": Decimal("0.0000"),
+            "effective_from": timezone.localdate() - timedelta(days=365),
+            "is_active": True,
+            "is_hospital_approved": True,
+            "approved_by_id": admin_user_id,
+            "approved_at": now,
+        },
+    )
+    if service.tax_code != "SYNTHETIC-TAX":
+        service.tax_code = "SYNTHETIC-TAX"
+        service.save(update_fields=["tax_code"])
+    policy = deepcopy(settings.BILLING_POLICY)
+    tariffs = policy.setdefault(str(hospital.id), {}).setdefault("tariffs", {})
+    for tariff in Tariff.objects.filter(service=service):
+        if tariff.effective_to is None:
+            tariff.effective_to = now + timedelta(days=365)
+            tariff.save(update_fields=["effective_to"])
+        tariffs[str(tariff.pk)] = {
+            "approved": True,
+            "approval": "SYNTHETIC-TEST-ONLY",
+            "version": "test-1",
+            "unit": "each",
+            "price": str(tariff.unit_price),
+            "service": service.service_code,
+            "payer": tariff.payer_category,
+            "tax_code": service.tax_code,
+            "department": str(service.department_id),
+        }
+    settings.BILLING_POLICY = policy
+
+
 @pytest.mark.django_db(transaction=True)
-def test_phm_end_to_end_queue_fefo_dispense_history_returns_and_isolation():
+def test_phm_end_to_end_queue_fefo_dispense_history_returns_and_isolation(settings):
     env = _seed_phm_integration_env()
+    svc = ServiceCatalog.objects.get(service_code=f"SVC-{env['med'].medicine_code}")
+    _configure_synthetic_phm_billing_tariffs(
+        settings, hospital=env["hospital"], admin_user_id=env["rec_grant"].approved_by_id, service=svc
+    )
     phm_client = APIClient()
     _attach_session(phm_client, env["phm_user"], env["phm_grant"])
 
@@ -1030,8 +1079,12 @@ def test_phm_permission_blocks_users_without_department_and_preserves_r06_and_r0
 
 
 @pytest.mark.django_db(transaction=True)
-def test_phm_dispensing_history_list_blocked_batches_and_billing_readiness():
+def test_phm_dispensing_history_list_blocked_batches_and_billing_readiness(settings):
     env = _seed_phm_integration_env()
+    svc = ServiceCatalog.objects.get(service_code=f"SVC-{env['med'].medicine_code}")
+    _configure_synthetic_phm_billing_tariffs(
+        settings, hospital=env["hospital"], admin_user_id=env["rec_grant"].approved_by_id, service=svc
+    )
     now = timezone.now()
     today = timezone.localdate()
 
@@ -1186,7 +1239,7 @@ def test_phm_dispensing_history_list_blocked_batches_and_billing_readiness():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_phm_doctor_rx_to_billing_e2e_insurance_tariff_and_safety_blocks():
+def test_phm_doctor_rx_to_billing_e2e_insurance_tariff_and_safety_blocks(settings):
     from apps.insurance.models import (
         InsurerMaster,
         PatientInsurancePolicy,
@@ -1199,6 +1252,10 @@ def test_phm_doctor_rx_to_billing_e2e_insurance_tariff_and_safety_blocks():
     today = pharmacy._today_ist()
     hospital = env["hospital"]
     admin_user = env["rec_grant"].approved_by
+    svc = ServiceCatalog.objects.get(service_code=f"SVC-{env['med'].medicine_code}")
+    _configure_synthetic_phm_billing_tariffs(
+        settings, hospital=hospital, admin_user_id=admin_user.id, service=svc
+    )
 
     # Give Doctor R-03 permissions for full Rx creation & finalization via API
     r03 = env["doc1_grant"].user_role.role
@@ -1362,6 +1419,9 @@ def test_phm_doctor_rx_to_billing_e2e_insurance_tariff_and_safety_blocks():
         unit_price=Decimal("12.50"),
         effective_from=now - timedelta(days=1),
         is_active=True,
+    )
+    _configure_synthetic_phm_billing_tariffs(
+        settings, hospital=hospital, admin_user_id=admin_user.id, service=service
     )
     policy.valid_to = today - timedelta(days=1)
     policy.save(update_fields=["valid_to"])
