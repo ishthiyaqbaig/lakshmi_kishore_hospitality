@@ -13,17 +13,19 @@ import {
 export function PharmacyReportsPanel() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [committedFrom, setCommittedFrom] = useState("");
+  const [committedTo, setCommittedTo] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<PharmacyStockReport | null>(null);
 
-  const loadReport = useCallback(async () => {
+  const loadReport = useCallback(async (fromDate: string, toDate: string) => {
     setLoading(true);
     setError(null);
     try {
       const res = await getPharmacyStockReportApi({
-        date_from: dateFrom || undefined,
-        date_to: dateTo || undefined,
+        date_from: fromDate || undefined,
+        date_to: toDate || undefined,
       });
       setReport(res);
     } catch (err) {
@@ -31,10 +33,10 @@ export function PharmacyReportsPanel() {
     } finally {
       setLoading(false);
     }
-  }, [dateFrom, dateTo]);
+  }, []);
 
   useEffect(() => {
-    void loadReport();
+    void loadReport("", "");
   }, [loadReport]);
 
   return (
@@ -47,7 +49,7 @@ export function PharmacyReportsPanel() {
               Live data from <code>/api/v1/reports/pharmacy-stock/</code>. Reports prescription and catalog counts separately from stock/dispense snapshots; financial sales revenue is not fabricated here.
             </p>
           </div>
-          <Button type="button" variant="secondary" onClick={() => void loadReport()}>
+          <Button type="button" variant="secondary" onClick={() => void loadReport(committedFrom, committedTo)}>
             Refresh report
           </Button>
         </div>
@@ -56,7 +58,13 @@ export function PharmacyReportsPanel() {
           className="flex flex-wrap items-end gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void loadReport();
+            if (dateFrom && dateTo && dateFrom > dateTo) {
+              setError("From date must be on or before To date.");
+              return;
+            }
+            setCommittedFrom(dateFrom);
+            setCommittedTo(dateTo);
+            void loadReport(dateFrom, dateTo);
           }}
         >
           <label className="text-xs font-medium text-ink">
@@ -83,7 +91,7 @@ export function PharmacyReportsPanel() {
         </form>
       </Card>
 
-      {error && <ErrorState message={error} onRetry={() => void loadReport()} />}
+      {error && <ErrorState message={error} onRetry={() => void loadReport(committedFrom, committedTo)} />}
       {loading && <LoadingState message="Loading pharmacy report..." />}
 
       {!loading && !error && report && (

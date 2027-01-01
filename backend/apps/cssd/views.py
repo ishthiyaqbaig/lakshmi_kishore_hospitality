@@ -272,12 +272,23 @@ class CssdInstrumentDetailView(APIView):
         "PATCH": [("FR-CSSD", "master_data", PermissionAction.CONFIGURE)],
     }
 
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Retrieve a CSSD instrument",
+        responses=CssdInstrumentSerializer,
+    )
     def get(self, request, pk):
         inst = _get_or_404(
             CssdInstrument.objects.select_related("category"), pk, resource_name="CssdInstrument"
         )
         return api_success(CssdInstrumentSerializer(inst).data, request=request)
 
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Update a CSSD instrument",
+        request=CssdInstrumentUpdateSerializer,
+        responses=CssdInstrumentSerializer,
+    )
     def patch(self, request, pk):
         inst = _get_or_404(CssdInstrument, pk, resource_name="CssdInstrument")
         serializer = CssdInstrumentUpdateSerializer(data=request.data, partial=True)
@@ -342,6 +353,11 @@ class CssdInstrumentSetDetailView(APIView):
         "PATCH": [("FR-CSSD", "master_data", PermissionAction.CONFIGURE)],
     }
 
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Retrieve an instrument set",
+        responses=CssdInstrumentSetSerializer,
+    )
     def get(self, request, pk):
         iset = _get_or_404(
             CssdInstrumentSet.objects.select_related("category").prefetch_related(
@@ -352,6 +368,12 @@ class CssdInstrumentSetDetailView(APIView):
         )
         return api_success(CssdInstrumentSetSerializer(iset).data, request=request)
 
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Update an instrument set",
+        request=CssdInstrumentSetUpdateSerializer,
+        responses=CssdInstrumentSetSerializer,
+    )
     def patch(self, request, pk):
         iset = _get_or_404(CssdInstrumentSet, pk, resource_name="CssdInstrumentSet")
         serializer = CssdInstrumentSetUpdateSerializer(data=request.data, partial=True)
@@ -415,10 +437,21 @@ class SterilizationEquipmentDetailView(APIView):
         "PATCH": [("FR-CSSD", "master_data", PermissionAction.CONFIGURE)],
     }
 
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Retrieve sterilization equipment",
+        responses=SterilizationEquipmentSerializer,
+    )
     def get(self, request, pk):
         eq = _get_or_404(SterilizationEquipment, pk, resource_name="SterilizationEquipment")
         return api_success(SterilizationEquipmentSerializer(eq).data, request=request)
 
+    @extend_schema(
+        tags=["FR-CSSD"],
+        summary="Update sterilization equipment",
+        request=SterilizationEquipmentUpdateSerializer,
+        responses=SterilizationEquipmentSerializer,
+    )
     def patch(self, request, pk):
         eq = _get_or_404(SterilizationEquipment, pk, resource_name="SterilizationEquipment")
         serializer = SterilizationEquipmentUpdateSerializer(data=request.data, partial=True)
@@ -614,6 +647,7 @@ class SetAssemblyPackageExpireView(APIView):
     @extend_schema(
         tags=["FR-CSSD"],
         summary="Mark an instrument package as expired",
+        request=None,
         responses=SetAssemblyPackageSerializer,
     )
     def post(self, request, pk):

@@ -206,10 +206,19 @@ def _search_order_queryset(qs, search):
     ).distinct()
 
 
+# Client-approved baseline R-07 and R-08 role bindings in seed_demo / ROLE_MODULE_ACTION_MATRIX.csv
+LAB_TECH_CAPABILITY = ("FR-LAB", "lab_result", PermissionAction.CREATE)
+LAB_APPROVER_CAPABILITY = ("FR-LAB", "lab_result", PermissionAction.RELEASE)
+
+
 class LabDashboardView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_workspace", PermissionAction.VIEW)]
+    required_permissions = [
+        ("FR-LAB", "lab_workspace", PermissionAction.VIEW),
+        LAB_TECH_CAPABILITY,
+        LAB_APPROVER_CAPABILITY,
+    ]
 
     @_lab_schema(
         "lab_dashboard_retrieve",
@@ -223,8 +232,8 @@ class LabTestCategoryListCreateView(LabAPIView):
     allowed_workspaces_map = {"GET": ("laboratory", "doctor", "administration"), "POST": ("laboratory", "administration")}
     allowed_role_codes_map = {"GET": ("R-01", "R-03", "R-07", "R-08"), "POST": ("R-01", "R-08")}
     permission_map = {
-        "GET": [("FR-LAB", "lab_test", PermissionAction.VIEW)],
-        "POST": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE)],
+        "GET": [("FR-LAB", "lab_test", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY],
+        "POST": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE), LAB_APPROVER_CAPABILITY],
     }
 
     @_lab_schema(
@@ -259,7 +268,7 @@ class LabTestCategoryListCreateView(LabAPIView):
 class LabTestCategoryDetailView(LabAPIView):
     allowed_workspaces = ("administration", "laboratory")
     allowed_role_codes = ("R-01", "R-08")
-    required_permissions = [("FR-LAB", "lab_test", PermissionAction.CONFIGURE)]
+    required_permissions = [("FR-LAB", "lab_test", PermissionAction.CONFIGURE), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_test_category_update",
@@ -278,7 +287,7 @@ class LabTestCategoryDetailView(LabAPIView):
 class LabBillingServiceListView(LabAPIView):
     allowed_workspaces = ("laboratory", "administration")
     allowed_role_codes = ("R-01", "R-08")
-    required_permissions = [("FR-LAB", "lab_test", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_test", PermissionAction.VIEW), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_billing_service_list",
@@ -306,8 +315,8 @@ class LabTestListCreateView(LabAPIView):
     allowed_workspaces_map = {"GET": ("laboratory", "doctor", "administration"), "POST": ("laboratory", "administration")}
     allowed_role_codes_map = {"GET": ("R-01", "R-03", "R-07", "R-08"), "POST": ("R-01", "R-08")}
     permission_map = {
-        "GET": [("FR-LAB", "lab_test", PermissionAction.VIEW)],
-        "POST": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE)],
+        "GET": [("FR-LAB", "lab_test", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY],
+        "POST": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE), LAB_APPROVER_CAPABILITY],
     }
 
     @_lab_schema(
@@ -349,7 +358,7 @@ class LabTestListCreateView(LabAPIView):
 class LabTestDetailView(LabAPIView):
     allowed_workspaces_map = {"GET": ("laboratory", "doctor", "administration"), "PATCH": ("laboratory", "administration")}
     allowed_role_codes_map = {"GET": ("R-01", "R-03", "R-07", "R-08"), "PATCH": ("R-01", "R-08")}
-    permission_map = {"GET": [("FR-LAB", "lab_test", PermissionAction.VIEW)], "PATCH": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE)]}
+    permission_map = {"GET": [("FR-LAB", "lab_test", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY], "PATCH": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE), LAB_APPROVER_CAPABILITY]}
 
     @_lab_schema("lab_test_retrieve", LabTestSerializer)
     def get(self, request, test_id):
@@ -374,8 +383,8 @@ class LabTestPackageListCreateView(LabAPIView):
     allowed_workspaces_map = {"GET": ("laboratory", "doctor", "administration"), "POST": ("laboratory", "administration")}
     allowed_role_codes_map = {"GET": ("R-01", "R-03", "R-07", "R-08"), "POST": ("R-01", "R-08")}
     permission_map = {
-        "GET": [("FR-LAB", "lab_test", PermissionAction.VIEW)],
-        "POST": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE)],
+        "GET": [("FR-LAB", "lab_test", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY],
+        "POST": [("FR-LAB", "lab_test", PermissionAction.CONFIGURE), LAB_APPROVER_CAPABILITY],
     }
 
     @_lab_schema(
@@ -407,7 +416,7 @@ class LabTestPackageListCreateView(LabAPIView):
 class LabTestPackageDetailView(LabAPIView):
     allowed_workspaces = ("laboratory", "administration")
     allowed_role_codes = ("R-01", "R-08")
-    required_permissions = [("FR-LAB", "lab_test", PermissionAction.CONFIGURE)]
+    required_permissions = [("FR-LAB", "lab_test", PermissionAction.CONFIGURE), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_test_package_update",
@@ -427,7 +436,7 @@ class LabOrderListCreateView(LabAPIView):
     allowed_workspaces_map = {"GET": ("laboratory", "doctor"), "POST": ("doctor",)}
     allowed_role_codes_map = {"GET": ("R-03", "R-07", "R-08"), "POST": ("R-03",)}
     permission_map = {
-        "GET": [("FR-LAB", "lab_order", PermissionAction.VIEW)],
+        "GET": [("FR-LAB", "lab_order", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY],
         "POST": [("FR-LAB", "lab_order", PermissionAction.CREATE)],
     }
 
@@ -502,7 +511,7 @@ class LabOrderListCreateView(LabAPIView):
 class LabOrderDetailView(LabAPIView):
     allowed_workspaces = ("laboratory", "doctor")
     allowed_role_codes = ("R-03", "R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_order", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_order", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @_lab_schema("lab_order_retrieve", LabOrderSerializer)
     def get(self, request, order_id):
@@ -531,7 +540,7 @@ class LabOrderCancelView(LabAPIView):
 class LabSampleListView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_sample_list",
@@ -562,7 +571,7 @@ class LabSampleListView(LabAPIView):
 class LabSampleHistoryView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_sample_history_list",
@@ -577,7 +586,7 @@ class LabSampleHistoryView(LabAPIView):
 class LabSampleDetailView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @_lab_schema("lab_sample_retrieve", LabSampleSerializer)
     def get(self, request, sample_id):
@@ -588,7 +597,7 @@ class LabSampleDetailView(LabAPIView):
 class LabSampleCollectView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07",)
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.CREATE)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.CREATE), LAB_TECH_CAPABILITY]
 
     @_lab_schema(
         "lab_sample_collect",
@@ -606,7 +615,7 @@ class LabSampleCollectView(LabAPIView):
 class LabSampleReceiveView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07",)
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.UPDATE)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.UPDATE), LAB_TECH_CAPABILITY]
 
     @_lab_schema("lab_sample_receive", LabSampleSerializer)
     def post(self, request, sample_id):
@@ -617,7 +626,7 @@ class LabSampleReceiveView(LabAPIView):
 class LabSampleAcceptView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07",)
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.UPDATE)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.UPDATE), LAB_TECH_CAPABILITY]
 
     @_lab_schema("lab_sample_accept", LabSampleSerializer)
     def post(self, request, sample_id):
@@ -628,7 +637,7 @@ class LabSampleAcceptView(LabAPIView):
 class LabSampleRejectView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07",)
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.REJECT)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.REJECT), LAB_TECH_CAPABILITY]
 
     @_lab_schema(
         "lab_sample_reject",
@@ -646,7 +655,7 @@ class LabSampleRejectView(LabAPIView):
 class LabSampleRecollectView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07",)
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.CREATE)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.CREATE), LAB_TECH_CAPABILITY]
 
     @_lab_schema(
         "lab_sample_recollect",
@@ -662,7 +671,7 @@ class LabSampleRecollectView(LabAPIView):
 class LabSampleLabelPdfView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @extend_schema(
         operation_id="lab_sample_label_download",
@@ -680,7 +689,7 @@ class LabSampleLabelPdfView(LabAPIView):
 class LabProcessingWorklistView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07",)
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.VIEW), LAB_TECH_CAPABILITY]
 
     @_lab_schema(
         "lab_processing_worklist_list",
@@ -698,7 +707,7 @@ class LabProcessingWorklistView(LabAPIView):
 class LabStartProcessingView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07",)
-    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.UPDATE)]
+    required_permissions = [("FR-LAB", "lab_sample", PermissionAction.UPDATE), LAB_TECH_CAPABILITY]
 
     @_lab_schema("lab_sample_start_processing", LabSampleSerializer)
     def post(self, request, sample_id):
@@ -711,7 +720,7 @@ class LabResultListCreateView(LabAPIView):
     allowed_workspaces_map = {"GET": ("laboratory",), "POST": ("laboratory",)}
     allowed_role_codes_map = {"GET": ("R-07", "R-08"), "POST": ("R-07",)}
     permission_map = {
-        "GET": [("FR-LAB", "lab_result", PermissionAction.VIEW)],
+        "GET": [("FR-LAB", "lab_result", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY],
         "POST": [("FR-LAB", "lab_result", PermissionAction.CREATE)],
     }
 
@@ -760,8 +769,8 @@ class LabResultDetailView(LabAPIView):
     allowed_workspaces_map = {"GET": ("laboratory",), "PATCH": ("laboratory",)}
     allowed_role_codes_map = {"GET": ("R-07", "R-08"), "PATCH": ("R-07",)}
     permission_map = {
-        "GET": [("FR-LAB", "lab_result", PermissionAction.VIEW)],
-        "PATCH": [("FR-LAB", "lab_result", PermissionAction.UPDATE)],
+        "GET": [("FR-LAB", "lab_result", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY],
+        "PATCH": [("FR-LAB", "lab_result", PermissionAction.UPDATE), LAB_TECH_CAPABILITY],
     }
 
     @_lab_schema("lab_result_retrieve", LabResultSerializer)
@@ -785,7 +794,7 @@ class LabResultDetailView(LabAPIView):
 class LabResultHistoryView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_result", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_result", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_result_history_retrieve",
@@ -804,7 +813,7 @@ class LabResultHistoryView(LabAPIView):
 class LabResultAmendView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-08",)
-    required_permissions = [("FR-LAB", "lab_result", PermissionAction.UPDATE)]
+    required_permissions = [("FR-LAB", "lab_result", PermissionAction.UPDATE), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_result_amend",
@@ -836,7 +845,7 @@ class LabResultApproveView(LabAPIView):
 class LabResultVerifyView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-08",)
-    required_permissions = [("FR-LAB", "lab_result", PermissionAction.APPROVE)]
+    required_permissions = [("FR-LAB", "lab_result", PermissionAction.APPROVE), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_result_verify",
@@ -860,7 +869,7 @@ class LabResultVerifyView(LabAPIView):
 class LabReportListView(LabAPIView):
     allowed_workspaces = ("laboratory", "doctor")
     allowed_role_codes = ("R-03", "R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_report", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_report", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_report_list",
@@ -897,7 +906,7 @@ class LabReportListView(LabAPIView):
 class LabReportDetailView(LabAPIView):
     allowed_workspaces = ("laboratory", "doctor")
     allowed_role_codes = ("R-03", "R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_report", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_report", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @_lab_schema("lab_report_retrieve", LabReportSerializer)
     def get(self, request, report_id):
@@ -910,7 +919,7 @@ class LabReportDetailView(LabAPIView):
 class LabReportApproveView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-08",)
-    required_permissions = [("FR-LAB", "lab_report", PermissionAction.APPROVE)]
+    required_permissions = [("FR-LAB", "lab_report", PermissionAction.APPROVE), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema("lab_report_approve", LabReportSerializer)
     def post(self, request, report_id):
@@ -922,7 +931,7 @@ class LabReportApproveView(LabAPIView):
 class LabReportReleaseView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-08",)
-    required_permissions = [("FR-LAB", "lab_report", PermissionAction.RELEASE)]
+    required_permissions = [("FR-LAB", "lab_report", PermissionAction.RELEASE), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema("lab_report_release", LabReportSerializer)
     def post(self, request, report_id):
@@ -934,7 +943,7 @@ class LabReportReleaseView(LabAPIView):
 class LabReportCorrectView(LabAPIView):
     allowed_workspaces = ("laboratory",)
     allowed_role_codes = ("R-08",)
-    required_permissions = [("FR-LAB", "lab_report", PermissionAction.UPDATE)]
+    required_permissions = [("FR-LAB", "lab_report", PermissionAction.UPDATE), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_report_correct",
@@ -953,7 +962,7 @@ class LabReportCorrectView(LabAPIView):
 class LabReportPdfView(LabAPIView):
     allowed_workspaces = ("laboratory", "doctor")
     allowed_role_codes = ("R-03", "R-07", "R-08")
-    required_permissions = [("FR-LAB", "lab_report", PermissionAction.VIEW)]
+    required_permissions = [("FR-LAB", "lab_report", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @extend_schema(
         operation_id="lab_report_pdf_download",
@@ -987,8 +996,8 @@ class LabReportPdfView(LabAPIView):
 
 class LabCriticalResultListView(LabAPIView):
     allowed_workspaces = ("laboratory", "doctor")
-    allowed_role_codes = ("R-03", "R-08")
-    required_permissions = [("FR-LAB", "lab_critical", PermissionAction.VIEW)]
+    allowed_role_codes = ("R-03", "R-07", "R-08")
+    required_permissions = [("FR-LAB", "lab_critical", PermissionAction.VIEW), LAB_TECH_CAPABILITY, LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_critical_result_list",
@@ -1033,7 +1042,7 @@ class LabCriticalAcknowledgeView(LabAPIView):
 class LabWorkloadView(LabAPIView):
     allowed_workspaces = ("laboratory", "administration")
     allowed_role_codes = ("R-01", "R-08")
-    required_permissions = [("FR-LAB", "lab_report", PermissionAction.EXPORT)]
+    required_permissions = [("FR-LAB", "lab_report", PermissionAction.EXPORT), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_workload_list",
@@ -1058,7 +1067,7 @@ class LabWorkloadView(LabAPIView):
 class LabTurnaroundView(LabAPIView):
     allowed_workspaces = ("laboratory", "administration")
     allowed_role_codes = ("R-01", "R-08")
-    required_permissions = [("FR-LAB", "lab_report", PermissionAction.EXPORT)]
+    required_permissions = [("FR-LAB", "lab_report", PermissionAction.EXPORT), LAB_APPROVER_CAPABILITY]
 
     @_lab_schema(
         "lab_turnaround_list",

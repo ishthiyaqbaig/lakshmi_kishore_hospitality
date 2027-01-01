@@ -190,6 +190,11 @@ def resolve_maternity_actor_context(
         permission__module_code="FR-MAT",
     ).exists()
 
+    effective_department_id = (
+        target_department_id
+        if target_department_id is not None
+        else (dept.id if dept is not None else None)
+    )
     if required_permissions:
         authorized = any(
             has_scoped_permission(
@@ -198,7 +203,7 @@ def resolve_maternity_actor_context(
                 module_code=mod,
                 resource_code=res,
                 action=act,
-                department_id=target_department_id,
+                department_id=effective_department_id,
             )
             for mod, res, act in required_permissions
         )
@@ -258,7 +263,9 @@ def actor_can_access_newborns(
         module_code="FR-MAT",
         resource_code="newborn",
         action=action,
-        department_id=department_id,
+        department_id=(
+            department_id if department_id is not None else actor.department_id
+        ),
     )
 
 

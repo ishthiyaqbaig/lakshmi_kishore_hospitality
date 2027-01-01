@@ -2,7 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 
 from apps.administration.models import Department, HospitalProfile, ServiceCatalog
 from apps.appointments.models import DoctorProfile
@@ -194,6 +194,14 @@ class Prescription(models.Model):
     )
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancellation_reason = models.TextField(blank=True, default="")
+    amended_from = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="amendments",
+    )
+    amendment_reason = models.TextField(blank=True, default="")
 
     version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -230,6 +238,15 @@ class Prescription(models.Model):
                     & ~Q(cancellation_reason="")
                 ),
                 name="ck_rx_cancelled_meta",
+            ),
+            models.UniqueConstraint(
+                fields=["amended_from"],
+                condition=Q(amended_from__isnull=False),
+                name="uq_rx_single_amended_successor",
+            ),
+            models.CheckConstraint(
+                condition=Q(amended_from__isnull=True) | ~Q(amended_from=F("id")),
+                name="ck_rx_no_self_amendment",
             ),
         ]
 

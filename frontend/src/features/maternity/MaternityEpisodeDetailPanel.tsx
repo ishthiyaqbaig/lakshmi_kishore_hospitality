@@ -523,7 +523,12 @@ export function MaternityEpisodeDetailPanel({
     } catch (err) {
       const code = extractMatErrorCode(err);
       const msg = extractMatErrorMessage(err);
-      if (code === "PERMISSION_DENIED" || msg.toLowerCase().includes("workspace") || msg.toLowerCase().includes("authorized")) {
+      if (
+        code === "AUTH_PERMISSION_DENIED" ||
+        code === "PERMISSION_DENIED" ||
+        msg.toLowerCase().includes("workspace") ||
+        msg.toLowerCase().includes("authorized")
+      ) {
         setActionError(
           `Blood Bank intake step requires Doctor workspace ('doctor' / R-03 / FR-OPD:encounter:update): ${msg}. Submit in Doctor Blood Bank intake first, then switch to 'Link existing BBK submission UUID' below.`,
         );
@@ -654,9 +659,10 @@ export function MaternityEpisodeDetailPanel({
           <button
             key={key}
             type="button"
-            className={`rounded-full border px-3 py-1 text-xs font-semibold ${
+            aria-current={section === key ? "page" : undefined}
+            className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
               section === key
-                ? "border-teal bg-teal text-white"
+                ? "border-primary bg-primary text-primary-foreground shadow-sm"
                 : "border-line bg-surface text-ink hover:bg-canvas"
             }`}
             onClick={() => setSection(key)}

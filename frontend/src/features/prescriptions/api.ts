@@ -322,6 +322,10 @@ export interface PharmacyStockItemSummary {
   reorder_level: string;
   is_low_stock: boolean;
   registered_in_inventory: boolean;
+  medicine_active?: boolean;
+  expired_batch_count?: number;
+  quarantined_batch_count?: number;
+  blocked_batch_count?: number;
   has_billing_mapping?: boolean;
   billing_service_code?: string | null;
   total_available_quantity: string;

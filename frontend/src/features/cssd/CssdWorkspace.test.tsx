@@ -462,4 +462,37 @@ describe("CssdWorkspace (FR-CSSD)", () => {
     expect(screen.getByText(/Decon: DECON-2026-00001/)).toBeInTheDocument();
     expect(screen.getByText(/CDIS-2026-00001 → Operation Theatre \(Ack\)/)).toBeInTheDocument();
   });
+
+  it("loads CSSD overview gracefully when optional endpoints return AUTH_PERMISSION_DENIED", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/admin/departments/") || url.includes("/cssd/recalls/")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: {
+                  code: "AUTH_PERMISSION_DENIED",
+                  message: "Required permission scope is not granted.",
+                  details: null,
+                  request_id: null,
+                  retryable: false,
+                  field_errors: null,
+                },
+              }),
+              { status: 403 },
+            ),
+          );
+        }
+        return mockFetch(url, init);
+      }),
+    );
+
+    render(<CssdWorkspace portal={facilitiesPortal} />);
+    expect(
+      await screen.findByText("Central Sterile Services Department (FR-CSSD)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

@@ -1218,9 +1218,54 @@ def test_ot_safety_gates_cssd_fail_closed_consent_preop_and_who_checklist():
     assert env["ot_room_1"].status == OtRoomStatus.IN_USE
 
 
+def _configure_synthetic_ot_billing_tariffs(env, settings):
+    """Supply isolated test-only tariff approval evidence for FR-OT charges."""
+    from copy import deepcopy
+
+    from apps.finance.models import FinanceTaxConfiguration
+
+    now = timezone.now()
+    FinanceTaxConfiguration.objects.get_or_create(
+        hospital=env["hospital"],
+        tax_code="SYNTHETIC-TAX",
+        defaults={
+            "tax_name": "Synthetic test tax",
+            "rate_percent": Decimal("0.0000"),
+            "effective_from": timezone.localdate() - timedelta(days=365),
+            "is_active": True,
+            "is_hospital_approved": True,
+            "approved_by_id": env["admin_user"].id,
+            "approved_at": now,
+        },
+    )
+    policy = deepcopy(settings.BILLING_POLICY)
+    tariffs = policy.setdefault(str(env["hospital"].id), {}).setdefault("tariffs", {})
+    for service in ServiceCatalog.objects.filter(
+        service_code__in=("OT-PROC-APPEND", "OT-CONS-STAPLER")
+    ):
+        service.tax_code = "SYNTHETIC-TAX"
+        service.save(update_fields=["tax_code"])
+        for tariff in Tariff.objects.filter(service=service):
+            tariff.effective_to = now + timedelta(days=365)
+            tariff.save(update_fields=["effective_to"])
+            tariffs[str(tariff.pk)] = {
+                "approved": True,
+                "approval": "SYNTHETIC-TEST-ONLY",
+                "version": "test-1",
+                "unit": "each",
+                "price": str(tariff.unit_price),
+                "service": service.service_code,
+                "payer": tariff.payer_category,
+                "tax_code": service.tax_code,
+                "department": str(service.department_id),
+            }
+    settings.BILLING_POLICY = policy
+
+
 @pytest.mark.django_db
-def test_ot_intraop_consumables_billing_emr_recovery_and_deferred_icu(monkeypatch):
+def test_ot_intraop_consumables_billing_emr_recovery_and_deferred_icu(monkeypatch, settings):
     env = _setup_ot_env()
+    _configure_synthetic_ot_billing_tariffs(env, settings)
     surg_client = env["client_for"](env["surgeon_user"], env["surgeon_grant"])
     ana_client = env["client_for"](env["ana_user"], env["ana_grant"])
     nurse_client = env["client_for"](env["ot_nurse_user"], env["ot_nurse_grant"])
@@ -2437,3 +2482,54 @@ def test_ot_room_status_history_lifecycle_concurrency_and_duration_math():
     assert part_row["unrecorded_minutes"] == 600.0
     assert part_row["verified_out_of_service_minutes"] == 840.0
     assert part_row["verified_available_minutes"] == 0.0
+
+
+@pytest.mark.django_db
+def test_ot_portal_permission_resolves_department_scope_for_r03_and_r04():
+    env = _setup_ot_env()
+    now = timezone.now()
+    RolePermission.objects.filter(
+        role__code__in=["R-03", "R-04"],
+        permission__module_code="FR-OT",
+        scope_type=ScopeType.HOSPITAL,
+    ).delete()
+    for role_code, resource, action in [
+        ("R-03", "surgery", PermissionAction.VIEW),
+        ("R-03", "room", PermissionAction.VIEW),
+        ("R-04", "room", PermissionAction.VIEW),
+        ("R-04", "surgery", PermissionAction.VIEW),
+    ]:
+        perm, _ = Permission.objects.get_or_create(
+            module_code="FR-OT",
+            resource_code=resource,
+            action=action,
+        )
+        RolePermission.objects.get_or_create(
+            role=Role.objects.get(code=role_code),
+            permission=perm,
+            scope_type=ScopeType.DEPARTMENT,
+        )
+
+    surgeon_client = env["client_for"](env["surgeon_user"], env["surgeon_grant"])
+    nurse_client = env["client_for"](env["ot_nurse_user"], env["ot_nurse_grant"])
+    assert surgeon_client.get("/api/v1/ot/surgeries/").status_code == 200
+    assert surgeon_client.get("/api/v1/ot/rooms/").status_code == 200
+    assert nurse_client.get("/api/v1/ot/rooms/").status_code == 200
+    assert nurse_client.get("/api/v1/ot/surgeries/").status_code == 200
+
+    # Department-less R-04 binding must fail closed under ScopeType.DEPARTMENT
+    deptless_ur = UserRole.objects.create(
+        user=env["ot_nurse_user"],
+        role=Role.objects.get(code="R-04"),
+        department=None,
+        assigned_by=env["admin_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    deptless_grant = WorkspaceGrant.objects.create(
+        user_role=deptless_ur,
+        workspace=env["ot_ws"],
+        approved_by=env["admin_user"],
+        valid_from=now - timedelta(days=1),
+    )
+    assert env["client_for"](env["ot_nurse_user"], deptless_grant).get("/api/v1/ot/rooms/").status_code == 403

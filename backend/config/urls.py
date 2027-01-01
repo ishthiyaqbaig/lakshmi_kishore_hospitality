@@ -4,6 +4,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from apps.blood_bank.views import BloodBankQueueView, EncounterBloodRequestsView
 from apps.common.views import HealthCheckView, ReadinessCheckView
 from apps.prescriptions.pharmacy import (
+    PharmacyDispenseHistoryListView,
     PharmacyDispenseHistoryView,
     PharmacyDispenseReturnView,
     PharmacyDispenseView,
@@ -63,6 +64,11 @@ urlpatterns = [
     path("api/v1/prescriptions/", include("apps.prescriptions.urls")),
     path("api/v1/pharmacy/queue/", PharmacyQueueView.as_view(), name="pharmacy-queue"),
     path("api/v1/pharmacy/stock/", PharmacyStockView.as_view(), name="pharmacy-stock"),
+    path(
+        "api/v1/pharmacy/dispensations/",
+        PharmacyDispenseHistoryListView.as_view(),
+        name="pharmacy-dispensations-list",
+    ),
     path(
         "api/v1/pharmacy/prescriptions/<uuid:prescription_id>/dispense/",
         PharmacyDispenseView.as_view(),

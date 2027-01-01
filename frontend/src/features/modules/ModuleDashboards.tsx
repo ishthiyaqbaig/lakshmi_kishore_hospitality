@@ -23,7 +23,7 @@ import { PatientRegistrationForm } from "@/features/patients/PatientRegistration
 import type { PatientRegistrationResult, PreferredLanguage } from "@/features/patients/types";
 import { FinanceWorkspace } from "@/features/payments/FinanceWorkspace";
 import { FinanceJournalPanel } from "@/features/payments/FinanceJournalPanel";
-import { PharmacyQueue } from "@/features/pharmacy/PharmacyQueue";
+import { PharmacyQueue, type PharmacySubView } from "@/features/pharmacy/PharmacyQueue";
 import { PharmacyOverviewPanel } from "@/features/prescriptions/PharmacyOverviewPanel";
 import { PrescriptionPanel } from "@/features/prescriptions/PrescriptionPanel";
 import { DoctorWorkspace } from "@/features/opd/DoctorWorkspace";
@@ -150,6 +150,8 @@ export function ModuleDashboard({
 }) {
   const [patientRevision, setPatientRevision] = useState(0);
   const [selectedPatient, setSelectedPatient] = useState<string | null>(null);
+  const [phmView, setPhmView] = useState<PharmacySubView>("dispense");
+  const [phmNavNonce, setPhmNavNonce] = useState(0);
   const [registeredForTel, setRegisteredForTel] = useState<PatientRegistrationResult | null>(null);
   const searchParams =
     typeof window !== "undefined"
@@ -307,12 +309,19 @@ export function ModuleDashboard({
           <PharmacyOverviewPanel
             portal={portal}
             language={language}
-            onNavigateTab={() =>
-              onNavigatePath(`/portal/${portal.slug}/modules/RX`)
-            }
+            onNavigateTab={(tab) => {
+              if (tab === "Prescriptions") {
+                onNavigatePath(`/portal/${portal.slug}/modules/RX`);
+              } else if (tab === "Stock") {
+                setPhmView("dispense");
+                setPhmNavNonce((n) => n + 1);
+              }
+            }}
           />
           <PharmacyQueue
             language={language}
+            initialView={phmView}
+            navigationNonce={phmNavNonce}
             onOpenPrescriptions={() =>
               onNavigatePath(`/portal/${portal.slug}/modules/RX`)
             }

@@ -68,7 +68,7 @@ import type {
 type AssetSubTab = "overview" | "register" | "maintenance" | "compliance" | "audit_disposal";
 
 const INPUT_CLASS =
-  "w-full rounded-xl border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-teal";
+  "w-full rounded-xl border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-primary";
 
 function statusTone(status: string): "ok" | "warn" | "error" | "neutral" {
   if (
@@ -106,7 +106,12 @@ async function safeFetchList<T>(fn: () => Promise<T[]>, fallback: T[] = []): Pro
   } catch (err) {
     if (err && typeof err === "object" && "error" in err) {
       const code = (err as { error?: { code?: string } }).error?.code;
-      if (code === "PERMISSION_DENIED" || code === "FORBIDDEN") {
+      if (
+        code === "AUTH_PERMISSION_DENIED" ||
+        code === "PERMISSION_DENIED" ||
+        code === "FORBIDDEN" ||
+        code === "permission_denied"
+      ) {
         return fallback;
       }
     }
@@ -656,7 +661,7 @@ export function AssetWorkspace({ portal }: { portal: V4PortalMeta }) {
           <div className="grid gap-4 lg:grid-cols-2">
             <Card>
               <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-                <Plus className="h-4 w-4 text-teal" /> Add Asset Category
+                <Plus className="h-4 w-4 text-primary" /> Add Asset Category
               </h3>
               <form onSubmit={handleCreateCategory} className="grid gap-2 sm:grid-cols-2">
                 <input
@@ -683,7 +688,7 @@ export function AssetWorkspace({ portal }: { portal: V4PortalMeta }) {
 
             <Card>
               <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-                <Plus className="h-4 w-4 text-teal" /> Register Hospital Asset
+                <Plus className="h-4 w-4 text-primary" /> Register Hospital Asset
               </h3>
               <form onSubmit={handleRegisterAsset} className="grid gap-2 sm:grid-cols-2">
                 <input
@@ -825,7 +830,7 @@ export function AssetWorkspace({ portal }: { portal: V4PortalMeta }) {
           </Card>
 
           {selectedDetail ? (
-            <Card className="border-teal/40">
+            <Card className="border-primary/40">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold">
@@ -1038,7 +1043,7 @@ export function AssetWorkspace({ portal }: { portal: V4PortalMeta }) {
             <Card>
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="flex items-center gap-2 text-sm font-semibold">
-                  <Wrench className="h-4 w-4 text-teal" /> Preventive Maintenance Plans ({plans.length})
+                  <Wrench className="h-4 w-4 text-primary" /> Preventive Maintenance Plans ({plans.length})
                 </h3>
                 <Button
                   type="button"

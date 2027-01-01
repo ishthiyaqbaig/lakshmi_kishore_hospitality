@@ -26,6 +26,7 @@ import { DoctorEmergencyCasesPanel } from "@/features/opd/DoctorEmergencyCasesPa
 import { DoctorPaperPrescriptionPanel } from "@/features/opd/DoctorPaperPrescriptionPanel";
 import { NursingWorkspace } from "@/features/nursing/NursingWorkspace";
 import { IcuWorkspace } from "@/features/icu/IcuWorkspace";
+import { MaternityWorkspace } from "@/features/maternity/MaternityWorkspace";
 import { PatientDirectoryPanel } from "@/features/patients/PatientDirectoryPanel";
 import { PatientPortalWorkspace } from "@/features/patients/PatientPortalWorkspace";
 import { PatientRegistrationForm } from "@/features/patients/PatientRegistrationForm";
@@ -47,6 +48,7 @@ import { InsuranceWorkspace } from "@/features/insurance/InsuranceWorkspace";
 import { BloodBankOverview } from "@/features/blood-bank/BloodBankOverview";
 import { BloodBankUnits } from "@/features/blood-bank/BloodBankUnits";
 import { BloodBankWorkflowDependencies } from "@/features/blood-bank/BloodBankWorkflowDependencies";
+import { OperationTheatreWorkspace, type OtWorkspaceTab } from "@/features/operation-theatre/OperationTheatreWorkspace";
 import { InventoryWorkspace } from "@/features/inventory/InventoryWorkspace";
 import { ProcurementWorkspace } from "@/features/procurement/ProcurementWorkspace";
 import { PreferencesContext } from "@/app/preferencesContext";
@@ -99,6 +101,25 @@ export function WorkspaceView({
   }
   if (portal?.slug === "facilities" && !portal.tabs.includes("Ambulance")) {
     portal = { ...portal, tabs: [...portal.tabs, "Ambulance"] };
+  }
+  if (portal?.slug === "operation-theatre") {
+    const otTabs = ["Theatre Rooms", "Availability Check", "Utilization Report"].filter(
+      (tab) => !portal!.tabs.includes(tab),
+    );
+    portal = { ...portal, tabs: [...portal.tabs, ...otTabs] };
+  }
+  if (portal?.slug === "maternity") {
+    portal = {
+      ...portal,
+      tabs: [
+        "Overview",
+        "Maternity Episodes",
+        "Newborn Register",
+        "Postnatal Checkups",
+        "Blood Requests",
+        "Billing Traces",
+      ],
+    };
   }
   const [activeTab, setActiveTab] = useState(() => new URLSearchParams(window.location.search).get("tab") || "Overview");
   const [directoryRefreshKey, setDirectoryRefreshKey] = useState(0);
@@ -186,6 +207,28 @@ export function WorkspaceView({
     portal = { ...portal, tabs: qualityTabs.map((tab) => tab.label) };
   }
   const query = new URLSearchParams(location.search);
+  const urlOtSubView =
+    portal.slug === "operation-theatre" ? query.get("ot_view") : null;
+  const subViewToOtTab: Record<string, string> = {
+    rooms: "Theatre Rooms",
+    availability: "Availability Check",
+    utilization: "Utilization Report",
+  };
+  const matTabAliases: Record<string, string> = {
+    Patients: "Maternity Episodes",
+    Delivery: "Newborn Register",
+  };
+  const rawUrlTab = query.get("tab");
+  const urlControlledTab =
+    portal.slug === "operation-theatre"
+      ? (urlOtSubView && subViewToOtTab[urlOtSubView]) ??
+        rawUrlTab ??
+        "Overview"
+      : portal.slug === "maternity"
+        ? (rawUrlTab && matTabAliases[rawUrlTab]) ?? rawUrlTab ?? "Overview"
+        : portal.slug === "quality"
+          ? rawUrlTab ?? "Overview"
+          : null;
   const emergencyRouteTab =
     portal.slug === "reception"
       ? query.get("emergency_view") === "intake"
@@ -196,15 +239,15 @@ export function WorkspaceView({
       : portal.slug === "doctor" && query.get("emergency_cases") === "1"
         ? "Emergency Cases"
         : null;
-  const routeTab = isModuleRoute || isModuleDirectory
-    ? "Overview"
-    : emergencyRouteTab ??
-      (portal.slug === "doctor" && encounterId
-        ? "Consultations"
-        : portal.slug === "quality"
-          ? (query.get("tab") ?? "Overview")
+  const routeTab =
+    isModuleRoute || isModuleDirectory
+      ? "Overview"
+      : emergencyRouteTab ??
+        urlControlledTab ??
+        (portal.slug === "doctor" && encounterId
+          ? "Consultations"
           : portal.slug === "administration" || portal.slug === "hrms" || portal.slug === "supply-chain"
-            ? (query.get("tab") ?? activeTab)
+            ? (rawUrlTab ?? activeTab)
             : activeTab);
   if (portal.slug === "administration" && routeTab === "Communication configuration" &&
       hasPermission("FR-SYS", "audit", "view") && hasPermission("FR-COM", "template", "configure") &&
@@ -249,6 +292,36 @@ export function WorkspaceView({
   };
 
   const handleNavigateTab = (tab: string) => handleSelectTab(tab);
+
+  const handleSelectOtView = (view: OtWorkspaceTab) => {
+    const viewToTab: Record<OtWorkspaceTab, string> = {
+      overview: "Overview",
+      worklist: "Schedule",
+      checklists: "Checklists",
+      rooms: "Theatre Rooms",
+      availability: "Availability Check",
+      utilization: "Utilization Report",
+    };
+    const nextTab = viewToTab[view];
+    setActiveTab(nextTab);
+    navigate(`/portal/operation-theatre?tab=${encodeURIComponent(nextTab)}`);
+  };
+
+  const handleSelectMatTab = (
+    tab: "overview" | "episodes" | "newborns" | "postnatal" | "blood" | "billing",
+  ) => {
+    const viewToTab = {
+      overview: "Overview",
+      episodes: "Maternity Episodes",
+      newborns: "Newborn Register",
+      postnatal: "Postnatal Checkups",
+      blood: "Blood Requests",
+      billing: "Billing Traces",
+    } as const;
+    const nextTab = viewToTab[tab];
+    setActiveTab(nextTab);
+    navigate(`/portal/maternity?tab=${encodeURIComponent(nextTab)}`);
+  };
 
   return (
     <AppShell
@@ -405,7 +478,10 @@ export function WorkspaceView({
       ) : portal.slug === "blood-bank" && safeActiveTab === "Units" ? (
         <div className="space-y-4"><BloodBankUnits language={dashboardLanguage} /><BloodBankWorkflowDependencies language={dashboardLanguage} /></div>
       ) : portal.slug === "blood-bank" ? (
-        <div className="space-y-4"><BloodRequests language={dashboardLanguage} /><BloodBankWorkflowDependencies language={dashboardLanguage} /></div>
+        <div className="space-y-4">
+          <BloodRequests language={dashboardLanguage} roleCode={authorizedGrant.role_code} />
+          <BloodBankWorkflowDependencies language={dashboardLanguage} />
+        </div>
       ) : portal.slug === "nursing" ? (
         <NursingWorkspace
           portal={portal}
@@ -452,9 +528,20 @@ export function WorkspaceView({
       ) : portal.slug === "icu" ? (
         <IcuWorkspace />
       ) : portal.slug === "operation-theatre" ? (
-        <MockWorkspace portal={portal} activeTab={safeActiveTab} />
+        <OperationTheatreWorkspace
+          effectivePermissions={user.effective_permissions ?? []}
+          roleCode={authorizedGrant.role_code}
+          activeTab={safeActiveTab}
+          activeSubView={urlOtSubView}
+          onSelectView={handleSelectOtView}
+        />
       ) : portal.slug === "maternity" ? (
-        <MockWorkspace portal={portal} activeTab={safeActiveTab} />
+        <MaternityWorkspace
+          effectivePermissions={user.effective_permissions ?? []}
+          roleCode={authorizedGrant.role_code}
+          activeTab={safeActiveTab}
+          onSelectPortalTab={handleSelectMatTab}
+        />
       ) : portal.slug === "facilities" && safeActiveTab === "Assets" ? (
         <AssetWorkspace portal={portal} />
       ) : portal.slug === "facilities" && safeActiveTab === "Cleaning" ? (

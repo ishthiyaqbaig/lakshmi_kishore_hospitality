@@ -702,3 +702,268 @@ def test_end_to_end_opd_and_ipd_lab_api_lifecycle_emr_billing_and_tat(lab_domain
     assert tat_res.status_code == 200 and len(tat_res.json()["data"]) == 1
     workload_res = approver_client.get("/api/v1/lab/reports/workload/")
     assert workload_res.status_code == 200 and len(workload_res.json()["data"]) >= 1
+
+
+@pytest.mark.django_db
+def test_r07_seeded_capability_allows_technician_views_and_blocks_approvals(lab_domain):
+    now = timezone.now()
+    role = Role.objects.get(code="R-07")
+    workspace = Workspace.objects.get(slug="laboratory")
+    RolePermission.objects.filter(role=role, permission__module_code="FR-LAB").delete()
+    create_perm, _ = Permission.objects.get_or_create(
+        module_code="FR-LAB",
+        resource_code="lab_result",
+        action=PermissionAction.CREATE,
+    )
+    RolePermission.objects.create(
+        role=role,
+        permission=create_perm,
+        scope_type=ScopeType.DEPARTMENT,
+    )
+
+    technician = User.objects.create_user(
+        username="lab.tester.rbac",
+        password="SyntheticTest!Pass99",
+        first_name="LAB",
+        last_name="Tester",
+        identity_type="staff",
+        account_state="active",
+        is_active=True,
+    )
+    user_role = UserRole.objects.create(
+        user=technician,
+        role=role,
+        department=lab_domain["lab_department"],
+        assigned_by=lab_domain["rec_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    grant = WorkspaceGrant.objects.create(
+        user_role=user_role,
+        workspace=workspace,
+        approved_by=lab_domain["rec_user"],
+        valid_from=now - timedelta(days=1),
+    )
+
+    order = make_order(lab_domain, key="lab-order-r07-rbac")
+    sample = order.items.first().samples.first()
+    client = APIClient()
+    _attach_session(client, technician, grant)
+
+    assert client.post(
+        f"/api/v1/lab/samples/{sample.id}/collect/",
+        {"verified_patient_uhid": lab_domain["patient"].uhid, "verified_order_number": order.order_number},
+        format="json",
+    ).status_code == 200
+    assert client.post(f"/api/v1/lab/samples/{sample.id}/receive/", {}, format="json").status_code == 200
+    assert client.post(f"/api/v1/lab/samples/{sample.id}/accept/", {}, format="json").status_code == 200
+    assert client.post(f"/api/v1/lab/samples/{sample.id}/start-processing/", {}, format="json").status_code == 200
+
+    result_resp = client.post(
+        "/api/v1/lab/results/",
+        {
+            "order_item_id": str(order.items.first().id),
+            "sample_id": str(sample.id),
+            "result_value": "35",
+            "numeric_value": "35",
+            "unit": "g/L",
+        },
+        format="json",
+    )
+    assert result_resp.status_code == 201
+    result_id = result_resp.data["data"]["id"]
+    report = LabReport.objects.create(
+        hospital=lab_domain["hospital"],
+        order=order,
+        report_number="LR-R07-RBAC",
+        created_by=lab_domain["doc_user"],
+    )
+    LabReportVersion.objects.create(
+        report=report,
+        version=1,
+        snapshot={},
+        created_by=lab_domain["doc_user"],
+    )
+
+    for allowed_path in (
+        "/api/v1/lab/dashboard/",
+        "/api/v1/lab/categories/",
+        "/api/v1/lab/tests/",
+        "/api/v1/lab/packages/",
+        "/api/v1/lab/orders/",
+        f"/api/v1/lab/orders/{order.id}/",
+        "/api/v1/lab/samples/",
+        f"/api/v1/lab/samples/{sample.id}/history/",
+        "/api/v1/lab/worklists/processing/",
+        "/api/v1/lab/results/",
+        f"/api/v1/lab/results/{result_id}/history/",
+        "/api/v1/lab/reports/",
+        f"/api/v1/lab/reports/{report.id}/",
+        "/api/v1/lab/critical-results/",
+    ):
+        response = client.get(allowed_path)
+        assert response.status_code == 200, f"Expected 200 for {allowed_path}, got {response.status_code}: {response.data}"
+
+    for denied_get_path in (
+        "/api/v1/lab/billing-services/",
+        "/api/v1/lab/reports/workload/",
+        "/api/v1/lab/reports/turnaround/",
+    ):
+        assert client.get(denied_get_path).status_code == 403
+
+    for denied_post_path in (
+        "/api/v1/lab/categories/",
+        "/api/v1/lab/tests/",
+        "/api/v1/lab/packages/",
+        "/api/v1/lab/orders/",
+        f"/api/v1/lab/orders/{order.id}/cancel/",
+        f"/api/v1/lab/results/{result_id}/verify/",
+        f"/api/v1/lab/results/{result_id}/approve/",
+        f"/api/v1/lab/results/{result_id}/amend/",
+        f"/api/v1/lab/reports/{report.id}/approve/",
+        f"/api/v1/lab/reports/{report.id}/release/",
+        f"/api/v1/lab/reports/{report.id}/correct/",
+        f"/api/v1/lab/critical-results/{result_id}/acknowledge/",
+    ):
+        assert client.post(denied_post_path, {}, format="json").status_code == 403
+
+    # Department-less R-07 role binding must fail closed under ScopeType.DEPARTMENT
+    deptless_role = UserRole.objects.create(
+        user=technician,
+        role=role,
+        department=None,
+        assigned_by=lab_domain["rec_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    deptless_grant = WorkspaceGrant.objects.create(
+        user_role=deptless_role,
+        workspace=workspace,
+        approved_by=lab_domain["rec_user"],
+        valid_from=now - timedelta(days=1),
+    )
+    deptless_client = APIClient()
+    _attach_session(deptless_client, technician, deptless_grant)
+    assert deptless_client.get("/api/v1/lab/dashboard/").status_code == 403
+
+
+@pytest.mark.django_db
+def test_r08_seeded_capability_allows_approver_workflow(lab_domain):
+    now = timezone.now()
+    r07 = Role.objects.get(code="R-07")
+    r08 = Role.objects.get(code="R-08")
+    workspace = Workspace.objects.get(slug="laboratory")
+    RolePermission.objects.filter(role=r08, permission__module_code="FR-LAB").delete()
+    release_perm, _ = Permission.objects.get_or_create(
+        module_code="FR-LAB",
+        resource_code="lab_result",
+        action=PermissionAction.RELEASE,
+    )
+    RolePermission.objects.create(
+        role=r08,
+        permission=release_perm,
+        scope_type=ScopeType.DEPARTMENT,
+    )
+    create_perm, _ = Permission.objects.get_or_create(
+        module_code="FR-LAB",
+        resource_code="lab_result",
+        action=PermissionAction.CREATE,
+    )
+    RolePermission.objects.get_or_create(
+        role=r07,
+        permission=create_perm,
+        scope_type=ScopeType.DEPARTMENT,
+    )
+
+    approver = User.objects.create_user(
+        username="lab.approver.rbac",
+        password="SyntheticTest!Pass99",
+        first_name="Lab",
+        last_name="Approver",
+        identity_type="staff",
+        account_state="active",
+        is_active=True,
+    )
+    app_role = UserRole.objects.create(
+        user=approver,
+        role=r08,
+        department=lab_domain["lab_department"],
+        assigned_by=lab_domain["rec_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    app_grant = WorkspaceGrant.objects.create(
+        user_role=app_role,
+        workspace=workspace,
+        approved_by=lab_domain["rec_user"],
+        valid_from=now - timedelta(days=1),
+    )
+
+    tech = User.objects.create_user(
+        username="lab.tech.r08check",
+        password="SyntheticTest!Pass99",
+        first_name="Lab",
+        last_name="Tech",
+        identity_type="staff",
+        account_state="active",
+        is_active=True,
+    )
+    tech_role = UserRole.objects.create(
+        user=tech,
+        role=r07,
+        department=lab_domain["lab_department"],
+        assigned_by=lab_domain["rec_user"],
+        valid_from=now - timedelta(days=1),
+        is_active=True,
+    )
+    tech_grant = WorkspaceGrant.objects.create(
+        user_role=tech_role,
+        workspace=workspace,
+        approved_by=lab_domain["rec_user"],
+        valid_from=now - timedelta(days=1),
+    )
+
+    order = make_order(lab_domain, key="lab-order-r08-rbac")
+    sample = order.items.first().samples.first()
+    tech_client = APIClient()
+    _attach_session(tech_client, tech, tech_grant)
+    assert tech_client.post(
+        f"/api/v1/lab/samples/{sample.id}/collect/",
+        {"verified_patient_uhid": lab_domain["patient"].uhid, "verified_order_number": order.order_number},
+        format="json",
+    ).status_code == 200
+    assert tech_client.post(f"/api/v1/lab/samples/{sample.id}/receive/", {}, format="json").status_code == 200
+    assert tech_client.post(f"/api/v1/lab/samples/{sample.id}/accept/", {}, format="json").status_code == 200
+    assert tech_client.post(f"/api/v1/lab/samples/{sample.id}/start-processing/", {}, format="json").status_code == 200
+    res_post = tech_client.post(
+        "/api/v1/lab/results/",
+        {"order_item_id": str(order.items.first().id), "sample_id": str(sample.id), "result_value": "14", "numeric_value": "14", "unit": "g/L"},
+        format="json",
+    )
+    assert res_post.status_code == 201
+    result_id = res_post.data["data"]["id"]
+
+    app_client = APIClient()
+    _attach_session(app_client, approver, app_grant)
+    for path in (
+        "/api/v1/lab/dashboard/",
+        "/api/v1/lab/categories/",
+        "/api/v1/lab/billing-services/",
+        "/api/v1/lab/tests/",
+        "/api/v1/lab/packages/",
+        "/api/v1/lab/orders/",
+        "/api/v1/lab/samples/",
+        "/api/v1/lab/results/",
+        "/api/v1/lab/reports/",
+        "/api/v1/lab/critical-results/",
+        "/api/v1/lab/reports/workload/",
+        "/api/v1/lab/reports/turnaround/",
+    ):
+        assert app_client.get(path).status_code == 200
+
+    assert app_client.post(f"/api/v1/lab/results/{result_id}/verify/", {"decision": "verified"}, format="json").status_code == 200
+    assert app_client.post(f"/api/v1/lab/results/{result_id}/approve/", {}, format="json").status_code == 200
+    report = LabReport.objects.get(order=order)
+    assert app_client.post(f"/api/v1/lab/reports/{report.id}/approve/", {}, format="json").status_code == 200
+    assert app_client.post(f"/api/v1/lab/reports/{report.id}/release/", {}, format="json").status_code == 200
+    assert tech_client.post(f"/api/v1/lab/reports/{report.id}/release/", {}, format="json").status_code == 403

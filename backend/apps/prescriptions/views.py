@@ -21,6 +21,7 @@ from .serializers import (
     MedicineCreateSerializer,
     MedicineSerializer,
     MedicineUpdateSerializer,
+    PrescriptionAmendSerializer,
     PrescriptionCancelSerializer,
     PrescriptionCreateSerializer,
     PrescriptionEncounterSummarySerializer,
@@ -29,6 +30,7 @@ from .serializers import (
     PrescriptionUpdateSerializer,
 )
 from .services import (
+    amend_prescription,
     cancel_prescription,
     create_medicine_record,
     create_prescription,
@@ -80,8 +82,29 @@ class PharmacyBillingMappingView(APIView):
     @extend_schema(responses={200: dict}, tags=["Pharmacy"])
     def get(self, request):
         hospital_id = request_hospital_id(request)
-        mappings = PharmacyBillingServiceMapping.objects.filter(hospital_id=hospital_id).select_related("medicine", "service").order_by("medicine__medicine_code")
-        return api_success([{"id": str(row.id), "medicine_id": str(row.medicine_id), "medicine_code": row.medicine.medicine_code, "service_code": row.service.service_code, "is_active": row.is_active} for row in mappings], request=request)
+        mappings = (
+            PharmacyBillingServiceMapping.objects.filter(hospital_id=hospital_id)
+            .select_related("medicine", "service")
+            .order_by("medicine__medicine_code")
+        )
+        medicine_id = (request.query_params.get("medicine_id") or "").strip()
+        if medicine_id:
+            mappings = mappings.filter(medicine_id=medicine_id)
+        return api_success(
+            [
+                {
+                    "id": str(row.id),
+                    "medicine_id": str(row.medicine_id),
+                    "medicine_code": row.medicine.medicine_code,
+                    "medicine_name": row.medicine.generic_name,
+                    "service_code": row.service.service_code,
+                    "service_name": row.service.name,
+                    "is_active": row.is_active,
+                }
+                for row in mappings
+            ],
+            request=request,
+        )
 
     @extend_schema(request=PharmacyBillingMappingSerializer, responses={200: dict, 400: dict, 403: dict, 404: dict}, tags=["Pharmacy"])
     def put(self, request):
@@ -89,18 +112,61 @@ class PharmacyBillingMappingView(APIView):
         serializer.is_valid(raise_exception=True)
         hospital_id = request_hospital_id(request)
         values = serializer.validated_data
-        medicine = Medicine.objects.filter(id=values["medicine_id"], is_active=True).first()
-        service = ServiceCatalog.objects.filter(service_code=values["service_code"], is_active=True).first()
-        if medicine is None or service is None or (service.department_id and service.department.hospital_id != hospital_id):
+        service_code = values["service_code"].strip()
+        want_active = values["is_active"]
+        med_qs = Medicine.objects.filter(id=values["medicine_id"])
+        svc_qs = ServiceCatalog.objects.select_related("department").filter(
+            service_code=service_code
+        )
+        if want_active:
+            med_qs = med_qs.filter(is_active=True)
+            svc_qs = svc_qs.filter(is_active=True)
+        medicine = med_qs.first()
+        service = svc_qs.first()
+        if (
+            medicine is None
+            or service is None
+            or (service.department_id and service.department.hospital_id != hospital_id)
+        ):
             from apps.common.exceptions import NextCareApiError
 
-            raise NextCareApiError(code="PHARMACY_BILLING_MAPPING_INVALID", message="Select an active medicine and an active service in the authorized hospital.", status_code=404)
+            raise NextCareApiError(
+                code="PHARMACY_BILLING_MAPPING_INVALID",
+                message="Select an active medicine and an active service in the authorized hospital.",
+                status_code=404,
+            )
         mapping, _ = PharmacyBillingServiceMapping.objects.update_or_create(
-            hospital_id=hospital_id, medicine=medicine,
-            defaults={"service": service, "is_active": values["is_active"], "configured_by_id": request.user.id},
+            hospital_id=hospital_id,
+            medicine=medicine,
+            defaults={
+                "service": service,
+                "is_active": want_active,
+                "configured_by_id": request.user.id,
+            },
         )
-        record_audit_event(request=request, actor_user=request.user, action="pharmacy.billing_service_mapping.configured", module_code="FR-PHM", resource_type="PharmacyBillingServiceMapping", resource_id=mapping.id, after_snapshot={"medicine_id": str(medicine.id), "service_code": service.service_code, "is_active": mapping.is_active})
-        return api_success({"id": str(mapping.id), "medicine_id": str(medicine.id), "service_code": service.service_code, "is_active": mapping.is_active}, request=request)
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            action="pharmacy.billing_service_mapping.configured",
+            module_code="FR-PHM",
+            resource_type="PharmacyBillingServiceMapping",
+            resource_id=mapping.id,
+            after_snapshot={
+                "medicine_id": str(medicine.id),
+                "service_code": service.service_code,
+                "is_active": mapping.is_active,
+            },
+        )
+        return api_success(
+            {
+                "id": str(mapping.id),
+                "medicine_id": str(medicine.id),
+                "medicine_code": medicine.medicine_code,
+                "service_code": service.service_code,
+                "is_active": mapping.is_active,
+            },
+            request=request,
+        )
 
 
 class MedicineCollectionView(APIView):
@@ -389,6 +455,45 @@ class PrescriptionCancelView(APIView):
         serializer = PrescriptionCancelSerializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)
         result = cancel_prescription(
+            request,
+            prescription_id,
+            serializer.validated_data,
+            raw_idempotency_key=request.headers.get("Idempotency-Key"),
+        )
+        return api_success(result.payload, request=request, status=result.status_code)
+
+
+class PrescriptionAmendView(APIView):
+    """Amend a finalized prescription cleanly by superseding and creating a linked draft (`POST /api/v1/prescriptions/{prescription_id}/amend/`)."""
+
+    permission_classes = [PrescriptionPortalPermission]
+    audit_module_code = "FR-RX"
+    audit_resource_type = "Prescription"
+    required_permissions = [
+        ("FR-RX", "prescription", PermissionAction.CREATE),
+        ("FR-RX", "prescription", PermissionAction.CANCEL),
+    ]
+    allowed_workspaces = ("doctor",)
+    allowed_role_codes = ("R-03",)
+
+    @extend_schema(
+        summary="Amend finalized prescription (creates linked draft and marks original cancelled with lineage)",
+        parameters=[
+            OpenApiParameter(
+                name="Idempotency-Key",
+                location=OpenApiParameter.HEADER,
+                required=True,
+                type=str,
+            )
+        ],
+        request=PrescriptionAmendSerializer,
+        responses={200: PrescriptionSerializer, 201: PrescriptionSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Prescriptions"],
+    )
+    def post(self, request, prescription_id: str):
+        serializer = PrescriptionAmendSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        result = amend_prescription(
             request,
             prescription_id,
             serializer.validated_data,

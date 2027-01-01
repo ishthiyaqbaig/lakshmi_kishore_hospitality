@@ -198,6 +198,9 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
     reason: string;
   } | null>(null);
 
+  const isApprover = roleCode === "R-08";
+  const isTechnician = roleCode === "R-07";
+
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -206,7 +209,12 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
     try {
       if (activeTab === "Overview") setDashboard(await getLabDashboard());
       else if (activeTab === "Test Catalog") {
-        const [testPage, categoryRows, serviceRows, packageRows] = await Promise.all([listLabTestsPage(search, page), listLabCategories(), listLabBillingServices(), listLabTestPackages()]);
+        const [testPage, categoryRows, serviceRows, packageRows] = await Promise.all([
+          listLabTestsPage(search, page),
+          listLabCategories(),
+          isApprover ? listLabBillingServices() : Promise.resolve([]),
+          listLabTestPackages(),
+        ]);
         setTests(testPage.items); setPagination(testPage.pagination); setCategories(categoryRows); setBillingServices(serviceRows); setPackages(packageRows);
       }
       else if (activeTab === "Orders") { const resultPage = await listLabOrdersPage(search, page, statusFilter); setOrders(resultPage.items); setPagination(resultPage.pagination); }
@@ -240,7 +248,7 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, page, roleCode, search, statusFilter, tatDateFrom, tatDateTo]);
+  }, [activeTab, isApprover, page, roleCode, search, statusFilter, tatDateFrom, tatDateTo]);
 
   useEffect(() => { setStatusFilter(""); setPage(1); }, [activeTab]);
   useEffect(() => { setPage(1); }, [search, statusFilter]);
@@ -257,9 +265,6 @@ export function DiagnosticsWorkspace({ activeTab, roleCode, language }: Props) {
       setError(errorText(actionError));
     }
   }, [load, t.saved]);
-
-  const isApprover = roleCode === "R-08";
-  const isTechnician = roleCode === "R-07";
 
   const openResultHistory = useCallback(async (resultId: string) => {
     setHistoryResultId(resultId);

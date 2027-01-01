@@ -16,6 +16,8 @@ import {
 } from "./api";
 import { useAttemptIdempotency } from "./idempotency";
 import { OtAvailabilityPanel } from "./OtAvailabilityPanel";
+import { OtChecklistPanel } from "./OtChecklistPanel";
+import { OtDashboardPanel } from "./OtDashboardPanel";
 import { OtRoomsPanel } from "./OtRoomsPanel";
 import { OtSurgeryDetailPanel } from "./OtSurgeryDetailPanel";
 import { OtUtilizationPanel } from "./OtUtilizationPanel";
@@ -28,7 +30,24 @@ import type {
   PaginationMeta,
 } from "./types";
 
-type OtWorkspaceTab = "worklist" | "rooms" | "availability" | "utilization";
+export type OtWorkspaceTab =
+  | "overview"
+  | "worklist"
+  | "checklists"
+  | "rooms"
+  | "availability"
+  | "utilization";
+
+const VALID_SUBVIEWS = new Set<OtWorkspaceTab>(["rooms", "availability", "utilization"]);
+
+function mapSidebarTabToOtView(tab?: string): OtWorkspaceTab {
+  if (tab === "Checklists") return "checklists";
+  if (tab === "Schedule") return "worklist";
+  if (tab === "Theatre Rooms") return "rooms";
+  if (tab === "Availability Check") return "availability";
+  if (tab === "Utilization Report") return "utilization";
+  return "overview";
+}
 
 function hasPerm(
   perms: readonly EffectivePermission[],
@@ -43,23 +62,46 @@ function hasPerm(
 export function OperationTheatreWorkspace({
   effectivePermissions,
   roleCode,
+  activeTab: externalTab,
+  activeSubView,
+  onSelectView,
 }: {
   effectivePermissions: readonly EffectivePermission[];
   roleCode: string;
+  activeTab?: string;
+  activeSubView?: string | null;
+  onSelectView?: (view: OtWorkspaceTab) => void;
 }) {
   const canViewSurgeries = hasPerm(effectivePermissions, "surgery", "view");
   const canCreateSurgery = hasPerm(effectivePermissions, "surgery", "create");
   const canViewRooms = hasPerm(effectivePermissions, "room", "view");
   const canConfigureRooms = hasPerm(effectivePermissions, "room", "configure");
   const canCleanRooms = hasPerm(effectivePermissions, "room", "update");
+  const canViewChecklist = hasPerm(effectivePermissions, "checklist", "view");
+  const canUpdateChecklist = hasPerm(effectivePermissions, "checklist", "update");
 
-  const [activeTab, setActiveTab] = useState<OtWorkspaceTab>(
+  const [localTab, setLocalTab] = useState<OtWorkspaceTab>(
     canViewSurgeries ? "worklist" : canViewRooms ? "rooms" : "worklist",
   );
+  const resolvedSubView =
+    activeSubView && VALID_SUBVIEWS.has(activeSubView as OtWorkspaceTab)
+      ? (activeSubView as OtWorkspaceTab)
+      : null;
+  const activeTab: OtWorkspaceTab =
+    externalTab !== undefined
+      ? resolvedSubView ?? mapSidebarTabToOtView(externalTab)
+      : localTab;
+
+  function selectView(view: OtWorkspaceTab) {
+    setLocalTab(view);
+    onSelectView?.(view);
+  }
   const [selectedSurgeryId, setSelectedSurgeryId] = useState<string | null>(null);
 
   // Shared lookup caches
   const [rooms, setRooms] = useState<OtRoomRecord[]>([]);
+  const [loadingRooms, setLoadingRooms] = useState(false);
+  const [roomsError, setRoomsError] = useState("");
   const [patients, setPatients] = useState<LinkedOptionItem[]>([]);
   const [patientLookupUnavailable, setPatientLookupUnavailable] = useState(false);
   const [patientLookupError, setPatientLookupError] = useState<string | null>(null);
@@ -107,11 +149,15 @@ export function OperationTheatreWorkspace({
 
   const loadLookupRooms = useCallback(async () => {
     if (!canViewRooms) return;
+    setLoadingRooms(true);
+    setRoomsError("");
     try {
       const res = await fetchOtRooms({ page: 1, page_size: 100 });
       setRooms(res.items);
-    } catch {
-      // Room tab handles explicit error display if primary room list fails.
+    } catch (err) {
+      setRoomsError(extractOtErrorMessage(err));
+    } finally {
+      setLoadingRooms(false);
     }
   }, [canViewRooms]);
 
@@ -234,12 +280,12 @@ export function OperationTheatreWorkspace({
     }
   }
 
-  if (!canViewSurgeries && !canViewRooms) {
+  if (!canViewSurgeries && !canViewRooms && !canViewChecklist) {
     return (
       <Card role="status">
         <h3 className="font-semibold">No authorized Operation Theatre views</h3>
         <p className="mt-1 text-sm text-muted">
-          The active backend workspace grant does not include FR-OT surgery or room view permissions.
+          The active backend workspace grant does not include FR-OT surgery, room, or checklist view permissions.
         </p>
       </Card>
     );
@@ -248,28 +294,56 @@ export function OperationTheatreWorkspace({
   return (
     <div className="space-y-4">
       <nav className="flex flex-wrap gap-2" aria-label="Operation Theatre workspace tabs">
+        <button
+          type="button"
+          aria-current={activeTab === "overview" ? "page" : undefined}
+          className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
+            activeTab === "overview"
+              ? "border-primary bg-primary text-primary-foreground shadow-sm"
+              : "border-line text-ink hover:bg-canvas"
+          }`}
+          onClick={() => selectView("overview")}
+        >
+          OT Dashboard
+        </button>
         {canViewSurgeries && (
           <button
             type="button"
-            className={`rounded-full border px-3 py-1.5 text-sm font-medium ${
+            aria-current={activeTab === "worklist" ? "page" : undefined}
+            className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
               activeTab === "worklist"
-                ? "border-teal bg-teal text-white"
+                ? "border-primary bg-primary text-primary-foreground shadow-sm"
                 : "border-line text-ink hover:bg-canvas"
             }`}
-            onClick={() => setActiveTab("worklist")}
+            onClick={() => selectView("worklist")}
           >
             Surgery Worklist
+          </button>
+        )}
+        {canViewChecklist && (
+          <button
+            type="button"
+            aria-current={activeTab === "checklists" ? "page" : undefined}
+            className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
+              activeTab === "checklists"
+                ? "border-primary bg-primary text-primary-foreground shadow-sm"
+                : "border-line text-ink hover:bg-canvas"
+            }`}
+            onClick={() => selectView("checklists")}
+          >
+            OT Checklists
           </button>
         )}
         {canViewRooms && (
           <button
             type="button"
-            className={`rounded-full border px-3 py-1.5 text-sm font-medium ${
+            aria-current={activeTab === "rooms" ? "page" : undefined}
+            className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
               activeTab === "rooms"
-                ? "border-teal bg-teal text-white"
+                ? "border-primary bg-primary text-primary-foreground shadow-sm"
                 : "border-line text-ink hover:bg-canvas"
             }`}
-            onClick={() => setActiveTab("rooms")}
+            onClick={() => selectView("rooms")}
           >
             Theatre Rooms
           </button>
@@ -278,23 +352,25 @@ export function OperationTheatreWorkspace({
           <>
             <button
               type="button"
-              className={`rounded-full border px-3 py-1.5 text-sm font-medium ${
+              aria-current={activeTab === "availability" ? "page" : undefined}
+              className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
                 activeTab === "availability"
-                  ? "border-teal bg-teal text-white"
+                  ? "border-primary bg-primary text-primary-foreground shadow-sm"
                   : "border-line text-ink hover:bg-canvas"
               }`}
-              onClick={() => setActiveTab("availability")}
+              onClick={() => selectView("availability")}
             >
               Availability Check
             </button>
             <button
               type="button"
-              className={`rounded-full border px-3 py-1.5 text-sm font-medium ${
+              aria-current={activeTab === "utilization" ? "page" : undefined}
+              className={`rounded-full border px-3 py-1.5 text-sm font-medium transition-colors ${
                 activeTab === "utilization"
-                  ? "border-teal bg-teal text-white"
+                  ? "border-primary bg-primary text-primary-foreground shadow-sm"
                   : "border-line text-ink hover:bg-canvas"
               }`}
-              onClick={() => setActiveTab("utilization")}
+              onClick={() => selectView("utilization")}
             >
               Utilization Report
             </button>
@@ -302,7 +378,61 @@ export function OperationTheatreWorkspace({
         )}
       </nav>
 
-      {activeTab === "worklist" && (
+      {activeTab === "overview" && (
+        <OtDashboardPanel
+          surgeries={surgeries}
+          totalSurgeriesCount={pagination?.total_count ?? null}
+          rooms={rooms}
+          loadingSurgeries={loadingList}
+          surgeriesError={listError}
+          loadingRooms={loadingRooms}
+          roomsError={roomsError}
+          canViewSurgeries={canViewSurgeries}
+          canViewRooms={canViewRooms}
+          canViewChecklist={canViewChecklist}
+          roleCode={roleCode}
+          onRefresh={() => {
+            void loadSurgeries();
+            void loadLookupRooms();
+          }}
+          onNavigateView={(view) => selectView(view)}
+          onOpenSurgery={(surgeryId, view) => {
+            setSelectedSurgeryId(surgeryId);
+            selectView(view);
+          }}
+        />
+      )}
+
+      {activeTab === "checklists" && (
+        <OtChecklistPanel
+          surgeries={surgeries}
+          loadingList={loadingList}
+          listError={listError}
+          selectedSurgeryId={selectedSurgeryId}
+          onSelectSurgeryId={(id) => setSelectedSurgeryId(id)}
+          canViewSurgeries={canViewSurgeries}
+          canViewChecklist={canViewChecklist}
+          canUpdateChecklist={canUpdateChecklist}
+          onRefreshList={() => void loadSurgeries()}
+          onOpenInWorklist={(id) => {
+            setSelectedSurgeryId(id);
+            selectView("worklist");
+          }}
+          onUpdated={() => {
+            void loadSurgeries();
+            void loadLookupRooms();
+          }}
+        />
+      )}
+
+      {activeTab === "worklist" && !canViewSurgeries && (
+        <EmptyState
+          title="Surgery worklist restricted"
+          description="Your active FR-OT grant does not include surgical case schedule visibility."
+        />
+      )}
+
+      {activeTab === "worklist" && canViewSurgeries && (
         <div className="space-y-4">
           {selectedSurgeryId ? (
             <OtSurgeryDetailPanel
