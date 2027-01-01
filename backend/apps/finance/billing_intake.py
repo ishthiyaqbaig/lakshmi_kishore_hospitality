@@ -14,7 +14,7 @@ from apps.billing.models import BillingReview, Invoice
 from apps.common.audit import record_audit_event
 from apps.integration.models import IntegrationInbox, IntegrationOutbox
 from apps.payments.advances import COLLECT, PAYOUT, cash_event
-from apps.payments.counters import PAY, REFUND
+from apps.payments.counters import PAY, REFUND, REVERSAL, reversal_payload
 from apps.payments.counters import payload as payment_payload
 from apps.payments.models import InvoiceBalanceEntry, Payment, Refund
 
@@ -27,13 +27,34 @@ CANCEL = "billing.invoice.cancelled.v1"
 
 def events(hospital):
     return IntegrationOutbox.objects.filter(
-        payload__hospital_id=str(hospital), event_type__in=[BALANCE, CANCEL, PAY, REFUND, COLLECT, PAYOUT],
+        payload__hospital_id=str(hospital), event_type__in=[BALANCE, CANCEL, PAY, REFUND, REVERSAL, COLLECT, PAYOUT],
         schema_version=1,
     )
 
 
 def digest(event):
     return hashlib.sha256(json.dumps(event.payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def lock_payment_reversal(invoice, payment):
+    """Serialize against recognition. Only Finance can offset an existing GL entry."""
+    from .models import FinanceVoucher, JournalEntry
+
+    hospital = invoice.hospital_id
+    expected = payment_payload(invoice, payment)
+    event = events(hospital).select_for_update().filter(
+        event_type=PAY, event_id=expected["event_id"], aggregate_id=payment.pk,
+    ).first()
+    if not event or event.payload != expected:
+        raise ValidationError("Reconcile the original receipt with Finance before reversal.")
+    journals = JournalEntry.objects.filter(
+        hospital_id=hospital, source_system="FR-FIN-BILLING", source_reference=str(event.event_id),
+    ).exclude(status="rejected").exclude(reversal_entry__status="posted")
+    vouchers = FinanceVoucher.objects.filter(
+        hospital_id=hospital, reference_number=payment.receipt_number, voucher_type="receipt",
+    ).exclude(status__in=["rejected", "cancelled"]).exclude(journal_entry__reversal_entry__status="posted")
+    if journals.exists() or vouchers.exists():
+        raise ValidationError("Resolve the linked Finance journal or receipt voucher before reversal.")
 
 
 def queue(hospital, request):
@@ -75,6 +96,7 @@ class Receipt(serializers.Serializer):
     reason = serializers.CharField(max_length=300)
 
 
+@transaction.atomic
 def decide(hospital, request):
     form = Receipt(data=request.data)
     form.is_valid(raise_exception=True)
@@ -119,6 +141,21 @@ def decide(hospital, request):
                 valid = valid and cash.refund.decision == "approved" and IntegrationInbox.objects.filter(
                     consumer_name=CONSUMER, event_id=cash_event(original)["event_id"], status="processed",
                     payload__hospital_id=str(hospital)).exists()
+        elif event.event_type == REVERSAL:
+            payment = get_object_or_404(Payment, pk=event.aggregate_id, invoice=invoice,
+                                        counter_session__hospital_id=hospital, status="reversed")
+            from apps.audit.models import AuditEvent
+
+            actor = serializers.UUIDField().run_validation(payload.get("reversed_by"))
+            valid = valid and AuditEvent.objects.filter(
+                action="payment.reversed", resource_type="Payment", resource_id=payment.pk,
+                module_code="FR-PAY", outcome="success", actor_user_id=actor,
+            ).exists()
+            if request.user.pk in (actor, payment.recorded_by_id):
+                raise PermissionDenied("Independent Finance acknowledgement required.")
+            lock_payment_reversal(invoice, payment)
+            valid = (valid and actor != payment.recorded_by_id and event.aggregate_type == "payment_reversal"
+                     and payload == reversal_payload(invoice, payment, actor))
         elif event.event_type in (PAY, REFUND):
             model = Payment if event.event_type == PAY else Refund
             row = get_object_or_404(model, invoice=invoice, pk=event.aggregate_id, counter_session__hospital_id=hospital)

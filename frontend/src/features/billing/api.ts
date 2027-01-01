@@ -6,7 +6,7 @@ export type BillingChargeStatus =
   | "reversed"
   | "on_hold_tariff";
 
-export type BillingInvoiceType = "OPD" | "OTHER";
+export type BillingInvoiceType = "OPD" | "IPD" | "ER" | "OTHER";
 
 export type BillingInvoiceStatus =
   | "draft"
@@ -86,7 +86,7 @@ export interface BillingInvoice {
   billing_date?: string;
   corrections?: {invoice_id: string; number: string; status: string}[];
   pricing?: {
-    packages?: Record<string, {price:string; actual:string; difference:string}>;
+    packages?: Record<string, {price:string; actual:string; difference:string; replacement?:boolean; split?:boolean}>;
     breakdown?: {component: string; rate: string; treatment: string; amount: string}[];
     ready: boolean;
     message?: string;

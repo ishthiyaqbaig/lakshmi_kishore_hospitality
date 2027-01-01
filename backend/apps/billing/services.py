@@ -1804,6 +1804,16 @@ def create_draft_invoice(
 
         from .consolidation import authorize, context, eligible, totals, trace
 
+        if invoice_type == InvoiceType.IPD and not (admission_id or charge_admission_ids):
+            raise NextCareApiError(code="BILLING_CONTEXT_INVALID", status_code=422,
+                                   message="Inpatient billing requires a linked admission.")
+        if invoice_type == InvoiceType.ER:
+            from .source_validation import source_valid
+
+            emergency = [c for c in locked_charges if c.source_module == "FR-ER"]
+            if not emergency or not all(c.encounter_id and source_valid(c, lock=True) for c in emergency):
+                raise NextCareApiError(code="BILLING_CONTEXT_INVALID", status_code=422,
+                                       message="Select a verified emergency order with its encounter.")
         combined = context(hospital_id, patient_id, locked_charges)
         authorize(combined, hospital_id, actor_user, consolidation_reason)
         if combined and (encounter_id or admission_id):
@@ -2394,6 +2404,13 @@ def finalize_invoice(
         }
         entitlements.update(line["allocation"]["restored"] for line in pricing["lines"].values()
                             if (line.get("allocation") or {}).get("restored"))
+        for line in pricing["lines"].values():
+            split = (line.get("allocation") or {}).get("split")
+            if split:
+                import hashlib
+
+                key = f"{split['entitlement']}:{invoice.pk}"
+                entitlements.add("slice:" + hashlib.sha256(key.encode()).hexdigest())
         for ref in sorted(entitlements):
             usage, created = PackageUse.objects.get_or_create(
                 hospital_id=invoice.hospital_id, entitlement=ref, released_at__isnull=True,
@@ -2897,40 +2914,32 @@ def apply_billing_package_to_invoice(
             message=f"BillingPackage '{pkg.code}' requires hospital approval before application.",
             status_code=409,
         )
-    tax_amt = _resolve_charge_tax_amount(
-        hospital_id=hospital_id, tax_code=pkg.tax_code, taxable_amount=pkg.package_price
-    )
-    next_line = (
-        InvoiceItem.objects.filter(invoice=invoice).aggregate(m=Max("line_number"))["m"] or 0
-    ) + 1
-    net_line = (pkg.package_price + tax_amt).quantize(Decimal("0.01"))
-    InvoiceItem.objects.create(
-        invoice=invoice,
-        line_number=next_line,
-        description=f"Package {pkg.code}: {pkg.name}",
-        quantity=Decimal("1.000"),
-        unit_price=pkg.package_price,
-        discount_amount=Decimal("0.00"),
-        tax_code=pkg.tax_code,
-        tax_amount=tax_amt,
-        net_amount=net_line,
-        is_active=True,
-    )
-    invoice.gross_amount = (invoice.gross_amount + pkg.package_price).quantize(Decimal("0.01"))
-    invoice.tax_amount = (invoice.tax_amount + tax_amt).quantize(Decimal("0.01"))
-    invoice.net_amount = (invoice.net_amount + net_line).quantize(Decimal("0.01"))
-    invoice.balance_due = max(Decimal("0.00"), (invoice.net_amount - invoice.paid_amount).quantize(Decimal("0.01")))
-    invoice.save(update_fields=["gross_amount", "tax_amount", "net_amount", "balance_due", "updated_at"])
-    record_audit_event(
-        request=request,
-        actor_user=actor_user,
-        action="billing.package.applied",
-        module_code="FR-BIL",
-        resource_type="Invoice",
-        resource_id=invoice.id,
-        outcome=AuditOutcome.SUCCESS,
-        after_snapshot={"package_code": pkg.code, "package_price": str(pkg.package_price)},
-    )
+    # Catalogue approval alone cannot price a patient episode. The release workflow
+    # applies the discount to existing charges when the pricing revision is finalized.
+    from .models import BillingRelease
+    from .packages import active_enrollments
+    from .pricing import review
+
+    selections = list(active_enrollments(invoice)[:2])
+    if len(selections) != 1 or not pkg.approved_by_id or not pkg.approved_at:
+        raise NextCareApiError(code="PACKAGE_ENROLLMENT_REQUIRED",
+            message="Approve one patient package enrollment in Advance receipts and packages.", status_code=409)
+    release = BillingRelease.objects.filter(
+        hospital_id=hospital_id, kind="package", reference=selections[0].payload.get("package"),
+        decision="approved", payload__code=pkg.code,
+    ).first()
+    components = {c.service.service_code: c.included_quantity for c in pkg.components.select_related("service")}
+    if (not release or not components or pkg.effective_from > invoice.billing_date
+            or (pkg.effective_to and pkg.effective_to < invoice.billing_date)
+            or Decimal(release.payload["price"]) != pkg.package_price
+            or components != {r["service"]: Decimal(r["quantity"]) for r in release.payload["services"]}):
+        raise NextCareApiError(code="PACKAGE_MISMATCH",
+            message="Reconcile the catalogue and the approved package version.", status_code=409)
+    items = list(invoice.items.filter(is_active=True).select_related("charge_request"))
+    pricing = review(invoice, items, lock=True)
+    if not pricing["ready"] or not pricing["packages"]:
+        raise NextCareApiError(code="PACKAGE_PRICING_REQUIRED",
+            message=pricing.get("message", "Review package pricing before finalization."), status_code=409)
     return invoice
 
 
@@ -2945,11 +2954,10 @@ def create_adjustment_note(
         InvoiceStatus.FINAL,
         InvoiceStatus.PART_PAID,
         InvoiceStatus.PAID,
-        InvoiceStatus.ADJUSTED,
     ):
         raise NextCareApiError(
             code="VALIDATION_ERROR",
-            message="Adjustment notes apply only to finalized, part-paid, paid, or adjusted invoices.",
+            message="Adjustment notes apply only to finalized, part-paid or paid invoices.",
             status_code=400,
         )
     if note_type == BillingAdjustmentNoteType.CREDIT and amount > invoice.net_amount:
@@ -2992,6 +3000,8 @@ def approve_adjustment_note(*, hospital_id, note_id, actor_user, request=None) -
     )
     if note is None:
         raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="BillingAdjustmentNote not found.", status_code=404)
+    if note.status == BillingAdjustmentNoteStatus.APPROVED and note.approved_by_id == actor_user.pk:
+        return note
     if note.status != BillingAdjustmentNoteStatus.DRAFT:
         raise NextCareApiError(code="VALIDATION_ERROR", message="Only draft adjustment notes can be approved.", status_code=400)
     if str(note.created_by_id) == str(actor_user.id):
@@ -3000,15 +3010,26 @@ def approve_adjustment_note(*, hospital_id, note_id, actor_user, request=None) -
             message="Creator cannot approve their own credit/debit adjustment note.",
             status_code=403,
         )
-    invoice = Invoice.objects.select_for_update().get(id=note.invoice_id)
-    delta = -note.amount if note.note_type == BillingAdjustmentNoteType.CREDIT else note.amount
-    new_net = (invoice.net_amount + delta).quantize(Decimal("0.01"))
-    if new_net < Decimal("0.00"):
-        raise NextCareApiError(code="VALIDATION_ERROR", message="Adjustment would make invoice net_amount negative.", status_code=400)
-    invoice.net_amount = new_net
-    invoice.balance_due = max(Decimal("0.00"), (new_net - invoice.paid_amount).quantize(Decimal("0.01")))
-    invoice.status = InvoiceStatus.ADJUSTED
-    invoice.save(update_fields=["net_amount", "balance_due", "status", "updated_at"])
+    # Compatibility endpoint only acknowledges a reviewed balance entry. Never
+    # rewrite the immutable invoice or emit another financial event.
+    from .entries import event_id
+
+    invoice = note.invoice
+    entry = invoice.balance_entries.filter(
+        hospital_id=hospital_id, reference=note.note_number, decision="approved",
+        kind=note.note_type, amount=note.amount, maker_id=note.created_by_id,
+        reviewer_id=actor_user.pk, reason=note.reason,
+    ).first()
+    if (invoice.hospital_id != hospital_id or invoice.status not in (
+            InvoiceStatus.FINAL, InvoiceStatus.PART_PAID, InvoiceStatus.PAID)
+            or not entry or invoice.balance_entries.filter(original=entry, decision="approved").exists()
+            or not IntegrationOutbox.objects.filter(
+                event_id=event_id(entry.pk), aggregate_id=entry.pk,
+                event_type="billing.balance.approved.v1", payload__hospital_id=str(hospital_id),
+                payload__invoice_id=str(invoice.pk), payload__tax_allocation__line_id__isnull=False,
+            ).exists()):
+        raise NextCareApiError(code="GOVERNED_NOTE_REQUIRED", status_code=409,
+            message="Submit and independently review the matching balance entry using the note number as reference.")
 
     note.status = BillingAdjustmentNoteStatus.APPROVED
     note.approved_by_id = actor_user.id

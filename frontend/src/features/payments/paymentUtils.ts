@@ -76,6 +76,8 @@ export function refundStatusTone(
 }
 
 export function paymentMethodLabel(method: PaymentMethod | "" | null | undefined): string {
+  if (method === "bank_transfer") return "Bank transfer";
+  if (method === "cheque") return "Cheque";
   if (method === "upi") return "UPI";
   if (method === "card") return "Card";
   if (method === "cash") return "Cash";

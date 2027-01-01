@@ -15,7 +15,7 @@ from .access import request_hospital_id
 from .clinical import missing_episode_charges
 from .corrections import cancellable
 from .entries import Entries, authority, receipts
-from .models import BillingChargeRequest, BillingRelease, Invoice
+from .models import BillingChargeRequest, BillingRelease, Invoice, InvoiceItem
 from .provider import eligible
 from .settlement import invoice_settlement
 
@@ -111,7 +111,35 @@ class Episode(Entries):
                           "restored": str(restored(invoice,k))}
                          for k,v in invoice.pricing_snapshot.get("lines", {}).items()
                          if (v.get("allocation") or {}).get("kind") == "package"]
-        return api_success({"consolidation": invoice.pricing_snapshot.get("consolidation"), "packages": package_lines, "issues": issues, "invoices": bills, "cancellation": cancellation,
+        # Provisional detail is separate from settled balances and never finalizes the episode.
+        from django.utils import timezone
+
+        statement = None
+        if admissions or invoice.invoice_type == "ER":
+            lines = InvoiceItem.objects.filter(
+                invoice_id__in=[bill["id"] for bill in bills], invoice__hospital_id=hospital,
+                invoice__patient_id=invoice.patient_id, invoice__currency=invoice.currency, is_active=True,
+            ).filter(Q(charge_request__isnull=True) | Q(
+                charge_request__hospital_id=hospital, charge_request__patient_id=invoice.patient_id,
+            )).select_related("invoice", "charge_request").order_by("invoice__invoice_number", "line_number")
+            detail_rows = []
+            draft_net = Decimal("0.00")
+            for item in lines:
+                charge = item.charge_request
+                if item.invoice.status == "draft":
+                    draft_net += item.net_amount
+                detail_rows.append({
+                    "id": str(item.pk), "invoice": item.invoice.invoice_number, "status": item.invoice.status,
+                    "service": item.service_code, "quantity": str(item.quantity), "net": str(item.net_amount),
+                    "source": charge.source_module if charge else None,
+                    "performed": charge.performed_at if charge else None,
+                })
+            statement = {
+                "kind": "Emergency" if invoice.invoice_type == "ER" else "Inpatient",
+                "as_of": timezone.now(), "currency": invoice.currency,
+                "draft_net": str(draft_net), "lines": detail_rows,
+            }
+        return api_success({"interim": statement, "consolidation": invoice.pricing_snapshot.get("consolidation"), "packages": package_lines, "issues": issues, "invoices": bills, "cancellation": cancellation,
             "totals": {k: str(v) for k,v in totals.items()}, "available": str(capacity) if capacity is not None else None,
             "payable": str(max(balance, Decimal("0.00"))) if balance is not None else None,
             "unused": str(max(-balance, Decimal("0.00"))) if balance is not None else None,

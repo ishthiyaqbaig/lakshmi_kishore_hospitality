@@ -766,7 +766,7 @@ def test_er_registration_triage_configurable_priority_nursing_emr_and_obs_bed(
 
 
 @pytest.mark.django_db
-def test_er_temp_identity_billing_exception_stat_orders_and_reconciliation_merge():
+def test_er_temp_identity_billing_exception_stat_orders_and_reconciliation_merge(settings):
     env = _setup_er_env()
 
     # Temporary unidentified patient registration without DOB/age
@@ -1005,6 +1005,11 @@ def test_er_temp_identity_billing_exception_stat_orders_and_reconciliation_merge
     visit.refresh_from_db()
     assert visit.patient_id == temp_pat.id
     assert not PatientIdentityMerge.objects.filter(source_patient=temp_pat).exists()
+    from apps.billing.synthetic_contracts import release_tariffs
+
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}
+    release_tariffs(env["lab_svc"])
     consume_res = consume_billing_charge_requested_event(outbox.payload)
     assert consume_res.status == "processed"
     assert BillingChargeRequest.objects.filter(patient_id=temp_pat.id).count() == 1

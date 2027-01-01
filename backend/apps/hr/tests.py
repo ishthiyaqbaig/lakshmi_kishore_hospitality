@@ -504,6 +504,13 @@ def test_hr_credentials_expiry_recruitment_leave_training_performance_contacts()
         format="json",
     )
     assert ok_leave.status_code == 201
+    leave_id = ok_leave.data["data"]["id"]
+    path = f"/api/v1/hr/leave-records/{leave_id}/"
+    assert hr_client.patch(path, {"status": "approved"}, format="json").status_code == 400
+    assert hr_client.post(path + "approve/", {}, format="json").status_code == 403
+    assert hr_client.post(path + "reject/", {"reason": "self"}, format="json").status_code == 403
+    rows = hr_client.get(f"/api/v1/hr/employees/{emp_id}/leave-records/").data["data"]
+    assert not rows[0]["can_approve"] and not rows[0]["can_reject"]
 
     # Training, Performance, Emergency Contact
     tr_resp = hr_client.post(
@@ -598,3 +605,62 @@ def test_hr_transaction_rollback_on_lifecycle_failure():
             },
         )
     assert not Employee.objects.filter(first_name="BadDoctor").exists()
+
+
+@pytest.mark.django_db
+def test_hr_designation_and_iam_profile_scope():
+    from apps.appointments.models import DoctorProfile
+
+    context = _create_hr_context()
+    client = _login_client("hr.manager.test", "hrms")
+    dept = context["dept_opd"]
+    designation = context["desig_doc"]
+    listed = client.get("/api/v1/hr/designations/", {"department_id": dept.pk})
+    assert listed.status_code == 200
+    assert str(designation.pk) in listed.content.decode()
+    assert str(context["desig_mgr"].pk) not in listed.content.decode()
+    doctor = DoctorProfile.objects.create(
+        user=context["rec_user"], registration_number="SYN-DOCTOR", department=dept,
+    )
+    employee = {"department": str(dept.pk), "designation": str(designation.pk),
+                "first_name": "Synthetic", "last_name": "Staff", "phone": "9876543210",
+                "employment_type": str(context["emp_type"].pk), "joining_date": "2026-01-15",
+                "user": str(doctor.user_id), "doctor_profile_id": str(doctor.pk)}
+    url = "/api/v1/hr/employees/"
+    created = client.post(url, employee, format="json")
+    assert created.status_code == 201, created.content
+    doctor.refresh_from_db()
+    pk = created.json()["data"]["id"]
+    assert str(doctor.employee_id) == pk
+    details = f"{url}{pk}/"
+    mismatch = client.patch(details, {"user": str(context["hr_user"].pk)}, format="json")
+    assert mismatch.status_code == 400
+    assert Employee.objects.get(pk=pk).user_id == doctor.user_id
+    other = HospitalProfile.objects.create(hospital_code="SYN-OTHER", hospital_name="Synthetic")
+    foreign = Department.objects.create(hospital=other, code="SYN-OPD", name="Other")
+    profile = DoctorProfile.objects.create(
+        user=context["limited_user"], department=foreign, registration_number="SYN-FOREIGN",
+    )
+    denied = client.patch(details, {"user": None, "doctor_profile_id": str(profile.pk)}, format="json")
+    assert denied.status_code == 400
+    assert Employee.objects.get(pk=pk).doctor_profile_id == doctor.pk
+    from types import SimpleNamespace
+
+    from .services import transition_employee_lifecycle, update_employee
+
+    request = SimpleNamespace(user=context["hr_user"])
+    original = Employee.objects.get(pk=pk)
+    events = EmployeeLifecycleEvent.objects.filter(employee_id=pk)
+    before = events.count()
+    with pytest.raises(ValidationError, match="cannot change the hospital"):
+        transition_employee_lifecycle(request=request, employee=original,
+                                      event_type=LifecycleEventType.DEPARTMENT_TRANSFER,
+                                      effective_date=date(2026, 2, 1), to_department=foreign)
+    with pytest.raises(ValidationError):
+        update_employee(request=request, employee=original, validated_data={"department": foreign, "user": None})
+    original.refresh_from_db()
+    assert original.department_id == dept.pk
+    assert events.count() == before
+    assert client.patch(details, {"doctor_profile_id": None}, format="json").status_code == 200
+    doctor.refresh_from_db()
+    assert doctor.employee_id is None

@@ -183,18 +183,75 @@ def patient_capacity(invoice):
     return Decimal(split["patient_due"])
 
 
-def payer_note_balance(invoice, claim):
+def payer_balances(claims):
+    """Apply reviewed corrections once per active balance entry, without rewriting claim approvals."""
+    from apps.billing.entries import event_id
     from apps.integration.models import IntegrationOutbox
+    from apps.payments.models import InvoiceBalanceEntry
 
-    balance = claim.receivable_amount
-    events = IntegrationOutbox.objects.filter(event_type="billing.balance.approved.v1",
-        payload__hospital_id=str(invoice.hospital_id), payload__invoice_id=str(invoice.pk),
-        payload__tax_allocation__payer__claim=str(claim.pk))
-    for event in events:
-        payload = event.payload
-        target = payload["tax_allocation"]["payer"]
-        if target["version"] != claim.version:
-            return None
-        sign = 1 if target["kind"] == "debit" else -1
-        balance += Decimal(payload["amount"]) * sign * (-1 if payload["kind"] == "reversal" else 1)
-    return balance
+    from .models import InsuranceClaim
+
+    balances = {claim.pk: claim.receivable_amount for claim in claims}
+    opened = {claim.pk: claim for claim in claims if claim.status == "approved"}
+    if not opened:
+        return balances
+    active = InvoiceBalanceEntry.objects.filter(
+        invoice_id__in={c.invoice_id for c in opened.values()}, decision="approved",
+        kind__in=("credit", "debit"),
+    ).exclude(pk__in=InvoiceBalanceEntry.objects.filter(
+        decision="approved", kind="reversal", original_id__isnull=False,
+        invoice_id__in={c.invoice_id for c in opened.values()},
+    ).values("original_id"))
+    entries = {row.pk: row for row in active}
+    if not entries:
+        return balances
+    events = IntegrationOutbox.objects.filter(
+        aggregate_type="billing_balance_entry", aggregate_id__in=entries,
+        event_type="billing.balance.approved.v1",
+    )
+    evidence = {event.event_id: event.payload for event in events}
+    by_invoice = {}
+    for claim in opened.values():
+        by_invoice.setdefault(claim.invoice_id, []).append(claim)
+    for row in entries.values():
+        payload = evidence.get(event_id(row.pk)) or {}
+        allocation = payload.get("tax_allocation")
+        for claim in by_invoice[row.invoice_id]:
+            if (row.hospital_id != claim.hospital_id or not isinstance(allocation, dict)
+                    or payload.get("hospital_id") != str(claim.hospital_id)
+                    or payload.get("invoice_id") != str(row.invoice_id)
+                    or payload.get("entry_id") != str(row.pk) or payload.get("kind") != row.kind
+                    or payload.get("amount") != str(row.amount)):
+                balances[claim.pk] = None
+                continue
+            target = allocation.get("payer")
+            if target is None or balances[claim.pk] is None:
+                continue
+            if not isinstance(target, dict):
+                balances[claim.pk] = None
+                continue
+            if target.get("claim") != str(claim.pk):
+                continue
+            source = "FR-INS" if isinstance(claim, InsuranceClaim) else "FR-GOV"
+            if (target.get("source") != source or target.get("kind") != row.kind
+                    or not isinstance(target.get("authorization"), str) or not target["authorization"].strip()
+                    or type(target.get("version")) is not int or target["version"] != claim.version):
+                balances[claim.pk] = None
+                continue
+            balances[claim.pk] += row.amount if row.kind == "debit" else -row.amount
+    return balances
+
+
+def report_balances(claims):
+    amounts = payer_balances(claims)
+    if any(value is None or value < 0 for value in amounts.values()):
+        raise NextCareApiError(code="PAYER_ADJUSTMENT_REVIEW", status_code=409,
+                               message="Reconcile payer corrections before reporting receivables.")
+    return amounts
+
+
+def payer_note_balance(invoice, claim):
+    if (invoice.pk != claim.invoice_id or invoice.patient_id != claim.patient_id
+            or invoice.hospital_id != claim.hospital_id):
+        return None
+    return payer_balances([claim])[claim.pk]

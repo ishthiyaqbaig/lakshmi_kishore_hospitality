@@ -936,7 +936,7 @@ def test_gov_scheme_reuse_package_limits_beneficiary_verification_and_ipd_sync()
 
 
 @pytest.mark.django_db
-def test_gov_claim_lifecycle_documents_contribution_settlement_reconcile_and_utilization():
+def test_gov_claim_lifecycle_documents_contribution_settlement_reconcile_and_utilization(settings):
     env = _setup_gov_env()
     _, adm, inv, cnote, mrd = _create_admission_and_invoice(
         env, patient=env["patient_1"], net_amount=Decimal("5000.00")
@@ -1013,6 +1013,18 @@ def test_gov_claim_lifecycle_documents_contribution_settlement_reconcile_and_uti
     assert ext_doc.status_code == 424, _err_ctx(ext_doc)
     assert ext_doc.data["error"]["code"] == "DOCUMENT_SERVICE_UNAVAILABLE"
 
+    attachment_url = f"/api/v1/government-schemes/claims/{claim_id}/documents/"
+    attachment_key = f"synthetic-attachment-{uuid.uuid4()}"
+    attachment = {"document_category": "discharge_summary", "title": "Synthetic replay",
+                  "file_name": "original.pdf", "mime_type": "application/pdf",
+                  "emr_clinical_note_id": str(cnote.id)}
+    for filename, allowed in (("original.pdf", (201,)), ("original.pdf", (200, 201)), ("changed.pdf", (409,))):
+        response = env["bil_client"].post(
+            attachment_url, {**attachment, "file_name": filename}, format="json",
+            HTTP_IDEMPOTENCY_KEY=attachment_key,
+        )
+        assert response.status_code in allowed, _err_ctx(response)
+
     assert (
         env["bil_client"]
         .post(
@@ -1079,6 +1091,10 @@ def test_gov_claim_lifecycle_documents_contribution_settlement_reconcile_and_uti
     assert app_res.status_code == 200, _err_ctx(app_res)
     assert _data(app_res)["review_origin"] == "local_hospital_review_only"
 
+    from apps.billing.test_governed_adjustments import exercise_payer_correction
+
+    exercise_payer_correction(env, settings, GovSchemeClaim.objects.get(pk=claim_id), "FR-GOV")
+
     # Patient contribution through FR-PAY
     contrib_res = env["bil_client"].post(
         f"/api/v1/government-schemes/claims/{claim_id}/collect-contribution/",
@@ -1142,6 +1158,13 @@ def test_gov_claim_lifecycle_documents_contribution_settlement_reconcile_and_uti
     assert rec_data["tds_or_deduction_amount"] == "200.00"
     assert rec_data["residual_unreconciled_balance"] == "0.00"
     assert rec_data["reconciliation_status"] == "reconciled"
+    assert rec_data["invoice_balance_due"] == "0.00"
+    from unittest.mock import patch
+
+    with patch("apps.government_schemes.services.settled_invoice_credit", return_value=Decimal("4500.01")):
+        mismatch = _data(env["bil_client"].get(f"/api/v1/government-schemes/claims/{claim_id}/reconcile/"))
+        assert mismatch["reconciliation_status"] == "balance_mismatch"
+        assert mismatch["residual_unreconciled_balance"] == "-0.01"
 
     util_res = env["fin_client"].get("/api/v1/government-schemes/utilization/")
     assert util_res.status_code == 200, _err_ctx(util_res)

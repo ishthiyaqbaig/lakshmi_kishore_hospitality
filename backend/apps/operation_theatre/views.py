@@ -123,6 +123,13 @@ class OtRoomCollectionView(APIView):
 class OtRoomDetailView(APIView):
     """Retrieve or update OT room metadata or operational status."""
 
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import OtRoom
+
+        return record_permission_department(request, OtRoom, self.kwargs.get("room_id"))
+
     permission_classes = [OtPortalPermission]
     permission_map = {
         "GET": [("FR-OT", "room", PermissionAction.VIEW)],
@@ -175,6 +182,13 @@ class OtRoomDetailView(APIView):
 
 class OtRoomMarkCleanedView(APIView):
     """Mark an OT room cleaned and certified ready for next surgical procedure."""
+
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import OtRoom
+
+        return record_permission_department(request, OtRoom, self.kwargs.get("room_id"))
 
     permission_classes = [OtPortalPermission]
     permission_map = {"POST": [("FR-OT", "room", PermissionAction.UPDATE)]}
@@ -260,6 +274,11 @@ class OtRoomHistoryCollectionView(APIView):
 class OtAvailabilityView(APIView):
     """Check OT room & primary surgeon/anaesthetist schedule conflicts before booking."""
 
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import assigned_list_department
+
+        return assigned_list_department(request)
+
     permission_classes = [OtPortalPermission]
     permission_map = {"GET": [("FR-OT", "surgery", PermissionAction.VIEW)]}
     allowed_workspaces_map = {"GET": OT_READ_WORKSPACES}
@@ -282,6 +301,19 @@ class OtAvailabilityView(APIView):
 
 class OtSurgeryCollectionView(APIView):
     """List OT surgery worklist or schedule a new surgery with conflict protection."""
+
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import OtRoom
+
+        if request.method in ("GET", "HEAD"):
+            from apps.iam.permissions import assigned_list_department
+
+            return assigned_list_department(request)
+        if request.method == "POST" and hasattr(request.data, "get"):
+            return record_permission_department(request, OtRoom, request.data.get("ot_room_id"))
+        return None
 
     permission_classes = [OtPortalPermission]
     permission_map = {
@@ -349,7 +381,16 @@ class OtSurgeryCollectionView(APIView):
         return api_success(data, request=request, status=status_code)
 
 
-class OtSurgeryDetailView(APIView):
+class _ScopedSurgeryView(APIView):
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import OtSurgery
+
+        return record_permission_department(request, OtSurgery, self.kwargs.get("surgery_id"))
+
+
+class OtSurgeryDetailView(_ScopedSurgeryView):
     """Retrieve complete OT surgical case details."""
 
     permission_classes = [OtPortalPermission]
@@ -371,7 +412,7 @@ class OtSurgeryDetailView(APIView):
         return api_success(OtSurgeryDetailSerializer(surgery).data, request=request)
 
 
-class OtSurgeryVerifyConsentView(APIView):
+class OtSurgeryVerifyConsentView(_ScopedSurgeryView):
     """Verify valid, non-withdrawn PatientConsent for surgical procedure."""
 
     permission_classes = [OtPortalPermission]
@@ -394,7 +435,7 @@ class OtSurgeryVerifyConsentView(APIView):
         )
 
 
-class OtPreopAssessmentView(APIView):
+class OtPreopAssessmentView(_ScopedSurgeryView):
     """Retrieve or record pre-operative fitness & allergy assessment."""
 
     permission_classes = [OtPortalPermission]
@@ -444,7 +485,7 @@ class OtPreopAssessmentView(APIView):
         )
 
 
-class OtSterileBatchVerifyView(APIView):
+class OtSterileBatchVerifyView(_ScopedSurgeryView):
     """Validate CSSD sterile instrument batch (fails closed without approved contract)."""
 
     permission_classes = [OtPortalPermission]
@@ -468,7 +509,7 @@ class OtSterileBatchVerifyView(APIView):
         )
 
 
-class OtSafetyChecklistView(APIView):
+class OtSafetyChecklistView(_ScopedSurgeryView):
     """Retrieve or update WHO Surgical Safety Checklist (Sign-In, Time-Out, Sign-Out)."""
 
     permission_classes = [OtPortalPermission]
@@ -517,7 +558,7 @@ class OtSafetyChecklistView(APIView):
         )
 
 
-class OtSurgeryStartView(APIView):
+class OtSurgeryStartView(_ScopedSurgeryView):
     """Start surgery and transition OT room to IN_USE after passing all mandatory safety gates."""
 
     permission_classes = [OtPortalPermission]
@@ -548,7 +589,7 @@ class OtSurgeryStartView(APIView):
         return api_success(data, request=request, status=status_code)
 
 
-class OtAnaesthesiaView(APIView):
+class OtAnaesthesiaView(_ScopedSurgeryView):
     """Retrieve or record intraoperative anaesthesia record (R-03 / R-01)."""
 
     permission_classes = [OtPortalPermission]
@@ -597,7 +638,7 @@ class OtAnaesthesiaView(APIView):
         )
 
 
-class OtOperativeNoteView(APIView):
+class OtOperativeNoteView(_ScopedSurgeryView):
     """Retrieve or author finalized operative note synced to EMR and IPD."""
 
     permission_classes = [OtPortalPermission]
@@ -644,7 +685,7 @@ class OtOperativeNoteView(APIView):
         )
 
 
-class OtConsumableView(APIView):
+class OtConsumableView(_ScopedSurgeryView):
     """Record inventory-verified surgical consumable usage."""
 
     permission_classes = [OtPortalPermission]
@@ -673,7 +714,7 @@ class OtConsumableView(APIView):
         )
 
 
-class OtChargeView(APIView):
+class OtChargeView(_ScopedSurgeryView):
     """Idempotently post approved OT service/procedure billing charge."""
 
     permission_classes = [OtPortalPermission]
@@ -707,7 +748,7 @@ class OtChargeView(APIView):
         return api_success(data, request=request, status=status_code)
 
 
-class OtSurgeryCompleteView(APIView):
+class OtSurgeryCompleteView(_ScopedSurgeryView):
     """Complete OT procedure after WHO Sign-Out, mark OT room cleaning_required, and move to PACU."""
 
     permission_classes = [OtPortalPermission]
@@ -741,7 +782,7 @@ class OtSurgeryCompleteView(APIView):
         return api_success(data, request=request, status=status_code)
 
 
-class OtRecoveryView(APIView):
+class OtRecoveryView(_ScopedSurgeryView):
     """Retrieve or update Post-Anaesthesia Care Unit (PACU) recovery monitoring."""
 
     permission_classes = [OtPortalPermission]
@@ -789,7 +830,7 @@ class OtRecoveryView(APIView):
         )
 
 
-class OtRecoveryDischargeView(APIView):
+class OtRecoveryDischargeView(_ScopedSurgeryView):
     """Discharge patient from PACU recovery to IPD ward / day-care (ICU handoff deferred)."""
 
     permission_classes = [OtPortalPermission]
@@ -812,7 +853,7 @@ class OtRecoveryDischargeView(APIView):
         )
 
 
-class OtSurgeryCancelView(APIView):
+class OtSurgeryCancelView(_ScopedSurgeryView):
     """Cancel a scheduled/pre-op surgery and free the theatre/surgeon exclusion slot."""
 
     permission_classes = [OtPortalPermission]
@@ -846,7 +887,7 @@ class OtSurgeryCancelView(APIView):
         return api_success(data, request=request, status=status_code)
 
 
-class OtSurgeryRescheduleView(APIView):
+class OtSurgeryRescheduleView(_ScopedSurgeryView):
     """Reschedule OT surgery room/time with PostgreSQL conflict validation."""
 
     permission_classes = [OtPortalPermission]
@@ -880,7 +921,7 @@ class OtSurgeryRescheduleView(APIView):
         return api_success(data, request=request, status=status_code)
 
 
-class OtSurgeryReassignView(APIView):
+class OtSurgeryReassignView(_ScopedSurgeryView):
     """Reassign primary surgeon, anaesthetist, or OT team members with conflict validation."""
 
     permission_classes = [OtPortalPermission]

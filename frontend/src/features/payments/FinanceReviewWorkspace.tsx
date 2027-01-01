@@ -529,6 +529,12 @@ export function FinanceReviewWorkspace({ section, allowed }: Props) {
                     : "Inactive version ") + row.version,
               )}
             </strong>
+            {section === "Expense Settlements" && row.can_refresh === true &&
+              allowed("expense_payout","release") && allowed("journal_entry","view") &&
+              <button type="button" disabled={busy} className={button}
+                onClick={() => void send(path, {expense_id:row.expense_id, previous_attempt:row.id})}>
+                {row.status === "failed" ? "Check for a later verified attempt" : "Refresh bank evidence"}
+              </button>}
             {integrations && <p>{String(row.classification)} / {String(row.source ?? "")} / {String(row.categories ?? "")}</p>}
             {integrations && allowed("journal_entry", "release") && !!row.revision && row.classification !== "Matched" &&
               <form className="flex flex-wrap gap-2" onSubmit={event => {

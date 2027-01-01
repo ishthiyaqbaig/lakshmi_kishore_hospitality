@@ -432,9 +432,10 @@ class EmployeeDeductionAdvance(DecoupledAuditableModel):
 
 
 class PayrollPeriod(DecoupledAuditableModel):
-    """Monthly or configurable payroll period lifecycle."""
+    """Null hospital denotes legacy periods requiring ownership review."""
 
-    code = models.CharField(max_length=30, unique=True)
+    hospital = models.ForeignKey("administration.HospitalProfile", on_delete=models.PROTECT, null=True, blank=True)
+    code = models.CharField(max_length=30)
     name = models.CharField(max_length=120)
     period_year = models.PositiveIntegerField(db_index=True)
     period_month = models.PositiveSmallIntegerField(db_index=True)
@@ -457,9 +458,10 @@ class PayrollPeriod(DecoupledAuditableModel):
         ordering = ["-period_year", "-period_month"]
         constraints = [
             models.UniqueConstraint(
-                fields=["period_year", "period_month"],
-                name="uq_prl_period_year_month",
-            )
+                fields=["hospital", "period_year", "period_month"],
+                name="uq_prl_hospital_month",
+            ),
+            models.UniqueConstraint(fields=["hospital", "code"], name="uq_prl_hospital_period_code"),
         ]
 
     def clean(self):
@@ -566,6 +568,12 @@ class PayrollEmployeeRecord(BaseUUIDModel):
     night_shifts_count = models.PositiveSmallIntegerField(default=0)
 
     attendance_snapshot = models.JSONField(default=dict)
+
+    @property
+    def recorded_department_name(self):
+        # Older records lack evidence of the department at calculation time.
+        return self.attendance_snapshot.get("department_name", "")
+
     leave_snapshot = models.JSONField(default=dict)
     validation_flags = models.JSONField(default=list)
     has_blocking_flags = models.BooleanField(default=False, db_index=True)

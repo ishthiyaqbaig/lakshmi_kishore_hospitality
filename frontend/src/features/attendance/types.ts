@@ -108,6 +108,7 @@ export interface AttendanceReportRow {
   total_days: number;
   present_days: number;
   late_days: number;
+  early_departure_days?: number;
   half_days: number;
   absent_days: number;
   on_leave_days: number;

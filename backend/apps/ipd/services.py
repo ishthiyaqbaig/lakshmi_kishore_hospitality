@@ -33,6 +33,7 @@ from apps.common.idempotency import (
 )
 from apps.common.realtime import emit_workspace_event, validate_realtime_envelope
 from apps.iam.models import PermissionAction, ScopeType, User, WorkspaceGrant
+from apps.iam.permissions import assigned_list_department
 from apps.iam.services import active_grants_for_user, has_scoped_permission
 from apps.integration.models import IntegrationOutbox
 from apps.integration.services import schedule_outbox_dispatch
@@ -482,7 +483,7 @@ def list_admissions(
     ctx = resolve_ipd_actor_context(
         request,
         required_permissions=[("FR-IPD", "admission", PermissionAction.VIEW)],
-        target_department_id=target_dept_uuid,
+        target_department_id=target_dept_uuid or assigned_list_department(request),
     )
     qs = _admission_prefetched_qs(ctx.hospital.id)
     if not ctx.is_hospital_scoped and ctx.department_id is not None:
@@ -510,6 +511,7 @@ def list_admission_recommendations(request, *, status_filter: str | None = None)
     ctx = resolve_ipd_actor_context(
         request,
         required_permissions=[("FR-IPD", "admission", PermissionAction.VIEW)],
+        target_department_id=assigned_list_department(request),
         audit_resource_type="OpdAdmissionRecommendation",
     )
     qs = OpdAdmissionRecommendation.objects.select_related(

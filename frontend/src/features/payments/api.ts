@@ -1,6 +1,6 @@
 import { apiRequest } from "@/lib/api/client";
 
-export type PaymentMethod = "cash" | "card" | "upi";
+export type PaymentMethod = "cash" | "card" | "upi" | "bank_transfer" | "cheque";
 export type PaymentStatus =
   | "completed"
   | "pending"
@@ -96,16 +96,22 @@ export interface CollectionsSummary {
     cash: MethodCollectionTotal;
     card: MethodCollectionTotal;
     upi: MethodCollectionTotal;
+    bank_transfer?: MethodCollectionTotal;
+    cheque?: MethodCollectionTotal;
   };
   refund_methods: {
     cash: MethodCollectionTotal;
     card: MethodCollectionTotal;
     upi: MethodCollectionTotal;
+    bank_transfer?: MethodCollectionTotal;
+    cheque?: MethodCollectionTotal;
   };
   net_methods: {
     cash: MethodCollectionTotal;
     card: MethodCollectionTotal;
     upi: MethodCollectionTotal;
+    bank_transfer?: MethodCollectionTotal;
+    cheque?: MethodCollectionTotal;
   };
   refund_adjusted: boolean;
   note: string;
@@ -342,4 +348,19 @@ export async function downloadRefundAcknowledgementPdf(
     `/payments/refunds/${refundId}/acknowledgement/pdf/${qs}`,
     "refund acknowledgement PDF",
   );
+}
+
+export async function recordSplitPayment(
+  invoice_id: string, tenders: Omit<Parameters<typeof recordPayment>[0], "invoice_id">[], key: string,
+): Promise<PaymentRecord[]> {
+  return (await apiRequest<PaymentRecord[]>("/payments/split/", {
+    method: "POST", headers: { "Idempotency-Key": key },
+    body: JSON.stringify({invoice_id, tenders}),
+  })).data;
+}
+
+export async function reversePayment(id: string, reason: string) {
+  return (await apiRequest<PaymentRecord>(`/payments/${id}/reverse/`, {
+    method: "POST", body: JSON.stringify({reason}),
+  })).data;
 }

@@ -13,8 +13,8 @@ from zoneinfo import ZoneInfo
 from django.apps import apps as django_apps
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Avg, Count, DecimalField, Q, Sum
-from django.db.models.functions import Coalesce
+from django.db.models import Avg, Count, DecimalField, F, Q, Sum
+from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
@@ -56,7 +56,8 @@ from apps.government_schemes.models import (
     GovSchemeSettlement,
     GovSettlementFinancePostingStatus,
 )
-from apps.iam.models import PermissionAction, RolePermission, ScopeType, User
+from apps.iam.models import PermissionAction, ScopeType, User
+from apps.iam.role_policy import grant_bindings
 from apps.iam.services import active_grants_for_user, has_scoped_permission
 from apps.insurance.models import (
     ClaimStatus,
@@ -264,13 +265,7 @@ def resolve_reporting_actor_context(
     # another. The actor is hospital-wide only when every requested permission
     # explicitly carries hospital scope.
     is_hospital_scoped = bool(required_permissions) and all(
-        RolePermission.objects.filter(
-            role_id=role.id,
-            permission__module_code=module_code,
-            permission__resource_code=resource_code,
-            permission__action=action,
-            scope_type=ScopeType.HOSPITAL,
-        ).exists()
+        _hospital_binding(grant, (module_code, resource_code, action))
         for module_code, resource_code, action in required_permissions
     )
 
@@ -314,7 +309,19 @@ def resolve_reporting_actor_context(
     )
 
 
+def _hospital_binding(grant, perm):
+    return any(
+        binding.scope_type == ScopeType.HOSPITAL
+        for binding in grant_bindings(
+            grant, module_code=perm[0], resource_code=perm[1], action=perm[2]
+        )
+    )
+
+
 def _has_rpt_perm(actor: ReportingActorContext, perm: tuple[str, str, str]) -> bool:
+    # Dashboard access cannot broaden a section's own grant.
+    if actor.is_hospital_scoped and not _hospital_binding(actor.grant, perm):
+        return False
     return has_scoped_permission(
         actor.user,
         actor.grant,
@@ -688,8 +695,17 @@ def build_patient_volume_report(
         er_qs = er_qs.filter(attending_doctor=doctor)
         appt_visited_qs = appt_visited_qs.filter(doctor=doctor)
 
-    opd_enc_count = enc_qs.count()
-    er_visit_count = er_qs.count()
+    def daily_counts(rows, timestamp):
+        return dict(
+            rows.annotate(visit_day=TruncDate(timestamp, tzinfo=IST_ZONE))
+            .values("visit_day").annotate(visits=Count("pk")).order_by("visit_day")
+            .values_list("visit_day", "visits")
+        )
+
+    opd_by_day = daily_counts(enc_qs, "created_at")
+    er_by_day = daily_counts(er_qs, "arrived_at")
+    opd_enc_count = sum(opd_by_day.values())
+    er_visit_count = sum(er_by_day.values())
 
     data = _base_meta(
         report_key=ReportKey.PATIENT_VOLUMES,
@@ -699,35 +715,48 @@ def build_patient_volume_report(
         end_date=end_date,
         doctor=doctor,
     )
-    data["registrations"] = {
-        "scope_level": "hospital",
-        "department_filter_note": (
-            "Patient registrations are hospital-level master records; visit counts below are filtered by the requested department."
-            if department is not None
-            else None
-        ),
-        "new_active_registrations": pat_window.count(),
-        "merged_duplicates_excluded": merged_excluded,
-        "verified_identity_registrations": pat_window.filter(
-            identity_status=IdentityStatus.VERIFIED
-        ).count(),
-        "assisted_registrations": pat_window.filter(
-            is_assisted_registration=True
-        ).count(),
-        "by_patient_type": {
-            "regular": pat_window.filter(patient_type="regular").count(),
-            "temporary": pat_window.filter(patient_type="temporary").count(),
-        },
-        "by_registration_source": dict(
-            sorted(
-                (r["registration_source"], int(r["c"]))
-                for r in pat_window.values("registration_source").annotate(c=Count("id"))
-            )
-        ),
-        "cumulative_active_patients": pat_base.exclude(
-            identity_status=IdentityStatus.MERGED
-        ).count(),
-    }
+    if actor.is_hospital_scoped:
+        data["registrations"] = {
+            "scope_level": "hospital",
+            "department_filter_note": (
+                "Patient registrations are hospital-level master records; visit counts below are filtered by the requested department."
+                if department is not None
+                else None
+            ),
+            "new_active_registrations": pat_window.count(),
+            "merged_duplicates_excluded": merged_excluded,
+            "verified_identity_registrations": pat_window.filter(
+                identity_status=IdentityStatus.VERIFIED
+            ).count(),
+            "assisted_registrations": pat_window.filter(
+                is_assisted_registration=True
+            ).count(),
+            "by_patient_type": {
+                "regular": pat_window.filter(patient_type="regular").count(),
+                "temporary": pat_window.filter(patient_type="temporary").count(),
+            },
+            "by_registration_source": dict(
+                sorted(
+                    (r["registration_source"], int(r["c"]))
+                    for r in pat_window.values("registration_source").annotate(c=Count("id"))
+                )
+            ),
+            "cumulative_active_patients": pat_base.exclude(
+                identity_status=IdentityStatus.MERGED
+            ).count(),
+        }
+    else:
+        data["registrations"] = {"scope_level": "hospital", "available": False}
+
+    data["daily_visits"] = [
+        {
+            "date": day.isoformat(),
+            "opd_encounters": opd_by_day.get(day, 0),
+            "emergency_visits": er_by_day.get(day, 0),
+            "combined_visits": opd_by_day.get(day, 0) + er_by_day.get(day, 0),
+        }
+        for day in (start_date + timedelta(days=i) for i in range((end_date - start_date).days + 1))
+    ]
     data["visit_volumes"] = {
         "opd_encounters": opd_enc_count,
         "opd_visit_types": {
@@ -1394,6 +1423,7 @@ def build_pharmacy_stock_report(
         from apps.inventory.models import StockMovement, StockMovementType
 
         dispensed_item_ids = StockMovement.objects.filter(
+            store__hospital=actor.hospital,
             source_module="FR-PHM",
             movement_type=StockMovementType.ISSUE,
             reference_type="Dispensation",
@@ -1446,6 +1476,7 @@ def build_pharmacy_stock_report(
         "top_prescribed_medicines": top_medicines,
     }
     data["procurement_summary"] = procurement
+    stock = stock or {}
     data["stock_and_dispensing_metrics"] = {
         "status": "complete" if stock and dispensed_prescriptions_count is not None else "partial" if stock else "unavailable",
         "as_of_date": stock.get("as_of_date"),
@@ -1468,6 +1499,47 @@ def build_pharmacy_stock_report(
 # ---------------------------------------------------------------------------
 
 
+def pharmacy_return_summary(hospital_id, pharmacy_lines, returns):
+    """Count only a single active credit matching the exact invoice line and returned issue."""
+    from apps.integration.models import IntegrationOutbox
+    from apps.inventory.models import ReturnSource
+    from apps.payments.models import InvoiceBalanceEntry
+
+    physical = dict(returns.filter(return_source=ReturnSource.PHARMACY).values_list(
+        "return_number", "original_movement_id"))
+    summary = {"return_records_to_date": len(physical), "credited_returns": 0,
+               "returns_pending_review": len(physical), "approved_return_credits_inr": "0.00"}
+    if not physical:
+        return summary
+    lines = {(str(inv), str(pk)): movement for inv, pk, movement in pharmacy_lines.filter(
+        charge_request__source_record_id__in=physical.values()
+    ).values_list("invoice_id", "pk", "charge_request__source_record_id")}
+    approved = InvoiceBalanceEntry.objects.filter(hospital_id=hospital_id, decision="approved")
+    active = approved.filter(kind="credit", invoice_id__in=pharmacy_lines.values("invoice_id")).exclude(
+        pk__in=approved.filter(kind="reversal", original_id__isnull=False).values("original_id"))
+    entries = {key: (str(inv), amount) for key, inv, amount in active.values_list("pk", "invoice_id", "amount")}
+    events = IntegrationOutbox.objects.filter(
+        aggregate_type="billing_balance_entry", aggregate_id__in=entries, event_type="billing.balance.approved.v1",
+        payload__hospital_id=str(hospital_id), payload__kind="credit", payload__currency="INR",
+        payload__tax_allocation__cause="return",
+    )
+    credits = {}
+    for key, payload in events.values_list("aggregate_id", "payload").iterator():
+        allocation = payload["tax_allocation"]
+        ref = allocation.get("return_reference")
+        inv, amount = entries[key]
+        if not isinstance(ref, str) or ref not in physical:
+            continue
+        matched = (payload.get("invoice_id") == inv and payload.get("entry_id") == str(key)
+                   and payload.get("amount") == str(amount)
+                   and lines.get((inv, str(allocation.get("line_id")))) == physical[ref])
+        credits[ref] = amount if matched and ref not in credits else None
+    reconciled = [amount for amount in credits.values() if amount is not None]
+    summary.update(credited_returns=len(reconciled), returns_pending_review=len(physical) - len(reconciled),
+                   approved_return_credits_inr=_q2(sum(reconciled, ZERO_INR)))
+    return summary
+
+
 def build_financial_summary_report(
     actor: ReportingActorContext,
     *,
@@ -1480,6 +1552,12 @@ def build_financial_summary_report(
 ) -> dict[str, Any]:
     out_field = DecimalField(max_digits=14, decimal_places=2)
     hosp_patient_ids = Patient.objects.filter(hospital=actor.hospital).values("id")
+
+    # A multi-department invoice has no authoritative department allocation
+    # for receipts, refunds or third-party liabilities. Never expose those
+    # hospital totals via a department-only report or export permission.
+    if not actor.is_hospital_scoped:
+        raise PermissionDenied("Hospital scope is required for consolidated financial totals.")
 
     active_billed_statuses = [
         InvoiceStatus.FINAL,
@@ -1530,6 +1608,29 @@ def build_financial_summary_report(
     )
     if department is not None:
         inv_items_qs = inv_items_qs.filter(service__department=department)
+    # Use the same finalized invoice cohort as revenue. Never infer sales from
+    # inventory costs or subtract physical returns without an approved credit.
+    from apps.inventory.models import StockMovement, StockMovementType, StockReturn
+
+    issues = StockMovement.objects.filter(
+        store__hospital=actor.hospital, source_module="FR-PHM",
+        movement_type=StockMovementType.ISSUE, reference_type="Dispensation",
+    ).filter(Q(hospital=actor.hospital) | Q(hospital__isnull=True))
+    pharmacy_lines = inv_items_qs.filter(
+        invoice__hospital=actor.hospital, invoice__currency="INR",
+        charge_request__hospital=actor.hospital, charge_request__source_module="FR-PHM",
+        charge_request__patient_id=F("invoice__patient_id"), charge_request__is_reversed=False,
+        charge_request__status=BillingChargeStatus.INVOICED,
+    )
+    stock_link = Q(charge_request__source_record_id__in=issues.values("pk"))
+    sales = pharmacy_lines.aggregate(
+        lines=Count("pk"), matched=Count("pk", filter=stock_link),
+        billed=Sum("net_amount"), linked=Sum("net_amount", filter=stock_link),
+    )
+    returns = StockReturn.objects.filter(
+        store__hospital=actor.hospital, original_movement__in=issues,
+        original_movement_id__in=pharmacy_lines.values("charge_request__source_record_id"),
+    ).filter(Q(hospital=actor.hospital) | Q(hospital__isnull=True))
     dept_item_breakdown = [
         {
             "department_id": str(r["service__department_id"])
@@ -1708,16 +1809,12 @@ def build_financial_summary_report(
     gov_open_claims_qs = GovSchemeClaim.objects.filter(
         hospital=actor.hospital, receivable_amount__gt=ZERO_INR
     )
-    ins_receivable_total = Decimal(
-        ins_open_claims_qs.aggregate(
-            s=Coalesce(Sum("receivable_amount"), ZERO_INR, output_field=out_field)
-        )["s"]
-    ).quantize(Decimal("0.01"))
-    gov_receivable_total = Decimal(
-        gov_open_claims_qs.aggregate(
-            s=Coalesce(Sum("receivable_amount"), ZERO_INR, output_field=out_field)
-        )["s"]
-    ).quantize(Decimal("0.01"))
+    from apps.insurance.contracts import report_balances
+
+    ins_corrected = report_balances(ins_open_claims_qs)
+    gov_corrected = report_balances(gov_open_claims_qs)
+    ins_receivable_total = sum(ins_corrected.values(), ZERO_INR)
+    gov_receivable_total = sum(gov_corrected.values(), ZERO_INR)
 
     ins_covered_by_inv: dict[uuid.UUID, Decimal] = {}
     ins_settled_by_inv: dict[uuid.UUID, Decimal] = {}
@@ -1746,7 +1843,7 @@ def build_financial_summary_report(
             )
             ins_covered_by_inv[clm.invoice_id] = (
                 ins_covered_by_inv.get(clm.invoice_id, ZERO_INR)
-                + clm.receivable_amount
+                + ins_corrected.get(clm.pk, clm.receivable_amount)
                 + settled_tds
             )
 
@@ -1777,7 +1874,7 @@ def build_financial_summary_report(
             )
             gov_covered_by_inv[clm.invoice_id] = (
                 gov_covered_by_inv.get(clm.invoice_id, ZERO_INR)
-                + clm.receivable_amount
+                + gov_corrected.get(clm.pk, clm.receivable_amount)
                 + settled_tds
             )
 
@@ -1833,6 +1930,8 @@ def build_financial_summary_report(
             entry_date__gte=start_date,
             entry_date__lte=end_date,
         )
+        if department is not None:
+            je_qs = je_qs.filter(lines__cost_centre__department=department).distinct()
         posted_je_qs = je_qs.filter(status=JournalEntryStatus.POSTED)
         posted_lines_qs = JournalLine.objects.filter(
             entry__hospital=actor.hospital,
@@ -1842,6 +1941,36 @@ def build_financial_summary_report(
         )
         if department is not None:
             posted_lines_qs = posted_lines_qs.filter(cost_centre__department=department)
+
+        # Include posted history only. No inferred opening or carry-forward entries.
+        account_lines = JournalLine.objects.filter(
+            entry__hospital=actor.hospital, account__hospital=actor.hospital,
+            entry__status=JournalEntryStatus.POSTED, entry__entry_date__lte=end_date,
+        )
+        if department is not None:
+            account_lines = account_lines.filter(cost_centre__department=department)
+        before = Q(entry__entry_date__lt=start_date)
+        during = Q(entry__entry_date__gte=start_date)
+        rollforward = []
+        for row in account_lines.values(
+            "account_id", "account__code", "account__name", "account__account_type"
+        ).annotate(
+            prior_dr=Sum("debit", filter=before, default=ZERO_INR),
+            prior_cr=Sum("credit", filter=before, default=ZERO_INR),
+            movement_dr=Sum("debit", filter=during, default=ZERO_INR),
+            movement_cr=Sum("credit", filter=during, default=ZERO_INR),
+        ).order_by("account__code", "account_id"):
+            opening = row["prior_dr"] - row["prior_cr"]
+            closing = opening + row["movement_dr"] - row["movement_cr"]
+            rollforward.append({
+                "account_code": row["account__code"], "account_name": row["account__name"],
+                "account_type": row["account__account_type"],
+                "opening_debit_inr": _q2(max(opening, ZERO_INR)),
+                "opening_credit_inr": _q2(max(-opening, ZERO_INR)),
+                "debit_inr": _q2(row["movement_dr"]), "credit_inr": _q2(row["movement_cr"]),
+                "closing_debit_inr": _q2(max(closing, ZERO_INR)),
+                "closing_credit_inr": _q2(max(-closing, ZERO_INR)),
+            })
 
         tb_totals = posted_lines_qs.aggregate(
             debit_total=Coalesce(Sum("debit"), ZERO_INR, output_field=out_field),
@@ -1895,15 +2024,30 @@ def build_financial_summary_report(
         )
         tb_debit = Decimal(tb_totals["debit_total"]).quantize(Decimal("0.01"))
         tb_credit = Decimal(tb_totals["credit_total"]).quantize(Decimal("0.01"))
+        def column_total(key):
+            return sum((Decimal(line[key]) for line in rollforward), ZERO_INR)
+
         finance_ledger = {
             "source_status": ReportSourceStatus.PARTIAL,
+            "posted_account_balances": rollforward,
+            "account_reconciliation": {
+                "opening_debit_inr": _q2(column_total("opening_debit_inr")),
+                "opening_credit_inr": _q2(column_total("opening_credit_inr")),
+                "closing_debit_inr": _q2(column_total("closing_debit_inr")),
+                "closing_credit_inr": _q2(column_total("closing_credit_inr")),
+                "movement_matches_ledger": (
+                    column_total("debit_inr") == tb_debit and column_total("credit_inr") == tb_credit
+                ),
+                "basis": "Posted history only. Opening completeness requires independent confirmation.",
+            },
             "trial_balance": {
                 "posted_journal_count": posted_je_qs.count(),
                 "unposted_journal_count": je_qs.exclude(status=JournalEntryStatus.POSTED).count(),
                 "posted_line_count": int(tb_totals["line_count"]),
                 "posted_debit_total_inr": _q2(tb_debit),
                 "posted_credit_total_inr": _q2(tb_credit),
-                "is_balanced": tb_debit == tb_credit,
+                "is_balanced": tb_debit == tb_credit if department is None else None,
+                "balance_scope": "hospital" if department is None else "department_lines_only",
                 "by_account_type": by_acct_type,
             },
             "provisional_statements": {
@@ -1977,6 +2121,14 @@ def build_financial_summary_report(
         "discount_total_inr": _q2(rev_agg["discount"]),
         "tax_total_inr": _q2(rev_agg["tax"]),
         "net_billed_inr": _q2(rev_agg["net"]),
+        "pharmacy_sales": {
+            "basis": "Finalized pharmacy invoice lines before later notes. Returns are counts, not credits.",
+            "line_count": sales["lines"],
+            "billed_inr": _q2(sales["billed"] or ZERO_INR),
+            "dispense_linked_inr": _q2(sales["linked"] or ZERO_INR),
+            "unmatched_lines": sales["lines"] - sales["matched"],
+            **pharmacy_return_summary(actor.hospital.pk, pharmacy_lines, returns),
+        },
         "by_invoice_type": [
             {
                 "invoice_type": r["invoice_type"],
@@ -2414,7 +2566,7 @@ def build_role_scoped_dashboard(
             ),
         ),
         (
-            can_fin,
+            can_fin and actor.is_hospital_scoped,
             "financial_summary",
             lambda: build_financial_summary_report(
                 actor,
@@ -2694,15 +2846,19 @@ def _report_to_export_tables(
     if report_key == ReportKey.PATIENT_VOLUMES:
         reg = payload["registrations"]
         vis = payload["visit_volumes"]
+        registrations = [] if reg.get("available") is False else [
+            ["Current non-merged patients (hospital)", reg["cumulative_active_patients"]],
+            ["New Active Registrations (Hospital)", reg["new_active_registrations"]],
+            ["Merged Duplicates Excluded", reg["merged_duplicates_excluded"]],
+            ["Verified Identity Registrations", reg["verified_identity_registrations"]],
+            ["Assisted Registrations", reg["assisted_registrations"]],
+        ]
         sections.append(
             {
                 "title": "Patient Registrations & Visits",
                 "headers": ["Metric", "Value"],
                 "rows": [
-                    ["New Active Registrations (Hospital)", reg["new_active_registrations"]],
-                    ["Merged Duplicates Excluded", reg["merged_duplicates_excluded"]],
-                    ["Verified Identity Registrations", reg["verified_identity_registrations"]],
-                    ["Assisted Registrations", reg["assisted_registrations"]],
+                    *registrations,
                     ["OPD Encounters", vis["opd_encounters"]],
                     ["Emergency Visits", vis["emergency_visits"]],
                     ["Appointment Check-Ins/Completed", vis["appointment_checkins_and_completed"]],
@@ -2710,6 +2866,14 @@ def _report_to_export_tables(
                 ],
             }
         )
+        sections.append({
+            "title": "Daily visits (IST)",
+            "headers": ["Date", "OPD", "Emergency", "Combined"],
+            "rows": [
+                [r["date"], r["opd_encounters"], r["emergency_visits"], r["combined_visits"]]
+                for r in payload["daily_visits"]
+            ],
+        })
     elif report_key == ReportKey.CLINICAL_VOLUMES:
         opd, ipd, er = payload["opd"], payload["ipd"], payload["emergency"]
         sections.append(
@@ -2886,10 +3050,37 @@ def _report_to_export_tables(
                     ["Receivables", "Gov Scheme Receivables", format_inr(rcv["government_scheme_receivables_inr"])],
                     ["Receivables", "Unclaimed Patient Receivables", format_inr(rcv["unclaimed_patient_receivables_inr"])],
                     ["Receivables", "Net Total Receivables", format_inr(rcv["net_total_receivables_inr"])],
-                    ["Expenses", "Expenses Ledger", "UNAVAILABLE (FR-FIN / FR-PRO not installed)"],
+                    ["Expenses", "Posted net expense (INR)",
+                     payload["expenses"]["total_expenses_inr"] or payload["expenses"]["status"]],
                 ],
             }
         )
+        ledger = payload["finance_ledger"]
+        if "trial_balance" in ledger:
+            trial = ledger["trial_balance"]
+            statements = ledger["provisional_statements"]
+            sections.append({
+                "title": "Posted ledger and provisional results (INR)",
+                "headers": ["Measure", "Value"],
+                "rows": [
+                    ["Scope", trial["balance_scope"]],
+                    ["Posted debits", trial["posted_debit_total_inr"]],
+                    ["Posted credits", trial["posted_credit_total_inr"]],
+                    ["Posted revenue", statements["gl_revenue_net_inr"]],
+                    ["Posted expenses", statements["gl_expense_net_inr"]],
+                    ["Provisional surplus", statements["gl_provisional_surplus_inr"]],
+                    ["AR invoice amount (hospital)", ledger["accounts_receivable_subledger"]["total_amount_inr"]],
+                    ["AP invoice amount (hospital)", ledger["accounts_payable_subledger"]["total_amount_inr"]],
+                ],
+            })
+            sections.append({
+                "title": "Posted account movements (INR)",
+                "headers": ["Account", "Opening Dr", "Opening Cr", "Debit", "Credit", "Closing Dr", "Closing Cr"],
+                "rows": [[r["account_code"], r["opening_debit_inr"], r["opening_credit_inr"],
+                          r["debit_inr"], r["credit_inr"], r["closing_debit_inr"], r["closing_credit_inr"]]
+                         for r in ledger["posted_account_balances"]],
+            })
+            notes.extend([ledger["account_reconciliation"]["basis"], statements["limitation_note"]])
         if rev["department_billed_line_breakdown"]:
             sections.append(
                 {
@@ -4035,15 +4226,27 @@ def build_payroll_summary_report(
         PayrollEmployeeRecord,
         PayrollPayment,
         PayrollPaymentStatus,
+        PayrollRunStatus,
     )
 
     out_field = DecimalField(max_digits=14, decimal_places=2)
     rec_qs = PayrollEmployeeRecord.objects.filter(
+        period__hospital=actor.hospital,
+        payroll_run__period_id=F("period_id"),
+        payroll_run__status__in=(
+            PayrollRunStatus.APPROVED,
+            PayrollRunStatus.PARTIALLY_PAID,
+            PayrollRunStatus.PAID,
+            PayrollRunStatus.CLOSED,
+        ),
         employee__department__hospital=actor.hospital,
         period__start_date__lte=end_date,
         period__end_date__gte=start_date,
     )
     pay_qs = PayrollPayment.objects.filter(
+        payroll_record__period__hospital=actor.hospital,
+        payroll_run_id=F("payroll_record__payroll_run_id"),
+        payroll_record__payroll_run__period_id=F("payroll_record__period_id"),
         payroll_record__employee__department__hospital=actor.hospital,
         payment_date__range=(start_date, end_date),
         status=PayrollPaymentStatus.COMPLETED,
@@ -4470,17 +4673,8 @@ def build_source_reconciliation_report(
         start_dt=start_dt,
         end_dt=end_dt,
     )
-    fin_installed = django_apps.is_installed("apps.finance")
-    posted_journal_count = 0
-    if fin_installed:
-        from apps.finance.models import JournalEntry
-
-        posted_journal_count = JournalEntry.objects.filter(
-            hospital=actor.hospital,
-            status="posted",
-            entry_date__gte=start_date,
-            entry_date__lte=end_date,
-        ).count()
+    # Reuse exactly the same scope and totals as the financial summary.
+    trial = fin["finance_ledger"].get("trial_balance") or {}
 
     data = _base_meta(
         report_key=ReportKey.RECONCILIATION,
@@ -4497,9 +4691,16 @@ def build_source_reconciliation_report(
         "payments_net_collected_inr": fin["net_collections_inr"],
         "receivables_net_total_inr": fin["receivables"]["net_total_receivables_inr"],
         "pending_fr_fin_settlement_postings": fin["third_party_claim_settlements"]["pending_fr_fin_posting_count"],
-        "finance_posted_journals_in_period": posted_journal_count,
+        "finance_posted_journals_in_period": trial.get("posted_journal_count"),
+        "finance_posted_debits_inr": trial.get("posted_debit_total_inr"),
+        "finance_posted_credits_inr": trial.get("posted_credit_total_inr"),
+        "finance_balance_scope": trial.get("balance_scope", "unavailable"),
     }
     data["discrepancies"] = [
+        *(["Account movements differ from posted ledger totals."]
+          if fin["finance_ledger"].get("account_reconciliation", {}).get("movement_matches_ledger") is False else []),
+        *(["Posted hospital journal lines do not balance."] if trial.get("is_balanced") is False else []),
+        *(["Finance ledger unavailable."] if not trial else []),
         *(
             ["Pending INS/GOV claim settlements awaiting approved FR-FIN GL mappings."]
             if fin["third_party_claim_settlements"]["pending_fr_fin_posting_count"] > 0

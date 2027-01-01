@@ -425,6 +425,9 @@ class EmployeeListCreateView(APIView):
         _assert_scoped_reference(
             request, serializer.validated_data.get("designation"), resource_name="Designation"
         )
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("reporting_manager"), resource_name="Employee"
+        )
         emp = register_employee(request=request, validated_data=serializer.validated_data)
         return api_success(
             EmployeeDetailSerializer(
@@ -480,6 +483,9 @@ class EmployeeDetailPatchView(APIView):
         )
         _assert_scoped_reference(
             request, serializer.validated_data.get("designation"), resource_name="Designation"
+        )
+        _assert_scoped_reference(
+            request, serializer.validated_data.get("reporting_manager"), resource_name="Employee"
         )
         updated = update_employee(
             request=request, employee=emp, validated_data=serializer.validated_data
@@ -1005,9 +1011,21 @@ class EmployeeLeaveRecordListCreateView(APIView):
         emp = _get_or_404(request, Employee, employee_id, resource_name="Employee")
         qs = EmployeeLeaveRecord.objects.filter(employee=emp)
         qs = _scope_queryset(request, qs)
-        return paginate_queryset(
-            qs, request=request, serializer_class=EmployeeLeaveRecordSerializer
-        )
+        response = paginate_queryset(qs, request=request, serializer_class=EmployeeLeaveRecordSerializer)
+        decisions = {
+            action: has_scoped_permission(
+                request.user, request.active_grant, module_code="FR-HR", resource_code="leave_record",
+                action=action, department_id=emp.department_id,
+            ) for action in ("approve", "reject")
+        }
+        editors = {str(pk): uid for pk, uid in qs.values_list("pk", "updated_by_id")}
+        for row in response.data["data"]:
+            independent = (row["status"] == "recorded" and emp.user_id != request.user.pk
+                           and str(row["recorded_by_id"]) != str(request.user.pk)
+                           and editors.get(str(row["id"])) != request.user.pk)
+            for action, allowed in decisions.items():
+                row["can_" + action] = independent and allowed
+        return response
 
     @extend_schema(
         tags=["FR-HR"],
@@ -1180,7 +1198,7 @@ class EmployeeLeaveApproveView(APIView):
     allowed_workspaces = HR_WORKSPACES
     audit_module_code = "FR-HR"
     audit_resource_type = "EmployeeLeaveRecord"
-    permission_map = {"POST": [("FR-HR", "leave_record", PermissionAction.UPDATE)]}
+    permission_map = {"POST": [("FR-HR", "leave_record", PermissionAction.APPROVE)]}
 
     def post(self, request, pk):
         from .models import LeaveRecordStatus
@@ -1219,7 +1237,7 @@ class EmployeeLeaveRejectView(APIView):
     allowed_workspaces = HR_WORKSPACES
     audit_module_code = "FR-HR"
     audit_resource_type = "EmployeeLeaveRecord"
-    permission_map = {"POST": [("FR-HR", "leave_record", PermissionAction.UPDATE)]}
+    permission_map = {"POST": [("FR-HR", "leave_record", PermissionAction.REJECT)]}
 
     def post(self, request, pk):
         from .models import LeaveRecordStatus

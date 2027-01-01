@@ -1219,8 +1219,13 @@ def test_ot_safety_gates_cssd_fail_closed_consent_preop_and_who_checklist():
 
 
 @pytest.mark.django_db
-def test_ot_intraop_consumables_billing_emr_recovery_and_deferred_icu(monkeypatch):
+def test_ot_intraop_consumables_billing_emr_recovery_and_deferred_icu(monkeypatch, settings):
+    from apps.billing.synthetic_contracts import release_tariffs
+
     env = _setup_ot_env()
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}
+    release_tariffs(env["ot_svc"], env["imp_svc"])
     surg_client = env["client_for"](env["surgeon_user"], env["surgeon_grant"])
     ana_client = env["client_for"](env["ana_user"], env["ana_grant"])
     nurse_client = env["client_for"](env["ot_nurse_user"], env["ot_nurse_grant"])

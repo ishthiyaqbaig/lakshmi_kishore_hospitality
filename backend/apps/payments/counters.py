@@ -72,8 +72,20 @@ def payload(invoice, row):
     }
 
 
-def emit(invoice, row):
-    data = payload(invoice, row)
+REVERSAL = "payments.receipt.reversed.v1"
+
+
+def reversal_payload(invoice, payment, actor_id):
+    original = payload(invoice, payment)
+    key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{REVERSAL}:{payment.pk}"))
+    return {
+        **original, "event_type": REVERSAL, "event_id": key, "idempotency_key": key,
+        "kind": "payment_reversal", "original_event": original["event_id"], "reversed_by": str(actor_id),
+    }
+
+
+def emit(invoice, row, *, reversed_by=None):
+    data = reversal_payload(invoice, row, reversed_by) if reversed_by else payload(invoice, row)
     now = timezone.now()
     IntegrationOutbox.objects.create(
         event_id=data["event_id"], correlation_id=data["event_id"], schema_version=1,
@@ -95,7 +107,7 @@ def summary(row):
         totals[method] -= amount
     return {"id": str(row.pk), "counter": row.counter, "currency": row.currency,
             "opening": str(row.opening), "expected": {k: str(v) for k, v in totals.items()},
-            "variance": {k: str(Decimal(row.actual[k]) - v) for k, v in totals.items() if row.actual},
+            "variance": {k: str(Decimal(row.actual[k]) - v) for k, v in totals.items() if k in row.actual},
             "actual": row.actual, "reason": row.reason, "opened": row.opened}
 
 
@@ -152,6 +164,9 @@ class Counters(APIView):
                                         hospital_id=hospital, pk=key, closed__isnull=False, reviewer=None)
                 if row.cashier_id == request.user.pk or "review_counter" not in authority(row, request.user):
                     raise PermissionDenied("Independent counter review required.")
+                expected = summary(row)["expected"]
+                if any(k not in row.actual and Decimal(v) for k, v in expected.items()):
+                    raise ValidationError("Resolve missing tender counts before reviewing this counter.")
                 row.reviewer = request.user
                 row.reviewed = timezone.now()
                 row.review_note = note.run_validation(data.get("reason"))

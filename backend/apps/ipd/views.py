@@ -54,6 +54,26 @@ from .services import (
 class AdmissionListCreateView(APIView):
     """List inpatient admissions or admit a patient (`GET,POST /api/v1/ipd/admissions/`)."""
 
+    def get_permission_department_id(self, request):
+        from uuid import UUID
+
+        from apps.iam.permissions import assigned_list_department
+        from apps.opd.models import OpdAdmissionRecommendation
+
+        if request.method in ("GET", "HEAD"):
+            return request.query_params.get("department_id") or assigned_list_department(request)
+        if not hasattr(request.data, "get"):
+            return None
+        if request.data.get("admission_recommendation_id"):
+            try:
+                key = UUID(str(request.data["admission_recommendation_id"]))
+            except ValueError:
+                return None
+            return OpdAdmissionRecommendation.objects.filter(pk=key).values_list(
+                "recommended_department_id", flat=True
+            ).first()
+        return request.data.get("department_id")
+
     permission_classes = [IpdPortalPermission]
     permission_map = {
         "GET": [("FR-IPD", "admission", PermissionAction.VIEW)],
@@ -118,6 +138,11 @@ class AdmissionListCreateView(APIView):
 class AdmissionRecommendationInboxView(APIView):
     """List OPD admission recommendations received by the active IPD scope."""
 
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import assigned_list_department
+
+        return assigned_list_department(request)
+
     permission_classes = [IpdPortalPermission]
     permission_map = {"GET": [("FR-IPD", "admission", PermissionAction.VIEW)]}
 
@@ -134,6 +159,13 @@ class AdmissionRecommendationInboxView(APIView):
 
 class AdmissionDetailView(APIView):
     """Retrieve full inpatient admission record (`GET /api/v1/ipd/admissions/<id>/`)."""
+
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import Admission
+
+        return record_permission_department(request, Admission, self.kwargs.get("admission_id"))
 
     permission_classes = [IpdPortalPermission]
     required_permissions = [("FR-IPD", "admission", PermissionAction.VIEW)]
@@ -171,6 +203,13 @@ class AdmissionTeamCollectionView(APIView):
 
 class AdmissionTransferBedView(APIView):
     """Atomically transfer an inpatient between beds using FR-BED (`POST .../transfer-bed/`)."""
+
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import Admission
+
+        return record_permission_department(request, Admission, self.kwargs.get("admission_id"))
 
     permission_classes = [IpdPortalPermission]
     permission_map = {
@@ -335,6 +374,13 @@ class AdmissionChargeCollectionView(APIView):
 
 class AdmissionDailyBedChargeView(APIView):
     """Post idempotent daily bed charge for an active admission."""
+
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import Admission
+
+        return record_permission_department(request, Admission, self.kwargs.get("admission_id"))
 
     permission_classes = [IpdPortalPermission]
     permission_map = {

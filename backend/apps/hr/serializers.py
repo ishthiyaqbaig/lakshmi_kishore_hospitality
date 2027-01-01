@@ -452,6 +452,11 @@ class VerifyCredentialSerializer(serializers.Serializer):
 
 
 class EmployeeLeaveRecordSerializer(serializers.ModelSerializer):
+    def validate_status(self, value):
+        if value != "recorded":
+            raise serializers.ValidationError("Use the dedicated leave decision workflow.")
+        return value
+
     class Meta:
         model = EmployeeLeaveRecord
         fields = [

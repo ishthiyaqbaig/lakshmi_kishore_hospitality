@@ -45,6 +45,7 @@ import {
   listPaymentsPage,
   listRefundsPage,
   recordPayment,
+  recordSplitPayment,
   requestRefund,
   type CollectionsSummary,
   type PaymentMethod,
@@ -272,6 +273,9 @@ export function BillingWorkspace({
   const [loadingInvoicePayments, setLoadingInvoicePayments] = useState(false);
   const [pendingPaymentInvoice, setPendingPaymentInvoice] =
     useState<BillingInvoice | null>(null);
+  const [splitMethod, setSplitMethod] = useState<PaymentMethod | "">("");
+  const [splitAmount, setSplitAmount] = useState("");
+  const [splitReference, setSplitReference] = useState("");
   const [paymentAmountInput, setPaymentAmountInput] = useState("");
   const [paymentMethodInput, setPaymentMethodInput] = useState<PaymentMethod>("cash");
   const [paymentRefInput, setPaymentRefInput] = useState("");
@@ -839,6 +843,9 @@ export function BillingWorkspace({
   function openPaymentModal(invoice: BillingInvoice) {
     setPendingPaymentInvoice(invoice);
     setPaymentAmountInput(invoice.balance_due);
+    setSplitMethod("");
+    setSplitAmount("");
+    setSplitReference("");
     setPaymentMethodInput("cash");
     setPaymentRefInput("");
     setPaymentNotesInput("");
@@ -867,7 +874,9 @@ export function BillingWorkspace({
     if (paymentMethodInput !== "cash") {
       if (!trimmedRef) {
         setPaymentFormError(
-          "Transaction reference is required for Card and UPI payments.",
+          ["cheque","bank_transfer"].includes(paymentMethodInput)
+            ? "Enter the cheque or bank transfer reference."
+            : "Transaction reference is required for Card and UPI payments.",
         );
         return;
       }
@@ -883,8 +892,20 @@ export function BillingWorkspace({
       }
     }
 
-    const normalizedAmount = parsedAmount.toFixed(2);
+    const totalMinor = Math.round(parsedAmount * 100);
+    const secondMinor = splitMethod ? Math.round(Number(splitAmount) * 100) : 0;
+    if (splitMethod && (!/^\d+(\.\d{1,2})?$/.test(splitAmount) || secondMinor < 1 ||
+        secondMinor >= totalMinor || splitMethod === paymentMethodInput)) {
+      setPaymentFormError("Choose a different second method and enter a positive share below the total.");
+      return;
+    }
+    if (splitMethod && splitMethod !== "cash" && !splitReference.trim()) {
+      setPaymentFormError("Enter a reference for the second payment.");
+      return;
+    }
+    const normalizedAmount = ((totalMinor - secondMinor) / 100).toFixed(2);
     const fingerprint = JSON.stringify({
+      splitMethod, secondMinor, splitReference: splitMethod && splitMethod !== "cash" ? splitReference.trim() : "",
       invoice_id: pendingPaymentInvoice.id,
       amount: normalizedAmount,
       payment_method: paymentMethodInput,
@@ -902,17 +923,19 @@ export function BillingWorkspace({
     setSubmittingPayment(true);
 
     try {
-      const created = await recordPayment(
-        {
-          invoice_id: pendingPaymentInvoice.id,
-          amount: normalizedAmount,
-          payment_method: paymentMethodInput,
-          transaction_reference:
-            paymentMethodInput === "cash" ? undefined : trimmedRef,
-          notes: paymentNotesInput.trim() || undefined,
-        },
-        idemKey,
-      );
+      const first = {
+        amount: normalizedAmount,
+        payment_method: paymentMethodInput,
+        transaction_reference: paymentMethodInput === "cash" ? undefined : trimmedRef,
+        notes: paymentNotesInput.trim() || undefined,
+      };
+      const collected = splitMethod
+        ? await recordSplitPayment(pendingPaymentInvoice.id, [first, {
+            payment_method: splitMethod, amount: (secondMinor / 100).toFixed(2),
+            transaction_reference: splitMethod === "cash" ? undefined : splitReference.trim(),
+          }], idemKey)
+        : [await recordPayment({invoice_id: pendingPaymentInvoice.id, ...first}, idemKey)];
+      const created = collected[0];
       const updatedDetail = await getBillingInvoiceDetail(pendingPaymentInvoice.id);
       setSelectedInvoice(updatedDetail);
       await Promise.all([
@@ -925,7 +948,7 @@ export function BillingWorkspace({
       setPendingPaymentInvoice(null);
       setPaymentAttempt(null);
       setNotice(
-        `Payment ${created.payment_number} recorded (Receipt ${created.receipt_number}, New balance INR ${updatedDetail.balance_due}).`,
+        `Payment ${created.payment_number} recorded (Receipt ${collected.map(row => row.receipt_number).join(", ")}, New balance INR ${updatedDetail.balance_due}).`,
       );
     } catch (err) {
       setPaymentFormError(extractApiErrorMessage(err));
@@ -1765,6 +1788,8 @@ export function BillingWorkspace({
                       <option value="OPD" className="bg-canvas text-ink">
                         OPD
                       </option>
+                      <option value="IPD">IPD / Inpatient</option>
+                      <option value="ER">ER / Emergency</option>
                       <option value="OTHER" className="bg-canvas text-ink">
                         OTHER
                       </option>
@@ -2129,7 +2154,7 @@ export function BillingWorkspace({
                   <ReleasesPanel key={"release-" + selectedInvoice.id} invoice={selectedInvoice}
                     refresh={() => handleInspectInvoice(selectedInvoice.id)} />
                   {Object.entries(selectedInvoice.pricing?.packages ?? {}).map(([ref, item]) =>
-                    <p key={ref}>Package {ref} / Actual charges {item.actual} / Package price {item.price} / Difference {item.difference}</p>)}
+                    <p key={ref}>{item.replacement ? "Replacement package" : item.split ? "Package share" : "Package"} {ref} / Actual charges {item.actual} / Package price {item.price} / Difference {item.difference}</p>)}
                   {selectedInvoice.settlement && <p>Patient due {selectedInvoice.settlement.patient_due ?? "Under review"} / Approved payer due {selectedInvoice.settlement.payer_due}</p>}
                   {selectedInvoice.settlement?.claims?.map(c => <article key={c.claim} className="rounded border p-3 text-sm">
                     <strong>{c.payer} / {c.reference} / Claim {c.claim} / {c.status}</strong>
@@ -2381,6 +2406,8 @@ export function BillingWorkspace({
                   <option value="">All methods</option>
                   <option value="cash">Cash</option>
                   <option value="card">Card</option>
+                  <option value="bank_transfer">Bank transfer</option>
+                  <option value="cheque">Cheque</option>
                   <option value="upi">UPI</option>
                 </select>
               </div>
@@ -2556,6 +2583,7 @@ export function BillingWorkspace({
                     onChange={(e) => {
                       const nextMethod = e.target.value as PaymentMethod;
                       setPaymentMethodInput(nextMethod);
+                      if (nextMethod === splitMethod) setSplitMethod("");
                       if (nextMethod === "cash") setPaymentRefInput("");
                       if (paymentFormError) setPaymentFormError(null);
                     }}
@@ -2563,11 +2591,31 @@ export function BillingWorkspace({
                   >
                     <option value="cash">Cash</option>
                     <option value="card">Card</option>
+                  <option value="bank_transfer">Bank transfer</option>
+                  <option value="cheque">Cheque</option>
                     <option value="upi">UPI</option>
                   </select>
                 </FormField>
               </div>
 
+              <label className="block text-sm">Split this total with a second method
+                <select className={PAYMENT_INPUT_CLASS} value={splitMethod}
+                  onChange={e => { setSplitMethod(e.target.value as PaymentMethod | ""); setSplitReference(""); }}>
+                  <option value="">Single payment</option>
+                  {(["cash","card","upi","bank_transfer","cheque"] as const).filter(m => m !== paymentMethodInput)
+                    .map(m => <option key={m} value={m}>{m.replace("_"," ")}</option>)}
+                </select>
+              </label>
+              {splitMethod && <div className="grid gap-3">
+                <label>Second share (INR)
+                  <input type="number" step="0.01" min="0.01" required className={PAYMENT_INPUT_CLASS}
+                    value={splitAmount} onChange={e => setSplitAmount(e.target.value)} />
+                </label>
+                {splitMethod !== "cash" && <label>Second transaction reference
+                  <input required maxLength={80} className={PAYMENT_INPUT_CLASS} value={splitReference}
+                    onChange={e => setSplitReference(e.target.value)} />
+                </label>}
+              </div>}
               {paymentMethodInput !== "cash" && (
                 <FormField
                   label="Transaction Reference (UTR / POS Auth ID)"
@@ -2592,7 +2640,7 @@ export function BillingWorkspace({
                     className={PAYMENT_INPUT_CLASS}
                   />
                   <p className="mt-1 text-xs text-muted">
-                    Enter POS/UPI transaction reference only. Never enter raw card numbers (PAN), CVV, PIN, or MPIN.
+                    Enter the transaction reference only. Never enter raw card numbers (PAN), CVV, PIN, or MPIN.
                   </p>
                 </FormField>
               )}
@@ -2805,7 +2853,7 @@ export function BillingWorkspace({
                     className={PAYMENT_INPUT_CLASS}
                   />
                   <p className="mt-1 text-xs text-muted">
-                    Enter POS/UPI transaction reference only. Never enter raw card numbers (PAN), CVV, PIN, or MPIN.
+                    Enter the transaction reference only. Never enter raw card numbers (PAN), CVV, PIN, or MPIN.
                   </p>
                 </FormField>
               )}

@@ -250,6 +250,8 @@ def collect_employee_attendance_and_leave_snapshot(
         "overtime_hours": overtime_hours,
         "night_shifts_count": night_shifts_count,
         "attendance_snapshot": {
+            "department_id": str(employee.department_id),
+            "department_name": employee.department.name,
             "records_count": att_qs.count(),
             "present_days": str(_q2(present_days + half_days)),
             "holiday_days": str(_q2(holiday_days)),
@@ -365,16 +367,15 @@ def calculate_payroll_run(
         )
         .filter(Q(separation_date__isnull=True) | Q(separation_date__gte=period.start_date))
     )
-    if employee_ids:
+    if period.hospital_id is None:
+        raise NextCareApiError(code="payroll_hospital_scope_unresolved", status_code=409,
+                               message="Resolve the payroll period hospital before calculation.")
+    emp_qs = emp_qs.filter(department__hospital_id=period.hospital_id)
+    if employee_ids is not None:
         emp_qs = emp_qs.filter(id__in=employee_ids)
-
-    # Clear prior draft/calculated records on recalculation before approval
-    run.employee_records.all().delete() if False else PayrollEmployeeRecord.objects.filter(
-        payroll_run=run
-    )
-    # Note: PayrollEmployeeRecord.delete() raises PermissionError to protect approved records;
-    # for unapproved draft recalculation we use QuerySet._raw_delete or update_or_create.
-    # Better yet: use update_or_create per employee so no delete is ever called!
+    if run.employee_records.exclude(employee_id__in=emp_qs.values("pk")).exists():
+        raise NextCareApiError(code="payroll_roster_changed", status_code=409,
+                               message="Resolve changed payroll membership before recalculation.")
 
     total_gross = Decimal("0.00")
     total_deductions = Decimal("0.00")
@@ -744,6 +745,20 @@ def approve_payroll_run(*, payroll_run: PayrollRun, actor_user, request=None) ->
             status_code=403,
         )
 
+    if run.period.hospital_id and (
+        run.employee_records.count() != run.employee_count
+        or not run.employee_count
+        or run.employee_records.exclude(
+            period_id=run.period_id,
+            employee__department__hospital_id=run.period.hospital_id,
+        ).exists()
+    ):
+        raise NextCareApiError(
+            code="payroll_roster_changed",
+            message="The payroll roster or hospital has changed. Review before approval.",
+            status_code=409,
+        )
+
     run.status = PayrollRunStatus.APPROVED
     run.approved_by_id = actor_id
     run.approved_at = timezone.now()
@@ -883,12 +898,24 @@ def record_payroll_payment(
     request=None,
 ) -> PayrollPayment:
     """Record salary disbursement and enforce strict duplicate-payment prevention."""
+    # Serialize different employees' payouts before counting the remaining unpaid records.
+    run = PayrollRun.objects.select_for_update().select_related("period").get(
+        pk=payroll_record.payroll_run_id
+    )
     rec = (
-        PayrollEmployeeRecord.objects.select_for_update(of=("self",))
-        .select_related("payroll_run", "payroll_run__period", "employee")
+        PayrollEmployeeRecord.objects.select_for_update(of=("self", "employee"))
+        .select_related("employee", "employee__department")
         .get(pk=payroll_record.pk)
     )
-    run = rec.payroll_run
+    if (
+        not run.period.hospital_id
+        or rec.period_id != run.period_id
+        or rec.payroll_run_id != run.pk
+        or rec.employee.department.hospital_id != run.period.hospital_id
+    ):
+        raise NextCareApiError(
+            code="payroll_scope_changed", message="Payroll ownership requires review.", status_code=409
+        )
     if run.status not in {PayrollRunStatus.APPROVED, PayrollRunStatus.PARTIALLY_PAID}:
         raise NextCareApiError(
             code="run_not_approved",
@@ -952,16 +979,17 @@ def record_payroll_payment(
     return payment
 
 
-def build_payroll_dashboard_summary() -> dict[str, Any]:
-    latest_period = PayrollPeriod.objects.order_by("-period_year", "-period_month").first()
-    latest_run = PayrollRun.objects.select_related("period").order_by("-created_at").first()
+def build_payroll_dashboard_summary(hospital_id) -> dict[str, Any]:
+    latest_period = PayrollPeriod.objects.filter(hospital_id=hospital_id).order_by("-period_year", "-period_month").first()
+    runs = PayrollRun.objects.filter(period__hospital_id=hospital_id)
+    latest_run = runs.select_related("period").order_by("-created_at").first()
     eligible_employees = EmployeePayrollProfile.objects.filter(
-        is_active=True, is_payroll_eligible=True
+        employee__department__hospital_id=hospital_id, is_active=True, is_payroll_eligible=True
     ).count()
     active_advances = EmployeeDeductionAdvance.objects.filter(
-        status=DeductionAdvanceStatus.ACTIVE
+        employee__department__hospital_id=hospital_id, status=DeductionAdvanceStatus.ACTIVE
     ).count()
-    pending_approvals = PayrollRun.objects.filter(status=PayrollRunStatus.UNDER_REVIEW).count()
+    pending_approvals = runs.filter(status=PayrollRunStatus.UNDER_REVIEW).count()
 
     return {
         "eligible_employees_count": eligible_employees,
@@ -992,6 +1020,8 @@ def build_payroll_dashboard_summary() -> dict[str, Any]:
 
 def export_payroll_register_csv(payroll_run: PayrollRun) -> str:
     buffer = StringIO()
+    from apps.reporting.exports import sanitize_spreadsheet_cell
+
     writer = csv.writer(buffer)
     writer.writerow(
         [
@@ -1015,10 +1045,10 @@ def export_payroll_register_csv(payroll_run: PayrollRun) -> str:
     for rec in records:
         writer.writerow(
             [
-                rec.payslip_number,
-                rec.employee.employee_code,
-                rec.employee.full_name,
-                rec.employee.department.name if rec.employee.department else "",
+                sanitize_spreadsheet_cell(rec.payslip_number),
+                sanitize_spreadsheet_cell(rec.employee.employee_code),
+                sanitize_spreadsheet_cell(rec.employee.full_name),
+                sanitize_spreadsheet_cell(rec.recorded_department_name),
                 rec.working_days,
                 str(rec.payable_days),
                 str(rec.overtime_hours),

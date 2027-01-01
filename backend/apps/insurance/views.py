@@ -324,8 +324,8 @@ class EligibilityExternalVerifyView(APIView):
         tags=["Insurance & TPA"],
     )
     def post(self, request, eligibility_id: str):
-        verify_eligibility_external_fail_closed(request, eligibility_id)
-        return api_success({"verified": True}, request=request)
+        result = verify_eligibility_external_fail_closed(request, eligibility_id)
+        return api_success(result, request=request)
 
 
 class PreAuthCollectionView(APIView):
@@ -403,6 +403,10 @@ class PreAuthSubmitView(APIView):
         tags=["Insurance & TPA"],
     )
     def post(self, request, preauth_id: str):
+        if request.data.get("dispatch") is True:
+            from .services import dispatch_preauth
+
+            return api_success(dispatch_preauth(request, preauth_id), request=request)
         obj = submit_preauth(request, preauth_id)
         return api_success(InsurancePreAuthSerializer(obj).data, request=request)
 
@@ -681,6 +685,24 @@ class ClaimSettleView(APIView):
         )
 
 
+class ClaimDisputeView(ClaimSettleView):
+    audit_resource_type = "InsuranceClaim"
+
+    def post(self, request, claim_id):
+        from rest_framework import serializers
+
+        from .services import record_settlement_dispute
+
+        class Evidence(serializers.Serializer):
+            action = serializers.ChoiceField(choices=["opened", "updated", "closed"])
+            reference = serializers.CharField(max_length=120)
+            notes = serializers.CharField(max_length=500)
+
+        form = Evidence(data=request.data)
+        form.is_valid(raise_exception=True)
+        return api_success(record_settlement_dispute(request, claim_id, form.validated_data), request=request)
+
+
 class ClaimReconcileView(APIView):
     """Live INR invoice reconciliation view (claim vs invoice vs FR-PAY vs receivables)."""
 
@@ -785,6 +807,22 @@ class InsuranceClaimsReportView(APIView):
             settled_amount=Coalesce(Sum("settled_amount"), zero, output_field=out_field),
             receivable_amount=Coalesce(Sum("receivable_amount"), zero, output_field=out_field),
         )
+        from collections import Counter
+
+        from .contracts import report_balances
+
+        approved = list(qs.filter(status="approved").only(
+            "pk", "receivable_amount", "invoice_id", "hospital_id", "version", "insurer_id", "tpa_id", "status"
+        ))
+        balances = report_balances(approved)
+        adjustments = {"insurer": Counter(), "tpa": Counter(), "status": Counter()}
+        for claim in approved:
+            delta = balances[claim.pk] - claim.receivable_amount
+            totals["receivable_amount"] += delta
+            adjustments["insurer"][claim.insurer_id] += delta
+            adjustments["tpa"][claim.tpa_id] += delta
+            adjustments["status"][claim.status] += delta
+
         def payer_totals(field):
             groups = qs.values(field + "_id", field + "__name").annotate(
                 claims=Count("pk"), claimed=Sum("claimed_amount"), received=Sum("settled_amount"),
@@ -794,7 +832,7 @@ class InsuranceClaimsReportView(APIView):
                 {
                     "id": row[field + "_id"], "name": row[field + "__name"] or "No TPA",
                     "count": row["claims"], "claimed": str(row["claimed"]),
-                    "settled": str(row["received"]), "outstanding": str(row["outstanding"]),
+                    "settled": str(row["received"]), "outstanding": str(row["outstanding"] + adjustments[field][row[field + "_id"]]),
                     "disallowed": str(row["deductions"]),
                 }
                 for row in groups
@@ -812,7 +850,7 @@ class InsuranceClaimsReportView(APIView):
                 "status": r["status"],
                 "count": int(r["c"]),
                 "claimed_amount": str(Decimal(r["claimed"]).quantize(Decimal("0.01"))),
-                "receivable_amount": str(Decimal(r["receivable"]).quantize(Decimal("0.01"))),
+                "receivable_amount": str((Decimal(r["receivable"]) + adjustments["status"][r["status"]]).quantize(Decimal("0.01"))),
             }
             for r in qs.values("status")
             .annotate(

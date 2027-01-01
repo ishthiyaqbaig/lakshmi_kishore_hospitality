@@ -163,6 +163,21 @@ def test_payroll_approval_creates_one_accounting_batch_per_hospital():
         net_pay=Decimal("180.00"),
     )
 
+    from apps.common.exceptions import NextCareApiError
+
+    # A scoped period cannot silently emit another hospital's accounting batch.
+    period.hospital = ctx["dept_med"].hospital
+    period.save(update_fields=["hospital"])
+    with pytest.raises(NextCareApiError) as denied:
+        approve_payroll_run(payroll_run=run, actor_user=ctx["checker"])
+    assert denied.value.code == "payroll_roster_changed"
+    assert not PayrollAccountingBatch.objects.filter(payroll_run=run).exists()
+    run.refresh_from_db()
+    assert run.status == PayrollRunStatus.UNDER_REVIEW
+
+    # Preserve the existing legacy multi-hospital partitioning case.
+    period.hospital = None
+    period.save(update_fields=["hospital"])
     approve_payroll_run(payroll_run=run, actor_user=ctx["checker"])
 
     batches = list(
@@ -509,6 +524,7 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
 
     # 4. Create period & run, calculate, submit
     period = PayrollPeriod.objects.create(
+        hospital=ctx["emp1"].department.hospital,
         code="2026-03",
         name="March 2026",
         period_year=2026,
@@ -549,6 +565,22 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
     submit_resp = maker_client.post(f"/api/v1/payroll/runs/{run_id}/submit/", {}, format="json")
     assert submit_resp.status_code == 200, submit_resp.data
 
+    from types import SimpleNamespace
+
+    from apps.reporting.services import build_payroll_summary_report
+
+    def payroll_summary():
+        return build_payroll_summary_report(
+            SimpleNamespace(hospital=rec.employee.department.hospital),
+            department=rec.employee.department,
+            start_date=period.start_date,
+            end_date=period.end_date,
+            start_dt=timezone.now() - timezone.timedelta(days=1),
+            end_dt=timezone.now() + timezone.timedelta(days=1),
+        )["payroll_register"]
+
+    assert payroll_summary()["employee_record_count"] == 0
+
     # 5. Maker-checker: maker cannot approve own run (403)
     self_app = maker_client.post(f"/api/v1/payroll/runs/{run_id}/approve/", {}, format="json")
     assert self_app.status_code == 403
@@ -557,6 +589,10 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
     app_resp = checker_client.post(f"/api/v1/payroll/runs/{run_id}/approve/", {}, format="json")
     assert app_resp.status_code == 200, app_resp.data
     assert app_resp.data["data"]["status"] == PayrollRunStatus.APPROVED
+
+    register = payroll_summary()
+    assert register["employee_record_count"] == 1
+    assert Decimal(str(register["net_payable_inr"])) == rec.net_pay
 
     adv.refresh_from_db()
     assert adv.recovered_amount == Decimal("1000.00")
@@ -617,12 +653,10 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
     )
     assert pay_resp.status_code == 201, pay_resp.data
     from datetime import datetime, timedelta
-    from types import SimpleNamespace
 
     from apps.reporting.services import (
         build_attendance_summary_report,
         build_hr_summary_report,
-        build_payroll_summary_report,
     )
 
     def report_window(start, end):
@@ -651,6 +685,12 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
     )
     assert dup_pay.status_code == 409
 
+    # A later same-hospital move must not relabel the approved payroll.
+    moved = Department.objects.create(hospital=ctx["dept_med"].hospital, code="PRL-MOVED", name="Moved unit")
+    Employee.objects.filter(pk=rec.employee_id).update(department=moved)
+    records = checker_client.get("/api/v1/payroll/records/").json()["data"]
+    assert next(r for r in records if r["id"] == str(rec.id))["department_name"] == "General Medicine"
+
     # 7. PDF Payslip & CSV register export
     pdf_resp = checker_client.get(f"/api/v1/payroll/records/{rec.id}/payslip.pdf")
     assert pdf_resp.status_code == 200
@@ -660,6 +700,7 @@ def test_prl_end_to_end_calculation_maker_checker_payment_and_pdf():
     csv_resp = checker_client.get(f"/api/v1/payroll/runs/{run_id}/register.csv")
     assert csv_resp.status_code == 200
     assert "EMP-PRL-001" in csv_resp.content.decode("utf-8")
+    assert b"General Medicine" in csv_resp.content and b"Moved unit" not in csv_resp.content
 
     # 8. Hard delete protection & audit events
     with pytest.raises(PermissionError):
@@ -706,6 +747,7 @@ def test_prl_blocks_unapproved_leave_and_enforces_self_payslip_isolation():
         status=LeaveRecordStatus.RECORDED,
     )
     period = PayrollPeriod.objects.create(
+        hospital=ctx["emp1"].department.hospital,
         code="2026-04",
         name="April 2026",
         period_year=2026,
@@ -756,6 +798,7 @@ def test_payroll_records_payslip_payments_and_register_are_hospital_scoped():
 
     assert compensation.status_code == 201, compensation.data
     period = PayrollPeriod.objects.create(
+        hospital=ctx["emp1"].department.hospital,
         code=f"2026-05-{uuid.uuid4().hex[:4]}",
         name="May 2026",
         period_year=2026,
@@ -820,3 +863,10 @@ def test_payroll_records_payslip_payments_and_register_are_hospital_scoped():
     assert foreign_client.get(f"/api/v1/payroll/records/{rec.id}/payslip.pdf").status_code == 404
     assert foreign_client.get("/api/v1/payroll/payments/").json()["data"] == []
     assert foreign_client.get(f"/api/v1/payroll/runs/{run_id}/register.csv").status_code == 404
+
+    assert foreign_client.get("/api/v1/payroll/compensations/").data["data"] == []
+    assert foreign_client.get("/api/v1/payroll/runs/").data["data"] == []
+    assert foreign_client.get("/api/v1/payroll/periods/").data["data"] == []
+    assert foreign_client.get("/api/v1/payroll/overview/").data["data"]["latest_run"] is None
+    assert foreign_client.post(f"/api/v1/payroll/runs/{run_id}/calculate/", {}, format="json").status_code == 404
+    assert foreign_client.post("/api/v1/payroll/runs/", {"period_id": str(period.pk)}, format="json").status_code == 400

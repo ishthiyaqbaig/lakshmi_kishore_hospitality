@@ -57,7 +57,16 @@ class TestAuditEventViewerAPI:
                 "is_enabled": True,
             },
         )
+        from apps.administration.models import Department, HospitalProfile
+
+        hospital, _ = HospitalProfile.objects.get_or_create(
+            hospital_code="SYS-TEST", defaults={"hospital_name": "Synthetic audit hospital"}
+        )
+        department, _ = Department.objects.get_or_create(
+            hospital=hospital, code="SYS-TEST", defaults={"name": "Synthetic administration"}
+        )
         ur = UserRole.objects.create(
+            department=department,
             user=user, role=role, valid_from=now, assigned_by=user, is_active=True
         )
         WorkspaceGrant.objects.create(

@@ -1033,8 +1033,13 @@ def test_atomic_ipd_bed_transfer_progress_notes_orders_and_emr_sync():
 
 
 @pytest.mark.django_db
-def test_daily_bed_charges_idempotency_and_billing_consumer_integration():
+def test_daily_bed_charges_idempotency_and_billing_consumer_integration(settings):
+    from apps.billing.synthetic_contracts import release_tariffs
+
     env = _setup_ipd_env()
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}
+    release_tariffs(env["bed_svc"])
     doc_client = env["doc_client"]
     nurse_client = env["nurse_client"]
 

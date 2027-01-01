@@ -9517,3 +9517,15 @@ def test_inventory_review_is_scoped_and_never_approves_posting(ledger, finance_a
     event.refresh_from_db()
     assert event.status == "pending" and event.attempt_count == 0
     assert not JournalEntry.objects.filter(source_system="FR-INV").exists()
+
+
+@pytest.mark.parametrize("style,day", [("compact","20260712"), ("ymd_slash","2026/07/12"), ("dmy_dot","12.07.2026")])
+def test_pipe_statement_explicit_date_formats(style, day):
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    from .services import _parse_bank_statement_csv
+
+    content = f"date|reference|description|debit|credit\n{day}|SYNTH|Test|1.00|0.00\n"
+    _, rows = _parse_bank_statement_csv(SimpleUploadedFile("input.csv", content.encode()),
+                                        {"delimiter":"pipe", "date_format":style})
+    assert rows[0]["transaction_date"] == date(2026, 7, 12)

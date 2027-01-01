@@ -202,6 +202,49 @@ def full_credit(result):
     }
 
 
+def _validate_tax_links(hospital_id, category, rate, account_ids):
+    from .models import FinanceAccount, FinanceTaxCategory
+
+    if category not in FinanceTaxCategory.values or not ZERO <= rate <= Decimal("100"):
+        raise ValidationError({"rate_percent": "Check the tax category and percentage."})
+    if category == FinanceTaxCategory.EXEMPT and rate != ZERO:
+        raise ValidationError({"rate_percent": "An exempt configuration cannot charge tax."})
+    ids = {key for key in account_ids if key is not None}
+    if ids and FinanceAccount.objects.filter(
+        hospital_id=hospital_id, pk__in=ids, is_active=True, is_postable=True
+    ).count() != len(ids):
+        raise ValidationError({"accounts": "Select active postable accounts in this hospital."})
+
+
+@transaction.atomic
+def propose_tax_configuration(*, hospital_id, actor, values, request=None):
+    from apps.administration.models import HospitalProfile
+
+    HospitalProfile.objects.select_for_update().get(pk=hospital_id)
+    start, end = values["effective_from"], values.get("effective_to")
+    if end and end < start:
+        raise ValidationError({"effective_to": "The end date precedes the effective date."})
+    _validate_tax_links(hospital_id, values.get("tax_category"), values["rate_percent"],
+                        [values.get("input_tax_account_id"), values.get("output_tax_account_id")])
+    peers = FinanceTaxConfiguration.objects.filter(hospital_id=hospital_id, tax_code=values["tax_code"])
+    if peers.filter(effective_from=start).exists():
+        raise ValidationError({"effective_from": "This tax version already exists."})
+    if values.get("is_active", True):
+        overlaps = peers.filter(is_active=True).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=start))
+        if end:
+            overlaps = overlaps.filter(effective_from__lte=end)
+        if overlaps.exists():
+            raise ValidationError({"effective_from": "Resolve overlapping tax periods before submission."})
+    cfg = FinanceTaxConfiguration.objects.create(
+        hospital_id=hospital_id, created_by_id=actor.pk, updated_by_id=actor.pk,
+        is_hospital_approved=False, **values,
+    )
+    record_audit_event(request=request, actor_user=actor, action="finance.tax_config.proposed",
+                       module_code="FR-FIN", resource_type="FinanceTaxConfiguration",
+                       resource_id=cfg.pk, after_snapshot={"tax_code": cfg.tax_code, "effective_from": str(start)})
+    return cfg
+
+
 def resolve_approved_tax_configuration(
     *,
     hospital_id,
@@ -213,7 +256,7 @@ def resolve_approved_tax_configuration(
     if not clean_code:
         raise ValidationError({"tax_code": "tax_code is required; missing tax config is not treated as zero tax."})
     target_date = on_date or timezone.localdate()
-    cfg = (
+    matches = list(
         FinanceTaxConfiguration.objects.filter(
             hospital_id=hospital_id,
             tax_code=clean_code,
@@ -221,17 +264,21 @@ def resolve_approved_tax_configuration(
             effective_from__lte=target_date,
         )
         .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=target_date))
-        .order_by("-effective_from")
-        .first()
+        .order_by("-effective_from")[:2]
     )
-    if cfg is None:
+    if len(matches) > 1:
+        raise ValidationError({"tax_code": "Overlapping effective tax configurations require review."})
+    if not matches:
         raise ValidationError(
             {"tax_code": f"No active tax configuration found for '{clean_code}' on {target_date.isoformat()}."}
         )
-    if not cfg.is_hospital_approved:
+    cfg = matches[0]
+    if not cfg.is_hospital_approved or not cfg.approved_by_id or not cfg.approved_at:
         raise ValidationError(
             {"tax_code": f"Tax configuration '{clean_code}' is pending hospital owner/Finance approval."}
         )
+    _validate_tax_links(hospital_id, cfg.tax_category, cfg.rate_percent,
+                        [cfg.input_tax_account_id, cfg.output_tax_account_id])
     return cfg
 
 
@@ -248,6 +295,8 @@ def calculate_tax_amount(
     cfg = resolve_approved_tax_configuration(
         hospital_id=hospital_id, tax_code=tax_code, on_date=on_date
     )
+    if cfg.tax_category == "tds":
+        raise ValidationError({"tax_code": "Use the withholding workflow instead of adding TDS to a charge."})
     tax_amt = _q2((Decimal(taxable_amount) * Decimal(cfg.rate_percent)) / Decimal("100"))
     return {
         "tax_config_id": str(cfg.id),
@@ -280,6 +329,17 @@ def approve_tax_configuration(
         raise ValidationError({"approver": "Maker-checker separation prevents approving your own tax configuration."})
     if cfg.is_hospital_approved:
         return cfg
+    _validate_tax_links(hospital_id, cfg.tax_category, cfg.rate_percent,
+                        [cfg.input_tax_account_id, cfg.output_tax_account_id])
+    if not cfg.is_active or (cfg.effective_to and cfg.effective_to < cfg.effective_from):
+        raise ValidationError({"effective_from": "Check the active tax period."})
+    overlaps = FinanceTaxConfiguration.objects.filter(
+        hospital_id=hospital_id, tax_code=cfg.tax_code, is_active=True,
+    ).exclude(pk=cfg.pk).filter(Q(effective_to__isnull=True) | Q(effective_to__gte=cfg.effective_from))
+    if cfg.effective_to:
+        overlaps = overlaps.filter(effective_from__lte=cfg.effective_to)
+    if overlaps.exists():
+        raise ValidationError({"effective_from": "Resolve overlapping tax periods before approval."})
     cfg.is_hospital_approved = True
     cfg.approved_by_id = actor.id
     cfg.approved_at = timezone.now()

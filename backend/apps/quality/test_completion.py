@@ -4,7 +4,6 @@ from django.test import SimpleTestCase, TestCase
 from .models import IncidentStatus
 from .operations import field_contract
 from .serializers import QualityIncidentCreateSerializer
-from .test_canonical_fixture import CanonicalQualityFixtureTests
 from .tests import _setup_qlt_env
 
 
@@ -34,7 +33,9 @@ class QualityCompletionDatabaseTests(TestCase):
 
     def test_review_cannot_skip_findings(self):
         env=_setup_qlt_env()
-        helper=CanonicalQualityFixtureTests()
+        from .test_canonical_fixture import CanonicalQualityFixtureTests
+
+        helper = CanonicalQualityFixtureTests()
         category=helper._category(env,'REVIEW-GATE')
         incident=helper._incident(env,category,'REVIEW-GATE',helper._ist(1))
         incident.status=IncidentStatus.UNDER_INVESTIGATION

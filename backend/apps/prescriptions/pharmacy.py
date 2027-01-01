@@ -142,7 +142,19 @@ def _emit_dispense_billing_events(*, issues, item, prescription, mapping, admiss
     return event_ids
 
 
-class PharmacyQueueView(APIView):
+class _PharmacyStoreView(APIView):
+    def get_permission_department_id(self, request):
+        from apps.iam.services import active_grants_for_user
+
+        grant_id = getattr(request.auth, "active_grant_id", None)
+        if not grant_id or not request.user.is_authenticated:
+            return None
+        return active_grants_for_user(request.user).filter(
+            pk=grant_id, workspace__slug="pharmacy"
+        ).values_list("user_role__department_id", flat=True).first()
+
+
+class PharmacyQueueView(_PharmacyStoreView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
@@ -172,7 +184,7 @@ class PharmacyDispenseSerializer(serializers.Serializer):
     )
 
 
-class PharmacyDispenseView(APIView):
+class PharmacyDispenseView(_PharmacyStoreView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
@@ -440,7 +452,7 @@ class PharmacyDispenseView(APIView):
         return api_success(result, request=request, status=status_code)
 
 
-class PharmacyDispenseHistoryView(APIView):
+class PharmacyDispenseHistoryView(_PharmacyStoreView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
@@ -611,7 +623,7 @@ class PharmacyReturnSerializer(serializers.Serializer):
     reason = serializers.CharField(min_length=1, max_length=255, trim_whitespace=True)
 
 
-class PharmacyDispenseReturnView(APIView):
+class PharmacyDispenseReturnView(_PharmacyStoreView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)
@@ -699,7 +711,7 @@ class PharmacyDispenseReturnView(APIView):
         return api_success(result, request=request, status=201)
 
 
-class PharmacyStockView(APIView):
+class PharmacyStockView(_PharmacyStoreView):
     permission_classes = [PortalPermission]
     allowed_workspaces = ("pharmacy",)
     allowed_role_codes = ("R-06",)

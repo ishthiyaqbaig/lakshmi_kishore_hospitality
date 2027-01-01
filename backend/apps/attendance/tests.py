@@ -98,6 +98,7 @@ def _create_att_context():
         ("FR-ATT", "report", PermissionAction.VIEW),
         ("FR-HR", "leave_record", PermissionAction.VIEW),
         ("FR-HR", "leave_record", PermissionAction.CREATE),
+        ("FR-HR", "leave_record", PermissionAction.APPROVE),
     ]
     for mod, res, act in att_perms:
         p, _ = Permission.objects.get_or_create(
@@ -127,6 +128,27 @@ def _create_att_context():
     )
     WorkspaceGrant.objects.create(
         user_role=hr_ur, workspace=hrms_ws, valid_from=now, approved_by=hr_user
+    )
+
+    checker_user = User.objects.create_user(
+        username="att.checker.test",
+        password="NextCareDev!2026",
+        first_name="HR",
+        last_name="Manager",
+        identity_type=IdentityType.STAFF,
+        account_state=AccountState.ACTIVE,
+        is_active=True,
+    )
+    checker_ur = UserRole.objects.create(
+        user=checker_user,
+        role=hr_role,
+        department=dept_adm,
+        valid_from=now,
+        assigned_by=hr_user,
+        is_active=True,
+    )
+    WorkspaceGrant.objects.create(
+        user_role=checker_ur, workspace=hrms_ws, valid_from=now, approved_by=hr_user
     )
 
     approver_user = User.objects.create_user(
@@ -451,19 +473,23 @@ def test_attendance_respects_hr_leave_and_reports_approved_records():
         employee=ctx["emp"], attendance_date=date(2026, 12, 18)
     ).exists()
 
-    approved_leave = hr_client.post(
-        leave_url,
-        {
+    payload = {
             "leave_type": "casual",
             "start_date": "2026-12-20",
             "end_date": "2026-12-21",
             "days_count": "2.0",
             "status": LeaveRecordStatus.APPROVED,
             "reason": "Conference leave",
-        },
-        format="json",
-    )
+    }
+    assert hr_client.post(leave_url, payload, format="json").status_code == 400
+    payload["status"] = LeaveRecordStatus.RECORDED
+    approved_leave = hr_client.post(leave_url, payload, format="json")
     assert approved_leave.status_code == 201
+    decision = f"/api/v1/hr/leave-records/{approved_leave.json()['data']['id']}/approve/"
+    assert hr_client.post(decision, {}, format="json").status_code == 403
+    checker = _login_client("att.checker.test", "hrms")
+    response = checker.post(decision, {}, format="json")
+    assert response.status_code == 200, response.content
     assert EmployeeLeaveRecord.objects.filter(
         id=approved_leave.json()["data"]["id"], status=LeaveRecordStatus.APPROVED
     ).exists()
@@ -606,3 +632,69 @@ def test_attendance_hospital_scope_filters_lists_reports_and_object_actions():
         format="json",
     )
     assert correction_response.status_code == 404
+
+
+@pytest.mark.django_db
+def test_att_calendar_and_monthly_totals():
+    from types import SimpleNamespace
+
+    from .services import _compute_worked_and_overtime
+
+    ctx = _create_att_context()
+    client = _login_client("att.hr.test", "hrms")
+    for source in ("biometric_adapter", "roster_sync", "geofenced_self"):
+        response = client.post("/api/v1/attendance/records/", {
+            "employee": str(ctx["emp"].pk), "attendance_date": "2026-12-01",
+            "source": source, "status": "present",
+        }, format="json")
+        assert response.status_code == 400
+    assert not AttendanceRecord.objects.filter(employee=ctx["emp"]).exists()
+    holidays = "/api/v1/attendance/holidays/"
+    monthly = "/api/v1/attendance/reports/monthly/"
+    for bad in ("0000", "10000", "abcd"):
+        assert client.get(holidays, {"year": bad}).status_code == 400
+    for bad in ("2026-+1", "99999999999999999-12", "2026-13"):
+        assert client.get(monthly, {"month": bad}).status_code == 400
+    assert client.get(monthly, {"month": "9999-12"}).json()["data"]["end_date"] == "9999-12-31"
+    holiday = {"holiday_date": "2026-12-04", "name": "Synthetic calendar day"}
+    assert client.post(holidays, holiday, format="json").status_code == 201
+    assert holiday["name"] in client.get(holidays, {"year": "2026"}).content.decode()
+    assert holiday["name"] not in client.get(holidays, {"year": "2027"}).content.decode()
+    for day, state in enumerate(("absent", "week_off", "late", "holiday"), 1):
+        data = {"employee": str(ctx["emp"].pk), "attendance_date": f"2026-12-0{day}", "status": state}
+        assert client.post("/api/v1/attendance/records/", data, format="json").status_code == 201
+    row = client.get(monthly, {"month": "2026-12"}).json()["data"]["rows"][0]
+    for key in ("absent_days", "week_off_days", "late_days", "holiday_days"):
+        assert row[key] == 1
+    shift = SimpleNamespace(shift=SimpleNamespace(break_minutes=30, standard_hours=8))
+    start = timezone.now()
+    assert _compute_worked_and_overtime(start, start + timedelta(hours=9), shift) == (510, 30)
+
+
+@pytest.mark.django_db
+def test_early_departures_compare_overnight_end_and_skip_open_shift():
+    from datetime import datetime, time
+
+    from .models import ShiftDefinition
+    from .services import IST_ZONE
+
+    emp = _create_att_context()["emp"]
+    client = _login_client("att.hr.test", "hrms")
+    shift = ShiftDefinition.objects.create(
+        code="SYN-NIGHT", name="Synthetic night", department=emp.department,
+        start_time=time(22), end_time=time(6), is_overnight=True,
+    )
+    assignment = ShiftAssignment.objects.create(
+        employee=emp, department=emp.department, shift=shift, effective_from=date(2026, 12, 1),
+    )
+    for day, hour in ((1, 5), (2, 6), (3, None)):
+        AttendanceRecord.objects.create(
+            employee=emp, department=emp.department, shift_assignment=assignment,
+            attendance_date=date(2026, 12, day), check_in_at=datetime(2026, 12, day, 22, tzinfo=IST_ZONE),
+            check_out_at=datetime(2026, 12, day + 1, hour, tzinfo=IST_ZONE) if hour else None,
+        )
+    path = "/api/v1/attendance/reports/monthly/?month=2026-12"
+    row = client.get(path).json()["data"]["rows"][0]
+    assert row["early_departure_days"] == 1
+    assert row["present_days"] == 3
+    assert b"Departed before shift end" in client.get(path + "&format=csv").content

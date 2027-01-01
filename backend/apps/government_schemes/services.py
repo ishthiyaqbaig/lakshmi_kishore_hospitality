@@ -42,8 +42,7 @@ from apps.medical_records.models import MedicalRecordIndex
 from apps.opd.models import Encounter
 from apps.patients.models import IdentityStatus, Patient
 from apps.patients.portal_services import resolve_portal_patient_context
-from apps.payments.balance import collectible
-from apps.payments.models import Payment, PaymentStatus, Refund, RefundStatus
+from apps.payments.balance import collectible, net_patient_collections
 from apps.payments.services import record_payment
 from apps.rural_healthcare.models import (
     ConcessionVerificationStatus,
@@ -1795,7 +1794,16 @@ def attach_gov_claim_document(
         payload=payload_for_hash,
         work_fn=_work,
     )
-    return GovClaimDocument.objects.get(id=body["doc_id"]), replayed
+    # Preserve the original idempotency digest for already-issued keys.
+    document = GovClaimDocument.objects.get(
+        id=body["doc_id"], claim=claim, hospital=actor.hospital, patient_id=claim.patient_id,
+    )
+    if replayed and (document.file_name != (data.get("file_name") or "").strip()
+                     or document.mime_type != (data.get("mime_type") or "").strip()
+                     or document.external_document_file_id != data.get("external_document_file_id")):
+        raise NextCareApiError(code="IDEMPOTENCY_CONFLICT", status_code=409,
+                               message="This attachment key already identifies different file metadata.")
+    return document, replayed
 
 
 def submit_gov_claim(
@@ -2484,17 +2492,14 @@ def settle_gov_claim(
 
 
 def reconcile_gov_claim_against_invoice(request, claim_id_raw: str) -> dict[str, Any]:
+    from apps.insurance.contracts import report_balances
+
     claim = get_gov_claim_detail(request, claim_id_raw)
+    outstanding = report_balances([claim])[claim.pk]
     invoice = claim.invoice
     zero = Decimal("0.00")
 
-    pay_total = Payment.objects.filter(invoice=invoice, status=PaymentStatus.COMPLETED).aggregate(
-        total=Coalesce(Sum("amount"), zero)
-    )["total"]
-    ref_total = Refund.objects.filter(invoice=invoice, status=RefundStatus.COMPLETED).aggregate(
-        total=Coalesce(Sum("amount"), zero)
-    )["total"]
-    net_patient_paid = (pay_total - ref_total).quantize(Decimal("0.01"))
+    net_patient_paid = net_patient_collections(invoice)
     contrib_pending = max(
         Decimal("0.00"),
         (claim.patient_contribution_amount - claim.contribution_collected_amount).quantize(
@@ -2506,12 +2511,12 @@ def reconcile_gov_claim_against_invoice(request, claim_id_raw: str) -> dict[str,
     except GovSchemeSettlement.DoesNotExist:
         settlement = None
     credited = settled_invoice_credit(invoice_id=invoice.id)
-    residual_balance = max(
-        Decimal("0.00"),
-        (collectible(invoice) - net_patient_paid - credited).quantize(Decimal("0.01")),
-    )
+    collectible_amount = collectible(invoice)
+    residual_balance = (collectible_amount - net_patient_paid - credited).quantize(Decimal("0.01"))
 
-    if claim.status == GovClaimStatus.SETTLED and contrib_pending == Decimal("0.00"):
+    if residual_balance < zero or residual_balance != invoice.balance_due:
+        rec_status = "balance_mismatch"
+    elif claim.status == GovClaimStatus.SETTLED and contrib_pending == Decimal("0.00"):
         rec_status = (
             "reconciled"
             if residual_balance == Decimal("0.00")
@@ -2519,7 +2524,7 @@ def reconcile_gov_claim_against_invoice(request, claim_id_raw: str) -> dict[str,
         )
     elif contrib_pending > Decimal("0.00"):
         rec_status = "contribution_pending"
-    elif claim.receivable_amount > Decimal("0.00"):
+    elif outstanding > Decimal("0.00"):
         rec_status = "scheme_receivable_pending"
     else:
         rec_status = "claim_in_progress"
@@ -2533,6 +2538,8 @@ def reconcile_gov_claim_against_invoice(request, claim_id_raw: str) -> dict[str,
         "invoice_status": invoice.status,
         "currency": "INR",
         "invoice_net_amount": str(invoice.net_amount),
+        "collectible_amount": str(collectible_amount),
+        "invoice_balance_due": str(invoice.balance_due),
         "net_patient_payments": str(net_patient_paid),
         "patient_contribution_amount": str(claim.patient_contribution_amount),
         "contribution_collected_amount": str(claim.contribution_collected_amount),
@@ -2543,7 +2550,7 @@ def reconcile_gov_claim_against_invoice(request, claim_id_raw: str) -> dict[str,
             str(settlement.tds_or_deduction_amount) if settlement else "0.00"
         ),
         "disallowed_amount": str(claim.disallowed_amount),
-        "scheme_receivable_outstanding": str(claim.receivable_amount),
+        "scheme_receivable_outstanding": str(outstanding),
         "residual_unreconciled_balance": str(residual_balance),
         "reconciliation_status": rec_status,
     }
@@ -2665,7 +2672,11 @@ def list_scheme_utilization_report(request) -> list[dict[str, Any]]:
         status = authorization.status
         row["authorization_status_counts"][status] = row["authorization_status_counts"].get(status, 0) + 1
 
-    for claim in claims.select_related("scheme_info"):
+    from apps.insurance.contracts import report_balances
+
+    claims = claims.select_related("scheme_info")
+    corrected = report_balances(claims)
+    for claim in claims:
         row = ensure_row(claim.scheme_info_id, claim.scheme_info.scheme_code, claim.scheme_info.name_en)
         row["claim_count"] += 1
         status = claim.status
@@ -2673,7 +2684,7 @@ def list_scheme_utilization_report(request) -> list[dict[str, Any]]:
         row["total_claimed_amount"] += claim.claimed_amount
         row["total_approved_amount"] += claim.approved_amount
         row["total_settled_amount"] += claim.settled_amount
-        row["total_receivable_outstanding"] += claim.receivable_amount
+        row["total_receivable_outstanding"] += corrected[claim.pk]
         row["total_patient_contribution_assessed"] += claim.patient_contribution_amount
         row["total_patient_contribution_collected"] += claim.contribution_collected_amount
 
@@ -3070,7 +3081,11 @@ def list_gov_financial_transactions(request) -> list[dict[str, Any]]:
         qs = qs.filter(status=status_val)
 
     rows = []
-    for clm in qs.order_by("-created_at")[:200]:
+    from apps.insurance.contracts import report_balances
+
+    page = qs.order_by("-created_at")[:200]
+    corrected = report_balances(page)
+    for clm in page:
         settlement = getattr(clm, "settlement", None)
         fin_status = (
             settlement.finance_posting_status
@@ -3080,7 +3095,7 @@ def list_gov_financial_transactions(request) -> list[dict[str, Any]]:
         exception_note = ""
         if settlement is not None and fin_status == GovSettlementFinancePostingStatus.PENDING_FR_FIN_POSTING:
             exception_note = "Finance GL posting pending approved FR-FIN mapping."
-        elif clm.receivable_amount > Decimal("0.00"):
+        elif corrected[clm.pk] > Decimal("0.00"):
             exception_note = "Unsettled scheme receivable outstanding."
         rows.append(
             {
@@ -3095,7 +3110,7 @@ def list_gov_financial_transactions(request) -> list[dict[str, Any]]:
                 "patient_contribution_assessed": str(clm.patient_contribution_amount),
                 "patient_contribution_collected": str(clm.contribution_collected_amount),
                 "settled_amount": str(clm.settled_amount),
-                "outstanding_receivable": str(clm.receivable_amount),
+                "outstanding_receivable": str(corrected[clm.pk]),
                 "settlement_reference": settlement.treasury_payment_reference if settlement else "",
                 "settlement_date": str(settlement.settlement_date) if settlement else None,
                 "finance_posting_status": fin_status,

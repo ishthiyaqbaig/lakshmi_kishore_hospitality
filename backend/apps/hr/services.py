@@ -94,9 +94,15 @@ def _sync_doctor_profile_link(employee: Employee, doctor_profile_id) -> None:
     if doctor_profile_id is None:
         DoctorProfile.objects.filter(employee_id=employee.id).update(employee_id=None)
         return
-    doctor = DoctorProfile.objects.filter(id=doctor_profile_id).first()
+    doctor = DoctorProfile.objects.select_for_update(of=("self",)).filter(
+        id=doctor_profile_id, department__hospital_id=employee.department.hospital_id,
+    ).first()
     if doctor is None:
         raise ValidationError({"doctor_profile_id": "Referenced doctor profile does not exist."})
+    if employee.user_id and doctor.user_id != employee.user_id:
+        raise ValidationError({"doctor_profile_id": "The doctor and employee must share the same IAM identity."})
+    if Employee.objects.filter(doctor_profile_id=doctor.pk).exclude(pk=employee.pk).exists():
+        raise ValidationError({"doctor_profile_id": "Doctor profile already assigned."})
     if doctor.employee_id and doctor.employee_id != employee.id:
         raise ValidationError(
             {"doctor_profile_id": "Doctor profile is already linked to another employee."}
@@ -109,9 +115,22 @@ def _sync_doctor_profile_link(employee: Employee, doctor_profile_id) -> None:
         doctor.save(update_fields=["employee_id", "updated_at"])
 
 
-def _validate_user_link(user: User | None, *, exclude_employee_id=None) -> None:
+def _validate_user_link(user: User | None, *, department, exclude_employee_id=None) -> None:
     if user is None:
         return
+    from django.db.models import Q
+
+    from apps.iam.models import IdentityType
+
+    user = User.objects.select_for_update().get(pk=user.pk)
+    now = timezone.now()
+    roles = user.user_roles.filter(is_active=True, valid_from__lte=now).filter(
+        Q(valid_until__isnull=True) | Q(valid_until__gt=now)
+    )
+    if user.identity_type != IdentityType.STAFF or not roles.filter(
+        department__hospital_id=department.hospital_id
+    ).exists():
+        raise ValidationError({"user": "An IAM staff assignment in this hospital is required."})
     qs = Employee.objects.filter(user=user)
     if exclude_employee_id is not None:
         qs = qs.exclude(id=exclude_employee_id)
@@ -186,6 +205,17 @@ def create_employment_type(*, request, validated_data: dict) -> EmploymentType:
     return emp_type
 
 
+def _check_assignment_scope(employee, previous_department=None):
+    """Changes to a current profile must not move historic payroll and attendance between tenants."""
+    hospital_id = employee.department.hospital_id
+    if previous_department and previous_department.hospital_id != hospital_id:
+        raise ValidationError({"department": "A department transfer cannot change the hospital."})
+    if employee.designation.department_id and employee.designation.department.hospital_id != hospital_id:
+        raise ValidationError({"designation": "Select a designation within this hospital."})
+    if employee.reporting_manager_id and employee.reporting_manager.department.hospital_id != hospital_id:
+        raise ValidationError({"reporting_manager": "Select a reporting manager within this hospital."})
+
+
 def register_employee(*, request, validated_data: dict) -> Employee:
     actor = request.user
     with transaction.atomic():
@@ -198,7 +228,7 @@ def register_employee(*, request, validated_data: dict) -> Employee:
             raise ValidationError({"employee_code": "Employee code already exists."})
 
         user = validated_data.get("user")
-        _validate_user_link(user)
+        _validate_user_link(user, department=validated_data["department"])
 
         doctor_profile_id = validated_data.get("doctor_profile_id")
 
@@ -208,6 +238,7 @@ def register_employee(*, request, validated_data: dict) -> Employee:
             created_by_id=actor.id,
             updated_by_id=actor.id,
         )
+        _check_assignment_scope(emp)
         _full_clean_drf(emp)
         emp.save()
 
@@ -243,8 +274,12 @@ def update_employee(*, request, employee: Employee, validated_data: dict) -> Emp
         locked = Employee.objects.select_for_update().get(id=employee.id)
         before = _employee_snapshot(locked)
 
-        if "user" in validated_data:
-            _validate_user_link(validated_data["user"], exclude_employee_id=locked.id)
+        if "user" in validated_data or "department" in validated_data:
+            _validate_user_link(
+                validated_data.get("user", locked.user),
+                department=validated_data.get("department", locked.department),
+                exclude_employee_id=locked.id,
+            )
 
         prev_dept = locked.department
         prev_desig = locked.designation
@@ -252,11 +287,14 @@ def update_employee(*, request, employee: Employee, validated_data: dict) -> Emp
 
         for key, value in validated_data.items():
             setattr(locked, key, value)
+        _check_assignment_scope(locked, prev_dept)
         locked.updated_by_id = actor.id
         _full_clean_drf(locked)
         locked.save()
 
-        if "doctor_profile_id" in validated_data:
+        if "doctor_profile_id" in validated_data or (
+            locked.doctor_profile_id and ("user" in validated_data or "department" in validated_data)
+        ):
             _sync_doctor_profile_link(locked, locked.doctor_profile_id)
 
         today = timezone.localdate()
@@ -366,6 +404,7 @@ def transition_employee_lifecycle(
         if to_designation is not None and event_type != LifecycleEventType.DESIGNATION_CHANGE:
             locked.designation = to_designation
 
+        _check_assignment_scope(locked, from_dept)
         locked.updated_by_id = actor.id
         _full_clean_drf(locked)
         locked.save()
@@ -799,7 +838,16 @@ def update_leave_record(
 ) -> EmployeeLeaveRecord:
     actor = request.user
     with transaction.atomic():
+        from rest_framework.exceptions import PermissionDenied
+
         locked = EmployeeLeaveRecord.objects.select_for_update().get(id=leave.id)
+        if locked.status != "recorded":
+            raise ValidationError({"status": "This leave record has already been decided."})
+        if (
+            validated_data.get("status") in {"approved", "rejected"}
+            and actor.pk in (locked.recorded_by_id, locked.employee.user_id, locked.updated_by_id)
+        ):
+            raise PermissionDenied("An independent leave reviewer is required.")
         before = {"status": locked.status}
         for key, value in validated_data.items():
             setattr(locked, key, value)

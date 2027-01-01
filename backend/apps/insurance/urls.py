@@ -4,6 +4,7 @@ from .views import (
     ClaimCollectionView,
     ClaimCopayCollectView,
     ClaimDetailView,
+    ClaimDisputeView,
     ClaimDocumentAttachView,
     ClaimReconcileView,
     ClaimResubmitView,
@@ -25,6 +26,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("claims/<str:claim_id>/disputes/", ClaimDisputeView.as_view(), name="ins-claim-dispute"),
     path("settlements/<uuid:settlement_id>/clearance/", SettlementClearance.as_view()),
     path("insurers/", InsurerCollectionView.as_view(), name="ins-insurers"),
     path("tpas/", TpaCollectionView.as_view(), name="ins-tpas"),

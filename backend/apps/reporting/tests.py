@@ -1079,6 +1079,21 @@ def test_rpt_source_reconciliation_ist_filters_and_clinical_modules():
     assert r_pat_next.status_code == 200, _err_ctx(r_pat_next)
     assert _data(r_pat_next)["registrations"]["new_active_registrations"] == 1
     assert p_next_ist.patient_type == PatientType.TEMPORARY
+    two_days = _data(dir_client.get(
+        f"/api/v1/reports/patient-volumes/?date_from={target_d}&date_to={next_d}"
+    ))
+    assert two_days["registrations"]["cumulative_active_patients"] == Patient.objects.filter(
+        hospital=env["hospital"]
+    ).exclude(identity_status=IdentityStatus.MERGED).count()
+    assert two_days["daily_visits"] == [
+        {"date": str(target_d), "opd_encounters": 2, "emergency_visits": 1, "combined_visits": 3},
+        {"date": str(next_d), "opd_encounters": 0, "emergency_visits": 0, "combined_visits": 0},
+    ]
+
+    from apps.reporting.services import _report_to_export_tables
+
+    sections, _, _ = _report_to_export_tables(report_key=ReportKey.PATIENT_VOLUMES, payload=two_days)
+    assert sections[-1]["rows"] == [[str(target_d), 2, 1, 3], [str(next_d), 0, 0, 0]]
 
     # 2. Clinical volumes
     r_clin = dir_client.get(
@@ -1195,7 +1210,7 @@ def test_rpt_source_reconciliation_ist_filters_and_clinical_modules():
 
 
 @pytest.mark.django_db
-def test_rpt_financial_reconciliation_and_double_counting_prevention():
+def test_rpt_financial_reconciliation_and_double_counting_prevention(settings):
     env = _setup_rpt_env()
     hosp = env["hospital"]
     fin_client = env["client_for"](env["fin_user"], env["fin_grant"])
@@ -1318,6 +1333,7 @@ def test_rpt_financial_reconciliation_and_double_counting_prevention():
 
     # Invoice 2: Self-pay open invoice net 600, balance_due 600
     inv2 = Invoice.objects.create(
+        hospital=hosp,
         invoice_number=f"INV-RPT-2-{uuid.uuid4().hex[:6]}",
         patient_id=p2.id,
         invoice_type=InvoiceType.OTHER,
@@ -1329,8 +1345,14 @@ def test_rpt_financial_reconciliation_and_double_counting_prevention():
         finalized_at=in_dt,
         created_by=env["fin_user"],
     )
+    charge = BillingChargeRequest.objects.create(
+        hospital=hosp, patient_id=p2.pk, source_module="FR-PHM", source_record_id=uuid.uuid4(),
+        charge_key="phm-dispense", service=env["svc_card"], service_code=env["svc_card"].service_code,
+        description="Synthetic unmatched pharmacy line", quantity=1, unit_price=600, net_amount=600,
+        status=BillingChargeStatus.INVOICED, performed_at=in_dt, ordered_by_user_id=env["fin_user"].pk,
+    )
     InvoiceItem.objects.create(
-        invoice=inv2,
+        invoice=inv2, charge_request=charge,
         line_number=1,
         service=env["svc_card"],
         service_code=env["svc_card"].service_code,
@@ -1430,6 +1452,11 @@ def test_rpt_financial_reconciliation_and_double_counting_prevention():
     assert d["finance_ledger"]["provisional_statements"]["pnl_status"] == "provisional"
     assert d["revenue"]["finalized_invoice_count"] == 3
     assert d["revenue"]["net_billed_inr"] == "2100.00"
+    sales = d["revenue"]["pharmacy_sales"]
+    assert sales["billed_inr"] == "600.00"
+    assert sales["dispense_linked_inr"] == "0.00"
+    assert sales["line_count"] == sales["unmatched_lines"] == 1
+    assert sales["return_records_to_date"] == 0
     assert d["revenue"]["uninvoiced_pending_charges"]["net_amount_inr"] == "250.00"
     assert d["revenue"]["uninvoiced_pending_charges"]["excluded_from_billed_revenue"] is True
 
@@ -1469,6 +1496,75 @@ def test_rpt_financial_reconciliation_and_double_counting_prevention():
     assert d["expenses"]["status"] == "unmapped_or_no_posted_gl"
     assert d["expenses"]["total_expenses_inr"] is None
     assert d["expenses"]["posted_expense_line_count"] == 0
+
+    from apps.billing.entries import emit_balance_entry
+    from apps.billing.note_tax import allocation
+    from apps.inventory.contracts import reverse_pharmacy_issue_contract
+    from apps.inventory.models import (
+        InventoryItem,
+        StockBatch,
+        StockMovement,
+        StockReturn,
+        Store,
+    )
+    from apps.payments.models import InvoiceBalanceEntry
+
+    store = Store.objects.create(hospital=hosp, store_code="SYN-PHM", name="Synthetic", store_type="pharmacy")
+    sku = InventoryItem.objects.create(item_code="SYN", item_name="Synthetic", category="Medicine",
+                                       unit_of_measure="unit", reorder_level=0)
+    batch = StockBatch.objects.create(store=store, inventory_item=sku, batch_number="SYN-01",
+                                      received_at=in_dt, unit_cost=1, quantity_on_hand=1)
+    issue = StockMovement.objects.create(
+        pk=charge.source_record_id, movement_number="ISS-SYN", hospital=hosp, store=store,
+        inventory_item=sku, stock_batch=batch, movement_type="issue", quantity_delta=-1,
+        quantity_on_hand_after=1, reserved_quantity_after=0, unit_cost=1, total_value=1,
+        source_module="FR-PHM", reference_type="Dispensation", reference_id=uuid.uuid4(),
+        performed_by=env["admin_user"], correlation_id=uuid.uuid4(),
+    )
+    reverse_pharmacy_issue_contract(original_movement_id=issue.pk, idempotency_key="synthetic-return",
+                                    quantity=Decimal("1"), disposition="restock", reason="synthetic",
+                                    actor_user_id=env["admin_user"].pk, correlation_id=uuid.uuid4())
+    returned = StockReturn.objects.get(original_movement=issue)
+
+    def sales_report():
+        result = fin_client.get(f"/api/v1/reports/financial-summary/?date_from={target_d}&date_to={target_d}")
+        assert result.status_code == 200, _err_ctx(result)
+        return _data(result)["revenue"]["pharmacy_sales"]
+
+    pending = sales_report()
+    assert pending["returns_pending_review"] == 1
+    assert pending["dispense_linked_inr"] == "600.00"
+    assert pending["approved_return_credits_inr"] == "0.00"
+    line = str(inv2.items.get().pk)
+    inv2.pricing_snapshot = {"lines": {line: {"net": "600.00", "tax": "0.00", "components": {},
+                                              "policy_id": "fixture", "treatment": "exempt"}}}
+    settings.BILLING_NOTE_ALLOCATIONS = {str(hosp.pk): {"SYN-RETURN": {
+        "approved": True, "approval_reference": "fixture", "invoice_id": str(inv2.pk),
+        "kind": "credit", "currency": "INR", "particulars": {"change": "synthetic"},
+        "evidence": "fixture", "cause": "return", "return_reference": returned.return_number,
+        "line_id": line, "policy_id": "fixture", "base": "100.00", "components": {},
+    }}}
+    common = dict(invoice=inv2, hospital=hosp, maker=env["admin_user"], reviewer=env["fin_user"],
+                  decision="approved", decided_at=timezone.now(), amount=Decimal("100.00"), reason="synthetic")
+    credit = InvoiceBalanceEntry(**common, reference="SYN-RETURN", kind="credit")
+    proof = allocation(inv2, credit)
+    credit.save()
+    emit_balance_entry(inv2, credit, inv2.balance_due, proof)
+    reconciled = sales_report()
+    assert reconciled["credited_returns"] == 1
+    assert reconciled["returns_pending_review"] == 0
+    assert reconciled["approved_return_credits_inr"] == "100.00"
+    from rest_framework.exceptions import ValidationError
+
+    with pytest.raises(ValidationError, match="already credited"):
+        allocation(inv2, credit)
+    undo = InvoiceBalanceEntry(**common, reference="SYN-UNDO", kind="reversal", original=credit)
+    proof = allocation(inv2, undo)
+    undo.save()
+    emit_balance_entry(inv2, undo, inv2.balance_due, proof)
+    assert sales_report() == pending
+    # A reversal releases the reference for a new independent review, never a second active credit.
+    assert allocation(inv2, credit)["return_reference"] == returned.return_number
 
 
 @pytest.mark.django_db
@@ -1536,6 +1632,16 @@ def test_rpt_role_scoped_dashboards_dept_isolation_and_patient_drilldown():
         action="rpt.patient_drilldown.viewed", actor_user=env["dir_user"]
     ).exists()
 
+    from apps.reporting.services import _report_to_export_tables
+
+    _grant_perm(env["roles"]["R-03"], "FR-RPT", "patient_volume_report",
+                PermissionAction.VIEW, ScopeType.DEPARTMENT)
+    visits = _data(doc_client.get(f"/api/v1/reports/patient-volumes/?date_from={today_ist}"))
+    assert visits["registrations"] == {"scope_level": "hospital", "available": False}
+    assert visits["daily_visits"][0]["opd_encounters"] == 1
+    sections, _, _ = _report_to_export_tables(report_key=ReportKey.PATIENT_VOLUMES, payload=visits)
+    assert all("Registration" not in row[0] for row in sections[0]["rows"])
+
     # R-03 Doctor: department-scoped dashboard, cross-dept 403, finance 403, own-dept drilldown only
     r_doc_dash = doc_client.get(f"/api/v1/reports/dashboard/?date_from={today_ist}&date_to={today_ist}")
     assert r_doc_dash.status_code == 200, _err_ctx(r_doc_dash)
@@ -1558,6 +1664,18 @@ def test_rpt_role_scoped_dashboards_dept_isolation_and_patient_drilldown():
     doc_uhids = {row["uhid"] for row in _data(r_doc_drill)}
     assert p1.uhid in doc_uhids
     assert p2.uhid not in doc_uhids
+
+    url = f"/api/v1/reports/patient-drilldown/?date_from={today_ist}&date_to={today_ist}"
+    for client, expected in ((dir_client, [p2.uhid]), (doc_client, [])):
+        response = client.get(f"{url}&search={p2.uhid.lower()}")
+        assert response.status_code == 200, _err_ctx(response)
+        assert [row["uhid"] for row in _data(response)] == expected
+
+    first_two = [row["uhid"] for row in _data(r_dir_drill_ok)[:2]]
+    for page, expected_id in enumerate(first_two, start=1):
+        response = dir_client.get(f"{url}&page_size=1&page={page}")
+        assert response.status_code == 200, _err_ctx(response)
+        assert [row["uhid"] for row in _data(response)] == [expected_id]
 
     # Specialty role boundaries & denied portals
     assert nur_client.get("/api/v1/reports/dashboard/").status_code == 200
@@ -2103,7 +2221,41 @@ def test_rpt_expense_lifecycle_and_finance_ledger_reporting():
     assert tb["posted_journal_count"] == 1
     assert tb["is_balanced"] is True
     assert tb["posted_debit_total_inr"] == "1200.00"
+    from apps.reporting.services import _report_to_export_tables
+
+    ledger = fin_data["finance_ledger"]
+    assert ledger["account_reconciliation"]["movement_matches_ledger"]
+    assert ledger["account_reconciliation"]["closing_debit_inr"] == "1200.00"
+    assert ledger["account_reconciliation"]["closing_credit_inr"] == "1200.00"
+    sections, _, _ = _report_to_export_tables(report_key=ReportKey.FINANCIAL_SUMMARY, payload=fin_data)
+    assert ["Expenses", "Posted net expense (INR)", "1200.00"] in sections[0]["rows"]
+    assert ["Provisional surplus", "-1200.00"] in sections[1]["rows"]
+    assert len(sections[2]["rows"]) == 2
+    later = _data(c_fin.get("/api/v1/reports/financial-summary/?date_from=2026-06-16&date_to=2026-06-30"))
+    carried = later["finance_ledger"]["account_reconciliation"]
+    assert carried["opening_credit_inr"] == carried["closing_credit_inr"] == "1200.00"
+    assert carried["opening_debit_inr"] == carried["closing_debit_inr"] == "1200.00"
+    assert later["finance_ledger"]["trial_balance"]["posted_line_count"] == 0
+    assert later["expenses"]["total_expenses_inr"] is None
+    url = "/api/v1/reports/reconciliation/?date_from=2026-06-01&date_to=2026-06-30"
+    full = _data(c_fin.get(url))["source_totals"]
+    assert full["finance_posted_journals_in_period"] == 1
+    assert full["finance_posted_debits_inr"] == full["finance_posted_credits_inr"] == "1200.00"
+    scoped = _data(c_fin.get(f"{url}&department_id={env['cardio_dept'].id}"))["source_totals"]
+    assert scoped["finance_posted_journals_in_period"] == 0
+    assert scoped["finance_balance_scope"] == "department_lines_only"
     assert fin_data["finance_ledger"]["provisional_statements"]["pnl_status"] == "provisional"
+    assert RolePermission.objects.filter(
+        role=env["fin_grant"].user_role.role,
+        permission__module_code="FR-RPT",
+        permission__resource_code="financial_report",
+        permission__action=PermissionAction.VIEW,
+    ).update(scope_type=ScopeType.DEPARTMENT)
+    assert c_fin.get(url).status_code == 403
+    assert c_fin.get(url.replace("reconciliation", "financial-summary")).status_code == 403
+    dashboard = _data(c_fin.get(url.replace("reconciliation", "dashboard")))
+    assert "financial_summary" not in dashboard["sections"]
+    assert "finance_expenses" not in dashboard["sections"]
 
 
 @pytest.mark.django_db

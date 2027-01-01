@@ -1613,6 +1613,11 @@ export function AttendanceWorkspace({
                           `${row.present_days} / ${row.late_days}`,
                       },
                       {
+                        key: "early",
+                        header: "Departed before shift end",
+                        render: (row) => row.early_departure_days ?? "Unavailable",
+                      },
+                      {
                         key: "other",
                         header: "Absent / half day",
                         render: (row) =>

@@ -143,6 +143,31 @@ def receipts(invoice, *, ignore_refund=None, register=False):
     return result
 
 
+def reconcile_wallet(invoice, reference, delta):
+    """Mirror the reviewed receipt movement on a matching legacy wallet under the same lock."""
+    from apps.payments.models import AdvanceDepositStatus, PatientAdvanceDeposit
+
+    wallet = PatientAdvanceDeposit.objects.select_for_update().filter(
+        hospital_id=invoice.hospital_id, receipt_number=reference
+    ).first()
+    if wallet is None:
+        return
+    data = confirmed(invoice).get(reference, {})
+    register = receipts(invoice, register=True).get(reference)
+    if (wallet.patient_id != invoice.patient_id or wallet.payment_method != data.get("method")
+            or wallet.status not in (AdvanceDepositStatus.ACTIVE, AdvanceDepositStatus.EXHAUSTED)
+            or not register or not register["reconciled"]
+            or wallet.amount != Decimal(register["received"])
+            or wallet.balance_remaining != Decimal(register["available"])):
+        raise ValidationError("Reconcile the deposit with the confirmed receipt before approval.")
+    remaining = wallet.balance_remaining + delta
+    if not Decimal("0") <= remaining <= wallet.amount:
+        raise ValidationError("This decision exceeds the available deposit.")
+    wallet.balance_remaining = remaining
+    wallet.status = AdvanceDepositStatus.ACTIVE if remaining else AdvanceDepositStatus.EXHAUSTED
+    wallet.save(update_fields=["balance_remaining", "status", "updated_at"])
+
+
 def audit(request, row):
     record_audit_event(
         request=request, actor_user=request.user, module_code="FR-BIL",
@@ -269,6 +294,8 @@ class Entries(APIView):
                     raise ValidationError("Resolve payer allocation before reducing its receivable.")
                 if not 0 <= invoice.balance_due - change < Decimal("1000000000000"):
                     raise ValidationError("Entry would exceed the permitted balance range.")
+            if row.decision == "approved" and row.receipt:
+                reconcile_wallet(invoice, row.receipt, -row.amount if row.kind == "advance" else row.amount)
             row.save()
             if row.decision == "approved":
                 previous = invoice.balance_due
@@ -282,46 +309,58 @@ class Entries(APIView):
                 if balance >= Decimal("1000000000000"):
                     raise ValidationError("Invoice balance exceeds precision.")
         else:
-            form = Proposal(data=request.data)
-            form.is_valid(raise_exception=True)
-            data = form.validated_data
-            kind = data["kind"]
-            if "submit_" + kind not in actions:
-                raise PermissionDenied("No active authority for this entry.")
-            if kind == "reversal":
-                origin = get_object_or_404(entries.filter(decision="approved").exclude(kind="reversal"),
-                                           pk=data.pop("original", None))
-                data.update(original=origin, amount=origin.amount, receipt=origin.receipt)
-            elif kind == "advance" and "amount" not in data and "original" not in data:
-                prior = entries.filter(kind="advance", reference=data["reference"], maker=request.user,
-                                       receipt=data["receipt"], reason=data["reason"]).first()
-                if prior:
-                    return api_success({"id": str(prior.pk)}, request=request)
-                data["amount"] = min(patient_capacity(invoice), Decimal(receipts(invoice).get(data["receipt"], "0")))
-                if data["amount"] <= 0:
-                    raise ValidationError("No advance balance available to allocate.")
-            elif "original" in data or "amount" not in data or (kind == "advance") != bool(data["receipt"]):
-                raise ValidationError("Provide an amount and select a receipt only for advances.")
-            existing = Entry.objects.filter(hospital_id=invoice.hospital_id, reference=data["reference"]).first()
-            if existing:
-                if (existing.invoice_id == invoice.pk and existing.maker_id == request.user.pk
-                        and all(getattr(existing, k) == v for k, v in data.items())):
-                    return api_success({"id": str(existing.pk)}, request=request)
-                raise ValidationError("Reference already used.")
-            if kind == "reversal" and entries.filter(original=origin).exclude(decision="rejected").exists():
-                raise ValidationError("A reversal already exists.")
-            if kind == "advance" and data["amount"] < min(patient_capacity(invoice), Decimal(receipts(invoice).get(data["receipt"], "0"))) and "override_advance" not in actions:
-                raise PermissionDenied("An alternative allocation requires override authority and a reason.")
-            if kind == "advance" and data["amount"] > Decimal(receipts(invoice).get(data["receipt"], "0")):
-                raise ValidationError("Advance unavailable or insufficient.")
-            if ((kind == "advance" and data["amount"] > patient_capacity(invoice))
-                    or (kind == "credit" and data["amount"] > invoice.balance_due)):
-                raise ValidationError("Amount exceeds the outstanding balance.")
-            enforce_limit(invoice, request.user, "submit_" + kind, data["amount"])
-            row = Entry.objects.create(invoice=invoice, hospital_id=invoice.hospital_id,
-                                       maker=request.user, **data)
-        audit(request, row)
+            row = submit_entry(request, invoice, request.data)
+        if entry_id:
+            audit(request, row)
         return api_success({"id": str(row.pk), "decision": row.decision}, request=request)
+
+
+def submit_entry(request, invoice, payload):
+    # Caller holds the hospital and invoice locks.
+    actions = authority(invoice, request.user)
+    entries = invoice.balance_entries.filter(hospital_id=invoice.hospital_id)
+    if invoice.billing_reviews.filter(kind="cancel", decision="approved").exists():
+        raise ValidationError("Finish the Finance reversal before changing this invoice.")
+    form = Proposal(data=payload)
+    form.is_valid(raise_exception=True)
+    data = form.validated_data
+    kind = data["kind"]
+    if "submit_" + kind not in actions:
+        raise PermissionDenied("No active authority for this entry.")
+    if kind == "reversal":
+        origin = get_object_or_404(entries.filter(decision="approved").exclude(kind="reversal"),
+                                   pk=data.pop("original", None))
+        data.update(original=origin, amount=origin.amount, receipt=origin.receipt)
+    elif kind == "advance" and "amount" not in data and "original" not in data:
+        prior = entries.filter(kind="advance", reference=data["reference"], maker=request.user,
+                               receipt=data["receipt"], reason=data["reason"]).first()
+        if prior:
+            return prior
+        data["amount"] = min(patient_capacity(invoice), Decimal(receipts(invoice).get(data["receipt"], "0")))
+        if data["amount"] <= 0:
+            raise ValidationError("No advance balance available to allocate.")
+    elif "original" in data or "amount" not in data or (kind == "advance") != bool(data["receipt"]):
+        raise ValidationError("Provide an amount and select a receipt only for advances.")
+    existing = Entry.objects.filter(hospital_id=invoice.hospital_id, reference=data["reference"]).first()
+    if existing:
+        if (existing.invoice_id == invoice.pk and existing.maker_id == request.user.pk
+                and all(getattr(existing, k) == v for k, v in data.items())):
+            return existing
+        raise ValidationError("Reference already used.")
+    if kind == "reversal" and entries.filter(original=origin).exclude(decision="rejected").exists():
+        raise ValidationError("A reversal already exists.")
+    if kind == "advance" and data["amount"] < min(patient_capacity(invoice), Decimal(receipts(invoice).get(data["receipt"], "0"))) and "override_advance" not in actions:
+        raise PermissionDenied("An alternative allocation requires override authority and a reason.")
+    if kind == "advance" and data["amount"] > Decimal(receipts(invoice).get(data["receipt"], "0")):
+        raise ValidationError("Advance unavailable or insufficient.")
+    if ((kind == "advance" and data["amount"] > patient_capacity(invoice))
+            or (kind == "credit" and data["amount"] > invoice.balance_due)):
+        raise ValidationError("Amount exceeds the outstanding balance.")
+    enforce_limit(invoice, request.user, "submit_" + kind, data["amount"])
+    row = Entry.objects.create(invoice=invoice, hospital_id=invoice.hospital_id,
+                               maker=request.user, **data)
+    audit(request, row)
+    return row
 
 
 class NoteDocument(Entries):

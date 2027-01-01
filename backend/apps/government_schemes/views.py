@@ -712,6 +712,9 @@ class GovSchemeUtilizationExportView(APIView):
             return api_success(rows, request=request)
         resp = HttpResponse(content_type="text/csv")
         resp["Content-Disposition"] = 'attachment; filename="gov-scheme-utilization.csv"'
+        from apps.reporting.exports import sanitize_spreadsheet_cell
+
+        resp["Cache-Control"] = "private, no-store"
         writer = csv.writer(resp)
         writer.writerow([
             "scheme_code", "scheme_name_en", "is_active", "beneficiary_count",
@@ -722,7 +725,7 @@ class GovSchemeUtilizationExportView(APIView):
         ])
         for row in rows:
             writer.writerow([
-                row["scheme_code"], row["scheme_name_en"], row["is_active"],
+                sanitize_spreadsheet_cell(row["scheme_code"]), sanitize_spreadsheet_cell(row["scheme_name_en"]), row["is_active"],
                 row["beneficiary_count"], row["package_count"], row["authorization_count"],
                 row["claim_count"], row["total_claimed_amount"], row["total_approved_amount"],
                 row["total_settled_amount"], row["total_receivable_outstanding"],

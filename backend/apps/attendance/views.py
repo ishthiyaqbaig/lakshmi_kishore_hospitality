@@ -1,5 +1,6 @@
 import csv
-from datetime import date, timedelta
+from calendar import monthrange
+from datetime import date
 
 from django.db.models import Q
 from django.http import HttpResponse
@@ -395,7 +396,9 @@ class HolidayListCreateView(AttendancePortalView):
             Q(hospital_id=hospital_id) | Q(hospital__isnull=True)
         )
         year = request.query_params.get("year")
-        if year and year.isdigit():
+        if year is not None:
+            if len(year) != 4 or not year.isascii() or not year.isdigit() or year == "0000":
+                raise ValidationError({"year": "Use a calendar year from 0001 to 9999."})
             qs = qs.filter(holiday_date__year=int(year))
         return paginate_queryset(qs, request=request, serializer_class=HolidayCalendarSerializer)
 
@@ -727,20 +730,19 @@ class MonthlyAttendanceReportView(AttendancePortalView):
         elif month_str:
             try:
                 year_s, month_s = month_str.split("-")
+                if not (year_s + month_s).isascii() or not (year_s + month_s).isdigit():
+                    raise ValueError
+                if len(year_s) != 4 or len(month_s) != 2:
+                    raise ValueError
                 start_d = date(int(year_s), int(month_s), 1)
             except (ValueError, TypeError) as exc:
                 raise ValidationError({"month": "Month must be formatted as YYYY-MM."}) from exc
-            if len(year_s) != 4 or len(month_s) != 2:
-                raise ValidationError({"month": "Month must be formatted as YYYY-MM."})
         else:
             today = timezone.now().astimezone(IST_ZONE).date()
             start_d = today.replace(day=1)
 
         if not from_str:
-            if start_d.month == 12:
-                end_d = date(start_d.year + 1, 1, 1) - timedelta(days=1)
-            else:
-                end_d = date(start_d.year, start_d.month + 1, 1) - timedelta(days=1)
+            end_d = start_d.replace(day=monthrange(start_d.year, start_d.month)[1])
 
         status_filter = request.query_params.get("status")
         if status_filter and status_filter not in AttendanceStatus.values:
@@ -791,6 +793,9 @@ class MonthlyAttendanceReportView(AttendancePortalView):
             resp["Content-Disposition"] = (
                 f'attachment; filename="attendance_report_{start_d.strftime("%Y_%m")}.csv"'
             )
+            from apps.reporting.exports import sanitize_spreadsheet_cell
+
+            resp["Cache-Control"] = "private, no-store"
             writer = csv.writer(resp)
             writer.writerow(
                 [
@@ -800,6 +805,7 @@ class MonthlyAttendanceReportView(AttendancePortalView):
                     "Total Days",
                     "Present",
                     "Late",
+                    "Departed before shift end",
                     "Half Day",
                     "Absent",
                     "On Leave",
@@ -814,12 +820,13 @@ class MonthlyAttendanceReportView(AttendancePortalView):
             for r in rows:
                 writer.writerow(
                     [
-                        r["employee_code"],
-                        r["employee_name"],
-                        r["department_name"],
+                        sanitize_spreadsheet_cell(r["employee_code"]),
+                        sanitize_spreadsheet_cell(r["employee_name"]),
+                        sanitize_spreadsheet_cell(r["department_name"]),
                         r["total_days"],
                         r["present_days"],
                         r["late_days"],
+                        r["early_departure_days"],
                         r["half_days"],
                         r["absent_days"],
                         r["on_leave_days"],

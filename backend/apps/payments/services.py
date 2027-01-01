@@ -1527,12 +1527,18 @@ def reverse_payment(
             message="Reconcile the invoice before reversing this payment.",
             status_code=409,
         )
+    from apps.finance.billing_intake import lock_payment_reversal
+
+    from .counters import emit
+
+    lock_payment_reversal(invoice, payment)
     invoice.balance_due = outstanding + payment.amount
     invoice.status = InvoiceStatus.PART_PAID if invoice.balance_due < adjusted_net(invoice) else InvoiceStatus.FINAL
     invoice.save(update_fields=["balance_due", "status", "updated_at"])
 
     payment.status = PaymentStatus.REVERSED
     payment.save(update_fields=["status", "updated_at"])
+    emit(invoice, payment, reversed_by=actor_user.pk)
     record_audit_event(
         request=request,
         actor_user=actor_user,
@@ -1608,33 +1614,33 @@ def apply_advance_to_invoice(
     request=None,
 ) -> dict[str, Any]:
     """Validate a legacy deposit without bypassing reviewed allocation (PAY-008 / BIL-016)."""
+    from apps.administration.models import HospitalProfile
+    from apps.billing.entries import receipts, submit_entry
+    from apps.billing.provider import confirmed
+
+    HospitalProfile.objects.select_for_update().get(pk=hospital_id)
+    invoice = Invoice.objects.select_for_update().filter(id=invoice_id, hospital_id=hospital_id).first()
     dep = PatientAdvanceDeposit.objects.select_for_update().filter(
         id=advance_id, hospital_id=hospital_id
     ).first()
-    if dep is None:
-        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Advance deposit not found.", status_code=404)
-    if dep.status != AdvanceDepositStatus.ACTIVE or dep.balance_remaining <= Decimal("0.00"):
-        raise NextCareApiError(code="VALIDATION_ERROR", message="Advance deposit has no remaining balance.", status_code=409)
-    if amount > dep.balance_remaining:
-        raise NextCareApiError(
-            code="VALIDATION_ERROR",
-            message=f"Requested amount exceeds remaining advance balance INR {dep.balance_remaining}.",
-            status_code=400,
-        )
-    invoice = Invoice.objects.select_for_update().filter(id=invoice_id, hospital_id=hospital_id).first()
-    if invoice is None:
-        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Invoice not found.", status_code=404)
-    if str(invoice.patient_id) != str(dep.patient_id):
-        raise NextCareApiError(code="VALIDATION_ERROR", message="Advance deposit belongs to a different patient.", status_code=400)
-    if invoice.status not in (InvoiceStatus.FINAL, InvoiceStatus.PART_PAID, InvoiceStatus.ADJUSTED):
-        raise NextCareApiError(code="VALIDATION_ERROR", message="Advance can only be applied to open finalized/part-paid/adjusted invoices.", status_code=409)
-    if amount > invoice.balance_due:
-        raise NextCareApiError(code="VALIDATION_ERROR", message="Applied amount exceeds invoice balance_due.", status_code=400)
-
-    # Legacy deposits lack the confirmed tender and reviewer evidence consumed by
-    # Billing entries. Do not spend the wallet or bypass the reviewed register.
-    raise NextCareApiError(
-        code="ADVANCE_REVIEW_REQUIRED",
-        message="Reconcile this deposit to a confirmed receipt and submit an advance through Billing for review.",
-        status_code=409,
-    )
+    if not invoice or not dep or invoice.patient_id != dep.patient_id:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Matching invoice and deposit not found.", status_code=404)
+    reference = (request.headers.get("Idempotency-Key", "") if request else "").strip()
+    receipt = dep.receipt_number
+    if not reference or not request or request.user.pk != actor_user.pk:
+        raise NextCareApiError(code="ADVANCE_REVIEW_REQUIRED", message="A reviewed request with an idempotency key is required.", status_code=409)
+    evidence = confirmed(invoice).get(receipt, {})
+    register = receipts(invoice, register=True).get(receipt)
+    if (invoice.status not in (InvoiceStatus.FINAL, InvoiceStatus.PART_PAID, InvoiceStatus.PAID)
+            or not register or not register["reconciled"] or evidence.get("method") != dep.payment_method
+            or dep.status not in (AdvanceDepositStatus.ACTIVE, AdvanceDepositStatus.EXHAUSTED)
+            or Decimal(register["received"]) != dep.amount
+            or Decimal(register["available"]) != dep.balance_remaining):
+        raise NextCareApiError(code="ADVANCE_REVIEW_REQUIRED", message="Reconcile the deposit to a released payment receipt first.", status_code=409)
+    entry = submit_entry(request, invoice, {
+        "kind": "advance", "receipt": receipt, "reference": reference, "amount": amount,
+        "reason": "Patient deposit application " + receipt,
+    })
+    return {"advance_id": str(dep.pk), "invoice_id": str(invoice.pk), "entry_id": str(entry.pk),
+            "decision": entry.decision, "advance_balance_remaining": str(dep.balance_remaining),
+            "invoice_balance_due": str(invoice.balance_due)}

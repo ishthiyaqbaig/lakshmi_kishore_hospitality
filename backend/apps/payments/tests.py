@@ -185,6 +185,13 @@ def test_pay_t01_to_t04_t14_t16_full_partial_multi_and_immutability():
 
     # PAY-T01: Full payment in single settlement (500.00 INR)
     _, full_inv, _ = _create_finalized_invoice(bil_client, quantity="1.000")
+    unsupported = bil_client.post(
+        "/api/v1/payments/",
+        data={"invoice_id": full_inv["id"], "amount": "500.00", "payment_method": "online_gateway"},
+        format="json", HTTP_IDEMPOTENCY_KEY=f"unsupported-{uuid.uuid4()}",
+    )
+    assert unsupported.status_code == 400
+    assert not Payment.objects.filter(invoice_id=full_inv["id"]).exists()
     full_res = bil_client.post(
         "/api/v1/payments/",
         data={
@@ -805,8 +812,42 @@ def test_reverse_collection_reconciles_counter_and_prevents_replay():
         reverse_payment(**args, actor_user=payment.recorded_by)
     reviewer = get_user_model().objects.get(username="demo.finance")
     assert Decimal(summary(counter)["expected"]["cash"]) == counter.opening + payment.amount
+    # Historical counters may predate cheque and bank transfer counts.
+    counter.actual = {"cash": str(counter.opening)}
+    assert summary(counter)["variance"] == {"cash": str(-payment.amount)}
+    counter.refresh_from_db()
     reverse_payment(**args, actor_user=reviewer)
     invoice.refresh_from_db()
+    from apps.integration.models import IntegrationOutbox
+    from apps.payments.counters import REVERSAL, reversal_payload
+
+    event = IntegrationOutbox.objects.get(event_type=REVERSAL, aggregate_id=payment.pk)
+    assert event.payload == reversal_payload(invoice, payment, reviewer.pk)
+
+    def reversal_day():
+        day = timezone.localdate(event.occurred_at)
+        result = client.get(f"/api/v1/billing/daybook/?date={day}")
+        assert result.status_code == 200, result.content
+        return next(r for r in result.json()["data"] if r["currency"] == invoice.currency)
+
+    pending = reversal_day()
+    assert Decimal(pending["reversals"]) == payment.amount
+    assert pending["reversals_unconfirmed"] == 1
+    from django.test import RequestFactory
+    from rest_framework.exceptions import PermissionDenied
+
+    from apps.finance.billing_intake import decide, digest
+
+    review = RequestFactory().post("/")
+    review.user = reviewer
+    review.data = {"event": str(event.event_id), "digest": digest(event),
+                   "decision": "processed", "reason": "Synthetic reconciliation"}
+    with pytest.raises(PermissionDenied):
+        decide(invoice.hospital_id, review)
+    review.user = get_user_model().objects.create_user(username="synthetic-payment-review")
+    assert decide(invoice.hospital_id, review)["status"] == "processed"
+    assert decide(invoice.hospital_id, review)["status"] == "processed"
+    assert reversal_day()["reversals_unconfirmed"] == 0
     assert invoice.balance_due == payment.amount
     assert invoice.status == InvoiceStatus.FINAL
     assert Decimal(summary(counter)["expected"]["cash"]) == counter.opening
@@ -837,3 +878,79 @@ def test_legacy_advance_cannot_bypass_review_or_debit_wallet():
     deposit.refresh_from_db()
     assert invoice.balance_due == original
     assert deposit.balance_remaining == deposit.amount
+
+
+@pytest.mark.django_db
+def test_split_atomic_replay_and_failed_second_tender():
+    client = _login_client("demo.billing", _seed_pay_fixtures(), "billing")
+    _, data, _ = _create_finalized_invoice(client, quantity="1.000")
+    payload = {"invoice_id": data["id"], "tenders": [
+        {"payment_method": "cash", "amount": "200.00"},
+        {"payment_method": "bank_transfer", "amount": "301.00", "transaction_reference": "SYNTH-BANK"},
+    ]}
+    def submit(key):
+        return client.post("/api/v1/payments/split/", payload, format="json", HTTP_IDEMPOTENCY_KEY=key)
+
+    assert submit(str(uuid.uuid4())).status_code in (400, 409, 422)
+    assert not Payment.objects.filter(invoice_id=data["id"]).exists()
+    payload["tenders"][1]["amount"] = "300.00"
+    key = str(uuid.uuid4())
+    first = submit(key)
+    assert first.status_code == 201, first.content
+    assert submit(key).status_code == 200
+    assert Payment.objects.filter(invoice_id=data["id"]).count() == 2
+
+
+@pytest.mark.django_db
+def test_released_deposit_approval_and_reversal(settings, rf):
+    from django.contrib.auth import get_user_model
+
+    from apps.billing.entries import Entries, submit_entry
+    from apps.billing.models import BillingRelease
+    from apps.payments.services import apply_advance_to_invoice, record_advance_deposit
+
+    client = _login_client("demo.billing", _seed_pay_fixtures(), "billing")
+    _, data, _ = _create_finalized_invoice(client, quantity="1.000")
+    invoice = Invoice.objects.get(pk=data["id"])
+    maker = get_user_model().objects.get(username="demo.billing")
+    reviewer = get_user_model().objects.get(username="demo.finance")
+    hid = invoice.hospital_id
+    for actor, verb in ((maker, "submit"), (reviewer, "review")):
+        config = settings.BILLING_FINANCIAL_AUTHORITIES[str(hid)][str(actor.pk)]
+        for kind in ("advance", "reversal"):
+            action = verb + "_" + kind
+            config["actions"].append(action)
+            config["limits"][action] = "100.00"
+    deposit = record_advance_deposit(hospital_id=hid, actor_user=maker, patient_id=invoice.patient_id,
+        payment_method="cash", amount=Decimal("50.00"), transaction_reference="", notes="")
+    proof = {"method": "cash", "patient_id": str(invoice.patient_id), "amount": "50.00",
+             "currency": invoice.currency, "evidence": "synthetic"}
+    settings.BILLING_ADVANCE_PROVIDER = ""
+    settings.PAYMENT_ADVANCE_RECEIPTS = {str(hid): {deposit.receipt_number: dict(proof, confirmed=True)}}
+    BillingRelease.objects.create(hospital_id=hid, kind="receipt", reference=deposit.receipt_number,
+        maker=maker, reviewer=reviewer, decision="approved", payload=proof)
+    request = rf.post("/", HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
+    request.user = maker
+    args = dict(hospital_id=hid, actor_user=maker, invoice_id=invoice.pk, amount=deposit.amount,
+                advance_id=deposit.pk, request=request)
+    entry = apply_advance_to_invoice(**args)
+    assert entry["decision"] == "pending"
+    assert apply_advance_to_invoice(**args)["entry_id"] == entry["entry_id"]
+    deposit.refresh_from_db()
+    assert deposit.balance_remaining == deposit.amount
+
+    def approve(pk):
+        review = rf.post("/")
+        review.user = reviewer
+        review.data = {"decision": "approved", "reason": "synthetic review"}
+        with patch("apps.billing.entries.request_hospital_id", return_value=hid):
+            Entries().post(review, invoice.pk, pk)
+        invoice.refresh_from_db()
+        deposit.refresh_from_db()
+
+    approve(entry["entry_id"])
+    assert invoice.balance_due == Decimal("450") and deposit.balance_remaining == 0
+    reversal = submit_entry(request, invoice, {"kind": "reversal", "original": entry["entry_id"],
+                            "reference": str(uuid.uuid4()), "reason": "synthetic reversal"})
+    approve(reversal.pk)
+    assert invoice.balance_due == Decimal("500") and deposit.balance_remaining == deposit.amount

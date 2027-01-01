@@ -35,6 +35,7 @@ import {
 
 import {
   approveRefund,
+  reversePayment,
   downloadPaymentReceiptPdf,
   downloadRefundAcknowledgementPdf,
   getCollectionsSummary,
@@ -42,7 +43,6 @@ import {
   listRefundsPage,
   rejectRefund,
   type CollectionsSummary,
-  type PaymentMethod,
   type PaymentRecord,
   type RefundRecord,
 } from "./api";
@@ -142,6 +142,7 @@ function CollectionsWorkspace({
 
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [reversing, setReversing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -511,53 +512,14 @@ function CollectionsWorkspace({
   }
 
   const effectiveSummary = reportSummary ?? todaySummary;
-  const methodRows: {
-    method: PaymentMethod;
-    gross: string;
-    refunded: string;
-    net: string;
-    count: number;
-  }[] = [
-    {
-      method: "cash",
-      gross: effectiveSummary?.methods?.cash?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.cash?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.cash?.amount ??
-        effectiveSummary?.methods?.cash?.amount ??
-        "0.00",
-      count:
-        effectiveSummary?.net_methods?.cash?.count ??
-        effectiveSummary?.methods?.cash?.count ??
-        0,
-    },
-    {
-      method: "card",
-      gross: effectiveSummary?.methods?.card?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.card?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.card?.amount ??
-        effectiveSummary?.methods?.card?.amount ??
-        "0.00",
-      count:
-        effectiveSummary?.net_methods?.card?.count ??
-        effectiveSummary?.methods?.card?.count ??
-        0,
-    },
-    {
-      method: "upi",
-      gross: effectiveSummary?.methods?.upi?.amount ?? "0.00",
-      refunded: effectiveSummary?.refund_methods?.upi?.amount ?? "0.00",
-      net:
-        effectiveSummary?.net_methods?.upi?.amount ??
-        effectiveSummary?.methods?.upi?.amount ??
-        "0.00",
-      count:
-        effectiveSummary?.net_methods?.upi?.count ??
-        effectiveSummary?.methods?.upi?.count ??
-        0,
-    },
-  ];
+  const methodRows = (["cash", "card", "upi", "bank_transfer", "cheque"] as const)
+    .map(method => ({
+      method,
+      gross: effectiveSummary?.methods?.[method]?.amount ?? "0.00",
+      refunded: effectiveSummary?.refund_methods?.[method]?.amount ?? "0.00",
+      net: effectiveSummary?.net_methods?.[method]?.amount ?? effectiveSummary?.methods?.[method]?.amount ?? "0.00",
+      count: effectiveSummary?.net_methods?.[method]?.count ?? effectiveSummary?.methods?.[method]?.count ?? 0,
+    }));
 
   return (
     <div className="space-y-5">
@@ -715,6 +677,8 @@ function CollectionsWorkspace({
                   <option value="">All methods</option>
                   <option value="cash">Cash</option>
                   <option value="card">Card</option>
+                  <option value="bank_transfer">Bank transfer</option>
+                  <option value="cheque">Cheque</option>
                   <option value="upi">UPI</option>
                 </select>
               </FormField>
@@ -775,6 +739,21 @@ function CollectionsWorkspace({
 
             <PaymentHistoryTable
               payments={ledgerPayments}
+              renderExtraActions={approve ? (payment) => payment.status === "completed" && (
+                <Button disabled={reversing} onClick={async () => {
+                  const reason = window.prompt(`Reverse receipt ${payment.receipt_number} for ${payment.amount}? Enter a reason to confirm.`)?.trim();
+                  if (!reason) return;
+                  setReversing(true);
+                  try {
+                    await reversePayment(payment.id, reason);
+                    await Promise.all([fetchLedgerData(), fetchOverviewData()]);
+                  } catch (err) {
+                    setError(extractApiErrorMessage(err));
+                  } finally {
+                    setReversing(false);
+                  }
+                }}>Reverse receipt</Button>
+              ) : undefined}
               downloadingReceiptId={downloadingReceiptId}
               onDownloadReceipt={(p) => void handleDownloadReceipt(p)}
               emptyTitle="No matching receipts"

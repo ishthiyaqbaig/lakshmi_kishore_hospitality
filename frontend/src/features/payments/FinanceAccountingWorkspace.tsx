@@ -2202,6 +2202,7 @@ export function FinanceAccountingWorkspace({
                       <option value="comma">Comma</option>
                       <option value="semicolon">Semicolon</option>
                       <option value="tab">Tab</option>
+                      <option value="pipe">Pipe (|)</option>
                     </select>
                   </label>
                   <label>Statement date format
@@ -2210,6 +2211,9 @@ export function FinanceAccountingWorkspace({
                       <option value="dmy">DD/MM/YYYY</option>
                       <option value="mdy">MM/DD/YYYY</option>
                       <option value="dmy_dash">DD-MM-YYYY</option>
+                      <option value="ymd_slash">YYYY/MM/DD</option>
+                      <option value="compact">YYYYMMDD</option>
+                      <option value="dmy_dot">DD.MM.YYYY</option>
                     </select>
                   </label>
                   <details className="w-full">

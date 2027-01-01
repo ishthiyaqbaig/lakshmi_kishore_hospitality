@@ -12,7 +12,7 @@ from apps.finance.models import FinancePolicyProposal
 from apps.finance.tax_engine import calculate
 
 
-def approved_reductions(invoice, items):
+def approved_reductions(invoice, items, *, lock=False):
     """Only consume explicit allocations to stable charge IDs, never prorate."""
     records = getattr(settings, "BILLING_APPROVED_ALLOCATIONS", {}).get(
         str(invoice.hospital_id), {}
@@ -25,7 +25,7 @@ def approved_reductions(invoice, items):
         if (record.get("kind") != "tariff" or not record.get("requested_by")
                 or record["requested_by"] == record.get("approved_by") or not record.get("approved_at")):
             raise ValueError
-    records = [*records, *matched_package(invoice, items)]
+    records = [*records, *matched_package(invoice, items, lock=lock)]
     charges = {str(item.charge_request_id): item for item in items}
     reductions = {}
     references = set()
@@ -71,6 +71,8 @@ def approved_reductions(invoice, items):
                 if (not record["package_id"].strip() or not record["version"].strip()
                         or not record["eligibility_reference"].strip()):
                     raise ValueError
+                if record.get("split"):
+                    reductions[key]["split"] = record["split"]
                 reductions[key].update(covered=spec["covered"], extra=spec["extra"], restored=record.get("restored"))
                 reductions[key].update({field: record[field] for field in (
                     "package_id", "version", "eligibility_reference", "price"
@@ -147,7 +149,7 @@ def review(invoice, items, lock=False):
     active = [p for p in policies if state(p) == "ACTIVE" and
               (not p.effective_until or p.effective_until >= invoice.billing_date)]
     try:
-        allocations = approved_reductions(invoice, items)
+        allocations = approved_reductions(invoice, items, lock=lock)
     except (ValidationError, TypeError, KeyError, AttributeError, ValueError):
         return blocked("Review the approved package or concession allocation for this invoice.")
     prior = {}
@@ -244,6 +246,10 @@ def review(invoice, items, lock=False):
             ref = spec["reference"]
             detail = packages.setdefault(ref, {"price": spec["price"], "actual": "0.00"})
             actual = (Decimal(line["unit_price"]) * Decimal(spec["covered"])).quantize(Decimal("0.01"))
+            if spec.get("restored"):
+                detail["replacement"] = True
+            if spec.get("split"):
+                detail["split"] = True
             detail["actual"] = str(Decimal(detail["actual"]) + actual)
             detail["difference"] = str(Decimal(detail["actual"]) - Decimal(detail["price"]))
     if combined:

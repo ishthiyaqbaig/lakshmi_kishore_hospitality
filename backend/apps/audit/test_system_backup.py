@@ -192,7 +192,16 @@ class SystemBackupWorkflowTests(TestCase):
                 "is_enabled": True,
             },
         )
+        from apps.administration.models import Department, HospitalProfile
+
+        hospital, _ = HospitalProfile.objects.get_or_create(
+            hospital_code="SYS-TEST", defaults={"hospital_name": "Synthetic audit hospital"}
+        )
+        department, _ = Department.objects.get_or_create(
+            hospital=hospital, code="SYS-TEST", defaults={"name": "Synthetic administration"}
+        )
         role_link = UserRole.objects.create(
+            department=department,
             user=user, role=role, valid_from=timezone.now(), assigned_by=user, is_active=True
         )
         grant = WorkspaceGrant.objects.create(

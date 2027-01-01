@@ -96,13 +96,13 @@ def _seed_tariff_and_patient():
     return svc, tariff, free_svc
 
 
-def _create_charge_and_draft(bil_client: APIClient, *, service_code: str = "A2-CONSULT", patient_id: uuid.UUID | None = None):
+def _create_charge_and_draft(bil_client: APIClient, *, service_code: str = "A2-CONSULT", patient_id: uuid.UUID | None = None, encounter_id=None):
     pid = patient_id or uuid.uuid4()
     c_resp = bil_client.post(
         "/api/v1/billing/charges/",
         data={
             "patient_id": str(pid),
-            "encounter_id": episode(pid),
+            "encounter_id": episode(pid, encounter_id),
             "source_module": "FR-BIL",
             "source_record_id": str(uuid.uuid4()),
             "charge_key": f"a2-{uuid.uuid4().hex[:8]}",
@@ -429,7 +429,8 @@ def test_invoice_cancellation_lifecycle_charge_release_and_rejections():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_invoice_aggregates_patient_encounter_and_admission_charges():
+@pytest.mark.parametrize("bill_type", ["OTHER", "IPD"])
+def test_invoice_aggregates_patient_encounter_and_admission_charges(bill_type):
     password = _seed_test_users()
     _seed_tariff_and_patient()
     bil_client = _login_client("demo.billing", password, "billing")
@@ -465,7 +466,7 @@ def test_invoice_aggregates_patient_encounter_and_admission_charges():
             "patient_id": str(patient_id),
             "encounter_id": str(encounter_id),
             "admission_id": str(admission_id),
-            "invoice_type": "OTHER",
+            "invoice_type": bill_type,
             "charge_request_ids": charge_ids,
         },
         format="json",
@@ -480,6 +481,12 @@ def test_invoice_aggregates_patient_encounter_and_admission_charges():
     assert [item["charge_request_id"] for item in invoice["items"]] == charge_ids
     assert invoice["gross_amount"] == "1350.00"
     assert invoice["net_amount"] == "1350.00"
+    report = bil_client.get(f"/api/v1/billing/invoices/{invoice['id']}/episode/")
+    assert report.status_code == 200, report.content
+    interim = report.json()["data"]["interim"]
+    assert interim["kind"] == "Inpatient"
+    assert interim["draft_net"] == "1350.00"
+    assert len(interim["lines"]) == 2
 
 
 @pytest.mark.django_db(transaction=True)

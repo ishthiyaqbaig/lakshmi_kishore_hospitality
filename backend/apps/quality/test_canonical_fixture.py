@@ -336,7 +336,9 @@ class CanonicalQualityFixtureTests(TestCase):
     def test_capa_lifecycle_distribution_uses_supported_states(self):
         env, incident = self._capa_env()
         for i, status in enumerate((CapaStatus.OPEN, CapaStatus.IN_PROGRESS, CapaStatus.IMPLEMENTED, CapaStatus.VERIFIED, CapaStatus.CANCELLED)):
-            self._capa(env, incident, f"CAPA-FIX-L-{i}", datetime(2026, 12, 31).date(), status)
+            action = self._capa(env, incident, f"CAPA-FIX-L-{i}", self._ist(31).date(), status)
+            # Creation-period analytics use the fixture window, independent of the runner clock.
+            QualityCapaAction.objects.filter(pk=action.pk).update(created_at=self._ist(2))
         distribution = {row["status"]: row["count"] for row in self._capa_analytics(env)["by_status"]}
         self.assertEqual(distribution, {status: 1 for status in ("open", "in_progress", "implemented", "verified", "cancelled")})
 
@@ -384,7 +386,9 @@ class CanonicalQualityFixtureTests(TestCase):
 
     def test_older_outstanding_capa_remains_in_current_ageing(self):
         env, incident = self._capa_env()
-        self._capa(env, incident, "CAPA-FIX-OLDER", datetime(2026, 12, 1).date())
+        today = timezone.now().astimezone(ZoneInfo("Asia/Kolkata")).date()
+        action = self._capa(env, incident, "CAPA-FIX-OLDER", today - timedelta(days=20))
+        QualityCapaAction.objects.filter(pk=action.pk).update(created_at=self._ist(1) - timedelta(days=31))
         ageing = {row["age_bucket"]: row["count"] for row in self._capa_analytics(env)["ageing"]}
         self.assertEqual(ageing, {"15_30_days": 1})
 
@@ -418,7 +422,7 @@ class CanonicalQualityFixtureTests(TestCase):
         return QualityStatusHistory.objects.create(
             hospital=env["hospital"], entity_type=entity_type, entity_id=incident.id,
             from_status="reported", to_status="assigned", action_code=f"incident.event.{idx}",
-            actor_user=env["admin_user"], occurred_at=at or timezone.now(),
+            actor_user=env["admin_user"], occurred_at=at or self._ist(10),
         )
 
     def test_critical_unresolved_incidents_are_priority_attention(self):

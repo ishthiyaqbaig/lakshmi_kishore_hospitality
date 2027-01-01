@@ -246,8 +246,13 @@ def released_study():
     return rad.release_report(rad.approve_report(draft, actor), actor)
 
 
-def test_released_study_reaches_emr_and_billing_once(released_study):
+def test_released_study_reaches_emr_and_billing_once(released_study, settings):
+    from apps.billing.synthetic_contracts import release_tariffs
+
     order = released_study.order
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}
+    release_tariffs(order.procedure.service)
     configure_outpatient_payer_selection(
         hospital_id=order.hospital_id, encounter_id=order.encounter_id,
         actor_user=order.ordered_by, self_pay=True,

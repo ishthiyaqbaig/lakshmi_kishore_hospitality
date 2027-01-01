@@ -243,7 +243,16 @@ class ProcedureDetail(RadAPIView):
         return api_success(ImagingProcedureSerializer(proc).data, request=request)
 
 
-class OrderListCreate(RadAPIView):
+class _DepartmentOrderView(RadAPIView):
+    """Order and report queries enforce the same assigned department."""
+
+    def get_permission_department_id(self, request):
+        if not request.user.is_authenticated:
+            return None
+        return self.department_id()
+
+
+class OrderListCreate(_DepartmentOrderView):
     allowed_workspaces_map = {"GET": ("radiology", "doctor"), "POST": ("doctor",)}
     allowed_role_codes_map = {"GET": ("R-03", "R-09"), "POST": ("R-03",)}
     permission_map = {
@@ -327,7 +336,7 @@ class OrderListCreate(RadAPIView):
         )
 
 
-class OrderDetail(RadAPIView):
+class OrderDetail(_DepartmentOrderView):
     allowed_workspaces = ("radiology", "doctor")
     allowed_role_codes = ("R-03", "R-09")
     required_permissions = [("FR-RAD", "order", "view")]
@@ -340,7 +349,7 @@ class OrderDetail(RadAPIView):
         )
 
 
-class OrderHistory(RadAPIView):
+class OrderHistory(_DepartmentOrderView):
     allowed_workspaces = ("radiology", "doctor")
     allowed_role_codes = ("R-03", "R-09")
     required_permissions = [("FR-RAD", "order", "view")]
@@ -358,7 +367,7 @@ class OrderHistory(RadAPIView):
         )
 
 
-class Schedule(RadAPIView):
+class Schedule(_DepartmentOrderView):
     allowed_workspaces = ("radiology",)
     allowed_role_codes = ("R-09",)
     required_permissions = [("FR-RAD", "order", "update")]
@@ -378,7 +387,7 @@ class Schedule(RadAPIView):
         return api_success(ImagingOrderSerializer(obj).data, request=request)
 
 
-class Preparation(RadAPIView):
+class Preparation(_DepartmentOrderView):
     allowed_workspaces = ("radiology",)
     allowed_role_codes = ("R-09",)
     required_permissions = [("FR-RAD", "order", "update")]
@@ -398,7 +407,7 @@ class Preparation(RadAPIView):
         return api_success(ImagingOrderSerializer(obj).data, request=request)
 
 
-class Start(RadAPIView):
+class Start(_DepartmentOrderView):
     allowed_workspaces = ("radiology",)
     allowed_role_codes = ("R-09",)
     required_permissions = [("FR-RAD", "order", "update")]
@@ -419,7 +428,7 @@ class Start(RadAPIView):
         )
 
 
-class Complete(RadAPIView):
+class Complete(_DepartmentOrderView):
     allowed_workspaces = ("radiology",)
     allowed_role_codes = ("R-09",)
     required_permissions = [("FR-RAD", "order", "update")]
@@ -440,7 +449,7 @@ class Complete(RadAPIView):
         )
 
 
-class Cancel(RadAPIView):
+class Cancel(_DepartmentOrderView):
     allowed_workspaces = ("radiology", "doctor")
     allowed_role_codes = ("R-03", "R-09")
     required_permissions = [("FR-RAD", "order", "cancel")]
@@ -463,7 +472,7 @@ class Cancel(RadAPIView):
         )
 
 
-class ReportListCreate(RadAPIView):
+class ReportListCreate(_DepartmentOrderView):
     allowed_workspaces_map = {"GET": ("radiology", "doctor"), "POST": ("radiology",)}
     allowed_role_codes_map = {"GET": ("R-03", "R-09"), "POST": ("R-09",)}
     permission_map = {
@@ -529,7 +538,7 @@ class ReportListCreate(RadAPIView):
         )
 
 
-class ReportDetail(RadAPIView):
+class ReportDetail(_DepartmentOrderView):
     allowed_workspaces_map = {"GET": ("radiology", "doctor"), "PATCH": ("radiology",)}
     allowed_role_codes_map = {"GET": ("R-03", "R-09"), "PATCH": ("R-09",)}
     permission_map = {
@@ -574,7 +583,7 @@ class ReportDetail(RadAPIView):
         return api_success(ImagingReportSerializer(updated).data, request=request)
 
 
-class ReportAction(RadAPIView):
+class ReportAction(_DepartmentOrderView):
     allowed_workspaces = ("radiology",)
     allowed_role_codes = ("R-09",)
 
@@ -629,7 +638,7 @@ class Amend(ReportAction):
         )
 
 
-class Pdf(RadAPIView):
+class Pdf(_DepartmentOrderView):
     allowed_workspaces = ("radiology", "doctor")
     allowed_role_codes = ("R-03", "R-09")
     required_permissions = [("FR-RAD", "report", "view")]
@@ -695,7 +704,7 @@ class Pdf(RadAPIView):
         return response
 
 
-class OrderAttachmentListCreate(RadAPIView):
+class OrderAttachmentListCreate(_DepartmentOrderView):
     allowed_workspaces_map = {"GET": ("radiology", "doctor"), "POST": ("radiology",)}
     allowed_role_codes_map = {"GET": ("R-03", "R-09"), "POST": ("R-09",)}
     permission_map = {
@@ -733,7 +742,7 @@ class OrderAttachmentListCreate(RadAPIView):
         return api_success(AttachmentSerializer(att).data, request=request, status=201)
 
 
-class AttachmentDownload(RadAPIView):
+class AttachmentDownload(_DepartmentOrderView):
     allowed_workspaces = ("radiology", "doctor")
     allowed_role_codes = ("R-03", "R-09")
     required_permissions = [("FR-RAD", "order", "view")]

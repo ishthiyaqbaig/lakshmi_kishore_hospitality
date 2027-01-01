@@ -344,6 +344,7 @@ def _setup_ins_env():
         "fin_user": fin_user,
         "fin_grant": fin_grant,
         "fin_client": fin_client,
+        "new_finance_reviewer": lambda: _mk_actor("reviewfin", r11, ws_fin)[2],
         "rec_client": rec_client,
         "bil_client": bil_client,
         "auditor_client": auditor_client,
@@ -657,7 +658,7 @@ def test_ins_models_non_deletable_constraints_and_serializers():
 
 
 @pytest.mark.django_db
-def test_ins_masters_policy_eligibility_and_preauth_ipd_sync():
+def test_ins_masters_policy_eligibility_and_preauth_ipd_sync(settings):
     env = _setup_ins_env()
     _, adm, _, _, _ = _create_admission_and_invoice(env, patient=env["patient_1"])
 
@@ -815,6 +816,37 @@ def test_ins_masters_policy_eligibility_and_preauth_ipd_sync():
     )
     assert pa_sub.status_code == 200, _err_ctx(pa_sub)
     assert _data(pa_sub)["status"] == PreAuthStatus.SUBMITTED
+    policy = PatientInsurancePolicy.objects.get(pk=policy_id)
+    payer = policy.insurer
+    payer.external_adapter_key = "isolated"
+    payer.save()
+    from django.utils import timezone as clock
+
+    day = clock.localdate().isoformat()
+    adapter = Mock()
+    settings.INSURANCE_PAYER_ADAPTERS = {
+        (str(payer.hospital_id), str(payer.pk), payer.external_adapter_key): {
+            "approved": True, "reference": "SYNTH", "from": day, "until": day, "adapter": adapter,
+        }
+    }
+    verify_path = f"/api/v1/insurance/eligibilities/{elg_data['id']}/verify-external/"
+    adapter.exchange.return_value = {"authenticated": True, "hospital_id": str(uuid.uuid4())}
+    assert env["ins_client"].post(verify_path, {}, format="json").status_code == 424
+
+    def synthetic_response(timeout, **scope):
+        return {**scope, "authenticated": True, "reference": "SYNTH-ONLY",
+                "outcome": "eligible" if scope["operation"] == "eligibility" else "received"}
+
+    adapter.exchange.side_effect = synthetic_response
+    verified = env["ins_client"].post(verify_path, {}, format="json")
+    assert verified.status_code == 200, _err_ctx(verified)
+    assert _data(verified)["verified"] is True
+    dispatched = env["rec_client"].post(
+        f"/api/v1/insurance/preauths/{pa_id}/submit/", {"dispatch": True}, format="json",
+    )
+    assert dispatched.status_code == 200, _err_ctx(dispatched)
+    assert _data(dispatched)["outcome"] == "received"
+    assert InsurancePreAuthorization.objects.get(pk=pa_id).status == PreAuthStatus.SUBMITTED
 
     pa_dec = env["ins_client"].post(
         f"/api/v1/insurance/preauths/{pa_id}/decide/",
@@ -840,7 +872,7 @@ def test_ins_masters_policy_eligibility_and_preauth_ipd_sync():
 
 
 @pytest.mark.django_db
-def test_ins_claim_lifecycle_documents_copay_settlement_reconciliation_and_receivables():
+def test_ins_claim_lifecycle_documents_copay_settlement_reconciliation_and_receivables(settings):
     env = _setup_ins_env()
     _, adm, inv, cnote, mrd = _create_admission_and_invoice(
         env, patient=env["patient_1"], net_amount=Decimal("5000.00")
@@ -920,6 +952,18 @@ def test_ins_claim_lifecycle_documents_copay_settlement_reconciliation_and_recei
     assert ext_doc.status_code == 424, _err_ctx(ext_doc)
     assert ext_doc.data["error"]["code"] == "DOCUMENT_SERVICE_UNAVAILABLE"
 
+    attachment_url = f"/api/v1/insurance/claims/{claim_id}/documents/"
+    attachment_key = f"synthetic-attachment-{uuid.uuid4()}"
+    attachment = {"document_category": "discharge_summary", "title": "Synthetic replay",
+                  "file_name": "original.pdf", "mime_type": "application/pdf",
+                  "emr_clinical_note_id": str(cnote.id)}
+    for filename, allowed in (("original.pdf", (201,)), ("original.pdf", (200, 201)), ("changed.pdf", (409,))):
+        response = env["bil_client"].post(
+            attachment_url, {**attachment, "file_name": filename}, format="json",
+            HTTP_IDEMPOTENCY_KEY=attachment_key,
+        )
+        assert response.status_code in allowed, _err_ctx(response)
+
     # Valid EMR ClinicalNote + MRD index references succeed
     d1 = env["bil_client"].post(
         f"/api/v1/insurance/claims/{claim_id}/documents/",
@@ -980,6 +1024,10 @@ def test_ins_claim_lifecycle_documents_copay_settlement_reconciliation_and_recei
     )
     assert app_res.status_code == 200, _err_ctx(app_res)
     assert _data(app_res)["receivable_amount"] == "4000.00"
+
+    from apps.billing.test_governed_adjustments import exercise_payer_correction
+
+    exercise_payer_correction(env, settings, InsuranceClaim.objects.get(pk=claim_id), "FR-INS")
 
     # Patient co-payment through FR-PAY
     copay_res = env["bil_client"].post(
@@ -1394,7 +1442,7 @@ def test_ins_atomic_settlement_rollback_and_same_key_retry(monkeypatch):
     ).current_value
     settle_key = f"rbk-set-{uuid.uuid4()}"
     settle_payload = {
-        "settled_amount": "3000.00",
+        "settled_amount": "2900.00",
         "tds_deducted_amount": "0.00",
         "disallowed_amount": "0.00",
         "payment_reference": "UTR-ROLLBACK-01",
@@ -1434,6 +1482,25 @@ def test_ins_atomic_settlement_rollback_and_same_key_retry(monkeypatch):
         HTTP_IDEMPOTENCY_KEY=settle_key,
     )
     assert retry_res.status_code == 201, _err_ctx(retry_res)
+    assert InsuranceSettlement.objects.filter(claim_id=clm_id).count() == 1
+    path = f"/api/v1/insurance/claims/{clm_id}/disputes/"
+    evidence = {"action": "opened", "reference": "SYNTH-OPEN", "notes": "Review short payment"}
+    assert env["auditor_client"].post(path, evidence, format="json").status_code == 403
+    first = env["fin_client"].post(path, evidence, format="json")
+    assert first.status_code == 200, _err_ctx(first)
+    repeat = env["fin_client"].post(path, evidence, format="json")
+    assert _data(first)["id"] == _data(repeat)["id"]
+    event = clm_obj.history_events.get(event_type="dispute_opened")
+    assert event.snapshot_json["settlement_review"]["shortfall"] == "100.00"
+    close = dict(evidence, action="closed", reference="SYNTH-CLOSE")
+    assert env["fin_client"].post(path, close, format="json").status_code == 403
+    assert clm_obj.history_events.filter(event_type="dispute_closed").count() == 0
+    checker = env["new_finance_reviewer"]()
+    assert checker.post(path, evidence, format="json").status_code == 409
+    closed = checker.post(path, close, format="json")
+    assert closed.status_code == 200, _err_ctx(closed)
+    assert _data(checker.post(path, close, format="json"))["id"] == _data(closed)["id"]
+    assert clm_obj.history_events.filter(event_type="dispute_closed").count() == 1
     assert InsuranceSettlement.objects.filter(claim_id=clm_id).count() == 1
 
 

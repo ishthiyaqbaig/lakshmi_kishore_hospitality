@@ -7163,21 +7163,11 @@ class FinanceTaxConfigurationListCreateView(FinanceScopedView):
     def post(self, request):
         serializer = FinanceTaxConfigurationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        v = serializer.validated_data
-        cfg = FinanceTaxConfiguration.objects.create(
-            hospital_id=self.hospital_id(request),
-            tax_code=v["tax_code"].strip(),
-            tax_name=v["tax_name"].strip(),
-            tax_category=v.get("tax_category", "gst"),
-            rate_percent=v["rate_percent"],
-            effective_from=v["effective_from"],
-            effective_to=v.get("effective_to"),
-            is_active=v.get("is_active", True),
-            is_hospital_approved=False,
-            output_tax_account_id=v.get("output_tax_account_id"),
-            input_tax_account_id=v.get("input_tax_account_id"),
-            created_by_id=request.user.id,
-            updated_by_id=request.user.id,
+        from .tax_engine import propose_tax_configuration
+
+        cfg = propose_tax_configuration(
+            hospital_id=self.hospital_id(request), actor=request.user,
+            values=serializer.validated_data, request=request,
         )
         return api_success(FinanceTaxConfigurationSerializer(cfg).data, request=request, status=status.HTTP_201_CREATED)
 

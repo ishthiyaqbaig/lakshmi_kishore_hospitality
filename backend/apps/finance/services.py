@@ -3255,8 +3255,9 @@ def reopen_financial_period(*, hospital_id, period_id, actor, request, reason, r
     return period
 
 
-_BANK_DELIMITERS = {"comma": ",", "semicolon": ";", "tab": "\t"}
-_BANK_DATES = {"iso": "%Y-%m-%d", "dmy": "%d/%m/%Y", "mdy": "%m/%d/%Y", "dmy_dash": "%d-%m-%Y"}
+_BANK_DELIMITERS = {"comma": ",", "semicolon": ";", "tab": "\t", "pipe": "|"}
+_BANK_DATES = {"iso": "%Y-%m-%d", "dmy": "%d/%m/%Y", "mdy": "%m/%d/%Y", "dmy_dash": "%d-%m-%Y",
+               "ymd_slash": "%Y/%m/%d", "compact": "%Y%m%d", "dmy_dot": "%d.%m.%Y"}
 
 
 def _parse_bank_statement_csv(upload, column_mapping=None):

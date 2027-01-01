@@ -587,8 +587,13 @@ def _create_finalized_rx(env, *, suffix: str, quantity: Decimal = Decimal("5.000
 
 
 @pytest.mark.django_db(transaction=True)
-def test_phm_end_to_end_queue_fefo_dispense_history_returns_and_isolation():
+def test_phm_end_to_end_queue_fefo_dispense_history_returns_and_isolation(settings):
+    from apps.billing.synthetic_contracts import release_tariffs
+
     env = _seed_phm_integration_env()
+    settings.BILLING_POLICY = {}
+    settings.BILLING_TAX_BINDINGS = {}
+    release_tariffs(ServiceCatalog.objects.get(service_code=f"SVC-{env['med'].medicine_code}"))
     phm_client = APIClient()
     _attach_session(phm_client, env["phm_user"], env["phm_grant"])
 

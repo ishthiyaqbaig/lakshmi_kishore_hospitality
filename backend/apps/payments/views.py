@@ -926,13 +926,31 @@ class SplitPaymentCreateView(APIView):
 
         serializer = SplitPaymentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        payments = record_split_payments(
-            invoice_id=serializer.validated_data["invoice_id"],
-            tenders=serializer.validated_data["tenders"],
+        data = serializer.validated_data
+        hospital = request_hospital_id(request)
+
+        def check_scope():
+            from apps.billing.models import Invoice
+
+            if not Invoice.objects.filter(pk=data["invoice_id"], hospital_id=hospital).exists():
+                from rest_framework.exceptions import NotFound
+
+                raise NotFound("Invoice not found.")
+
+        def collect():
+            check_scope()
+            payments = record_split_payments(
+                invoice_id=data["invoice_id"], tenders=data["tenders"], actor_user=request.user, request=request,
+            )
+            return 201, PaymentSerializer(payments, many=True).data
+
+        status, body, replay = execute_idempotent_operation(
+            scope="payments.split." + str(hospital),
             actor_user=request.user,
-            request=request,
+            raw_idempotency_key=request.META.get("HTTP_IDEMPOTENCY_KEY"),
+            payload=request.data, work_fn=collect, pre_replay_check=check_scope,
         )
-        return api_success(PaymentSerializer(payments, many=True).data, request=request, status=201)
+        return api_success(body, request=request, status=200 if replay and status == 201 else status)
 
 
 class PaymentReverseView(APIView):
@@ -1003,7 +1021,8 @@ class AdvanceDepositListCreateView(APIView):
 
 class AdvanceDepositApplyView(APIView):
     permission_classes = [PortalPermission]
-    permission_map = {"POST": [("FR-PAY", "payment", PermissionAction.CREATE)]}
+    permission_map = {"POST": [("FR-PAY", "payment", PermissionAction.CREATE),
+                               ("FR-BIL", "invoice", PermissionAction.UPDATE)]}
     allowed_workspaces = ("billing",)
     allowed_role_codes = ("R-10",)
     audit_module_code = "FR-PAY"

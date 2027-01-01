@@ -1,6 +1,19 @@
 from decimal import Decimal
 
-from .models import InvoiceBalanceEntry
+from django.db.models import Sum
+
+from .models import InvoiceBalanceEntry, Payment, PaymentStatus, Refund, RefundStatus
+
+
+def net_patient_collections(invoice):
+    """Retain refunded receipts in gross before deducting completed refunds once."""
+    gross = Payment.objects.filter(
+        invoice=invoice, status__in=(PaymentStatus.COMPLETED, PaymentStatus.REFUNDED)
+    ).aggregate(total=Sum("amount", default=Decimal("0.00")))["total"]
+    refunded = Refund.objects.filter(
+        invoice=invoice, status=RefundStatus.COMPLETED
+    ).aggregate(total=Sum("amount", default=Decimal("0.00")))["total"]
+    return (gross - refunded).quantize(Decimal("0.01"))
 
 
 def movements(invoice):

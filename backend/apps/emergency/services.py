@@ -58,6 +58,7 @@ from apps.iam.models import (
     ScopeType,
     WorkspaceGrant,
 )
+from apps.iam.permissions import assigned_list_department
 from apps.iam.services import active_grants_for_user, has_scoped_permission
 from apps.integration.models import IntegrationOutbox, OutboxStatus
 from apps.integration.services import schedule_outbox_dispatch
@@ -589,7 +590,7 @@ def list_er_visits_queryset(request):
     ctx = resolve_er_actor_context(
         request,
         required_permissions=[("FR-ER", "visit", PermissionAction.VIEW)],
-        target_department_id=dept_uuid,
+        target_department_id=dept_uuid or assigned_list_department(request),
     )
     qs = EmergencyVisit.objects.select_related(
         "department",

@@ -2008,6 +2008,7 @@ class FinanceTaxConfigurationSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = ["id", "is_hospital_approved", "approved_by_id", "approved_at", "created_at"]
+        extra_kwargs = {"tax_category": {"required": True}}
 
 
 class FinanceTaxCalculateSerializer(serializers.Serializer):

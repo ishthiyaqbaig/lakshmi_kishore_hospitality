@@ -61,6 +61,13 @@ ER_READ_WORKSPACES = (
 class EmergencyVisitCollectionView(APIView):
     """List ER worklist or register a new Emergency & Casualty visit (`FR-ER`)."""
 
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import assigned_list_department
+
+        if request.method in ("GET", "HEAD"):
+            return request.query_params.get("department_id") or assigned_list_department(request)
+        return None
+
     permission_classes = [EmergencyPortalPermission]
     permission_map = {
         "GET": [("FR-ER", "visit", PermissionAction.VIEW)],
@@ -272,6 +279,13 @@ class EmergencyObservationBedView(APIView):
 class EmergencyBillingExceptionView(APIView):
     """List or approve emergency billing exceptions permitting urgent STAT care without advance billing."""
 
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import EmergencyVisit
+
+        return record_permission_department(request, EmergencyVisit, self.kwargs.get("visit_id"))
+
     permission_classes = [EmergencyPortalPermission]
     permission_map = {
         "GET": [("FR-ER", "billing_exception", PermissionAction.VIEW)],
@@ -332,6 +346,13 @@ class EmergencyBillingExceptionView(APIView):
 class EmergencyStatOrderCollectionView(APIView):
     """List or place ER STAT laboratory, radiology, medication, or procedure orders."""
 
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import EmergencyVisit
+
+        return record_permission_department(request, EmergencyVisit, self.kwargs.get("visit_id"))
+
     permission_classes = [EmergencyPortalPermission]
     permission_map = {
         "GET": [("FR-ER", "stat_order", PermissionAction.VIEW)],
@@ -390,6 +411,13 @@ class EmergencyStatOrderCollectionView(APIView):
 class EmergencyStatOrderCancelView(APIView):
     """Cancel an ER STAT order with mandatory audit reason."""
 
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import EmergencyStatOrder
+
+        return record_permission_department(request, EmergencyStatOrder, self.kwargs.get("order_id"))
+
     permission_classes = [EmergencyPortalPermission]
     permission_map = {"POST": [("FR-ER", "stat_order", PermissionAction.UPDATE)]}
     allowed_workspaces = ("emergency", "doctor", "administration")
@@ -410,6 +438,13 @@ class EmergencyStatOrderCancelView(APIView):
 
 class EmergencyReconcileView(APIView):
     """Initiate temporary ER identity reconciliation (promote in-place or request merge)."""
+
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import EmergencyVisit
+
+        return record_permission_department(request, EmergencyVisit, self.kwargs.get("visit_id"))
 
     permission_classes = [EmergencyPortalPermission]
     permission_map = {"POST": [("FR-ER", "reconciliation", PermissionAction.CREATE)]}
@@ -445,6 +480,22 @@ class EmergencyReconcileView(APIView):
 class EmergencyReconciliationDecisionView(APIView):
     """Approve or reject temporary-to-permanent patient merge (segregated duty enforced)."""
 
+    def get_permission_department_id(self, request):
+        from uuid import UUID
+
+        from apps.iam.permissions import record_permission_department
+
+        from .models import EmergencyReconciliationRecord, EmergencyVisit
+
+        try:
+            key = UUID(str(self.kwargs.get("reconciliation_id")))
+        except ValueError:
+            return None
+        visit = EmergencyReconciliationRecord.objects.filter(pk=key).values_list(
+            "emergency_visit_id", flat=True
+        ).first()
+        return record_permission_department(request, EmergencyVisit, visit)
+
     permission_classes = [EmergencyPortalPermission]
     permission_map = {"POST": [("FR-ER", "reconciliation", PermissionAction.APPROVE)]}
     allowed_workspaces = ("emergency", "reception", "doctor", "administration")
@@ -478,6 +529,13 @@ class EmergencyReconciliationDecisionView(APIView):
 
 class EmergencyDispositionView(APIView):
     """Complete ER disposition: admit to IPD, refer internal/external, discharge, LAMA, absconded, expired."""
+
+    def get_permission_department_id(self, request):
+        from apps.iam.permissions import record_permission_department
+
+        from .models import EmergencyVisit
+
+        return record_permission_department(request, EmergencyVisit, self.kwargs.get("visit_id"))
 
     permission_classes = [EmergencyPortalPermission]
     permission_map = {"POST": [("FR-ER", "disposition", PermissionAction.CREATE)]}

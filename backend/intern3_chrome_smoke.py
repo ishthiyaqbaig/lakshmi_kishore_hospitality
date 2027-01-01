@@ -14,7 +14,7 @@ from django.db import connection
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "kind",
-    ["hr", "att", "hrms", "insurance", "quality", "management", "gov", "billing"],
+    ["hr", "att", "hrms", "insurance", "quality", "management", "gov", "billing", "adjustments", "split", "replacement"],
 )
 def test_browser(kind, settings):
     assert os.environ.get("DJANGO_SETTINGS_MODULE") == "config.settings.test"
@@ -24,7 +24,32 @@ def test_browser(kind, settings):
     assert os.environ.get("NEXTCARE_TEST_DB_HOSTADDR") == "127.0.0.1"
     settings.ALLOWED_HOSTS = ["localhost", "127.0.0.1", "testserver"]
     settings.CELERY_BROKER_URL = "memory://"
-    if kind == "billing":
+    if kind == "replacement":
+        from apps.billing.test_governed_adjustments import (
+            exercise_replacement,
+            prepare_draft,
+        )
+
+        context = prepare_draft()
+        invoice_number = exercise_replacement(context, settings)
+        client = context[0]
+    elif kind == "split":
+        from apps.billing.test_governed_adjustments import exercise_split, prepare_draft
+
+        context = prepare_draft()
+        invoice_number = json.dumps(exercise_split(context, settings))
+        client = context[0]
+    elif kind == "adjustments":
+        from apps.billing.test_governed_adjustments import (
+            exercise_adjustments,
+            prepare_draft,
+        )
+
+        context = prepare_draft()
+        exercise_adjustments(context, settings)
+        client = context[0]
+        invoice_number = context[1].invoice_number
+    elif kind == "billing":
         from apps.payments.tests import (
             _create_finalized_invoice,
             _login_client,
@@ -113,6 +138,7 @@ def test_browser(kind, settings):
                 env=dict(
                     os.environ,
                     KIND=kind,
+                    TEST_INVOICE=invoice_number if kind in ("adjustments", "split", "replacement") else "",
                     PORT=str(server.server_port),
                     COOKIE=json.dumps(
                         [(k, m.value) for k, m in client.cookies.items()]

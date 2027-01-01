@@ -93,7 +93,9 @@ def _grant_rad_permissions(role, pairs):
             module_code="FR-RAD", resource_code=resource, action=action
         )
         RolePermission.objects.get_or_create(
-            role=role, permission=perm, scope_type=ScopeType.DEPARTMENT
+            role=role, permission=perm,
+            # Procedure masters are hospital-wide. Order and report access stays departmental.
+            scope_type=ScopeType.HOSPITAL if resource == "procedure" else ScopeType.DEPARTMENT,
         )
 
 

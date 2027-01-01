@@ -486,10 +486,13 @@ def _get_authorized_ot_room(
     *,
     required_permissions: list[tuple[str, str, str]],
 ) -> tuple[OtActorContext, OtRoom]:
+    from apps.iam.permissions import record_permission_department
+
     room_id = _parse_uuid_or_404(room_id_raw, "OtRoom")
     ctx = resolve_ot_actor_context(
         request,
         required_permissions=required_permissions,
+        target_department_id=record_permission_department(request, OtRoom, room_id),
         audit_resource_type="OtRoom",
         audit_resource_id=room_id,
     )
@@ -782,8 +785,11 @@ def get_ot_room(request, room_id_raw: str) -> dict[str, Any]:
 
 
 def check_ot_availability(request) -> dict[str, Any]:
+    from apps.iam.permissions import assigned_list_department
+
     ctx = resolve_ot_actor_context(
         request,
+        target_department_id=assigned_list_department(request),
         required_permissions=[("FR-OT", "surgery", PermissionAction.VIEW)],
         audit_resource_type="OtRoom",
     )
@@ -834,6 +840,8 @@ def check_ot_availability(request) -> dict[str, Any]:
     surgeon_conflicts = []
     opd_schedules = []
     if doctor_id_raw:
+        if not ctx.is_hospital_scoped:
+            raise PermissionDenied("Hospital scope is required for cross-department surgeon schedules.")
         doc_uuid = _parse_uuid_or_404(doctor_id_raw, "DoctorProfile")
         doc_obj = DoctorProfile.objects.select_related("user").filter(
             id=doc_uuid, department__hospital=ctx.hospital
@@ -923,8 +931,11 @@ def _surgery_prefetched_qs(hospital_id: uuid.UUID):
 
 
 def list_ot_surgeries_queryset(request):
+    from apps.iam.permissions import assigned_list_department
+
     ctx = resolve_ot_actor_context(
         request,
+        target_department_id=assigned_list_department(request),
         required_permissions=[("FR-OT", "surgery", PermissionAction.VIEW)],
         audit_resource_type="OtSurgery",
     )
@@ -986,10 +997,13 @@ def get_authorized_ot_surgery(
     *,
     required_permissions: list[tuple[str, str, str]],
 ) -> tuple[OtActorContext, OtSurgery]:
+    from apps.iam.permissions import record_permission_department
+
     surgery_id = _parse_uuid_or_404(surgery_id_raw, "OtSurgery")
     ctx = resolve_ot_actor_context(
         request,
         required_permissions=required_permissions,
+        target_department_id=record_permission_department(request, OtSurgery, surgery_id),
         audit_resource_type="OtSurgery",
         audit_resource_id=surgery_id,
     )
@@ -1242,9 +1256,12 @@ def schedule_surgery(
     if end_at <= start_at:
         raise ValidationError({"scheduled_end_at": ["scheduled_end_at must be after scheduled_start_at."]})
 
+    from apps.iam.permissions import record_permission_department
+
     ot_room_id = validated_data["ot_room_id"]
     ctx = resolve_ot_actor_context(
         request,
+        target_department_id=record_permission_department(request, OtRoom, ot_room_id),
         required_permissions=[("FR-OT", "surgery", PermissionAction.CREATE)],
         audit_resource_type="OtSurgery",
     )

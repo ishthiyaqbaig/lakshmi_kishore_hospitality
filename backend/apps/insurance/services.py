@@ -7,8 +7,7 @@ from typing import Any
 
 from django.apps import apps as django_apps
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Q, Sum
-from django.db.models.functions import Coalesce
+from django.db.models import Q
 from django.utils import timezone
 from redis.exceptions import RedisError
 from rest_framework.exceptions import PermissionDenied
@@ -40,12 +39,12 @@ from apps.medical_records.models import MedicalRecordIndex
 from apps.opd.models import Encounter
 from apps.patients.models import IdentityStatus, Patient
 from apps.patients.portal_services import resolve_portal_patient_context
-from apps.payments.models import Payment, PaymentStatus, Refund, RefundStatus
+from apps.payments.balance import net_patient_collections
 from apps.payments.services import record_payment
 
 from .adapters import (
     assert_document_file_available_for_external_attachment,
-    get_external_payer_adapter,
+    payer_response,
 )
 from .contracts import (
     build_finance_receivable_event_payload,
@@ -405,8 +404,9 @@ def _append_claim_history(
     actor_user: User,
     notes: str = "",
     occurred_at=None,
+    settlement_review=None,
 ) -> InsuranceClaimStatusEvent:
-    creation = {}
+    creation = {"settlement_review": settlement_review} if settlement_review else {}
     if event_type == "created":
         policy = claim.policy
         creation["coverage"] = {
@@ -881,9 +881,8 @@ def create_eligibility_record(
         data["verification_mode"] == EligibilityVerificationMode.EXTERNAL_PAYER_API
         or data["eligibility_status"] == EligibilityStatus.VERIFIED_EXTERNAL_PAYER
     ):
-        get_external_payer_adapter(policy.insurer).verify_eligibility(
-            insurer=policy.insurer, policy=policy
-        )
+        raise NextCareApiError(code="INSURANCE_PAYER_ADAPTER_UNAVAILABLE", status_code=424,
+                               message="Record documentation first and use independent external verification.")
 
     adm, enc = _resolve_optional_admission_and_encounter(
         patient=patient,
@@ -950,7 +949,7 @@ def create_eligibility_record(
     )
 
 
-def verify_eligibility_external_fail_closed(request, eligibility_id_raw: str) -> None:
+def verify_eligibility_external_fail_closed(request, eligibility_id_raw: str) -> dict:
     eid = parse_uuid_or_404(eligibility_id_raw, "InsuranceEligibilityRecord")
     actor = resolve_ins_actor_context(
         request,
@@ -967,9 +966,28 @@ def verify_eligibility_external_fail_closed(request, eligibility_id_raw: str) ->
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="Eligibility record was not found.", status_code=404
         )
-    get_external_payer_adapter(elg.policy.insurer).verify_eligibility(
-        insurer=elg.policy.insurer, policy=elg.policy
-    )
+    _assert_policy_valid(elg.policy)
+    result = payer_response(elg.policy.insurer, elg.policy, "eligibility", eid)
+    with transaction.atomic():
+        current = InsuranceEligibilityRecord.objects.select_for_update().get(id=eid, hospital=actor.hospital)
+        if current.policy_id != elg.policy_id or current.patient_id != elg.policy.patient_id:
+            raise NextCareApiError(code="ELIGIBILITY_CHANGED", message="Recheck policy identity.", status_code=409)
+        verified = result["outcome"] == "eligible"
+        status = EligibilityStatus.VERIFIED_EXTERNAL_PAYER if verified else EligibilityStatus.REJECTED
+        if current.verification_mode == EligibilityVerificationMode.EXTERNAL_PAYER_API:
+            if current.external_reference != result["reference"] or current.eligibility_status != status:
+                raise NextCareApiError(code="ELIGIBILITY_CHANGED", message="Create a new check for changed evidence.", status_code=409)
+        else:
+            current.verification_mode = EligibilityVerificationMode.EXTERNAL_PAYER_API
+            current.eligibility_status = status
+            current.external_reference = result["reference"]
+            current.checked_at = timezone.now()
+            current.checked_by = actor.user
+            current.save()
+            record_audit_event(request=request, actor_user=actor.user, actor_role_code=actor.role_code,
+                action="ins.eligibility.verified", module_code="FR-INS", resource_type="InsuranceEligibilityRecord",
+                resource_id=eid, outcome=AuditOutcome.SUCCESS, after_snapshot=result)
+    return {"verified": verified, **result}
 
 
 # ---------------------------------------------------------------------------
@@ -1160,6 +1178,26 @@ def submit_preauth(request, preauth_id_raw: str) -> InsurancePreAuthorization:
     return InsurancePreAuthorization.objects.select_related(
         "patient", "policy", "insurer", "tpa", "admission", "encounter"
     ).get(id=locked.id)
+
+
+def dispatch_preauth(request, preauth_id):
+    pid = parse_uuid_or_404(preauth_id, "InsurancePreAuthorization")
+    actor = resolve_ins_actor_context(request, required_permissions=[("FR-INS", "preauth", PermissionAction.UPDATE)],
+                                      audit_resource_type="InsurancePreAuthorization", audit_resource_id=pid)
+    row = InsurancePreAuthorization.objects.filter(hospital=actor.hospital, pk=pid).first()
+    if not row or row.status != PreAuthStatus.SUBMITTED or row.policy.patient_id != row.patient_id:
+        raise NextCareApiError(code="INVALID_PREAUTH_STATE", message="A submitted request is required.", status_code=409)
+    _assert_policy_valid(row.policy)
+    key = uuid.uuid5(uuid.NAMESPACE_URL, f"preauth:{row.hospital_id}:{pid}:{row.version}")
+    result = payer_response(row.insurer, row.policy, "preauth", key, row.pk)
+    with transaction.atomic():
+        current = InsurancePreAuthorization.objects.select_for_update().get(pk=pid, hospital=actor.hospital)
+        if current.version != row.version or current.status != PreAuthStatus.SUBMITTED:
+            raise NextCareApiError(code="PREAUTH_CHANGED", message="Reconcile the changed request.", status_code=409)
+        record_audit_event(request=request, actor_user=actor.user, actor_role_code=actor.role_code,
+            action="ins.preauth.delivery", module_code="FR-INS", resource_type="InsurancePreAuthorization",
+            resource_id=pid, outcome=AuditOutcome.SUCCESS, after_snapshot={**result, "request_id": str(key)})
+    return result
 
 
 def decide_preauth(
@@ -1623,7 +1661,16 @@ def attach_claim_document(
         payload=payload_for_hash,
         work_fn=_work,
     )
-    return InsuranceClaimDocument.objects.get(id=body["doc_id"]), replayed
+    # Preserve the original idempotency digest for already-issued keys.
+    document = InsuranceClaimDocument.objects.get(
+        id=body["doc_id"], claim=claim, hospital=actor.hospital, patient_id=claim.patient_id,
+    )
+    if replayed and (document.file_name != (data.get("file_name") or "").strip()
+                     or document.mime_type != (data.get("mime_type") or "").strip()
+                     or document.external_document_file_id != data.get("external_document_file_id")):
+        raise NextCareApiError(code="IDEMPOTENCY_CONFLICT", status_code=409,
+                               message="This attachment key already identifies different file metadata.")
+    return document, replayed
 
 
 def submit_insurance_claim(
@@ -2166,6 +2213,8 @@ def settle_insurance_claim(
             from_status=prev_status,
             to_status=locked.status,
             event_type="settled",
+            settlement_review={"expected": str(adjusted), "withheld": str(tds_amt),
+                               "shortfall": str(adjusted - settled_amt - tds_amt)},
             actor_user=actor.user,
             notes=f"Settlement {settlement.settlement_number} Ref={settlement.payment_reference}",
             occurred_at=now,
@@ -2264,21 +2313,13 @@ def settle_insurance_claim(
 
 
 def reconcile_claim_against_invoice(request, claim_id_raw: str) -> dict[str, Any]:
+    from apps.payments.balance import collectible
+
     claim = get_claim_detail(request, claim_id_raw)
     invoice = claim.invoice
     zero = Decimal("0.00")
 
-    pay_total = (
-        Payment.objects.filter(invoice=invoice, status=PaymentStatus.COMPLETED).aggregate(
-            total=Coalesce(Sum("amount"), zero)
-        )["total"]
-    )
-    ref_total = (
-        Refund.objects.filter(
-            invoice=invoice, status=RefundStatus.COMPLETED
-        ).aggregate(total=Coalesce(Sum("amount"), zero))["total"]
-    )
-    net_patient_paid = (pay_total - ref_total).quantize(Decimal("0.01"))
+    net_patient_paid = net_patient_collections(invoice)
     copay_pending = max(
         Decimal("0.00"),
         (claim.patient_copay_amount - claim.copay_collected_amount).quantize(Decimal("0.01")),
@@ -2288,13 +2329,19 @@ def reconcile_claim_against_invoice(request, claim_id_raw: str) -> dict[str, Any
     except InsuranceSettlement.DoesNotExist:
         settlement = None
     credited = settled_invoice_credit(invoice_id=invoice.id)
-    receivable_outstanding = claim.receivable_amount
-    residual_balance = max(
-        Decimal("0.00"),
-        (invoice.net_amount - net_patient_paid - credited).quantize(Decimal("0.01")),
-    )
+    from .contracts import report_balances
 
-    if claim.status == ClaimStatus.SETTLED and copay_pending == Decimal("0.00"):
+    receivable_outstanding = report_balances([claim])[claim.pk]
+    collectible_amount = collectible(invoice)
+    residual_balance = (collectible_amount - net_patient_paid - credited).quantize(Decimal("0.01"))
+    snapshot = claim.history_events.filter(event_type="settled").first()
+    review = snapshot.snapshot_json.get("settlement_review", {}) if snapshot else {}
+    dispute = claim.history_events.filter(event_type__startswith="dispute_").last()
+    if residual_balance != invoice.balance_due or residual_balance < zero:
+        rec_status = "balance_mismatch"
+    elif dispute and dispute.event_type != "dispute_closed":
+        rec_status = "dispute_open"
+    elif claim.status == ClaimStatus.SETTLED and copay_pending == Decimal("0.00"):
         rec_status = (
             "reconciled"
             if residual_balance == Decimal("0.00")
@@ -2316,6 +2363,9 @@ def reconcile_claim_against_invoice(request, claim_id_raw: str) -> dict[str, Any
         "invoice_status": invoice.status,
         "currency": "INR",
         "invoice_net_amount": str(invoice.net_amount),
+        "collectible_amount": str(collectible_amount),
+        "settlement_shortfall": review.get("shortfall"),
+        "dispute_state": dispute.event_type if dispute else None,
         "invoice_balance_due": str(invoice.balance_due),
         "net_patient_payments": str(net_patient_paid),
         "patient_copay_amount": str(claim.patient_copay_amount),
@@ -2329,6 +2379,49 @@ def reconcile_claim_against_invoice(request, claim_id_raw: str) -> dict[str, Any
         "residual_unreconciled_balance": str(residual_balance),
         "reconciliation_status": rec_status,
     }
+
+
+@transaction.atomic
+def record_settlement_dispute(request, claim_id, data):
+    """Track documented disputes only. No implicit write-off, credit or payer transfer."""
+    cid = parse_uuid_or_404(claim_id, "InsuranceClaim")
+    actor = resolve_ins_actor_context(
+        request, required_permissions=[("FR-INS", "settlement", PermissionAction.APPROVE)],
+        audit_resource_type="InsuranceClaim", audit_resource_id=cid,
+    )
+    claim = InsuranceClaim.objects.select_for_update().filter(pk=cid, hospital=actor.hospital).first()
+    if not claim:
+        raise NextCareApiError(code="RESOURCE_NOT_FOUND", message="Claim not found.", status_code=404)
+    action = data["action"]
+    reference = data["reference"]
+    previous = claim.history_events.filter(event_type__startswith="dispute_")
+    prior = previous.filter(snapshot_json__settlement_review__reference=reference).first()
+    event = "dispute_" + action
+    if prior:
+        if prior.actor_id == actor.user.pk and prior.event_type == event and prior.notes == data["notes"]:
+            return {"id": str(prior.pk), "action": action}
+        raise NextCareApiError(code="DISPUTE_CONFLICT", message="Reference already used.", status_code=409)
+    snapshot = claim.history_events.filter(event_type="settled").first()
+    review = snapshot.snapshot_json.get("settlement_review", {}) if snapshot else {}
+    if (claim.status != ClaimStatus.SETTLED or not InsuranceSettlement.objects.filter(
+            hospital=actor.hospital, claim=claim, invoice_id=claim.invoice_id).exists()
+            or (Decimal(review.get("shortfall", "0")) <= 0 and claim.disallowed_amount <= 0)):
+        raise NextCareApiError(code="DISPUTE_UNAVAILABLE", message="No documented settlement difference.", status_code=409)
+    last = previous.last()
+    active = last and last.event_type != "dispute_closed"
+    if bool(active) == (action == "opened"):
+        raise NextCareApiError(code="DISPUTE_STATE", message="Reload the claim and check dispute status.", status_code=409)
+    if action == "closed" and previous.filter(event_type="dispute_opened").last().actor_id == actor.user.pk:
+        raise PermissionDenied("Independent dispute review required.")
+    row = _append_claim_history(
+        claim=claim, from_status=claim.status, to_status=claim.status, event_type=event,
+        actor_user=actor.user, notes=data["notes"],
+        settlement_review={**review, "reference": reference, "previous": str(last.pk) if last else None},
+    )
+    record_audit_event(request=request, actor_user=actor.user, actor_role_code=actor.role_code,
+        action="ins.claim." + event, module_code="FR-INS", resource_type="InsuranceClaim",
+        resource_id=claim.pk, outcome=AuditOutcome.SUCCESS, after_snapshot={"event": str(row.pk)})
+    return {"id": str(row.pk), "action": action}
 
 
 def list_insurer_receivables_report(request) -> list[dict[str, Any]]:
@@ -2347,6 +2440,9 @@ def list_insurer_receivables_report(request) -> list[dict[str, Any]]:
         .order_by("insurer__insurer_code")
     )
     summary: dict[uuid.UUID, dict[str, Any]] = {}
+    from .contracts import report_balances
+
+    corrected = report_balances(claims)
     for clm in claims:
         row = summary.setdefault(
             clm.insurer_id,
@@ -2366,7 +2462,7 @@ def list_insurer_receivables_report(request) -> list[dict[str, Any]]:
         row["total_claimed_amount"] += clm.claimed_amount
         row["total_approved_amount"] += clm.approved_amount
         row["total_settled_amount"] += clm.settled_amount
-        row["total_receivable_outstanding"] += clm.receivable_amount
+        row["total_receivable_outstanding"] += corrected[clm.pk]
         row["total_disallowed_amount"] += clm.disallowed_amount
 
     return [

@@ -8,7 +8,7 @@ from apps.common.audit import record_audit_event
 from apps.common.responses import api_success
 from apps.finance.models import ReceivableInvoice
 from apps.integration.models import IntegrationInbox, IntegrationOutbox
-from apps.payments.counters import PAY, REFUND
+from apps.payments.counters import PAY, REFUND, REVERSAL
 from apps.payments.models import AdvanceCashMovement, Payment, Refund
 
 from .access import request_hospital_id
@@ -27,12 +27,21 @@ class Daybook(Entries):
         payments = Payment.objects.filter(invoice__hospital_id=hospital, paid_at__date=day,
                                           status__in=["completed", "refunded"])
         refunds = Refund.objects.filter(invoice__hospital_id=hospital, completed_at__date=day)
+        # Reversal is a distinct operation. Use its event date, never the
+        # original receipt date or the mutable payment update timestamp.
+        reversals = IntegrationOutbox.objects.filter(
+            event_type=REVERSAL, occurred_at__date=day, payload__hospital_id=str(hospital),
+        )
+        reversed_payments = Payment.objects.filter(
+            invoice__hospital_id=hospital, status="reversed",
+            pk__in=reversals.values("aggregate_id"),
+        )
         cash = AdvanceCashMovement.objects.filter(session__hospital_id=hospital, invoice__hospital_id=hospital,
                                                    posted__date=day)
         currencies = set(cash.values_list("session__currency", flat=True))
         currencies.update(IntegrationOutbox.objects.filter(payload__hospital_id=str(hospital),
             occurred_at__date=day, event_type="billing.balance.approved.v1").values_list("payload__currency", flat=True))
-        for rows in (invoices, payments, refunds):
+        for rows in (invoices, payments, refunds, reversed_payments):
             currencies.update(rows.values_list("currency", flat=True))
         result = []
         for currency in sorted(currencies):
@@ -58,12 +67,17 @@ class Daybook(Entries):
                     exceptions.append(invoice.invoice_number)
             detail = {"currency": currency, "billed": str(billed), "posted": str(posted),
                       "difference": str(billed - posted), "exceptions": exceptions}
-            for key, rows, name in (("receipts", payments, PAY), ("refunds", refunds, REFUND)):
+            for key, rows, name in (
+                ("receipts", payments, PAY),
+                ("refunds", refunds, REFUND),
+                ("reversals", reversed_payments, REVERSAL),
+            ):
                 scoped = rows.filter(currency=currency)
                 accepted = IntegrationInbox.objects.filter(
                     consumer_name="finance.billing.changes.v1", status="processed",
                     payload__hospital_id=str(hospital), event_type=name)
-                received = IntegrationOutbox.objects.filter(
+                events = reversals if name == REVERSAL else IntegrationOutbox.objects.all()
+                received = events.filter(
                     event_type=name, payload__hospital_id=str(hospital),
                     event_id__in=accepted.values("event_id"))
                 detail[key] = str(scoped.aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))

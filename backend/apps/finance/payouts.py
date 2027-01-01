@@ -61,6 +61,10 @@ class ExpenseSettlementEvidence(FinanceScopedView):
         rows = FinanceExpensePayout.objects.filter(
             hospital_id=hospital,expense__hospital_id=hospital
         ).select_related("expense", "payment_journal__reversal_entry")
+        latest = {}
+        for expense_id, payout_id in rows.order_by("expense_id", "-attempt_number").values_list("expense_id", "pk"):
+            latest.setdefault(expense_id, payout_id)
+
         def offset(payout):
             entry = getattr(payout.payment_journal, "reversal_entry", None)
             if entry and entry.hospital_id == payout.hospital_id and entry.status == "posted":
@@ -70,6 +74,7 @@ class ExpenseSettlementEvidence(FinanceScopedView):
         return api_success([{"id":str(p.pk),"name":p.expense.reference_number,
             "journal":str(p.payment_journal_id) if p.payment_journal_id else None,
             "posted_offset":offset(p), "original_status":p.status,
+            "can_refresh":latest.get(p.expense_id) == p.pk and p.status in ("paid", "failed") and not offset(p),
             "expense_id":str(p.expense_id),"status":"reversed" if offset(p) else p.status,"reason":p.failure_reason or p.provider_reference,
             "amount":str(p.amount),"attempt":p.attempt_number,"paid_at":p.paid_at,
             "reconciled_at":p.reconciled_at} for p in rows],request=request)
@@ -120,6 +125,12 @@ class ExpenseSettlementEvidence(FinanceScopedView):
         records=FinanceExpensePayout.objects.filter(hospital_id=hospital)
         row=records.filter(provider_reference=reference).first()
         latest=records.filter(expense=expense).order_by("-attempt_number").first()
+        if request.data.get("previous_attempt") is not None:
+            previous_id = serializers.UUIDField().run_validation(request.data["previous_attempt"])
+            if not latest or latest.pk != previous_id or latest.status not in ("paid", "failed"):
+                raise ValidationError("Settlement state changed. Reload before retrying.")
+            if row and row.pk != previous_id:
+                raise ValidationError("Provider returned an older attempt.")
         if row:
             if (row.expense_id!=key or row.submitted_at!=submitted or row.amount!=expense.amount
                     or row.settlement_method!=expense.settlement_method

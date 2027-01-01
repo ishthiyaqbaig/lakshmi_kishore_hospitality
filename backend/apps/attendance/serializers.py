@@ -232,6 +232,7 @@ class AttendanceReportRowSerializer(serializers.Serializer):
     total_days = serializers.IntegerField()
     present_days = serializers.IntegerField()
     late_days = serializers.IntegerField()
+    early_departure_days = serializers.IntegerField()
     half_days = serializers.IntegerField()
     absent_days = serializers.IntegerField()
     on_leave_days = serializers.IntegerField()

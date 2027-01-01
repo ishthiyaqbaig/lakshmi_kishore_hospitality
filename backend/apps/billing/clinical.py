@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 
 from django.conf import settings
 from django.db import transaction
@@ -19,6 +20,18 @@ from apps.nursing.models import NursingCareTask
 
 from .access import request_hospital_id
 from .services import consume_billing_charge_requested_event
+
+
+def nursing_binding_valid(spec, completed_at):
+    if not isinstance(spec, dict) or spec.get("approved") is not True:
+        return False
+    if any(not isinstance(spec.get(k), str) or not spec[k].strip() for k in ("approval", "service")):
+        return False
+    try:
+        start, end = date.fromisoformat(spec["from"]), date.fromisoformat(spec["until"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return start <= timezone.localdate(completed_at) <= end
 
 
 def nursing_event(hospital, admission, task, spec):
@@ -65,15 +78,15 @@ def discover(hospital, admission_id=None):
                 "service": trace.service_code, "quantity": str(trace.quantity),
             }
     bindings = settings.BILLING_POLICY.get(str(hospital), {}).get("nursing_tasks", {})
+    if not isinstance(bindings, dict):
+        raise ValidationError("Invalid nursing charge configuration.")
     if bindings:
         billed = existing.filter(source_module="FR-NUR").values("source_record_id")
         tasks = NursingCareTask.objects.filter(admission__in=admissions, status="completed",
             completed_at__lte=timezone.now(), completed_by__isnull=False, title__in=list(bindings)).exclude(pk__in=billed)
         for task in tasks:
             spec = bindings[task.title]
-            day = timezone.localdate(task.completed_at).isoformat()
-            if (spec.get("approved") is True and spec.get("approval")
-                    and spec.get("from", "") <= day <= spec.get("until", "")):
+            if nursing_binding_valid(spec, task.completed_at):
                 found["nursing/" + str(task.pk)] = {
                     "service": spec.get("service"), "quantity": spec.get("quantity"),
                     "approved": True, "kind": "nursing", "ordered_by_user_id": spec.get("ordered_by_user_id"),
@@ -187,8 +200,8 @@ class ClinicalSources(APIView):
                 allocated_at__lt=end,
             ).exists():
                 raise ValidationError("Resolve overlapping occupancy before billing.")
-            trace = AdmissionChargeRecord.objects.filter(
-                admission=admission, patient_id=admission.patient_id, bed_id=bed.bed_id,
+            trace = AdmissionChargeRecord.objects.select_for_update().filter(
+                is_reversed=False, admission=admission, patient_id=admission.patient_id, bed_id=bed.bed_id,
                 charge_type="bed_daily", service_code=spec.get("service"),
                 charge_date__gte=timezone.localdate(bed.allocated_at),
                 charge_date__lte=timezone.localdate(end),
@@ -200,7 +213,7 @@ class ClinicalSources(APIView):
                 event_id=trace.outbox_event_id, aggregate_id=admission.pk,
                 event_type="billing.charge_requested.v1",
             ).first()
-            if not event or event.payload.get("source_module") != "FR-IPD" or (
+            if not event or not isinstance(event.payload, dict) or event.payload.get("source_module") != "FR-IPD" or (
                 event.payload.get("charge_key") != trace.charge_key
                 or event.payload.get("admission_id") != str(admission.pk)
                 or event.payload.get("patient_id") != str(admission.patient_id)

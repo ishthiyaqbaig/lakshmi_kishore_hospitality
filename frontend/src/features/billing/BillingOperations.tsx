@@ -426,6 +426,7 @@ type Session = {
 type Day = {
   advance_collected:string; advance_paid_out:string; journal_exceptions:string[];
   currency: string; billed: string; posted: string; difference: string; exceptions: string[];
+  reversals: string; reversals_unconfirmed: number;
   receipts: string; refunds: string; receipts_unconfirmed: number; refunds_unconfirmed: number;
 };
 
@@ -482,8 +483,11 @@ export function CashDesk() {
       <strong>{row.counter} / {row.currency} / {row.opened}</strong>
       {Object.entries(row.variance).map(([k,v]) => <p key={k}>{k} expected {row.expected[k]}, actual {row.actual[k]}, difference {v}</p>)}
       <p>{row.reason}</p>
+      {Object.entries(row.expected).filter(([k]) => !(k in row.actual)).map(([k,v]) =>
+        <p key={k}>{k} expected {v}, actual count unavailable</p>)}
       <input className={field} required name="reason" maxLength={300} aria-label="Independent review" placeholder="Independent review findings"/>
-      <Button disabled={busy} type="submit">Record variance review</Button>
+      <Button disabled={busy || Object.entries(row.expected).some(([k,v]) =>
+        !(k in row.actual) && Number(v) !== 0)} type="submit">Record variance review</Button>
     </form>)}
     <form className="flex flex-wrap gap-2" onSubmit={e => {
       e.preventDefault(); void load(new FormData(e.currentTarget));
@@ -495,6 +499,8 @@ export function CashDesk() {
     {day?.map(row => <article key={row.currency}>
       <strong>{row.currency} / Finalized invoices excluding cancellations {row.billed} / Posted AR {row.posted} / Difference {row.difference}</strong>
       <p>Receipts {row.receipts} ({row.receipts_unconfirmed} unacknowledged) / Refunds {row.refunds} ({row.refunds_unconfirmed} unacknowledged)</p>
+      <p>Reversed receipts {row.reversals} ({row.reversals_unconfirmed} unacknowledged).
+        Already excluded from receipts.</p>
       <p>Cash advances {row.advance_collected} / Paid out {row.advance_paid_out}</p>
       <p className="break-all">Payment and adjustment journal exceptions {row.journal_exceptions.join(", ") || "None"}</p>
       <p>Finance acknowledgement confirms delivery only. Payment GL posting is separate.</p>
@@ -572,6 +578,11 @@ export function BillingControls() {
 }
 
 type EpisodeData = {
+  interim?: {
+    kind: string; as_of: string; currency: string; draft_net: string;
+    lines: {id:string; invoice:string; status:string; service:string; quantity:string; net:string;
+      source:string|null; performed:string|null}[];
+  } | null;
   packages:{line:string;reference:string;covered:string;restored:string;net:string}[];
   issues:string[]; invoices:{id:string;number:string;status:string}[]; totals:Record<string,string>;
   cancellation:string; payable:string|null; unused:string|null; available:string|null;
@@ -624,6 +635,21 @@ export function EpisodeSummary({invoice,open}: {invoice:import("./api").BillingI
     </form>}
     <p role="status">{message}</p>
     {data && <>
+      {data.interim && <section className="space-y-2 overflow-x-auto rounded border p-3">
+        <h4 className="font-semibold">{data.interim.kind} interim statement</h4>
+        <p>As of {new Date(data.interim.as_of).toLocaleString()} · {data.interim.currency}</p>
+        <p>Draft charges {data.interim.draft_net}. These are excluded from the amount due.</p>
+        <table className="w-full text-left"><thead><tr>
+          {["Invoice","Status","Performed","Source","Service","Units","Net"].map(h => <th key={h}>{h}</th>)}
+        </tr></thead><tbody>
+          {data.interim.lines.map(line => <tr key={line.id}>
+            <td>{line.invoice}</td><td>{line.status}</td>
+            <td>{line.performed ? new Date(line.performed).toLocaleString() : "Unavailable"}</td>
+            <td>{line.source ?? "Unlinked"}</td><td>{line.service}</td>
+            <td>{line.quantity}</td><td>{line.net}</td>
+          </tr>)}
+        </tbody></table>
+      </section>}
       <p>{data.cancellation}</p>
       {data.packages.map(r => <p key={r.line}>Package {r.reference} / Line {r.line} / Covered {r.covered} / Cancelled units {r.restored} / Original net {r.net}</p>)}
       {data.invoices.map(r => <p key={r.id}>{r.number} / {r.status}</p>)}

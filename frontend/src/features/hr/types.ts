@@ -208,6 +208,8 @@ export interface HrOnboardingRecord {
 }
 
 export interface HrLeaveRecord {
+  can_approve?: boolean;
+  can_reject?: boolean;
   id: string;
   employee: string;
   leave_type: string;

@@ -182,8 +182,8 @@ class Releases(Entries):
             if "submit_" + kind not in actions:
                 raise PermissionDenied("Submission authority required.")
             ref = serializers.CharField(max_length=120).run_validation(request.data.get("reference"))
-            if ref.startswith("restored:"):
-                raise ValidationError("Reserved package restoration reference.")
+            if ref.startswith(("restored:", "slice:")):
+                raise ValidationError("Reserved package consumption reference.")
             payload = resolved(invoice, kind, ref, request.data)
             enforce_limit(invoice, request.user, "submit_" + kind, Decimal(payload.get("price", payload.get("amount"))))
             if kind == "receipt" and BillingRelease.objects.filter(

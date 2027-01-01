@@ -4,7 +4,7 @@ from decimal import Decimal
 from .models import BillingRelease
 
 
-def enrollment(invoice, package, reference):
+def enrollment(invoice, package, reference, *, lock=False):
     from rest_framework.exceptions import ValidationError
 
     from apps.government_schemes.models import GovSchemeAuthorization
@@ -48,21 +48,32 @@ def enrollment(invoice, package, reference):
     else:
         extra = {}
     if policy.get("restore_from"):
+        from apps.finance.billing_intake import CONSUMER, digest
         from apps.integration.models import IntegrationInbox, IntegrationOutbox
+        from apps.payments.models import InvoiceBalanceEntry
 
         from .models import PackageUse
 
-        note = IntegrationOutbox.objects.filter(event_type="billing.balance.approved.v1",
+        rows = IntegrationOutbox.objects
+        if lock:
+            rows = rows.select_for_update()
+        note = rows.filter(aggregate_type="billing_balance_entry", event_type="billing.balance.approved.v1",
             payload__hospital_id=str(invoice.hospital_id), payload__kind="credit",
             payload__reference=policy["restore_from"]).first()
-        if not note:
+        if not note or not InvoiceBalanceEntry.objects.filter(
+            pk=note.aggregate_id, hospital_id=invoice.hospital_id, invoice__patient_id=invoice.patient_id,
+            invoice_id=note.payload.get("invoice_id"), invoice__hospital_id=invoice.hospital_id,
+            reference=policy["restore_from"], kind="credit", decision="approved",
+        ).exists():
             raise ValidationError("Missing original cancellation credit.")
         adjustment = (note.payload.get("tax_allocation") or {}).get("package") or {}
         original = BillingRelease.objects.filter(hospital_id=invoice.hospital_id, kind="enrollment",
             payload__patient_id=str(invoice.patient_id), payload__invoice_id=note.payload["invoice_id"],
             payload__package=package.reference, decision="approved", reference=adjustment.get("reference")).first()
         if (not original or adjustment.get("action") != "cancel_units"
-                or not IntegrationInbox.objects.filter(consumer_name="finance.billing.changes.v1",
+                or note.status != "published" or not note.published_at
+                or not IntegrationInbox.objects.filter(consumer_name=CONSUMER, payload_sha256=digest(note),
+                    payload__invoice_id=note.payload["invoice_id"],
                     event_id=note.event_id, status="processed", payload__hospital_id=str(invoice.hospital_id)).exists()
                 or IntegrationOutbox.objects.filter(event_type="billing.balance.approved.v1",
                     payload__hospital_id=str(invoice.hospital_id),
@@ -74,7 +85,10 @@ def enrollment(invoice, package, reference):
             pk=note.payload["invoice_id"]).exclude(status="cancelled").first()
         if not prior or prior.pk == invoice.pk:
             raise ValidationError("A separate replacement invoice is required.")
-        service = prior.items.get(pk=adjustment["line"]).service_code
+        source = prior.items.filter(pk=adjustment.get("line"), is_active=True).first()
+        if not source or prior.currency != invoice.currency:
+            raise ValidationError("Original package line or currency does not match.")
+        service = source.service_code
         parts = allocated_services(invoice, package, reference)
         if (len(parts) != 1 or parts[0]["service"] != service
                 or Decimal(parts[0]["quantity"]) != Decimal(adjustment["units"])):
@@ -109,16 +123,35 @@ def allocated_services(invoice, package, reference):
     slices = release["slices"]
     if not isinstance(slices, dict) or not slices or not release.get("entitlement"):
         raise ValidationError("Missing package consumption plan.")
+    from .models import Invoice, InvoiceStatus
+
+    # Only allocate across real invoices of the same hospital, patient and episode.
+    if not all(isinstance(key, str) for key in slices):
+        raise ValidationError("Expected invoice identifiers for package slices.")
+    keys = {str(serializers.UUIDField().run_validation(key)) for key in slices}
+    scoped = Invoice.objects.filter(
+        pk__in=keys, hospital_id=invoice.hospital_id, patient_id=invoice.patient_id,
+        admission_id=invoice.admission_id, encounter_id=invoice.encounter_id,
+        invoice_type=invoice.invoice_type, currency=invoice.currency,
+    ).exclude(status=InvoiceStatus.CANCELLED)
+    if set(slices) != {str(pk) for pk in scoped.values_list("pk", flat=True)}:
+        raise ValidationError("Package slices require matching live invoices in this episode.")
     planned = {item["service"]: item for item in parts}
+    if len(planned) != len(parts):
+        raise ValidationError("Package services must be unique.")
     totals = {code: [Decimal(0), Decimal(0)] for code in planned}
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
     price = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
     for values in slices.values():
         if not isinstance(values, list) or not values:
             raise ValidationError("Invalid package slice.")
+        seen = set()
         for part in values:
-            if not isinstance(part, dict) or part.get("service") not in planned:
+            if not isinstance(part, dict) or not isinstance(part.get("service"), str) or part["service"] not in planned:
                 raise ValidationError("Unknown included service.")
+            if part["service"] in seen:
+                raise ValidationError("Duplicate service in a package slice.")
+            seen.add(part["service"])
             amount = totals[part["service"]]
             amount[0] += quantity.run_validation(part.get("quantity"))
             amount[1] += price.run_validation(part.get("price"))
@@ -140,14 +173,21 @@ def active_enrollments(invoice):
             reference__in=[row.payload["selection"] for row in removed])
 
 
-def matched_package(invoice, items):
-    selection = active_enrollments(invoice).first()
+def matched_package(invoice, items, *, lock=False):
+    selections = list(active_enrollments(invoice)[:2])
+    if len(selections) > 1:
+        raise ValueError("Multiple approved package enrollments require review.")
+    selection = selections[0] if selections else None
     if not selection:
         return []
-    package = BillingRelease.objects.get(hospital_id=invoice.hospital_id, kind="package",
-                                         decision="approved", reference=selection.payload["package"])
+    package = BillingRelease.objects.filter(
+        hospital_id=invoice.hospital_id, kind="package",
+        decision="approved", reference=selection.payload["package"],
+    ).first()
+    if not package:
+        raise ValueError("Missing approved package.")
     data = package.payload
-    proof = enrollment(invoice, package, selection.reference)
+    proof = enrollment(invoice, package, selection.reference, lock=lock)
     if selection.payload.get("restored") != proof.get("restored") or any(selection.payload.get(k) != v for k, v in proof.items()):
         raise ValueError
     parts = allocated_services(invoice, package, selection.reference)
@@ -195,4 +235,5 @@ def matched_package(invoice, items):
              "patient_id": str(invoice.patient_id), "currency": invoice.currency,
              "valid_from": data["from"], "valid_until": data["until"],
              "package_id": data["name"], "version": data["version"],
+             "split": {k: proof[k] for k in ("entitlement", "signature")} if "signature" in proof else None,
              "restored": proof.get("restored"), "eligibility_reference": selection.reference, "price": selection.payload["price"], "charges": charges}]

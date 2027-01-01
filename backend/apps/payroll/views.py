@@ -1,4 +1,4 @@
-from django.db.models import Q
+from django.db.models import F, Q
 from django.http import HttpResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -96,7 +96,7 @@ class PayrollOverviewView(APIView):
 
     @extend_schema(responses={200: OpenApiTypes.OBJECT}, tags=["Payroll (FR-PRL)"])
     def get(self, request):
-        return api_success(build_payroll_dashboard_summary(), request=request)
+        return api_success(build_payroll_dashboard_summary(request_hospital_id(request)), request=request)
 
 
 class SalaryComponentListCreateView(APIView):
@@ -432,7 +432,9 @@ class EmployeeCompensationListCreateView(APIView):
         tags=["Payroll (FR-PRL)"],
     )
     def get(self, request):
-        qs = EmployeeCompensation.objects.select_related("employee", "salary_structure").all()
+        qs = EmployeeCompensation.objects.select_related("employee", "salary_structure").filter(
+            employee__department__hospital_id=request_hospital_id(request)
+        )
         emp_id = request.query_params.get("employee_id")
         if emp_id:
             qs = qs.filter(employee_id=emp_id)
@@ -447,6 +449,8 @@ class EmployeeCompensationListCreateView(APIView):
     )
     def post(self, request):
         ser = AssignCompensationSerializer(data=request.data)
+        field = ser.fields["employee_id"]
+        field.queryset = field.queryset.filter(department__hospital_id=request_hospital_id(request))
         ser.is_valid(raise_exception=True)
         comp = assign_employee_compensation(
             **ser.validated_data,
@@ -475,7 +479,9 @@ class EmployeeDeductionAdvanceListCreateView(APIView):
         tags=["Payroll (FR-PRL)"],
     )
     def get(self, request):
-        qs = EmployeeDeductionAdvance.objects.select_related("employee").all()
+        qs = EmployeeDeductionAdvance.objects.select_related("employee").filter(
+            employee__department__hospital_id=request_hospital_id(request)
+        )
         return paginate_queryset(
             qs, request=request, serializer_class=EmployeeDeductionAdvanceSerializer
         )
@@ -487,6 +493,8 @@ class EmployeeDeductionAdvanceListCreateView(APIView):
     )
     def post(self, request):
         ser = EmployeeDeductionAdvanceSerializer(data=request.data)
+        field = ser.fields["employee"]
+        field.queryset = field.queryset.filter(department__hospital_id=request_hospital_id(request))
         ser.is_valid(raise_exception=True)
         instance = EmployeeDeductionAdvance(
             **ser.validated_data,
@@ -517,7 +525,7 @@ class PayrollPeriodListCreateView(APIView):
         tags=["Payroll (FR-PRL)"],
     )
     def get(self, request):
-        qs = PayrollPeriod.objects.all()
+        qs = PayrollPeriod.objects.filter(hospital_id=request_hospital_id(request))
         return paginate_queryset(qs, request=request, serializer_class=PayrollPeriodSerializer)
 
     @extend_schema(
@@ -529,6 +537,7 @@ class PayrollPeriodListCreateView(APIView):
         ser = PayrollPeriodSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         instance = PayrollPeriod(
+            hospital_id=request_hospital_id(request),
             **ser.validated_data,
             created_by_id=request.user.id,
             updated_by_id=request.user.id,
@@ -560,11 +569,7 @@ class PayrollRunListCreateView(APIView):
         hospital_id = request_hospital_id(request)
         qs = (
             PayrollRun.objects.select_related("period")
-            .filter(
-                Q(employee_records__employee__department__hospital_id=hospital_id)
-                | Q(employee_records__isnull=True)
-            )
-            .distinct()
+            .filter(period__hospital_id=hospital_id)
         )
         return paginate_queryset(qs, request=request, serializer_class=PayrollRunSerializer)
 
@@ -575,6 +580,8 @@ class PayrollRunListCreateView(APIView):
     )
     def post(self, request):
         ser = PayrollRunCreateSerializer(data=request.data)
+        field = ser.fields["period_id"]
+        field.queryset = field.queryset.filter(hospital_id=request_hospital_id(request))
         ser.is_valid(raise_exception=True)
         period = ser.validated_data["period"]
         is_adjustment = ser.validated_data["is_adjustment_run"]
@@ -619,7 +626,12 @@ class PayrollRunActionView(APIView):
         tags=["Payroll (FR-PRL)"],
     )
     def post(self, request, run_id, action_name):
-        run = _get_or_404(PayrollRun.objects.select_related("period"), run_id, "PayrollRun")
+        run = _get_or_404(
+            PayrollRun.objects.select_related("period").filter(period__hospital_id=request_hospital_id(request)),
+            run_id, "PayrollRun",
+        )
+        if run.employee_records.exclude(employee__department__hospital_id=run.period.hospital_id).exists():
+            raise PermissionDenied("Resolve payroll record ownership before changing this run.")
         if action_name == "calculate":
             updated = calculate_payroll_run(
                 payroll_run=run, actor_user=request.user, request=request
@@ -662,19 +674,23 @@ class PayrollRunRegisterExportView(APIView):
     @extend_schema(responses={200: OpenApiTypes.STR}, tags=["Payroll (FR-PRL)"])
     def get(self, request, run_id):
         hospital_id = request_hospital_id(request)
-        run = _get_or_404(PayrollRun, run_id, "PayrollRun")
-        if (
-            PayrollEmployeeRecord.objects.filter(payroll_run=run).exists()
-            and not PayrollEmployeeRecord.objects.filter(
-                payroll_run=run,
-                employee__department__hospital_id=hospital_id,
-            ).exists()
-        ):
+        run = _get_or_404(PayrollRun.objects.filter(period__hospital_id=hospital_id), run_id, "PayrollRun")
+        if run.employee_records.exclude(employee__department__hospital_id=hospital_id).exists():
             raise NotFound("PayrollRun not found.")
         csv_content = export_payroll_register_csv(run)
         resp = HttpResponse(csv_content, content_type="text/csv")
+        resp["Cache-Control"] = "private, no-store"
         resp["Content-Disposition"] = f'attachment; filename="{run.run_number}-register.csv"'
         return resp
+
+
+def _hospital_records(queryset, request):
+    hospital_id = request_hospital_id(request)
+    return queryset.filter(
+        employee__department__hospital_id=hospital_id,
+        period__hospital_id=hospital_id,
+        payroll_run__period_id=F("period_id"),
+    )
 
 
 class PayrollEmployeeRecordListView(APIView):
@@ -695,13 +711,13 @@ class PayrollEmployeeRecordListView(APIView):
         tags=["Payroll (FR-PRL)"],
     )
     def get(self, request):
-        qs = PayrollEmployeeRecord.objects.select_related(
+        qs = _hospital_records(PayrollEmployeeRecord.objects.all(), request).select_related(
             "payroll_run",
             "period",
             "employee",
             "employee__department",
             "employee__designation",
-        ).filter(employee__department__hospital_id=request_hospital_id(request))
+        )
         if not _has_prl_perm(request, "payroll_run", PermissionAction.VIEW):
             qs = qs.filter(employee__user_id=request.user.id)
         run_id = request.query_params.get("payroll_run_id")
@@ -728,13 +744,13 @@ class PayrollPayslipPdfView(APIView):
     @extend_schema(responses={(200, "application/pdf"): OpenApiTypes.BINARY}, tags=["Payroll (FR-PRL)"])
     def get(self, request, record_id):
         record = _get_or_404(
-            PayrollEmployeeRecord.objects.select_related(
+            _hospital_records(PayrollEmployeeRecord.objects.all(), request).select_related(
                 "payroll_run",
                 "period",
                 "employee",
                 "employee__department",
                 "employee__designation",
-            ).filter(employee__department__hospital_id=request_hospital_id(request)),
+            ),
             record_id,
             "PayrollEmployeeRecord",
         )
@@ -753,6 +769,7 @@ class PayrollPayslipPdfView(APIView):
             raise PermissionDenied("You may only download your own payslip.")
         pdf_bytes = render_payslip_pdf(record)
         resp = HttpResponse(pdf_bytes, content_type="application/pdf")
+        resp["Cache-Control"] = "private, no-store"
         resp["Content-Disposition"] = f'inline; filename="{record.payslip_number}.pdf"'
         return resp
 
@@ -775,7 +792,10 @@ class PayrollPaymentListCreateView(APIView):
         qs = PayrollPayment.objects.select_related(
             "payroll_record", "payroll_record__employee", "payroll_run"
         ).filter(
-            payroll_record__employee__department__hospital_id=request_hospital_id(request)
+            payroll_record__employee__department__hospital_id=request_hospital_id(request),
+            payroll_record__period__hospital_id=request_hospital_id(request),
+            payroll_run_id=F("payroll_record__payroll_run_id"),
+            payroll_run__period_id=F("payroll_record__period_id"),
         )
         return paginate_queryset(qs, request=request, serializer_class=PayrollPaymentSerializer)
 
@@ -786,6 +806,8 @@ class PayrollPaymentListCreateView(APIView):
     )
     def post(self, request):
         ser = RecordPayrollPaymentSerializer(data=request.data)
+        field = ser.fields["payroll_record_id"]
+        field.queryset = _hospital_records(field.queryset, request)
         ser.is_valid(raise_exception=True)
         payment = record_payroll_payment(
             **ser.validated_data,

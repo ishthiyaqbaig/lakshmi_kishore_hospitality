@@ -339,6 +339,8 @@ def record_attendance(*, request, validated_data: dict) -> AttendanceRecord:
     actor = request.user
     employee = validated_data["employee"]
     att_date = validated_data["attendance_date"]
+    if validated_data.get("source", AttendanceSource.MANUAL) != AttendanceSource.MANUAL:
+        raise ValidationError({"source": "Manual records cannot claim device, roster or geofence evidence."})
     with transaction.atomic():
         locked_emp = Employee.objects.select_for_update().get(id=employee.id)
         _assert_employee_active(locked_emp)
@@ -666,7 +668,7 @@ def review_attendance_correction(
         )
         if locked.status != CorrectionStatus.PENDING:
             raise ValidationError({"status": "Correction has already been reviewed."})
-        if locked.requested_by_id == actor.id:
+        if actor.id in (locked.requested_by_id, locked.attendance_record.employee.user_id):
             raise PermissionDenied("Self-approval of attendance corrections is not permitted.")
 
         locked.status = decision
@@ -763,6 +765,7 @@ def build_monthly_attendance_report(
             "total_days": r["total_days"],
             "present_days": r["present_days"],
             "late_days": r["late_days"],
+            "early_departure_days": 0,
             "half_days": r["half_days"],
             "absent_days": r["absent_days"],
             "on_leave_days": r["on_leave_days"],
@@ -775,6 +778,19 @@ def build_monthly_attendance_report(
         }
         for r in rows
     }
+
+    # Compare recorded times only. This is not a deduction or a status change.
+    departures = qs.filter(
+        check_in_at__isnull=False, check_out_at__isnull=False, shift_assignment__isnull=False,
+    ).values_list("employee_id", "attendance_date", "check_out_at",
+                  "shift_assignment__shift__end_time", "shift_assignment__shift__is_overnight")
+    for departed_employee_id, day, checked_out, end_time, overnight in departures.iterator():
+        end = datetime.combine(day, end_time, tzinfo=IST_ZONE)
+        if overnight:
+            end += timedelta(days=1)
+        row = result.get(str(departed_employee_id))
+        if row is not None and checked_out < end:
+            row["early_departure_days"] += 1
 
     approved_leaves = EmployeeLeaveRecord.objects.select_related(
         "employee", "employee__department"
@@ -803,6 +819,7 @@ def build_monthly_attendance_report(
                 "total_days": 0,
                 "present_days": 0,
                 "late_days": 0,
+                "early_departure_days": 0,
                 "half_days": 0,
                 "absent_days": 0,
                 "on_leave_days": 0,

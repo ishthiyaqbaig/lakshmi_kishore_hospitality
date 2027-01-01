@@ -181,6 +181,10 @@ class Reviews(Entries):
                 raise ValidationError("Cancellation already pending.")
             enforce_limit(invoice, request.user, "submit_" + kind, row.amount)
             eligible(invoice, row)
+        if row.kind == "advance_refund" and row.decision == "approved":
+            from .entries import reconcile_wallet
+
+            reconcile_wallet(invoice, row.details["receipt"], -row.amount)
         row.save()
         if row.kind == "advance_refund" and row.decision == "approved":
             from apps.payments.refund_dispatch import enqueue

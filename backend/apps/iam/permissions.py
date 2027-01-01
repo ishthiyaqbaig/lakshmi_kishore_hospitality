@@ -12,6 +12,16 @@ from .models import AccountState
 from .services import active_grants_for_user, has_scoped_permission
 
 
+def assigned_list_department(request):
+    """For endpoints whose querysets independently restrict rows to the assigned department."""
+    grant_id = getattr(getattr(request, "auth", None), "active_grant_id", None)
+    if not grant_id or not request.user.is_authenticated:
+        return None
+    return active_grants_for_user(request.user).filter(pk=grant_id).values_list(
+        "user_role__department_id", flat=True
+    ).first()
+
+
 def record_permission_department(request, model, record_id):
     """Resolve a target's department inside the authenticated grant's hospital.
 
@@ -178,7 +188,7 @@ class PortalPermission(BasePermission):
             allowed_workspaces=allowed_workspaces,
             allowed_role_codes=allowed_role_codes,
             department_id=dept_id,
-            audit_module_code=getattr(view, "audit_module_code", "FR-IAM"),
+            audit_module_code=getattr(view, "audit_module_code", getattr(self, "audit_module_code", "FR-IAM")),
             audit_resource_type=getattr(view, "audit_resource_type", "Workspace"),
         )
         return True

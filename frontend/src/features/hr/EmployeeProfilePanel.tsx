@@ -942,7 +942,7 @@ export function EmployeeProfilePanel({
                     <StatusBadge label={l.status} />
                     {l.status === "recorded" && (
                       <>
-                        <Button
+                        {l.can_approve && <Button
                           type="button"
                           variant="secondary"
                           className="px-2 py-0.5 text-xs"
@@ -957,14 +957,16 @@ export function EmployeeProfilePanel({
                           }}
                         >
                           Approve
-                        </Button>
-                        <Button
+                        </Button>}
+                        {l.can_reject && <Button
                           type="button"
                           variant="secondary"
                           className="px-2 py-0.5 text-xs"
                           onClick={async () => {
                             try {
-                              await rejectLeaveRecord(l.id, "Returned by HR reviewer");
+                              const reason = window.prompt("Reason for rejecting this leave request")?.trim();
+                              if (!reason) return;
+                              await rejectLeaveRecord(l.id, reason);
                               setFeedback("Leave record rejected.");
                               await loadAll();
                             } catch (err) {
@@ -973,7 +975,7 @@ export function EmployeeProfilePanel({
                           }}
                         >
                           Reject
-                        </Button>
+                        </Button>}
                       </>
                     )}
                   </div>

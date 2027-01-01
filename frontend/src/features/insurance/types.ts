@@ -12,6 +12,7 @@ export interface InsuranceClaimHistoryEvent {
   from_status: string;
   to_status: string;
   event_type: string;
+  snapshot_json?: {settlement_review?: {shortfall?: string; reference?: string}};
   actor: string | null;
   notes: string;
   occurred_at: string;
@@ -157,6 +158,9 @@ export interface InsuranceClaimReconciliation {
   disallowed_amount: string;
   insurer_receivable_outstanding: string;
   residual_unreconciled_balance: string;
+  collectible_amount?: string;
+  settlement_shortfall?: string | null;
+  dispute_state?: string | null;
   reconciliation_status: string;
 }
 

@@ -356,7 +356,7 @@ class PayrollEmployeeRecordSerializer(serializers.ModelSerializer):
     employee_code = serializers.CharField(source="employee.employee_code", read_only=True)
     employee_name = serializers.CharField(source="employee.full_name", read_only=True)
     department_name = serializers.CharField(
-        source="employee.department.name", read_only=True, default=""
+        source="recorded_department_name", read_only=True, default=""
     )
     designation_name = serializers.CharField(
         source="employee.designation.name", read_only=True, default=""

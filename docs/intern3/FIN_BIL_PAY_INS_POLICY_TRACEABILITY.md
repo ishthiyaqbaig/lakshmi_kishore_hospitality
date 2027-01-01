@@ -2,6 +2,22 @@
 
 Scope covers 82 checklist entries on the feature branch. Section 32 and the supplied Intern 3 checklist are the baseline. No independent comparison to the original Word document or allocation PDF is claimed. The previous 54 complete, 21 partial and 7 blocked ratings are historical inputs. This review does not establish a replacement completion percentage.
 
+## Follow-up engineering record after 4ff6ddf
+
+This section supersedes the earlier gap notes where indicated. The matrix below reflects the preceding baseline. Scope is implementation and isolated regression evidence. No new clinical or accounting policy is activated.
+
+| Requirements | Change | Limitation |
+|---|---|---|
+| PAY-008, BIL-016 | POST /api/v1/payments/advances/{deposit}/apply/ with Idempotency-Key, invoice_id and amount submits the existing Billing balance proposal. Use the same key for the same request. The receipt number, method, amount, hospital, patient, currency evidence and current balance must reconcile with the released receipt. An independent Billing decision updates the wallet and invoice atomically. Reversal restores available funds. | A deposit row alone is insufficient evidence. Conflicting provider balances require reconciliation. |
+| PAY-013, PAY-017, FIN-021, BIL-024 | Reversal checks the original outbox receipt and linked journals and vouchers. A deterministic payments.receipt.reversed.v1 event goes to the Finance Billing changes queue. The reviewer cannot be the recorder or reverser. Denied acknowledgement rolls back. | Reversal acknowledgement never creates a compensating GL journal. Resolve existing journal exposure through Finance first. A closed cash counter cannot be silently restated. |
+| PAY-005, INS-010/011/013 | Reconciliation includes adjustments, advance credits, refunded transactions and payer withholding. The settlement snapshot records a shortfall separately. Disputes use the existing claim history and require independent closure. | No automatic patient liability, supplemental remittance, write-off or bank confirmation. Older settlements without snapshots need documentary reconciliation. |
+| PAY-004/007 | Bank transfer and cheque collection and summary rows, two-method UI and idempotent split endpoint. | Tender references are operator evidence. Provider settlement remains separate. |
+| BIL-007/015 | IPD and ER invoice options, clinical linkage checks and interim episode detail. Draft lines excluded from collectible totals. | Live ER case and admission discharge acceptance remain outstanding. |
+| FIN-012/014 | Recheck failed or paid evidence against the latest payout attempt. Added explicit pipe delimiter and compact, dotted and year-first slash dates. | Evidence refresh never sends a payment. No automatic bank direction inference. |
+| INS-005/006/015 | Explicit eligibility and preauthorization delivery requests. Deployment settings may register INSURANCE_PAYER_ADAPTERS using (hospital UUID string, insurer UUID string, adapter key). Each binding needs approved, reference, from and until ISO dates and a trusted adapter object. Its exchange method must authenticate the response, echo all scope fields, and supply authenticated, reference and outcome. Repeated preauthorization requests reuse a version-specific request ID. | Adapter must deduplicate requests and resolve authorized resource references. The default is unavailable. No provider credentials, payer approvals or external document storage supplied. |
+
+Isolated PostgreSQL evidence includes 341 passing cases on the intermediate four-module tree. An extended review test subsequently found a rollback defect. After correction, the focused run passed 21 cases with 218 deselected. The frontend selection passed 107 cases. These runs overlap and do not establish complete end-to-end coverage. FIN-022 remains BLOCKED — PENDING FINANCE OWNER APPROVAL.
+
 ## Governance and changes
 
 Hospital approval is pending for each policy column. FIN-022 remains BLOCKED — PENDING FINANCE OWNER APPROVAL. No simulated release has hospital authority. The dependency column identifies the counterpart or evidence needed for acceptance. External callbacks, filing, banking and storage have no live certification here.
