@@ -1,10 +1,10 @@
 import uuid
 
+from apps.finance.migration_compat import make_compatible
+import django.db.models.deletion
 from django.db import migrations, models
 
 from apps.finance.migration_compat import make_compatible
-import django.db.models.deletion
-
 
 APPEND_ONLY_GUARD_SQL = r"""
 CREATE OR REPLACE FUNCTION fin_protect_expense_approval_history() RETURNS trigger AS $$
@@ -170,26 +170,26 @@ class Migration(migrations.Migration):
                 name="ck_fin_expense_draft_status_draft",
             ),
         ),
-        migrations.AddField(
+        make_compatible(migrations.AddField(
             model_name="financeexpensedraft",
             name="settlement_method",
             field=models.CharField(blank=True, choices=[("bank_transfer", "Bank transfer"), ("cheque", "Cheque"), ("cash", "Cash")], default="", max_length=24),
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpensedraft",
             constraint=models.CheckConstraint(condition=models.Q(settlement_method="") | models.Q(settlement_method__in=["bank_transfer", "cheque", "cash"]), name="ck_fin_exp_settlement_method"),
-        ),
+        )),
         migrations.RunPython(reject_duplicate_expense_references, migrations.RunPython.noop),
-        migrations.AddConstraint(
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpensedraft",
             constraint=models.UniqueConstraint(condition=~models.Q(reference_number=""), fields=("hospital", "reference_number"), name="uq_fin_exp_hospital_reference"),
-        ),
+        )),
         migrations.RunSQL(EXPENSE_DRAFT_LIFECYCLE_SQL, REVERSE_EXPENSE_DRAFT_LIFECYCLE_SQL),
-        migrations.AddIndex(
+        make_compatible(migrations.AddIndex(
             model_name="financeexpensedraft",
             index=models.Index(fields=["hospital", "status", "expense_date"], name="idx_fin_exp_hosp_status_date"),
-        ),
-        migrations.CreateModel(
+        )),
+        make_compatible(migrations.CreateModel(
             name="FinanceExpenseEvidencePolicy",
             fields=[
                 ("id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
@@ -203,16 +203,16 @@ class Migration(migrations.Migration):
                 ("hospital", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="expense_evidence_policies", to="administration.hospitalprofile")),
             ],
             options={"db_table": "fin_expense_evidence_policies"},
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseevidencepolicy",
             constraint=models.UniqueConstraint(fields=("hospital", "category", "evidence_type"), name="uq_fin_exp_evidence_policy_type"),
-        ),
-        migrations.AddIndex(
+        )),
+        make_compatible(migrations.AddIndex(
             model_name="financeexpenseevidencepolicy",
             index=models.Index(fields=["hospital", "category", "is_active"], name="idx_fin_exp_ev_policy_active"),
-        ),
-        migrations.CreateModel(
+        )),
+        make_compatible(migrations.CreateModel(
             name="FinanceExpenseApprovalAuthority",
             fields=[
                 ("id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
@@ -228,32 +228,32 @@ class Migration(migrations.Migration):
                 ("hospital", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="expense_approval_authorities", to="administration.hospitalprofile")),
             ],
             options={"db_table": "fin_expense_approval_authorities"},
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseapprovalauthority",
             constraint=models.CheckConstraint(condition=models.Q(maximum_amount__gt=0), name="ck_fin_exp_authority_limit_positive"),
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseapprovalauthority",
             constraint=models.CheckConstraint(condition=(models.Q(stage="department", department__isnull=False) | models.Q(stage="finance", department__isnull=True)), name="ck_fin_exp_authority_stage_scope"),
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseapprovalauthority",
             constraint=models.UniqueConstraint(condition=models.Q(department__isnull=False, is_active=True), fields=("hospital", "approver", "stage", "department"), name="uq_fin_exp_authority_department"),
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseapprovalauthority",
             constraint=models.UniqueConstraint(condition=models.Q(stage="finance", is_active=True), fields=("hospital", "approver", "stage"), name="uq_fin_exp_authority_finance"),
-        ),
-        migrations.AddIndex(
+        )),
+        make_compatible(migrations.AddIndex(
             model_name="financeexpenseapprovalauthority",
             index=models.Index(fields=["hospital", "approver", "stage", "is_active"], name="idx_fin_exp_auth_user_stage"),
-        ),
-        migrations.AddIndex(
+        )),
+        make_compatible(migrations.AddIndex(
             model_name="financeexpenseapprovalauthority",
             index=models.Index(fields=["hospital", "department", "stage", "is_active"], name="idx_fin_exp_auth_dept_stage"),
-        ),
-        migrations.CreateModel(
+        )),
+        make_compatible(migrations.CreateModel(
             name="FinanceExpenseApprovalAttempt",
             fields=[
                 ("id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
@@ -269,16 +269,16 @@ class Migration(migrations.Migration):
                 ("expense", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="approval_attempts", to="finance.financeexpensedraft")),
             ],
             options={"db_table": "fin_expense_approval_attempts"},
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseapprovalattempt",
             constraint=models.UniqueConstraint(fields=("expense", "attempt_number"), name="uq_fin_exp_attempt_number"),
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseapprovalattempt",
             constraint=models.CheckConstraint(condition=models.Q(attempt_number__gt=0), name="ck_fin_exp_attempt_positive"),
-        ),
-        migrations.CreateModel(
+        )),
+        make_compatible(migrations.CreateModel(
             name="FinanceExpenseApprovalDecision",
             fields=[
                 ("id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
@@ -295,15 +295,15 @@ class Migration(migrations.Migration):
                 ("attempt", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="decisions", to="finance.financeexpenseapprovalattempt")),
             ],
             options={"db_table": "fin_expense_approval_decisions"},
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseapprovaldecision",
             constraint=models.UniqueConstraint(fields=("attempt", "stage"), name="uq_fin_exp_decision_stage"),
-        ),
-        migrations.AddConstraint(
+        )),
+        make_compatible(migrations.AddConstraint(
             model_name="financeexpenseapprovaldecision",
             constraint=models.CheckConstraint(condition=(models.Q(decision="approved") | ~models.Q(reason="")), name="ck_fin_exp_rejection_reason_required"),
-        ),
+        )),
         migrations.RunSQL(APPEND_ONLY_GUARD_SQL, REVERSE_APPEND_ONLY_GUARD_SQL),
         migrations.RunSQL(POLICY_SCOPE_GUARD_SQL, REVERSE_POLICY_SCOPE_GUARD_SQL),
     ]

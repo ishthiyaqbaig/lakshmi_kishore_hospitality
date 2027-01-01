@@ -1,7 +1,7 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -356,6 +356,7 @@ def record_inpatient_charge_internal(
     actor_user,
     correlation_id: uuid.UUID,
     inpatient_order: InpatientOrder | None = None,
+    performed_at: datetime | None = None,
 ) -> AdmissionChargeRecord:
     """Atomically record an IPD charge trace and emit billing.charge_requested.v1."""
     if inpatient_order and inpatient_order.order_category in (
@@ -381,9 +382,12 @@ def record_inpatient_charge_internal(
         )
 
     payer_cat = (admission.insurance_payer_category or "SELF_PAY").strip() or "SELF_PAY"
-    resolve_active_tariff(service_code=service.service_code, payer_category=payer_cat)
-
     now = timezone.now()
+    if performed_at is not None and (charge_type != "bed_daily" or timezone.is_naive(performed_at)
+            or performed_at > now or timezone.localdate(performed_at) != charge_date):
+        raise ValidationError("The occupancy timestamp must belong to the completed charge date.")
+    resolve_active_tariff(service_code=service.service_code, payer_category=payer_cat, at=performed_at or now)
+
     event_id = uuid.uuid4()
     idem_key = f"ipd-chg-{admission.id}-{charge_date.isoformat()}-{clean_key}"[:120]
     qty_str = format(quantity.quantize(Decimal("0.001")), "f")
@@ -428,7 +432,7 @@ def record_inpatient_charge_internal(
             "unit_price": None,
             "discount_amount": disc_str,
             "tax_code": None,
-            "performed_at": now.isoformat(),
+            "performed_at": (performed_at or now).isoformat(),
             "ordered_by_user_id": str(actor_user.id),
             "approved_by_user_id": str(actor_user.id),
             "idempotency_key": idem_key,
@@ -475,10 +479,14 @@ def list_admissions(
     search: str | None = None,
 ):
     target_dept_uuid = _parse_uuid_or_404(department_id, "Department") if department_id else None
+    scope = resolve_ipd_actor_context(request)
+    permission_department = target_dept_uuid or (
+        scope.department_id if not scope.is_hospital_scoped else None
+    )
     ctx = resolve_ipd_actor_context(
         request,
         required_permissions=[("FR-IPD", "admission", PermissionAction.VIEW)],
-        target_department_id=target_dept_uuid,
+        target_department_id=permission_department,
     )
     qs = _admission_prefetched_qs(ctx.hospital.id)
     if not ctx.is_hospital_scoped and ctx.department_id is not None:
@@ -503,9 +511,11 @@ def list_admissions(
 
 def list_admission_recommendations(request, *, status_filter: str | None = None):
     """Return the department-scoped IPD inbox using the canonical OPD records."""
+    scope = resolve_ipd_actor_context(request)
     ctx = resolve_ipd_actor_context(
         request,
         required_permissions=[("FR-IPD", "admission", PermissionAction.VIEW)],
+        target_department_id=scope.department_id if not scope.is_hospital_scoped else None,
         audit_resource_type="OpdAdmissionRecommendation",
     )
     qs = OpdAdmissionRecommendation.objects.select_related(

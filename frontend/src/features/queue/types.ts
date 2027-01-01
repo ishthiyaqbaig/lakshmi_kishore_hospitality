@@ -54,10 +54,17 @@ export interface QueueDisplayBoard {
   tokens: QueueDisplayTokenItem[];
 }
 
+/** Public lobby response intentionally contains no patient or clinical identifiers. */
 export interface PublicQueueDisplayTokenItem {
   display_token: string;
   status: QueueTokenStatus;
   counter_label: string;
+}
+
+export interface PublicQueueDisplayDepartment {
+  id: string;
+  code: string;
+  name: string;
 }
 
 export interface PublicQueueDisplayBoard {
@@ -66,10 +73,18 @@ export interface PublicQueueDisplayBoard {
   department_name: string;
   queue_date: string;
   timezone: string;
-  departments: Array<{ id: string; code: string; name: string }>;
+  departments: PublicQueueDisplayDepartment[];
   now_serving: PublicQueueDisplayTokenItem[];
   waiting_next: PublicQueueDisplayTokenItem[];
-  summary: Record<string, number>;
+  summary: {
+    waiting: number;
+    called: number;
+    recalled: number;
+    in_service: number;
+    skipped: number;
+    completed: number;
+    active_total: number;
+  };
   tokens: PublicQueueDisplayTokenItem[];
 }
 

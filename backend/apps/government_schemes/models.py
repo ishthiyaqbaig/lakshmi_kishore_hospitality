@@ -126,6 +126,8 @@ class GovSchemeRuleConfig(BaseUUIDModel):
     effective_to = models.DateField(null=True, blank=True)
     rules_metadata = models.JSONField(default=dict, blank=True)
     is_active = models.BooleanField(default=True)
+    effective_from = models.DateField(null=True, blank=True)
+    effective_to = models.DateField(null=True, blank=True)
     version = models.PositiveIntegerField(default=1)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -194,6 +196,8 @@ class GovTreatmentPackage(BaseUUIDModel):
     expected_los_days = models.PositiveIntegerField(default=0)
     preauth_mandatory = models.BooleanField(default=True)
     is_active = models.BooleanField(default=True)
+    effective_from = models.DateField(null=True, blank=True)
+    effective_to = models.DateField(null=True, blank=True)
     version = models.PositiveIntegerField(default=1)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -229,6 +233,48 @@ class GovTreatmentPackage(BaseUUIDModel):
         raise PermissionError(
             "GovTreatmentPackage records cannot be hard-deleted (POL-11 / FR-GOV)."
         )
+
+
+class GovTreatmentPackageVersion(BaseUUIDModel):
+    """Immutable version history ledger for GovTreatmentPackage (GOV-008)."""
+
+    objects = NonDeletableGovManager()
+
+    package = models.ForeignKey(
+        GovTreatmentPackage,
+        on_delete=models.PROTECT,
+        related_name="versions",
+    )
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="gov_package_versions",
+    )
+    version_number = models.PositiveIntegerField()
+    approved_package_rate = models.DecimalField(max_digits=14, decimal_places=2)
+    default_copay_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    effective_from = models.DateField(null=True, blank=True)
+    effective_to = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    change_reason = models.TextField(blank=True, default="")
+    snapshot_json = models.JSONField(default=dict, blank=True)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="gov_package_versions_changed",
+    )
+
+    class Meta:
+        db_table = "gov_treatment_package_versions"
+        ordering = ["-version_number", "-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["package", "version_number"],
+                name="uq_gov_pkg_version_num",
+            ),
+        ]
 
 
 class GovBeneficiaryEnrollment(BaseUUIDModel):
@@ -283,6 +329,8 @@ class GovBeneficiaryEnrollment(BaseUUIDModel):
         related_name="checked_gov_beneficiaries",
     )
     is_active = models.BooleanField(default=True)
+    effective_from = models.DateField(null=True, blank=True)
+    effective_to = models.DateField(null=True, blank=True)
     version = models.PositiveIntegerField(default=1)
 
     class Meta:
@@ -622,6 +670,24 @@ class GovClaimDocument(BaseUUIDModel):
     emr_clinical_note_id = models.UUIDField(null=True, blank=True)
     mrd_record_index_id = models.UUIDField(null=True, blank=True)
     external_document_file_id = models.UUIDField(null=True, blank=True)
+    verification_status = models.CharField(
+        max_length=24,
+        choices=[
+            ("pending_review", "Pending Review"),
+            ("verified", "Verified"),
+            ("rejected", "Rejected"),
+        ],
+        default="pending_review",
+    )
+    verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="verified_gov_claim_documents",
+    )
+    verified_at = models.DateTimeField(null=True, blank=True)
+    verification_notes = models.TextField(blank=True, default="")
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -688,6 +754,16 @@ class GovSchemeSettlement(BaseUUIDModel):
         choices=GovSettlementFinancePostingStatus.choices,
         default=GovSettlementFinancePostingStatus.PENDING_FR_FIN_POSTING,
     )
+    is_reversed = models.BooleanField(default=False)
+    reversal_reason = models.TextField(blank=True, default="")
+    reversed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reversed_gov_settlements",
+    )
+    reversed_at = models.DateTimeField(null=True, blank=True)
     outbox_event_id = models.UUIDField()
     settled_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -760,3 +836,81 @@ class GovPatientContributionTrace(BaseUUIDModel):
         raise PermissionError(
             "GovPatientContributionTrace records cannot be hard-deleted (POL-11 / FR-GOV)."
         )
+
+
+
+class GovExternalRequestType(models.TextChoices):
+    ELIGIBILITY_VERIFY = "eligibility_verify", "External Eligibility Verification"
+    AUTHORIZATION_SUBMIT = "authorization_submit", "External Authorization Submission"
+    CLAIM_SUBMIT = "claim_submit", "External Claim Submission"
+
+
+class GovExternalRequestStatus(models.TextChoices):
+    PENDING_INTERFACE = "pending_interface", "Pending Approved External Interface"
+    FAILED_UNAVAILABLE = "failed_unavailable", "Failed — External Portal Unavailable"
+    RECONCILED = "reconciled", "Locally Reconciled (Not Externally Verified)"
+
+
+class GovExternalRequestLog(BaseUUIDModel):
+    """Auditable local tracking for external government scheme interface attempts (GOV-023)."""
+
+    objects = NonDeletableGovManager()
+
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
+
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="gov_external_request_logs",
+    )
+    patient = models.ForeignKey(
+        Patient,
+        on_delete=models.PROTECT,
+        related_name="gov_external_request_logs",
+    )
+    beneficiary = models.ForeignKey(
+        GovBeneficiaryEnrollment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="external_request_logs",
+    )
+    authorization = models.ForeignKey(
+        GovSchemeAuthorization,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="external_request_logs",
+    )
+    request_type = models.CharField(
+        max_length=30,
+        choices=GovExternalRequestType.choices,
+        default=GovExternalRequestType.ELIGIBILITY_VERIFY,
+    )
+    external_reference_id = models.CharField(max_length=120, blank=True, default="")
+    status = models.CharField(
+        max_length=30,
+        choices=GovExternalRequestStatus.choices,
+        default=GovExternalRequestStatus.PENDING_INTERFACE,
+    )
+    attempt_count = models.PositiveIntegerField(default=1)
+    last_error_code = models.CharField(max_length=80, blank=True, default="")
+    last_error_message = models.TextField(blank=True, default="")
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="gov_external_requests_initiated",
+    )
+    requested_at = models.DateTimeField(auto_now_add=True)
+    last_attempted_at = models.DateTimeField(auto_now=True)
+    reconciled_at = models.DateTimeField(null=True, blank=True)
+    reconciliation_notes = models.TextField(blank=True, default="")
+
+    class Meta:
+        db_table = "gov_external_request_logs"
+        ordering = ["-requested_at", "id"]
+        indexes = [
+            models.Index(fields=["hospital", "status"], name="idx_gov_ext_hosp_status"),
+            models.Index(fields=["hospital", "patient"], name="idx_gov_ext_hosp_pat"),
+        ]

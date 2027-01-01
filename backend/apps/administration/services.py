@@ -485,8 +485,8 @@ def update_department(*, request, dept: Department, validated_data: dict) -> Dep
     with transaction.atomic():
         locked = Department.objects.select_for_update().get(id=dept.id)
         if validated_data.get("is_active") is False and locked.is_active:
-            from apps.beds.models import Ward
             from apps.appointments.models import DoctorSchedule
+            from apps.beds.models import Ward
             from apps.iam.models import UserRole
             if (Ward.objects.filter(department=locked, is_active=True).exists()
                 or DoctorSchedule.objects.filter(department=locked, is_active=True).exists()
@@ -544,10 +544,10 @@ def update_specialization(*, request, specialization_id, validated_data: dict) -
     actor = request.user
     with transaction.atomic():
         spec = Specialization.objects.select_for_update().get(id=specialization_id)
-        if validated_data.get("is_active") is False and spec.is_active:
-            if (spec.department_links.filter(department__is_active=True).exists()
-                or spec.doctor_profiles.filter(is_available_for_booking=True).exists()):
-                raise ValidationError({"is_active": "Reassign active departments and booking profiles before deactivating this specialization."})
+        if (validated_data.get("is_active") is False and spec.is_active and
+            (spec.department_links.filter(department__is_active=True).exists()
+             or spec.doctor_profiles.filter(is_available_for_booking=True).exists())):
+            raise ValidationError({"is_active": "Reassign active departments and booking profiles before deactivating this specialization."})
         before = specialization_snapshot(spec)
         for field, value in validated_data.items():
             setattr(spec, field, value)

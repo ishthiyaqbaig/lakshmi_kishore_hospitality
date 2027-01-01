@@ -2,6 +2,8 @@ from django.urls import path
 
 from .views import (
     ReportingAppointmentStatusView,
+    ReportingAssetMaintenanceView,
+    ReportingAttendanceSummaryView,
     ReportingBedOccupancyView,
     ReportingClinicalVolumeView,
     ReportingDashboardView,
@@ -9,11 +11,17 @@ from .views import (
     ReportingDirectExportView,
     ReportingExportCollectionView,
     ReportingExportDownloadView,
+    ReportingFinanceExpensesView,
     ReportingFinancialSummaryView,
+    ReportingHrSummaryView,
     ReportingLabVolumeView,
+    ReportingNursingMarView,
+    ReportingOtUtilizationView,
     ReportingPatientDrilldownView,
     ReportingPatientVolumeView,
+    ReportingPayrollSummaryView,
     ReportingPharmacyStockView,
+    ReportingReconciliationView,
 )
 
 urlpatterns = [
@@ -35,6 +43,14 @@ urlpatterns = [
         ReportingPatientDrilldownView.as_view(),
         name="rpt-patient-drilldown",
     ),
+    path("hr-summary/", ReportingHrSummaryView.as_view(), name="rpt-hr-summary"),
+    path("attendance-summary/", ReportingAttendanceSummaryView.as_view(), name="rpt-attendance-summary"),
+    path("payroll-summary/", ReportingPayrollSummaryView.as_view(), name="rpt-payroll-summary"),
+    path("finance-expenses/", ReportingFinanceExpensesView.as_view(), name="rpt-finance-expenses"),
+    path("nursing-mar/", ReportingNursingMarView.as_view(), name="rpt-nursing-mar"),
+    path("ot-utilization/", ReportingOtUtilizationView.as_view(), name="rpt-ot-utilization"),
+    path("asset-maintenance/", ReportingAssetMaintenanceView.as_view(), name="rpt-asset-maintenance"),
+    path("reconciliation/", ReportingReconciliationView.as_view(), name="rpt-reconciliation"),
     path("export/", ReportingDirectExportView.as_view(), name="rpt-direct-export"),
     path("exports/", ReportingExportCollectionView.as_view(), name="rpt-exports"),
     path(

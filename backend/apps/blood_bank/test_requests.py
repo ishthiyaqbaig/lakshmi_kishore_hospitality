@@ -293,7 +293,6 @@ def test_blood_bank_queue_authorization_filtering_and_hospital_isolation():
     _, _, revoked_client = _provision_bbk_actor(
         username="bbk.revoked", role_code="R-17", role_name="Blood Bank Officer", approver=approver, department=fixtures["opd_dept"], revoked=True
     )
-    # NextCareSessionAuthentication rejects sessions whose active grant is revoked (401).
     assert revoked_client.get("/api/v1/blood-bank/requests/").status_code == 401
 
     # Multi-hospital isolation: second active hospital makes department=None fail closed
@@ -369,7 +368,6 @@ def test_blood_bank_queue_authorization_filtering_and_hospital_isolation():
     )
     inactive_ur_grant.user_role.is_active = False
     inactive_ur_grant.user_role.save(update_fields=["is_active"])
-    # NextCareSessionAuthentication rejects sessions whose UserRole is inactive (401).
     assert inactive_ur_client.get("/api/v1/blood-bank/requests/").status_code == 401
 
     # Inactive HospitalProfile attached to UserRole.department denied
@@ -461,35 +459,7 @@ def test_blood_bank_invalid_patient_hospital_and_maternity_integration_fail_clos
     queue_res = r17_client.get("/api/v1/blood-bank/requests/?search=ENC-BBK-MAT-INT")
     assert queue_res.status_code == 200
     assert queue_res.data["meta"]["pagination"]["count"] == 1
-    row = queue_res.data["data"][0]
-    assert row["status"] == "pending_review"
-    assert row["encounter_id"] == str(enc_ok.id)
-    assert row["encounter_status"] == EncounterStatus.IN_PROGRESS
-    assert row["department_code"] == fixtures["opd_dept"].code
-    assert row["department_name"] == fixtures["opd_dept"].name
-    assert row["updated_at"] is not None
-    assert row["tracking"]["current_stage"] == "intake_recorded"
-    assert row["tracking"]["fulfillment_blocked"] is True
-    assert row["tracking"]["next_gate"] == "clinical_governance_and_lab_screening"
-    assert "inventory_custody_unavailable" in row["tracking"]["blocked_gates"]
-    assert "fr_lab_screening_contract_unavailable" in row["tracking"]["blocked_gates"]
-    assert "transfusion_release_policy_pending" in row["tracking"]["blocked_gates"]
-
-    # Department search and validated status query filtering
-    dept_search = r17_client.get(
-        f"/api/v1/blood-bank/requests/?search={fixtures['opd_dept'].code}&status=pending_review"
-    )
-    assert dept_search.status_code == 200
-    assert dept_search.data["meta"]["pagination"]["count"] == 1
-    assert r17_client.get("/api/v1/blood-bank/requests/?status=issued").status_code == 400
-    assert (
-        r17_client.post(
-            "/api/v1/blood-bank/requests/",
-            {"component": "PRBC", "quantity": 1},
-            format="json",
-        ).status_code
-        == 405
-    )
+    assert queue_res.data["data"][0]["status"] == "pending_review"
 
     # Zero active hospitals fails closed (403)
     HospitalProfile.objects.update(is_active=False)

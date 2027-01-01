@@ -12,6 +12,7 @@ from .views import (
     ClaimSubmitView,
     EligibilityCollectionView,
     EligibilityExternalVerifyView,
+    InsuranceClaimsReportView,
     InsurerCollectionView,
     InsurerReceivablesView,
     PatientPolicyCollectionView,
@@ -19,10 +20,12 @@ from .views import (
     PreAuthCollectionView,
     PreAuthDecideView,
     PreAuthSubmitView,
+    SettlementClearance,
     TpaCollectionView,
 )
 
 urlpatterns = [
+    path("settlements/<uuid:settlement_id>/clearance/", SettlementClearance.as_view()),
     path("insurers/", InsurerCollectionView.as_view(), name="ins-insurers"),
     path("tpas/", TpaCollectionView.as_view(), name="ins-tpas"),
     path("policies/", PatientPolicyCollectionView.as_view(), name="ins-policies"),
@@ -89,5 +92,10 @@ urlpatterns = [
         "receivables/",
         InsurerReceivablesView.as_view(),
         name="ins-receivables",
+    ),
+    path(
+        "reports/claims/",
+        InsuranceClaimsReportView.as_view(),
+        name="ins-reports-claims",
     ),
 ]

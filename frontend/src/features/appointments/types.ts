@@ -65,9 +65,10 @@ export type BookingSource = "counter" | "phone" | "walk_in" | "portal" | "assist
 export interface AppointmentItem {
   id: string;
   appointment_number: string;
-  patient_id: string;
-  uhid: string;
-  patient_name: string;
+  patient_id: string | null;
+  portal_user_id?: string | null;
+  uhid: string | null;
+  patient_name: string | null;
   doctor_id: string;
   doctor_name: string;
   doctor_registration_number: string;
@@ -97,6 +98,35 @@ export interface AppointmentItem {
   version: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface FirstVisitVerificationStatus {
+  id: string;
+  appointment_id: string;
+  candidate_patient_id: string;
+  candidate_patient_name: string;
+  candidate_patient_uhid: string;
+  candidate_identity_status: string;
+  hospital_id: string;
+  state: "requested" | "verified" | "rejected";
+  requested_by_id: string;
+  requested_at: string;
+  reviewed_by_id: string | null;
+  reviewed_at: string | null;
+  decision_code: string;
+  policy_version: string;
+  portal_account_owner_confirmed_at: string | null;
+  link_available: boolean;
+  link_blocker: string;
+  linked_by_id: string | null;
+  linked_at: string | null;
+  created?: boolean;
+}
+
+export interface FirstVisitVerificationQueueItem extends FirstVisitVerificationStatus {
+  appointment_number: string;
+  portal_user_id: string;
+  evidence_references: string[];
 }
 
 export interface EligibleStaffUser {
@@ -160,6 +190,25 @@ export interface AppointmentHistoryEvent {
 export interface AppointmentHistoryResponse {
   appointment: AppointmentItem;
   events: AppointmentHistoryEvent[];
+}
+
+export interface AppointmentRescheduleRequest {
+  id: string;
+  request_number: string;
+  appointment: string;
+  appointment_number: string;
+  patient: string | null;
+  portal_user_id: string | null;
+  requested_doctor: string | null;
+  requested_department: string | null;
+  requested_department_name: string | null;
+  requested_start_at: string;
+  requested_end_at: string;
+  reason: string;
+  status: "pending" | "approved" | "rejected";
+  requested_at: string;
+  decided_at: string | null;
+  decision_remarks: string;
 }
 
 export interface AppointmentReminderResponse {

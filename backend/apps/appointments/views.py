@@ -1,17 +1,28 @@
+import uuid
+
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 
+from apps.administration.models import Department
 from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
+from apps.patients.models import (
+    PatientAppointmentRescheduleRequest,
+    RescheduleRequestStatus,
+)
 from apps.patients.portal_serializers import (
     PatientPortalRescheduleDecideSerializer,
     PatientPortalRescheduleRequestSerializer,
+    PatientPortalRescheduleSubmitSerializer,
 )
-from apps.patients.portal_services import decide_appointment_reschedule_request
+from apps.patients.portal_services import (
+    decide_appointment_reschedule_request,
+    submit_portal_reschedule_request,
+)
 
-from .models import DoctorProfile
+from .models import Appointment, DoctorProfile
 from .permissions import AppointmentPortalPermission
 from .serializers import (
     AppointmentApproveRequestSerializer,
@@ -29,21 +40,33 @@ from .serializers import (
     DoctorScheduleSummarySerializer,
     DoctorScheduleUpdateSerializer,
     EligibleStaffUserSerializer,
+    PreRegistrationAppointmentRequestSerializer,
+    PreRegistrationAppointmentStatusSerializer,
     PublicDoctorDirectorySerializer,
+    RestrictedPatientDepartmentSerializer,
+    RestrictedPatientDoctorSerializer,
 )
 from .services import (
+    _reception_hospital_id,
+    _restricted_patient_hospital,
     approve_appointment,
     book_appointment,
     cancel_appointment,
+    cancel_preregistration_own_appointment,
     create_doctor_profile,
     create_doctor_schedule,
+    create_preregistration_appointment,
     get_appointment_detail_or_404,
     get_appointment_history,
     get_doctor_availability,
+    get_restricted_patient_doctor_availability,
     list_appointments_queryset,
     list_bookable_doctors,
     list_doctor_schedules,
     list_eligible_doctor_staff,
+    list_restricted_patient_appointments,
+    list_restricted_patient_departments,
+    list_restricted_patient_doctors,
     mark_no_show_appointment,
     queue_appointment_reminder,
     reject_appointment,
@@ -301,6 +324,221 @@ class AppointmentAvailabilityView(APIView):
     def get(self, request):
         payload = get_doctor_availability(request)
         return api_success(payload, request=request)
+
+
+class RestrictedPatientDepartmentListView(APIView):
+    """Discover appointment-capable departments in a restricted account's hospital."""
+
+    permission_classes = [AppointmentPortalPermission]
+    allowed_workspaces = ("patient",)
+    allowed_role_codes = ("R-14",)
+    restricted_patient_operation = "appointment_departments.view"
+    audit_module_code = "FR-APT"
+    audit_resource_type = "Department"
+
+    def get(self, request):
+        return paginate_queryset(
+            list_restricted_patient_departments(request),
+            request,
+            RestrictedPatientDepartmentSerializer,
+        )
+
+
+class RestrictedPatientDoctorListView(APIView):
+    """Discover bookable Doctors without exposing staff identifiers or other hospitals."""
+
+    permission_classes = [AppointmentPortalPermission]
+    allowed_workspaces = ("patient",)
+    allowed_role_codes = ("R-14",)
+    restricted_patient_operation = "appointment_doctors.view"
+    audit_module_code = "FR-APT"
+    audit_resource_type = "DoctorProfile"
+
+    def get(self, request):
+        return paginate_queryset(
+            list_restricted_patient_doctors(request),
+            request,
+            RestrictedPatientDoctorSerializer,
+        )
+
+
+class RestrictedPatientAvailabilityView(APIView):
+    """Read availability for a Doctor scoped to the active enrollment hospital."""
+
+    permission_classes = [AppointmentPortalPermission]
+    allowed_workspaces = ("patient",)
+    allowed_role_codes = ("R-14",)
+    restricted_patient_operation = "appointment_availability.view"
+    audit_module_code = "FR-APT"
+    audit_resource_type = "DoctorSchedule"
+
+    def get(self, request):
+        return api_success(
+            get_restricted_patient_doctor_availability(request), request=request
+        )
+
+
+class RestrictedPatientAppointmentRequestView(APIView):
+    """Create an account-owned pre-registration appointment request."""
+
+    permission_classes = [AppointmentPortalPermission]
+    allowed_workspaces = ("patient",)
+    allowed_role_codes = ("R-14",)
+    restricted_patient_operation = "appointment_request.create"
+    audit_module_code = "FR-APT"
+    audit_resource_type = "Appointment"
+
+    @extend_schema(
+        summary="Request an appointment for the authenticated restricted Patient account",
+        parameters=[OpenApiParameter(name="Idempotency-Key", location=OpenApiParameter.HEADER, required=True, type=str)],
+        request=PreRegistrationAppointmentRequestSerializer,
+        responses={201: AppointmentDetailSerializer, 200: AppointmentDetailSerializer, 400: dict, 401: dict, 403: dict, 409: dict},
+        tags=["Appointments"],
+    )
+    def post(self, request):
+        serializer = PreRegistrationAppointmentRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = create_preregistration_appointment(
+            request,
+            serializer.validated_data,
+            raw_idempotency_key=request.headers.get("Idempotency-Key"),
+        )
+        return api_success(result.payload, request=request, status=result.status_code)
+
+
+class RestrictedPatientAppointmentStatusView(APIView):
+    """List status for requests owned by the authenticated account only."""
+
+    permission_classes = [AppointmentPortalPermission]
+    allowed_workspaces = ("patient",)
+    allowed_role_codes = ("R-14",)
+    restricted_patient_operation = "appointment_status.view"
+    audit_module_code = "FR-APT"
+    audit_resource_type = "Appointment"
+
+    def get(self, request):
+        return paginate_queryset(
+            list_restricted_patient_appointments(request),
+            request,
+            PreRegistrationAppointmentStatusSerializer,
+        )
+
+
+class RestrictedPatientAppointmentCancelView(APIView):
+    """Cancel an owned pre-registration appointment without resolving a clinical Patient."""
+
+    permission_classes = [AppointmentPortalPermission]
+    allowed_workspaces = ("patient",)
+    allowed_role_codes = ("R-14",)
+    restricted_patient_operation = "appointment_request.cancel"
+    audit_module_code = "FR-APT"
+    audit_resource_type = "Appointment"
+
+    @extend_schema(
+        summary="Cancel an appointment owned by the authenticated restricted Patient account",
+        parameters=[OpenApiParameter(name="Idempotency-Key", location=OpenApiParameter.HEADER, required=True, type=str)],
+        request=AppointmentCancelRequestSerializer,
+        responses={200: PreRegistrationAppointmentStatusSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Appointments"],
+    )
+    def post(self, request, appointment_id: str):
+        serializer = AppointmentCancelRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = cancel_preregistration_own_appointment(
+            request,
+            appointment_id_raw=appointment_id,
+            reason=serializer.validated_data["reason"],
+            raw_idempotency_key=request.headers.get("Idempotency-Key"),
+        )
+        return api_success(result.payload, request=request, status=result.status_code)
+
+
+class RestrictedPatientAppointmentRescheduleView(APIView):
+    """Request rescheduling of an account-owned pre-registration appointment."""
+
+    permission_classes = [AppointmentPortalPermission]
+    allowed_workspaces = ("patient",)
+    allowed_role_codes = ("R-14",)
+    restricted_patient_operation = "appointment_reschedule.request"
+    audit_module_code = "FR-APT"
+    audit_resource_type = "PatientAppointmentRescheduleRequest"
+
+    @extend_schema(
+        summary="Request a reschedule for an owned pre-registration appointment",
+        parameters=[OpenApiParameter(name="Idempotency-Key", location=OpenApiParameter.HEADER, required=True, type=str)],
+        request=PatientPortalRescheduleSubmitSerializer,
+        responses={201: PatientPortalRescheduleRequestSerializer, 200: PatientPortalRescheduleRequestSerializer, 400: dict, 401: dict, 403: dict, 404: dict, 409: dict},
+        tags=["Appointments"],
+    )
+    def post(self, request, appointment_id: str):
+        serializer = PatientPortalRescheduleSubmitSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        record, replayed = submit_portal_reschedule_request(
+            request,
+            portal_user=request.user,
+            appointment_id_raw=appointment_id,
+            validated_data=serializer.validated_data,
+        )
+        return api_success(
+            PatientPortalRescheduleRequestSerializer(record).data,
+            request=request,
+            status=200 if replayed else 201,
+        )
+
+
+class RestrictedPatientRescheduleRequestListView(APIView):
+    """List only reschedule requests owned by the active restricted account."""
+
+    permission_classes = [AppointmentPortalPermission]
+    allowed_workspaces = ("patient",)
+    allowed_role_codes = ("R-14",)
+    restricted_patient_operation = "appointment_status.view"
+    audit_module_code = "FR-APT"
+    audit_resource_type = "PatientAppointmentRescheduleRequest"
+
+    def get(self, request):
+        hospital_id = _restricted_patient_hospital(request)
+        queryset = PatientAppointmentRescheduleRequest.objects.select_related(
+            "appointment", "patient", "portal_user", "requested_doctor", "requested_department"
+        ).filter(
+            portal_user_id=request.user.id,
+            appointment__patient__isnull=True,
+            appointment__portal_user_id=request.user.id,
+            appointment__department__hospital_id=hospital_id,
+        ).order_by("-requested_at")
+        return paginate_queryset(queryset, request, PatientPortalRescheduleRequestSerializer)
+
+
+class ReceptionRescheduleRequestListView(APIView):
+    """List pending reschedule requests visible to the authenticated Reception grant."""
+
+    permission_classes = [AppointmentPortalPermission]
+    required_permissions = [("FR-APT", "appointment", PermissionAction.APPROVE)]
+    allowed_workspaces = ("reception",)
+    allowed_role_codes = ("R-05",)
+    audit_module_code = "FR-APT"
+    audit_resource_type = "PatientAppointmentRescheduleRequest"
+
+    def get_permission_department_id(self, request):
+        grant = getattr(request, "auth", None)
+        grant = getattr(grant, "active_grant", None)
+        return getattr(getattr(grant, "user_role", None), "department_id", None)
+
+    def get(self, request):
+        hospital_id = _reception_hospital_id(request)
+        queryset = PatientAppointmentRescheduleRequest.objects.select_related(
+            "appointment", "patient", "portal_user", "requested_doctor",
+            "requested_department", "requested_doctor__user",
+        ).filter(
+            status=RescheduleRequestStatus.PENDING,
+            appointment__department__hospital_id=hospital_id,
+            requested_department__hospital_id=hospital_id,
+        )
+        return paginate_queryset(
+            queryset.order_by("requested_at", "id"),
+            request,
+            PatientPortalRescheduleRequestSerializer,
+        )
 
 
 class AppointmentCollectionView(APIView):
@@ -624,6 +862,41 @@ class AppointmentHistoryView(APIView):
     allowed_workspaces = ("reception", "doctor")
     allowed_role_codes = ("R-05", "R-03")
 
+    def get_permission_department_id(self, request):
+        """Pass a server-resolved appointment department into scoped IAM checks."""
+        appointment_id = self.kwargs.get("appointment_id")
+        try:
+            appointment_uuid = uuid.UUID(str(appointment_id))
+        except (TypeError, ValueError):
+            return None
+
+        active_grant = getattr(request.auth, "active_grant", None)
+        if active_grant is None:
+            return None
+        role_code = active_grant.user_role.role.code
+        queryset = Appointment.objects.filter(id=appointment_uuid)
+        if role_code == "R-03":
+            department_id = active_grant.user_role.department_id
+            if department_id is None:
+                return None
+            queryset = queryset.filter(
+                department_id=department_id,
+                doctor__user_id=request.user.id,
+            )
+        elif role_code == "R-05":
+            reception_department_id = active_grant.user_role.department_id
+            if reception_department_id is None:
+                return None
+            hospital_id = Department.objects.filter(
+                id=reception_department_id
+            ).values_list("hospital_id", flat=True).first()
+            if hospital_id is None:
+                return None
+            queryset = queryset.filter(department__hospital_id=hospital_id)
+        else:
+            return None
+        return queryset.values_list("department_id", flat=True).first()
+
     @extend_schema(
         summary="Get appointment audit history",
         responses={200: dict, 401: dict, 403: dict, 404: dict},
@@ -641,6 +914,16 @@ class AppointmentRescheduleRequestDecideView(APIView):
     required_permissions = [("FR-APT", "appointment", PermissionAction.APPROVE)]
     allowed_workspaces = ("reception", "administration")
     allowed_role_codes = ("R-05", "R-01")
+
+    def get_permission_department_id(self, request):
+        request_id = self.kwargs.get("request_id")
+        if not request_id:
+            return None
+        return PatientAppointmentRescheduleRequest.objects.filter(
+            id=request_id,
+            appointment__department__hospital_id=_reception_hospital_id(request),
+            requested_department__hospital_id=_reception_hospital_id(request),
+        ).values_list("requested_department_id", flat=True).first()
 
     @extend_schema(
         summary="Approve or reject a pending patient appointment reschedule request",

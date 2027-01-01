@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, Eye, EyeOff, Pencil, UserCheck, UserX } from "lucide-react";
 
 import { DataTable } from "@/components/shared/DataTable";
@@ -236,11 +236,15 @@ export function AdministrationWorkspace({
   activeTab,
   language,
   onNavigateTab,
+  canReviewFirstVisitIdentity = false,
+  firstVisitVerifierPanel,
 }: {
   portal: V4PortalMeta;
   activeTab: string;
   language?: UiLanguage;
   onNavigateTab?: (tab: string) => void;
+  canReviewFirstVisitIdentity?: boolean;
+  firstVisitVerifierPanel?: ReactNode;
 }) {
   const { language: ctxLang } = useI18n();
   const { lang: preferenceLang } = usePreferences();
@@ -665,7 +669,7 @@ export function AdministrationWorkspace({
               ))}
             </div>
           )}
-
+          {canReviewFirstVisitIdentity && firstVisitVerifierPanel}
         </>
       )}
 

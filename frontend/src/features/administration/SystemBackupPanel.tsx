@@ -4,7 +4,7 @@ import { GovernanceCard as Card } from "./GovernanceCard";
 import { apiRequest } from "@/lib/api/client";
 import { useAuth, extractApiErrorMessage } from "@/features/iam/authContextHelpers";
 
-type Backup = { id: string; status: string; created_at?: string; verification_status?: string; retention_expires_at?: string | null };
+type Backup = { id: string; status: string; source_database?: string; storage_alias?: string; document_count?: number; file_storage_status?: string; failure_code?: string; created_at?: string; verification_status?: string; retention_expires_at?: string | null };
 type Restore = { id: string; backup_id: string; target_key: string; status: string };
 type Schedule = { enabled: boolean; interval_seconds: number | null; retention_days: number | null };
 
@@ -69,7 +69,9 @@ export function SystemBackupPanel() {
     </form>}
     <h3 className="font-medium">Backup history</h3>
     {backups.length ? backups.map(b => <div key={b.id} className="rounded border border-line p-3">
-      <p>{b.id} · {b.status} · Verification {b.verification_status ?? "unknown"}</p>
+      <p>{b.id} · DB: {b.status} · File storage: {b.file_storage_status ?? "unknown"} ({b.document_count ?? 0} files) · Verification {b.verification_status ?? "unknown"}</p>
+      {b.failure_code && <p className="text-sm text-red-600">Failure: {b.failure_code}</p>}
+      {can("backup", "create") && b.status === "failed" && <Button disabled={busy} variant="secondary" onClick={() => void action("/audit/backups/" + b.id + "/retry/", {})}>Retry backup</Button>}
       {b.retention_expires_at && <p className="text-sm text-muted">Retention expires {new Date(b.retention_expires_at).toLocaleString()}</p>}
       {retirementEnabled && can("backup", "configure") && b.retention_expires_at &&
         new Date(b.retention_expires_at) <= new Date() && ["verified", "retirement_failed", "retiring"].includes(b.verification_status ?? "") &&

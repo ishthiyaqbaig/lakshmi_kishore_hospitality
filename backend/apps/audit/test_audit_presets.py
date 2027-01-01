@@ -1,12 +1,12 @@
 import pytest
+
 from apps.administration.models import HospitalProfile
 from apps.audit.models import AuditEvent
-from apps.audit.test_scoped_export import iam_fixture, iam_admin_client
 
 
 @pytest.mark.db
 def test_audit_presets_are_scoped_and_export_matches(iam_fixture, iam_admin_client):
-    from apps.iam.models import Permission, RolePermission, PermissionAction, ScopeType
+    from apps.iam.models import Permission, PermissionAction, RolePermission, ScopeType
     grant = iam_fixture["grant_admin"]
     grant.user_role.department = iam_fixture["dept_rec"]
     grant.user_role.save(update_fields=["department"])
@@ -33,7 +33,7 @@ def test_audit_presets_are_scoped_and_export_matches(iam_fixture, iam_admin_clie
 
 @pytest.mark.db
 def test_operational_presets_include_domain_producers(iam_fixture, iam_admin_client):
-    from apps.iam.models import Permission, RolePermission, PermissionAction, ScopeType
+    from apps.iam.models import Permission, PermissionAction, RolePermission, ScopeType
     grant = iam_fixture["grant_admin"]
     grant.user_role.department = iam_fixture["dept_rec"]
     grant.user_role.save(update_fields=["department"])

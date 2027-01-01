@@ -6,7 +6,10 @@ import type {
   AppointmentHistoryResponse,
   AppointmentItem,
   AppointmentReminderResponse,
+  AppointmentRescheduleRequest,
   AppointmentReschedulePayload,
+  FirstVisitVerificationStatus,
+  FirstVisitVerificationQueueItem,
   DoctorAvailabilityResponse,
   DoctorProfileCreatePayload,
   DoctorProfileItem,
@@ -299,6 +302,95 @@ export async function getAppointmentHistoryApi(
 ): Promise<ApiSuccessEnvelope<AppointmentHistoryResponse>> {
   return apiRequest<AppointmentHistoryResponse>(
     `/appointments/${encodeURIComponent(appointmentId)}/history/`,
+  );
+}
+
+export async function listReceptionRescheduleRequestsApi(): Promise<{
+  items: AppointmentRescheduleRequest[];
+  totalCount: number;
+}> {
+  const res = await apiRequest<AppointmentRescheduleRequest[]>(
+    "/appointments/reschedule-requests/?page_size=100",
+  );
+  return { items: res.data, totalCount: extractTotalCount(res) };
+}
+
+export async function decideAppointmentRescheduleRequestApi(
+  requestId: string,
+  payload: { decision: "approve" | "reject"; remarks?: string },
+  idempotencyKey: string,
+): Promise<ApiSuccessEnvelope<AppointmentRescheduleRequest>> {
+  return apiRequest<AppointmentRescheduleRequest>(
+    `/appointments/reschedule-requests/${encodeURIComponent(requestId)}/decide/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function getFirstVisitVerificationStatusApi(
+  appointmentId: string,
+): Promise<FirstVisitVerificationStatus> {
+  const response = await apiRequest<FirstVisitVerificationStatus>(
+    `/patients/first-visit-appointments/${encodeURIComponent(appointmentId)}/verification/`,
+  );
+  return response.data;
+}
+
+export async function requestFirstVisitVerificationApi(
+  appointmentId: string,
+  candidatePatientId: string,
+  idempotencyKey: string,
+): Promise<ApiSuccessEnvelope<FirstVisitVerificationStatus>> {
+  return apiRequest<FirstVisitVerificationStatus>(
+    `/patients/first-visit-appointments/${encodeURIComponent(appointmentId)}/verification/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ candidate_patient_id: candidatePatientId }),
+    },
+  );
+}
+
+export async function linkFirstVisitPatientApi(
+  verificationId: string,
+  idempotencyKey: string,
+): Promise<ApiSuccessEnvelope<FirstVisitVerificationStatus>> {
+  return apiRequest<FirstVisitVerificationStatus>(
+    `/patients/first-visit-verifications/${encodeURIComponent(verificationId)}/link/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+    },
+  );
+}
+
+export async function listFirstVisitVerificationQueueApi(): Promise<
+  ApiSuccessEnvelope<FirstVisitVerificationQueueItem[]>
+> {
+  return apiRequest<FirstVisitVerificationQueueItem[]>(
+    "/patients/first-visit-verifications/pending/",
+  );
+}
+
+export async function reviewFirstVisitVerificationApi(
+  verificationId: string,
+  payload: {
+    outcome: "verified" | "rejected";
+    decision_code: string;
+    evidence_references: string[];
+  },
+  idempotencyKey: string,
+): Promise<ApiSuccessEnvelope<FirstVisitVerificationStatus>> {
+  return apiRequest<FirstVisitVerificationStatus>(
+    `/patients/first-visit-verifications/${encodeURIComponent(verificationId)}/review/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    },
   );
 }
 

@@ -4,8 +4,6 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .test_security_integration import iam_fixture
-
 
 @pytest.mark.db
 def test_session_deadline_is_server_bounded_and_expiry_enforced(iam_fixture):

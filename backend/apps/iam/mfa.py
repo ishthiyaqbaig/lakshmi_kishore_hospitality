@@ -14,9 +14,10 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.utils import timezone
 
-from apps.common.audit import record_audit_event
 from apps.audit.models import AuditOutcome
-from .models import MfaDevice, MfaLoginChallenge, AccountState
+from apps.common.audit import record_audit_event
+
+from .models import AccountState, MfaDevice, MfaLoginChallenge
 
 
 def cipher():
@@ -78,7 +79,6 @@ def verify_factor(user, code):
 
 
 def privileged(grant):
-    from .models import RolePermission
     sensitive = getattr(settings, "NEXTCARE_MFA_SENSITIVE_PERMISSIONS", [
         ("FR-IAM", "users", "administer_access"), ("FR-IAM", "roles", "configure"), ("FR-ADM", "master_data", "configure"),
         ("FR-SYS", "backup", "configure"), ("FR-SYS", "restore", "approve"),

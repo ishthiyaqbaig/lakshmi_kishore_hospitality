@@ -221,3 +221,29 @@ export function getPayslipPdfUrl(recordId: string): string {
 export function getPayrollRegisterCsvUrl(runId: string): string {
   return `${API_BASE}/payroll/runs/${runId}/register.csv`;
 }
+
+export async function updatePayrollProfile(
+  profileId: string,
+  payload: Partial<{ is_payroll_eligible: boolean; payment_mode: string; tax_regime: string }>,
+): Promise<EmployeePayrollProfile> {
+  const res = await apiRequest<EmployeePayrollProfile>(`/payroll/profiles/${profileId}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}
+
+export async function createDeductionAdvance(payload: {
+  employee: string;
+  deduction_type: string;
+  title: string;
+  total_amount: string;
+  installment_amount: string;
+  start_date: string;
+}): Promise<EmployeeDeductionAdvance> {
+  const res = await apiRequest<EmployeeDeductionAdvance>("/payroll/deductions/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return res.data;
+}

@@ -646,3 +646,112 @@ class GovEnumSchemaCoverageSerializer(serializers.Serializer):
     finance_posting_status = serializers.ChoiceField(
         choices=GovSettlementFinancePostingStatus.choices
     )
+
+
+
+class GovSchemeLifecycleActionSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=500, default="")
+
+
+class GovTreatmentPackagePatchSerializer(serializers.Serializer):
+    package_name_en = serializers.CharField(required=False, max_length=200)
+    package_name_te = serializers.CharField(required=False, allow_blank=True, max_length=200)
+    procedure_category = serializers.CharField(required=False, allow_blank=True, max_length=80)
+    approved_package_rate = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.01"), required=False
+    )
+    default_copay_amount = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.00"), required=False
+    )
+    expected_los_days = serializers.IntegerField(min_value=0, required=False, allow_null=True)
+    preauth_mandatory = serializers.BooleanField(required=False)
+    is_active = serializers.BooleanField(required=False)
+
+
+class GovBeneficiaryPatchSerializer(serializers.Serializer):
+    family_card_number = serializers.CharField(required=False, allow_blank=True, max_length=80)
+    household_head_name = serializers.CharField(required=False, allow_blank=True, max_length=160)
+    beneficiary_category = serializers.CharField(required=False, allow_blank=True, max_length=60)
+    valid_from = serializers.DateField(required=False)
+    valid_to = serializers.DateField(required=False)
+    external_reference = serializers.CharField(required=False, allow_blank=True, max_length=120)
+    remarks = serializers.CharField(required=False, allow_blank=True)
+    is_active = serializers.BooleanField(required=False)
+
+
+class GovSchemeAuthResubmitSerializer(serializers.Serializer):
+    requested_amount = serializers.DecimalField(
+        max_digits=14, decimal_places=2, min_value=Decimal("0.01"), required=False
+    )
+    clinical_justification = serializers.CharField(min_length=3)
+    package_id = serializers.UUIDField(required=False, allow_null=True)
+
+
+
+class GovExternalRequestLogSerializer(serializers.ModelSerializer):
+    patient_uhid = serializers.CharField(source="patient.uhid", read_only=True)
+
+    class Meta:
+        from .models import GovExternalRequestLog
+
+        model = GovExternalRequestLog
+        fields = [
+            "id",
+            "hospital",
+            "patient",
+            "patient_uhid",
+            "beneficiary",
+            "authorization",
+            "request_type",
+            "external_reference_id",
+            "status",
+            "attempt_count",
+            "last_error_code",
+            "last_error_message",
+            "requested_by",
+            "requested_at",
+            "last_attempted_at",
+            "reconciled_at",
+            "reconciliation_notes",
+        ]
+        read_only_fields = fields
+
+
+class GovExternalRequestReconcileSerializer(serializers.Serializer):
+    external_reference_id = serializers.CharField(required=False, allow_blank=True, max_length=120, default="")
+    reconciliation_notes = serializers.CharField(min_length=3, max_length=1000)
+
+
+
+class GovTreatmentPackageVersionSerializer(serializers.ModelSerializer):
+    changed_by_username = serializers.CharField(source="changed_by.username", read_only=True)
+
+    class Meta:
+        from .models import GovTreatmentPackageVersion
+
+        model = GovTreatmentPackageVersion
+        fields = [
+            "id",
+            "package",
+            "version_number",
+            "approved_package_rate",
+            "default_copay_amount",
+            "effective_from",
+            "effective_to",
+            "is_active",
+            "change_reason",
+            "snapshot_json",
+            "changed_by",
+            "changed_by_username",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class GovClaimDocumentVerifySerializer(serializers.Serializer):
+    verification_status = serializers.ChoiceField(choices=["verified", "rejected"])
+    verification_notes = serializers.CharField(required=False, allow_blank=True, max_length=1000, default="")
+
+
+class GovSettlementReverseSerializer(serializers.Serializer):
+    reversal_reason = serializers.CharField(min_length=3, max_length=1000)

@@ -679,3 +679,68 @@ class ConcurrentPaymentAndRealtimePGTests(TransactionTestCase):
             asyncio.run(_drive())
         finally:
             connections.close_all()
+
+
+
+@pytest.mark.django_db
+def test_payment_and_refund_lists_are_scoped_to_active_hospital():
+    """PAY-015: Payment/refund list & detail endpoints must enforce active hospital isolation."""
+    from apps.administration.models import Department, HospitalProfile
+    from apps.iam.models import (
+        Role,
+        User,
+        UserRole,
+        Workspace,
+        WorkspaceGrant,
+    )
+
+    password = _seed_pay_fixtures()
+    bil_client = _login_client("demo.billing", password, "billing")
+    _, inv, _ = _create_finalized_invoice(bil_client, quantity="1.000")
+    pay_resp = bil_client.post(
+        "/api/v1/payments/",
+        data={"invoice_id": inv["id"], "amount": "100.00", "payment_method": "cash"},
+        format="json",
+        HTTP_IDEMPOTENCY_KEY=f"pay-scope-{uuid.uuid4()}",
+    )
+    assert pay_resp.status_code == 201
+    pay_id = pay_resp.json()["data"]["id"]
+
+    other_hospital = HospitalProfile.objects.create(
+        hospital_code=f"HOSP-{uuid.uuid4().hex[:8]}",
+        hospital_name="Other Isolation Hospital",
+    )
+    other_dept = Department.objects.create(
+        hospital=other_hospital,
+        code=f"D-{uuid.uuid4().hex[:6]}",
+        name="Other Billing Dept",
+    )
+    other_user = User.objects.create_user(
+        username=f"other.billing.{uuid.uuid4().hex[:6]}",
+        password=password,
+        identity_type="staff",
+        account_state="active",
+        is_staff=True,
+        is_active=True,
+    )
+    role = Role.objects.get(code="R-10")
+    ws = Workspace.objects.get(slug="billing")
+    ur = UserRole.objects.create(
+        user=other_user,
+        role=role,
+        department=other_dept,
+        valid_from=timezone.now(),
+        assigned_by=other_user,
+        is_active=True,
+    )
+    WorkspaceGrant.objects.create(
+        user_role=ur,
+        workspace=ws,
+        valid_from=timezone.now(),
+        approved_by=other_user,
+    )
+    other_client = _login_client(other_user.username, password, "billing")
+    assert [r["id"] for r in other_client.get("/api/v1/payments/").json()["data"]] == []
+    assert other_client.get(f"/api/v1/payments/{pay_id}/").status_code == 404
+    assert other_client.get(f"/api/v1/payments/{pay_id}/receipt/pdf/").status_code == 404
+    assert [r["id"] for r in other_client.get("/api/v1/payments/refunds/").json()["data"]] == []

@@ -287,7 +287,9 @@ class BedScopedActionView(APIView):
     """Resolve the target bed's department before evaluating department grants."""
     def get_permission_department_id(self, request):
         import uuid
+
         from apps.iam.services import active_grants_for_user
+
         from .models import Bed
         session = getattr(request, "auth", None)
         if not session or not getattr(request.user, "is_authenticated", False):

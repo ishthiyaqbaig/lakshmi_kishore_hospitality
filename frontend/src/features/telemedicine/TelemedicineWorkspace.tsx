@@ -38,6 +38,29 @@ type Tab = "booking" | "sessions" | "history";
 type QueueFilter = "all" | "pending" | "waiting" | "ongoing" | "completed";
 const isLiveSessionStatus = (status: string) =>
   status === "in_session" || status === "in_progress";
+const TERMINAL_HISTORY_STATUSES = new Set(["completed", "cancelled"]);
+
+function mergeTerminalHistory(
+  records: readonly TelemedicineConsultation[],
+): TelemedicineConsultation[] {
+  const seen = new Set<string>();
+  const terminal: TelemedicineConsultation[] = [];
+  for (const item of records) {
+    if (!TERMINAL_HISTORY_STATUSES.has(item.status) || seen.has(item.id)) {
+      continue;
+    }
+    seen.add(item.id);
+    terminal.push(item);
+  }
+  return terminal.sort((left, right) => {
+    const leftTs = Date.parse(left.ended_at || left.appointment_start_at || "");
+    const rightTs = Date.parse(right.ended_at || right.appointment_start_at || "");
+    if (!Number.isNaN(leftTs) && !Number.isNaN(rightTs) && leftTs !== rightTs) {
+      return rightTs - leftTs;
+    }
+    return 0;
+  });
+}
 type Props = {
   roleCode: string;
   language: PreferredLanguage;
@@ -459,12 +482,23 @@ export function TelemedicineWorkspace({
     setBusy(true);
     setError("");
     try {
-      const response = isDoctor
-        ? await listTelemedicineSessions({ status: "completed" })
-        : isPatient || patientId
-          ? await getTelemedicineHistory(isPatient ? {} : { patient_id: patientId })
-          : await listTelemedicineSessions({ status: "completed" });
-      if (generation === patientGeneration.current) setHistory(response.data);
+      let nextHistory: TelemedicineConsultation[];
+      if (!isDoctor && (isPatient || patientId)) {
+        const response = await getTelemedicineHistory(
+          isPatient ? {} : { patient_id: patientId },
+        );
+        nextHistory = mergeTerminalHistory(response.data);
+      } else {
+        const [completedResponse, cancelledResponse] = await Promise.all([
+          listTelemedicineSessions({ status: "completed" }),
+          listTelemedicineSessions({ status: "cancelled" }),
+        ]);
+        nextHistory = mergeTerminalHistory([
+          ...completedResponse.data,
+          ...cancelledResponse.data,
+        ]);
+      }
+      if (generation === patientGeneration.current) setHistory(nextHistory);
     } catch (cause) {
       if (generation === patientGeneration.current)
         setError(getTelemedicineErrorMessage(cause, "Telemedicine history could not be loaded."));
@@ -1400,7 +1434,8 @@ export function TelemedicineWorkspace({
                     <h4 className="font-medium">Complete consultation</h4>
                     <textarea
                       aria-label="Clinical summary"
-                      className="w-full rounded border p-2 text-sm"
+                      className="w-full rounded border p-2 text-sm disabled:cursor-not-allowed disabled:bg-canvas"
+                      disabled={busy || !isLiveSessionStatus(selected.status)}
                       value={summary}
                       onChange={(event) => setSummary(event.target.value)}
                       placeholder="Clinical summary"
@@ -1408,6 +1443,7 @@ export function TelemedicineWorkspace({
                     <label className="flex items-center gap-2 text-sm">
                       <input
                         checked={issueBillingCharge}
+                        disabled={busy || !isLiveSessionStatus(selected.status)}
                         onChange={(event) =>
                           setIssueBillingCharge(event.target.checked)
                         }

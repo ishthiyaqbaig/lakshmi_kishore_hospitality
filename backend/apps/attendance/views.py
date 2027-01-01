@@ -388,7 +388,12 @@ class HolidayListCreateView(AttendancePortalView):
         responses=HolidayCalendarSerializer(many=True),
     )
     def get(self, request):
-        qs = HolidayCalendar.objects.filter(is_active=True)
+        from apps.billing.access import request_hospital_id
+
+        hospital_id = request_hospital_id(request)
+        qs = HolidayCalendar.objects.filter(is_active=True).filter(
+            Q(hospital_id=hospital_id) | Q(hospital__isnull=True)
+        )
         year = request.query_params.get("year")
         if year and year.isdigit():
             qs = qs.filter(holiday_date__year=int(year))
@@ -401,9 +406,12 @@ class HolidayListCreateView(AttendancePortalView):
         responses=HolidayCalendarSerializer,
     )
     def post(self, request):
+        from apps.billing.access import request_hospital_id
+
         serializer = HolidayCalendarSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        holiday = create_holiday(request=request, validated_data=serializer.validated_data)
+        data = {**serializer.validated_data, "hospital_id": request_hospital_id(request)}
+        holiday = create_holiday(request=request, validated_data=data)
         return api_success(
             HolidayCalendarSerializer(holiday).data,
             request=request,
@@ -507,7 +515,8 @@ class AttendanceRecordListCreateView(AttendancePortalView):
 
 class AttendanceCheckInView(AttendancePortalView):
     permission_classes = [PortalPermission]
-    allowed_workspaces = ATT_WORKSPACES
+    allowed_workspaces = ("hrms", "staff_self_service")
+    allowed_role_codes = ()
     audit_module_code = "FR-ATT"
     audit_resource_type = "AttendanceRecord"
     permission_map = {
@@ -525,6 +534,12 @@ class AttendanceCheckInView(AttendancePortalView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         emp = _get_or_404(request, Employee, data["employee"], resource_name="Employee")
+        grant = getattr(request, "active_workspace_grant", None)
+        ws_slug = getattr(getattr(grant, "workspace", None), "slug", "")
+        if ws_slug == "staff_self_service" and (
+            not emp.user_id or str(emp.user_id) != str(request.user.id)
+        ):
+            raise PermissionDenied("Self check-in is only permitted for your own employee profile.")
         rec = check_in_employee(
             request=request,
             employee=emp,
@@ -542,7 +557,8 @@ class AttendanceCheckInView(AttendancePortalView):
 
 class AttendanceCheckOutView(AttendancePortalView):
     permission_classes = [PortalPermission]
-    allowed_workspaces = ATT_WORKSPACES
+    allowed_workspaces = ("hrms", "staff_self_service")
+    allowed_role_codes = ()
     audit_module_code = "FR-ATT"
     audit_resource_type = "AttendanceRecord"
     permission_map = {
@@ -557,6 +573,12 @@ class AttendanceCheckOutView(AttendancePortalView):
     )
     def post(self, request, pk):
         rec = _get_or_404(request, AttendanceRecord, pk, resource_name="AttendanceRecord")
+        grant = getattr(request, "active_workspace_grant", None)
+        ws_slug = getattr(getattr(grant, "workspace", None), "slug", "")
+        if ws_slug == "staff_self_service" and (
+            not rec.employee.user_id or str(rec.employee.user_id) != str(request.user.id)
+        ):
+            raise PermissionDenied("Self check-out is only permitted for your own attendance record.")
         updated = check_out_employee(request=request, record=rec)
         return api_success(AttendanceRecordSerializer(updated).data, request=request)
 

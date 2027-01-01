@@ -159,6 +159,8 @@ export interface PatientIdentifierItem {
 
 export interface PatientDetail extends PatientSummary {
   hospital_name?: string;
+  /** Whether this canonical PAT record has a Patient.portal_user link. */
+  portal_account_linked?: boolean | null;
   middle_name: string | null;
   gender_identity: string | null;
   blood_group: string | null;

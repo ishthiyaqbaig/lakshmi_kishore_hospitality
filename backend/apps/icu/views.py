@@ -4,12 +4,14 @@ from rest_framework.views import APIView
 from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
+from apps.iam.permissions import record_permission_department
 
 from .models import (
     IcuClinicalNote,
     IcuDeviceMonitoringRecord,
     IcuEscalationEvent,
     IcuFlowsheetEntry,
+    IcuStay,
 )
 from .permissions import IcuPortalPermission
 from .serializers import (
@@ -166,6 +168,9 @@ class IcuStayCollectionView(APIView):
 
 class IcuStayDetailView(APIView):
     """Retrieve or update status/acuity of an ICU stay."""
+
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, IcuStay, self.kwargs.get("stay_id"))
 
     permission_classes = [IcuPortalPermission]
     permission_map = {

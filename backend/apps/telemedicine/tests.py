@@ -1323,7 +1323,19 @@ def test_tel_transaction_rollback_concurrency_and_seed_demo_idempotency(
     assert TelemedicineConsultation.objects.count() == before_consults
     assert Appointment.objects.count() == before_appts
     assert IntegrationOutbox.objects.count() == before_outbox
-    assert AuditEvent.objects.count() == before_audits
+    assert AuditEvent.objects.count() == before_audits + 1
+    operational_failure = AuditEvent.objects.get(
+        request_id=rb_res.data["error"]["request_id"],
+        action="sys.operational_failure",
+        module_code="FR-SYS",
+        resource_type="OperationalError",
+        outcome=AuditOutcome.FAILURE,
+    )
+    assert operational_failure.reason == "api"
+    assert operational_failure.after_snapshot == {
+        "category": "RuntimeError",
+        "severity": "error",
+    }
     after_seq = DocumentNumberSequence.objects.filter(
         document_type="TELEMEDICINE_SESSION"
     ).first()

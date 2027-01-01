@@ -4,7 +4,13 @@ from rest_framework import serializers
 
 from apps.billing.serializers import _lookup_uhid_label
 
-from .models import Payment, PaymentMethod, Refund, RefundStatus
+from .models import (
+    PatientAdvanceDeposit,
+    Payment,
+    PaymentMethod,
+    Refund,
+    RefundStatus,
+)
 
 
 def _format_user_label(user_obj) -> str:
@@ -261,3 +267,52 @@ class CollectionsSummarySerializer(serializers.Serializer):
     net_methods = CollectionsSummaryMethodsSerializer()
     refund_adjusted = serializers.BooleanField()
     note = serializers.CharField()
+
+
+class SplitPaymentTenderSerializer(serializers.Serializer):
+    payment_method = serializers.ChoiceField(choices=PaymentMethod.choices)
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
+    transaction_reference = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    notes = serializers.CharField(max_length=250, required=False, allow_blank=True, default="")
+
+
+class SplitPaymentCreateSerializer(serializers.Serializer):
+    invoice_id = serializers.UUIDField()
+    tenders = SplitPaymentTenderSerializer(many=True, min_length=2)
+
+
+class PaymentReverseSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=300, allow_blank=False, trim_whitespace=True)
+
+
+class AdvanceDepositSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PatientAdvanceDeposit
+        fields = [
+            "id",
+            "hospital_id",
+            "patient_id",
+            "receipt_number",
+            "payment_method",
+            "amount",
+            "balance_remaining",
+            "transaction_reference",
+            "notes",
+            "status",
+            "received_by_id",
+            "received_at",
+        ]
+        read_only_fields = fields
+
+
+class AdvanceDepositCreateSerializer(serializers.Serializer):
+    patient_id = serializers.UUIDField()
+    payment_method = serializers.ChoiceField(choices=PaymentMethod.choices)
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
+    transaction_reference = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    notes = serializers.CharField(max_length=250, required=False, allow_blank=True, default="")
+
+
+class AdvanceApplySerializer(serializers.Serializer):
+    invoice_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))

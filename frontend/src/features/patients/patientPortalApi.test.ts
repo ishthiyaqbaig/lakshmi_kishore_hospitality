@@ -1,21 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { apiRequest } = vi.hoisted(() => ({ apiRequest: vi.fn() }));
-vi.mock("@/lib/api/client", () => ({ apiRequest }));
+const { apiRequest, apiRequestLive } = vi.hoisted(() => ({ apiRequest: vi.fn(), apiRequestLive: vi.fn() }));
+vi.mock("@/lib/api/client", () => ({ apiRequest, apiRequestLive }));
 vi.mock("@/services/mock/provider", () => ({ isMockMode: false }));
 
 import {
   downloadPatientCertificatePdf,
   downloadPatientDischargeSummaryPdf,
+  getPatientEnrollmentStatus,
+  getRestrictedPatientAvailability,
   getPatientPortalClinicalRecords,
   getPatientPortalConsultations,
   listPatientPortalDischargeSummaries,
   listPatientPortalFeedback,
   listPatientPortalFollowUpReminders,
+  listRestrictedPatientAppointmentStatus,
+  listRestrictedPatientDepartments,
+  listRestrictedPatientDoctors,
   listPatientPortalDependents,
   listPatientPortalDelegations,
   requestPatientPortalDelegation,
   revokePatientPortalDelegation,
+  requestRestrictedPatientAppointment,
   verifyPatientPortalDelegation,
   submitPatientPortalFeedback,
 } from "./patientPortalApi";
@@ -23,6 +29,39 @@ import {
 describe("patient portal clinical API contracts", () => {
   beforeEach(() => {
     apiRequest.mockReset();
+    apiRequestLive.mockReset();
+  });
+
+  it("uses only the documented restricted enrollment and appointment contracts", async () => {
+    apiRequestLive
+      .mockResolvedValueOnce({ data: { status: "restricted", access_class: "restricted", clinical_linked: false, verified: true, grant_active: true } })
+      .mockResolvedValueOnce({ data: [{ id: "dept-1", code: "GEN", name: "General Medicine" }], meta: { pagination: { count: 1 } } })
+      .mockResolvedValueOnce({ data: [{ id: "doctor-1", display_name: "Dr. Asha", department_id: "dept-1", department_name: "General Medicine", specialization_name: null }], meta: { pagination: { count: 1 } } })
+      .mockResolvedValueOnce({ data: { doctor_id: "doctor-1", doctor_name: "Dr. Asha", department_id: "dept-1", department_name: "General Medicine", date_ist: "2026-12-27", timezone: "Asia/Kolkata", slots: [] } })
+      .mockResolvedValueOnce({ data: { id: "request-1", appointment_number: "APT-1", status: "requested" } })
+      .mockResolvedValueOnce({ data: [], meta: { pagination: { count: 0 } } });
+
+    await getPatientEnrollmentStatus();
+    await listRestrictedPatientDepartments();
+    await listRestrictedPatientDoctors("dept-1");
+    await getRestrictedPatientAvailability("doctor-1", "2026-12-27", "dept-1");
+    await requestRestrictedPatientAppointment({
+      doctor_id: "doctor-1",
+      department_id: "dept-1",
+      start_at: "2026-12-27T04:00:00Z",
+    }, "patient-request-key");
+    await listRestrictedPatientAppointmentStatus();
+
+    expect(apiRequestLive).toHaveBeenNthCalledWith(1, "/auth/patient/enrollment-status/");
+    expect(apiRequestLive).toHaveBeenNthCalledWith(2, "/appointments/patient/departments/");
+    expect(apiRequestLive).toHaveBeenNthCalledWith(3, "/appointments/patient/doctors/?department_id=dept-1");
+    expect(apiRequestLive).toHaveBeenNthCalledWith(4, "/appointments/patient/availability/?doctor_id=doctor-1&date=2026-12-27&department_id=dept-1");
+    expect(apiRequestLive).toHaveBeenNthCalledWith(5, "/appointments/patient/requests/", expect.objectContaining({
+      method: "POST",
+      headers: { "Idempotency-Key": "patient-request-key" },
+      body: JSON.stringify({ doctor_id: "doctor-1", department_id: "dept-1", start_at: "2026-12-27T04:00:00Z" }),
+    }));
+    expect(apiRequestLive).toHaveBeenNthCalledWith(6, "/appointments/patient/requests/status/");
   });
 
   afterEach(() => {

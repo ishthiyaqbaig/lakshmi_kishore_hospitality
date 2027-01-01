@@ -19,6 +19,7 @@ from apps.appointments.models import (
     DoctorProfile,
 )
 from apps.appointments.services import (
+    _assert_bookable_department_and_doctor,
     _assert_bookable_patient_and_department,
     _resolve_schedule_and_slot_window,
     reschedule_appointment,
@@ -30,7 +31,12 @@ from apps.common.idempotency import execute_idempotent_operation
 from apps.common.pdf import format_ist_datetime
 from apps.emr.models import NoteStatus
 from apps.iam.models import AccountState, IdentityType, PermissionAction, User
-from apps.iam.services import active_grants_for_user, has_scoped_permission
+from apps.iam.services import (
+    PatientEnrollmentError,
+    active_grants_for_user,
+    has_scoped_permission,
+    require_verified_patient_enrollment,
+)
 from apps.ipd.models import Admission, AdmissionStatus, DischargeSummary
 from apps.notifications.services import (
     create_notifications_for_users,
@@ -925,15 +931,54 @@ def revoke_portal_delegation(
 
 
 def submit_portal_reschedule_request(
-    request, *, patient: Patient, appointment_id_raw: str, validated_data: dict[str, Any]
+    request,
+    *,
+    patient: Patient | None = None,
+    portal_user: User | None = None,
+    appointment_id_raw: str,
+    validated_data: dict[str, Any],
 ) -> tuple[PatientAppointmentRescheduleRequest, bool]:
+    if (patient is None) == (portal_user is None):
+        raise NextCareApiError(
+            code="APPOINTMENT_IDENTITY_REQUIRED",
+            message="Exactly one authenticated appointment owner is required.",
+            status_code=403,
+        )
     appt_uuid = parse_uuid_or_404(appointment_id_raw, "Appointment")
-    preview = Appointment.objects.filter(id=appt_uuid).first()
+    if patient is not None:
+        owner_id = patient.id
+        preview = Appointment.objects.filter(id=appt_uuid, patient=patient).first()
+        hospital_id = patient.hospital_id
+    else:
+        if portal_user.id != request.user.id:
+            raise PermissionDenied("Pre-registration reschedule must use the signed-in account.")
+        try:
+            enrollment = require_verified_patient_enrollment(portal_user)
+        except PatientEnrollmentError as exc:
+            raise NextCareApiError(
+                code="PATIENT_ENROLLMENT_REQUIRED",
+                message="Active verified Patient enrollment is required.",
+                status_code=403,
+            ) from exc
+        owner_id = portal_user.id
+        hospital_id = enrollment.hospital_id
+        if Patient.objects.filter(portal_user_id=portal_user.id).exists():
+            raise NextCareApiError(
+                code="CLINICAL_BOOKING_REQUIRED",
+                message="Linked patients must use the existing clinical appointment workflow.",
+                status_code=403,
+            )
+        preview = Appointment.objects.filter(
+            id=appt_uuid,
+            portal_user=portal_user,
+            patient__isnull=True,
+            department__hospital_id=hospital_id,
+        ).first()
     if preview is None:
         raise NextCareApiError(
             code="RESOURCE_NOT_FOUND", message="Appointment was not found.", status_code=404
         )
-    if preview.patient_id != patient.id:
+    if patient is not None and preview.patient_id != patient.id:
         record_audit_event(
             request=request,
             actor_user=request.user,
@@ -946,9 +991,16 @@ def submit_portal_reschedule_request(
             reason="cross_patient_appointment_reschedule",
         )
         raise PermissionDenied("You are not authorized to reschedule this appointment.")
+    if portal_user is not None and (
+        preview.portal_user_id != portal_user.id
+        or preview.patient_id is not None
+        or preview.department.hospital_id != hospital_id
+    ):
+        raise PermissionDenied("You are not authorized to reschedule this appointment.")
 
     payload = {
-        "patient_id": str(patient.id),
+        "patient_id": str(patient.id) if patient is not None else None,
+        "portal_user_id": str(portal_user.id) if portal_user is not None else None,
         "appointment_id": str(appt_uuid),
         "new_doctor_id": (
             str(validated_data["new_doctor_id"])
@@ -970,8 +1022,23 @@ def submit_portal_reschedule_request(
     }
 
     def _work() -> tuple[int, dict[str, Any]]:
-        Appointment.objects.select_for_update().order_by().only("id").get(id=appt_uuid)
-        appt = Appointment.objects.select_related("doctor", "department", "patient").get(id=appt_uuid)
+        appt = (
+            Appointment.objects.select_for_update(of=("self",))
+            .select_related("doctor", "department", "patient", "portal_user")
+            .filter(id=appt_uuid)
+            .first()
+        )
+        if appt is None or (
+            patient is not None and appt.patient_id != patient.id
+        ) or (
+            portal_user is not None
+            and (appt.portal_user_id != portal_user.id or appt.patient_id is not None)
+        ):
+            raise NextCareApiError(
+                code="RESOURCE_NOT_FOUND", message="Appointment was not found.", status_code=404
+            )
+        if appt.department.hospital_id != hospital_id:
+            raise PermissionDenied("Cross-hospital rescheduling is not permitted.")
         if appt.status not in RESCHEDULABLE_APPOINTMENT_STATUSES:
             raise NextCareApiError(
                 code="APPOINTMENT_INVALID_TRANSITION",
@@ -999,9 +1066,16 @@ def submit_portal_reschedule_request(
                 code="RESOURCE_NOT_FOUND", message="Target doctor profile was not found.", status_code=404
             )
         target_dept_id = validated_data.get("new_department_id") or doctor.department_id
-        _, target_dept = _assert_bookable_patient_and_department(
-            patient_id=patient.id, doctor=doctor, department_id=target_dept_id
-        )
+        if patient is not None:
+            _, target_dept = _assert_bookable_patient_and_department(
+                patient_id=patient.id, doctor=doctor, department_id=target_dept_id
+            )
+        else:
+            target_dept = _assert_bookable_department_and_doctor(
+                doctor=doctor, department_id=target_dept_id
+            )
+            if target_dept.hospital_id != hospital_id:
+                raise PermissionDenied("Cross-hospital rescheduling is not permitted.")
         new_end = validated_data.get("new_end_at") or (
             validated_data["new_start_at"] + (appt.end_at - appt.start_at)
         )
@@ -1037,6 +1111,7 @@ def submit_portal_reschedule_request(
                     request_number=req_num,
                     appointment=appt,
                     patient=patient,
+                    portal_user=portal_user,
                     requested_doctor=doctor,
                     requested_department=target_dept,
                     requested_start_at=start_at,
@@ -1085,7 +1160,7 @@ def submit_portal_reschedule_request(
         return 201, {"request_id": str(resched_req.id)}
 
     _, body, replayed = execute_idempotent_operation(
-        scope=f"FR-POR:apt_resched_req:{patient.id}:{appt_uuid}",
+        scope=f"FR-POR:apt_resched_req:{owner_id}:{appt_uuid}",
         actor_user=request.user,
         raw_idempotency_key=request.headers.get("Idempotency-Key"),
         payload=payload,
@@ -1176,7 +1251,15 @@ def decide_appointment_reschedule_request(
         recipients = [
             u
             for u in {
-                resched_req.patient.portal_user_id: resched_req.patient.portal_user,
+                (
+                    resched_req.portal_user_id
+                    if resched_req.portal_user_id
+                    else resched_req.patient.portal_user_id if resched_req.patient_id else None
+                ): (
+                    resched_req.portal_user
+                    if resched_req.portal_user_id
+                    else resched_req.patient.portal_user if resched_req.patient_id else None
+                ),
                 resched_req.requested_by_id: resched_req.requested_by,
             }.values()
             if u is not None

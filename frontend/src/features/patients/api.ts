@@ -33,6 +33,71 @@ export async function registerPatientApi(
   });
 }
 
+export interface PatientPortalEnrollmentRequestResult {
+  id: string;
+  patient_id: string;
+  hospital_id: string;
+  state: "requested" | "activation_pending" | "active" | "denied" | "revoked";
+  created: boolean;
+  requested_at: string;
+}
+
+export interface PatientPortalEnrollmentStatusResult {
+  enrollment_request_id: string | null;
+  state: "requested" | "activation_pending" | "active" | "denied" | "revoked" | null;
+  requested_at: string | null;
+}
+
+export interface PatientPortalProvisionResult {
+  enrollment_request_id: string;
+  patient_id: string;
+  state: "activation_pending" | "active";
+  username: string;
+  activation_credential: string;
+  created: boolean;
+}
+
+export async function getPatientPortalEnrollmentStatusApi(
+  patientId: string,
+): Promise<PatientPortalEnrollmentStatusResult> {
+  const response = await apiRequestLive<PatientPortalEnrollmentStatusResult>(
+    `/patients/enrollments/?patient_id=${encodeURIComponent(patientId)}`,
+  );
+  return response.data;
+}
+
+/** Request account enrollment only; this endpoint does not provision or link an IAM account. */
+export async function requestPatientPortalEnrollmentApi(
+  patientId: string,
+  idempotencyKey: string,
+): Promise<PatientPortalEnrollmentRequestResult> {
+  const response = await apiRequestLive<PatientPortalEnrollmentRequestResult>(
+    "/patients/enrollments/",
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ patient_id: patientId }),
+    },
+  );
+  return response.data;
+}
+
+/** Reception-only IAM provisioning. The activation credential is returned only once. */
+export async function provisionPatientPortalAccountApi(
+  enrollmentRequestId: string,
+  idempotencyKey: string,
+): Promise<PatientPortalProvisionResult> {
+  const response = await apiRequestLive<PatientPortalProvisionResult>(
+    `/patients/enrollments/${encodeURIComponent(enrollmentRequestId)}/provision/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({}),
+    },
+  );
+  return response.data;
+}
+
 export async function listPatientsApi(params: {
   search?: string;
   identity_status?: string;

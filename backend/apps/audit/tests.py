@@ -4,6 +4,7 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from apps.administration.models import HospitalProfile
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.iam.models import (
     AccountState,
@@ -25,6 +26,9 @@ class TestAuditEventViewerAPI:
     def _create_actor(
         self, *, username: str, role_code: str, role_name: str, ws_slug: str, grant_audit: bool
     ):
+        # Resolve hospital-wide audit grants without relying on seeded production data.
+        if not HospitalProfile.objects.filter(is_active=True).exists():
+            HospitalProfile.objects.create(hospital_code="TEST-AUDIT", hospital_name="Synthetic Audit Hospital")
         now = timezone.now()
         password = "Str0ngTest#Password91"
         user = User.objects.create_user(
@@ -197,3 +201,25 @@ def test_database_rejects_raw_audit_event_update_and_delete():
         cursor.execute("DELETE FROM audit_events WHERE id = %s", [event.id])
 
     assert AuditEvent.objects.filter(id=event.id, source_system="nextcare").exists()
+
+
+
+@pytest.mark.django_db
+def test_operational_error_list_view_returns_redacted_sys_failures(iam_fixture, iam_admin_client):
+    from apps.audit.operational_errors import record_operational_error
+    from apps.iam.models import Permission, RolePermission, ScopeType
+
+    fx = iam_fixture
+    grant = fx["grant_admin"]
+    p, _ = Permission.objects.get_or_create(
+        module_code="FR-SYS", resource_code="audit", action="view"
+    )
+    RolePermission.objects.get_or_create(
+        role=grant.user_role.role, permission=p, scope_type=ScopeType.HOSPITAL
+    )
+    record_operational_error(exception=RuntimeError("sensitive secret detail"), source="api")
+    resp = iam_admin_client.get("/api/v1/audit/errors/")
+    assert resp.status_code == 200
+    rows = resp.json()["data"]
+    assert any(r["action"] == "sys.operational_failure" for r in rows)
+    assert "sensitive secret detail" not in str(rows)

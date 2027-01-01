@@ -47,6 +47,7 @@ from apps.ipd.pdf import render_ipd_discharge_summary_pdf
 from apps.laboratory.models import LabReport, LabReportStatus
 from apps.laboratory.pdf import render_lab_report_pdf
 from apps.opd.models import (
+    CertificateStatus,
     Encounter,
     EncounterStatus,
     OpdFollowUpPlan,
@@ -1117,6 +1118,20 @@ class PatientPortalCertificatePdfView(BasePatientPortalView):
                 reason="cross_patient_certificate_access",
             )
             raise PermissionDenied("You are not authorized to access this certificate.")
+
+        if cert.status != CertificateStatus.ISSUED or cert.issued_at is None:
+            record_audit_event(
+                request=request,
+                actor_user=request.user,
+                actor_role_code="R-14",
+                action="fr_por.certificate_pdf_denied",
+                module_code="FR-POR",
+                resource_type="OpdMedicalCertificate",
+                resource_id=cert.id,
+                outcome=AuditOutcome.DENIED,
+                reason="certificate_not_issued",
+            )
+            raise PermissionDenied("Issued medical certificate is not available.")
 
         pdf_bytes = render_medical_certificate_pdf(cert)
         record_audit_event(

@@ -647,7 +647,6 @@ def test_rx_draft_finalize_snapshots_immutability_pdf_and_controlled_cancel():
 
     from apps.administration.presentation_models import DocumentPresentationVersion
     from apps.common.regional_pdf import render_regional_pdf
-    from apps.prescriptions.models import Prescription
     rx = Prescription.objects.get(id=rx_id)
     DocumentPresentationVersion.objects.create(
         hospital=rx.patient.hospital, kind="prescription", language="hi", version=1,

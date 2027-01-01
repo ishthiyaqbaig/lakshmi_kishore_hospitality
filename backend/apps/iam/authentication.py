@@ -1,4 +1,5 @@
 import hashlib
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
@@ -8,6 +9,61 @@ from rest_framework.authentication import SessionAuthentication
 from rest_framework.exceptions import AuthenticationFailed
 
 from .models import AccountState, IdentityType, UserSession
+
+
+def _restricted_patient_request_allowed(method: str, path: str) -> bool:
+    """Allow only account-scoped endpoints until a clinical PAT link exists."""
+    exact = {
+        ("GET", "/api/v1/auth/me/"),
+        ("GET", "/api/v1/auth/csrf/"),
+        ("GET", "/api/v1/auth/patient/enrollment-status/"),
+        ("POST", "/api/v1/auth/logout/"),
+        ("GET", "/api/v1/auth/workspaces/"),
+        ("POST", "/api/v1/auth/workspaces/select/"),
+        ("GET", "/api/v1/notifications/"),
+        ("GET", "/api/v1/notifications/unread-count/"),
+        ("POST", "/api/v1/notifications/read-all/"),
+        ("GET", "/api/v1/appointments/patient/departments/"),
+        ("GET", "/api/v1/appointments/patient/doctors/"),
+        ("GET", "/api/v1/appointments/patient/availability/"),
+        ("POST", "/api/v1/appointments/patient/requests/"),
+        ("GET", "/api/v1/appointments/patient/requests/status/"),
+        ("GET", "/api/v1/appointments/patient/reschedule-requests/"),
+    }
+    if (method.upper(), path) in exact:
+        return True
+    prefix, suffix = "/api/v1/notifications/", "/read/"
+    if method.upper() == "POST" and path.startswith(prefix) and path.endswith(suffix):
+        candidate = path[len(prefix) : -len(suffix)]
+        try:
+            uuid.UUID(candidate)
+        except (TypeError, ValueError):
+            return False
+        return "/" not in candidate
+    request_prefix = "/api/v1/appointments/patient/requests/"
+    for action in ("cancel", "reschedule"):
+        suffix = f"/{action}/"
+        if method.upper() == "POST" and path.startswith(request_prefix) and path.endswith(suffix):
+            candidate = path[len(request_prefix) : -len(suffix)]
+            try:
+                uuid.UUID(candidate)
+            except (TypeError, ValueError):
+                return False
+            return "/" not in candidate
+    ownership_prefix = "/api/v1/patients/first-visit-verifications/"
+    ownership_suffix = "/confirm-account-ownership/"
+    if (
+        method.upper() == "POST"
+        and path.startswith(ownership_prefix)
+        and path.endswith(ownership_suffix)
+    ):
+        candidate = path[len(ownership_prefix) : -len(ownership_suffix)]
+        try:
+            uuid.UUID(candidate)
+        except (TypeError, ValueError):
+            return False
+        return "/" not in candidate
+    return False
 
 
 class NextCareSessionScheme(OpenApiAuthenticationExtension):
@@ -62,6 +118,33 @@ class NextCareSessionAuthentication(SessionAuthentication):
         grant = active_grants_for_user(user).filter(id=user_session.active_grant_id).first()
         if grant is None or (needs_factor(user, grant) and user_session.auth_strength != "mfa"):
             raise AuthenticationFailed("Session has expired or been revoked.")
+
+        if user.identity_type == IdentityType.PATIENT and grant.access_class == "restricted":
+            if not _restricted_patient_request_allowed(request.method, request.path):
+                from apps.audit.models import AuditOutcome
+                from apps.common.audit import record_audit_event
+
+                # Authentication is still in progress here. Passing DRF's
+                # Request wrapper to audit_scope would read request.auth,
+                # re-enter this authenticator, and recurse until a 500.
+                # Use the underlying Django request and preserve the verified
+                # grant explicitly so the denial remains hospital-scoped.
+                audit_request = request._request
+                audit_request.active_grant = grant
+                record_audit_event(
+                    request=audit_request,
+                    actor_user=user,
+                    actor_role_code=grant.user_role.role.code,
+                    action="auth.permission_denied",
+                    module_code="FR-IAM",
+                    resource_type="WorkspaceGrant",
+                    resource_id=grant.id,
+                    outcome=AuditOutcome.DENIED,
+                    reason="restricted_patient_operation_not_allowed",
+                )
+                raise AuthenticationFailed(
+                    "Restricted Patient Portal access is limited to account operations."
+                )
 
         idle_seconds = (
             getattr(settings, "NEXTCARE_PATIENT_SESSION_IDLE_SECONDS", 1800)

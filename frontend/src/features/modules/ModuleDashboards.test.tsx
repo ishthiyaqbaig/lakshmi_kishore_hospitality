@@ -942,4 +942,81 @@ describe("module dashboard access", () => {
     );
     expect(await screen.findByText("Assisted Telemedicine Intake & Dispatch (RUR to TEL)")).toBeInTheDocument();
   });
+
+  it("enrolls an existing canonical Patient in a rural camp through the authorized idempotent endpoint", async () => {
+    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
+      data: path === "/patients/?page_size=100"
+        ? [{ id: "patient-uuid", uhid: "NC-000042", full_name: "Synthetic Patient" }]
+        : path.startsWith("/rural/camps/?")
+          ? [{ id: "camp-uuid", camp_number: "CAMP-001", title_en: "Village screening", status: "scheduled" }]
+          : { id: "registration-uuid", registration_number: "CRG-000001" },
+      meta: { request_id: null, timestamp: "2026-12-30T00:00:00Z", pagination: null },
+      links: null,
+    } as never));
+    render(
+      <ModuleDashboard
+        module={MODULE_BY_CODE.get("RUR")!}
+        portal={reception}
+        roleCode="R-05"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[
+          { module_code: "FR-RUR", resource_code: "camp", action: "view", scope_type: "hospital" },
+          { module_code: "FR-RUR", resource_code: "camp", action: "create", scope_type: "hospital" },
+        ]}
+        onNavigatePath={() => {}}
+      />,
+    );
+
+    await screen.findByText("CAMP-001");
+    fireEvent.click(screen.getByRole("button", { name: "Enroll existing patient" }));
+    fireEvent.change(await screen.findByLabelText("Existing Patient *"), { target: { value: "patient-uuid" } });
+    fireEvent.change(screen.getByLabelText("Screening complaint"), { target: { value: "Synthetic screening intake" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Enroll existing patient" }));
+    await screen.findByText("Enroll existing patient completed (registration-uuid).");
+
+    const call = apiRequest.mock.calls.find(([path]) => path === "/rural/camps/camp-uuid/enroll/");
+    expect(call?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ patient_id: "patient-uuid", chief_complaint: "Synthetic screening intake" }),
+    });
+    expect(new Headers(call?.[1]?.headers).get("Idempotency-Key")).toBeTruthy();
+  });
+
+  it("updates rural referral status only through the permission-gated scoped endpoint", async () => {
+    const apiRequest = vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => ({
+      data: path.startsWith("/rural/referrals/?")
+        ? [{ id: "referral-uuid", referral_number: "RREF-001", patient_name: "Synthetic Patient", status: "pending_arrival" }]
+        : { id: "referral-uuid" },
+      meta: { request_id: null, timestamp: "2026-12-30T00:00:00Z", pagination: null },
+      links: null,
+    } as never));
+    render(
+      <ModuleDashboard
+        module={MODULE_BY_CODE.get("RUR")!}
+        portal={reception}
+        roleCode="R-05"
+        departmentId={null}
+        language="en"
+        grants={[]}
+        effectivePermissions={[
+          { module_code: "FR-RUR", resource_code: "referral", action: "view", scope_type: "hospital" },
+          { module_code: "FR-RUR", resource_code: "referral", action: "update", scope_type: "hospital" },
+        ]}
+        onNavigatePath={() => {}}
+      />,
+    );
+
+    await screen.findByText("RREF-001");
+    fireEvent.click(screen.getByRole("button", { name: "Update referral status" }));
+    fireEvent.change(screen.getByLabelText("Referral status *"), { target: { value: "arrived_checked_in" } });
+    fireEvent.change(screen.getByLabelText("Outcome notes"), { target: { value: "Synthetic arrival recorded" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Update referral status" }));
+    await screen.findByText("Update referral status completed (referral-uuid).");
+    expect(apiRequest).toHaveBeenCalledWith("/rural/referrals/referral-uuid/", {
+      method: "PATCH",
+      body: JSON.stringify({ status: "arrived_checked_in", outcome_notes: "Synthetic arrival recorded" }),
+    });
+  });
 });

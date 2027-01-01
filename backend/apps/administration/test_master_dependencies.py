@@ -3,9 +3,13 @@ from types import SimpleNamespace
 import pytest
 from rest_framework.exceptions import ValidationError
 
-from apps.administration.models import Department, DepartmentSpecialization, ServiceCatalog, Specialization
+from apps.administration.models import (
+    Department,
+    DepartmentSpecialization,
+    ServiceCatalog,
+    Specialization,
+)
 from apps.administration.services import update_department, update_specialization
-from apps.iam.test_security_integration import iam_fixture
 
 
 @pytest.mark.db
@@ -37,6 +41,7 @@ def test_linked_specialization_cannot_be_deactivated(iam_fixture):
 @pytest.mark.db
 def test_booking_rechecks_department_and_closures(iam_fixture):
     from django.utils import timezone
+
     from apps.administration.closure_models import OperationalClosure
     from apps.appointments.services import _assert_department_open_for_date
     from apps.common.exceptions import NextCareApiError

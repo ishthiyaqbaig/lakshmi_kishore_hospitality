@@ -246,6 +246,18 @@ export function ModuleDashboard({
             refreshTrigger={patientRevision}
             externalPatientId={selectedPatient}
             onClearExternalPatient={() => setSelectedPatient(null)}
+            canRequestPortalEnrollment={
+              portal.slug === "reception" && roleCode === "R-05" &&
+              effectivePermissions.some((permission) =>
+                permission.module_code === "FR-PAT" && permission.resource_code === "patient" && permission.action === "update"
+              )
+            }
+            canProvisionPortalAccount={
+              portal.slug === "reception" && roleCode === "R-05" &&
+              effectivePermissions.some((permission) =>
+                permission.module_code === "FR-IAM" && permission.resource_code === "patient_portal_account" && permission.action === "create"
+              )
+            }
           />
         </div>
       );

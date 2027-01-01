@@ -12,6 +12,7 @@ const mockApi = vi.hoisted(() => ({
   replayRejectedInbox: vi.fn(),
   listBillingInvoicesPage: vi.fn(),
   getBillingInvoiceDetail: vi.fn(),
+  getBillingFinanceHandoff: vi.fn(),
   createDraftBillingInvoice: vi.fn(),
   finalizeBillingInvoice: vi.fn(),
   cancelBillingInvoice: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("./api", async () => {
     replayRejectedInbox: mockApi.replayRejectedInbox,
     listBillingInvoicesPage: mockApi.listBillingInvoicesPage,
     getBillingInvoiceDetail: mockApi.getBillingInvoiceDetail,
+    getBillingFinanceHandoff: mockApi.getBillingFinanceHandoff,
     createDraftBillingInvoice: mockApi.createDraftBillingInvoice,
     finalizeBillingInvoice: mockApi.finalizeBillingInvoice,
     cancelBillingInvoice: mockApi.cancelBillingInvoice,
@@ -140,6 +142,22 @@ describe("BillingWorkspace (Portal 14)", () => {
     mockApi.listBillingInvoicesPage.mockResolvedValue({
       items: [],
       totalCount: 0,
+    });
+    mockApi.getBillingFinanceHandoff.mockResolvedValue({
+      invoice_id: "inv-1",
+      state: "pending",
+      finance_acknowledged: false,
+      message: "Finance has not acknowledged or posted this event.",
+      event: {
+        event_id: "event-1",
+        event_type: "billing.invoice.finalized.v1",
+        schema_version: 1,
+        source_invoice_version: 1,
+        status: "pending",
+        last_error_code: null,
+        occurred_at: "2026-12-05T10:00:00Z",
+        published_at: null,
+      },
     });
     mockApi.listServiceCatalog.mockResolvedValue([
       {
@@ -621,6 +639,7 @@ describe("BillingWorkspace (Portal 14)", () => {
   it("finalizes a draft invoice via confirmation dialog and guards duplicate submit (A2-04)", async () => {
     const draftInvoice = {
       id: "inv-a2-1",
+      pricing: { ready: true, net: "500.00" },
       invoice_number: "INV-2026-001050",
       patient_id: sampleCharge.patient_id,
       encounter_id: null,
@@ -654,7 +673,7 @@ describe("BillingWorkspace (Portal 14)", () => {
 
     const finBtn = await screen.findByRole("button", { name: "Finalize Invoice" });
     fireEvent.click(finBtn);
-    expect(await screen.findByText(/Finalize INV-2026-001050\?/i)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Finalize INV-2026-001050?" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm Finalize" }));
     await waitFor(() => {
@@ -665,6 +684,9 @@ describe("BillingWorkspace (Portal 14)", () => {
     expect(
       await screen.findByText(/Invoice INV-2026-001050 finalized \(Net INR 500\.00\)\./i),
     ).toBeInTheDocument();
+    expect(await screen.findByText("Finance GL handoff")).toBeInTheDocument();
+    expect(await screen.findByText("pending", { exact: true })).toBeInTheDocument();
+    expect(mockApi.getBillingFinanceHandoff).toHaveBeenCalledWith("inv-a2-1");
     expect(screen.queryByRole("button", { name: "Finalize Invoice" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel Draft" })).not.toBeInTheDocument();
   });
@@ -839,7 +861,7 @@ describe("BillingWorkspace (Portal 14)", () => {
 
     // Missing UPI transaction_reference blocked client-side
     fireEvent.change(amountInput, { target: { value: "200.00" } });
-    fireEvent.change(screen.getByLabelText(/Payment Method/i), {
+    fireEvent.change(screen.getByRole("combobox", { name: /^Payment Method\s*\*?$/i }), {
       target: { value: "upi" },
     });
     expect(screen.getByText(/Never enter raw card numbers \(PAN\)/i)).toBeInTheDocument();
@@ -849,7 +871,7 @@ describe("BillingWorkspace (Portal 14)", () => {
     ).toBeInTheDocument();
 
     // Switch back to Cash for partial 200.00 payment and guard duplicate clicks
-    fireEvent.change(screen.getByLabelText(/Payment Method/i), {
+    fireEvent.change(screen.getByRole("combobox", { name: /^Payment Method\s*\*?$/i }), {
       target: { value: "cash" },
     });
     let resolveFirstPay: ((val: typeof rec1) => void) | null = null;
@@ -888,7 +910,7 @@ describe("BillingWorkspace (Portal 14)", () => {
     // Complete remaining 300.00 via UPI -> paid & Record Payment button disappears
     fireEvent.click(screen.getByRole("button", { name: "Record Payment" }));
     expect(await screen.findByLabelText(/Amount \(INR\)/i)).toHaveValue("300.00");
-    fireEvent.change(screen.getByLabelText(/Payment Method/i), {
+    fireEvent.change(screen.getByRole("combobox", { name: /^Payment Method\s*\*?$/i }), {
       target: { value: "upi" },
     });
     fireEvent.change(screen.getByLabelText(/Transaction Reference/i), {

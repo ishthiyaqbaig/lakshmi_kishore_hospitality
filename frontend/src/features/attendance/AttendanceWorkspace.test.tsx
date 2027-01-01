@@ -18,14 +18,18 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./api", () => ({
   cancelShiftAssignment: vi.fn(),
+  checkInAttendance: vi.fn(),
+  checkOutAttendance: vi.fn(),
   createAttendanceRecord: mocks.createAttendanceRecord,
   createAttendanceShift: vi.fn(),
+  createHoliday: vi.fn(),
   createShiftAssignment: mocks.createShiftAssignment,
   fetchAttendanceCorrections: mocks.fetchAttendanceCorrections,
   fetchAttendanceOverview: mocks.fetchAttendanceOverview,
   fetchAttendanceRecords: mocks.fetchAttendanceRecords,
   fetchAttendanceReport: mocks.fetchAttendanceReport,
   fetchAttendanceShifts: mocks.fetchAttendanceShifts,
+  fetchHolidays: vi.fn().mockResolvedValue({ data: [] }),
   fetchShiftAssignments: mocks.fetchShiftAssignments,
   requestAttendanceCorrection: vi.fn(),
   reviewAttendanceCorrection: vi.fn(),

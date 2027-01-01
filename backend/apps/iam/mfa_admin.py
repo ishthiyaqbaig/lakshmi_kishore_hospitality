@@ -10,7 +10,8 @@ from rest_framework.views import APIView
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import api_error
 from apps.common.responses import api_success
-from .models import MfaDevice, MfaLoginChallenge, PermissionAction, User, UserSession
+
+from .models import MfaDevice, MfaLoginChallenge, PermissionAction, UserSession
 from .permissions import PortalPermission
 from .services import scoped_iam_users
 

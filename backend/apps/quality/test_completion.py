@@ -1,13 +1,12 @@
 """Feature-completion regression source. Execution deferred until acceptance."""
-from datetime import datetime
-from unittest.mock import Mock
 from django.test import SimpleTestCase, TestCase
-from rest_framework.exceptions import ValidationError
-from .tests import _setup_qlt_env
-from .test_canonical_fixture import CanonicalQualityFixtureTests
-from .models import IncidentStatus, QualityStatusHistory
+
+from .models import IncidentStatus
 from .operations import field_contract
 from .serializers import QualityIncidentCreateSerializer
+from .test_canonical_fixture import CanonicalQualityFixtureTests
+from .tests import _setup_qlt_env
+
 
 class QualityOperationContractTests(SimpleTestCase):
     def test_serializer_metadata_preserves_required_fields_and_severity_choices(self):

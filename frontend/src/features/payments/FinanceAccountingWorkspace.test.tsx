@@ -90,6 +90,8 @@ function mockRecords(
   ],
 ) {
   api.request.mockImplementation(async (path: string) => {
+    if (path === "/finance/reports/tax/")
+      return success({ reason: "Tax approval required", tax_total: null });
     if (path.includes("/attachments/"))
       return success([
         {
@@ -193,6 +195,7 @@ function mockRecords(
     if (path.startsWith("/finance/reports/cash-flow/"))
       return success({
         net_movement: "0.00",
+        completeness_reasons: ["policy pending"],
         complete: false,
         accounts: [],
       });
@@ -242,8 +245,8 @@ describe("FinanceAccountingWorkspace", () => {
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Exact component key")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Source system"), { target: { value: "FR-INV" } });
-    expect(screen.getByLabelText("Active")).toBeDisabled();
-    expect(screen.getByLabelText("Active")).not.toBeChecked();
+    expect(screen.getByLabelText("Active with a released mapping policy")).toBeDisabled();
+    expect(screen.getByLabelText("Active with a released mapping policy")).not.toBeChecked();
     expect(api.request).not.toHaveBeenCalledWith("/finance/inventory-review/?page=1");
     expect(screen.getByLabelText("Debit account")).toBeInTheDocument();
     expect(screen.getByLabelText("Credit account")).toBeInTheDocument();
@@ -265,12 +268,47 @@ describe("FinanceAccountingWorkspace", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cash Flow" }));
     expect(
       await screen.findByText(
-        /Cash accounts and opening balances are not included/,
+        "policy pending",
       ),
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(api.request).toHaveBeenCalledWith("/finance/reports/cash-flow/"),
     );
+  });
+
+  it("keeps the audit action filter across server pages", async () => {
+    api.request.mockImplementation(async (path: string) => {
+      if (!path.startsWith("/finance/audit-history/")) return success([]);
+      const page = new URL(path, "http://localhost").searchParams.get("page");
+      const response = success([{id: page, event_time: "2026-12-12", resource_id: "record-" + page,
+        action:"finance.adjustment.posted", resource_type: "FinanceFinancialAdjustment"}]);
+      if (response.meta.pagination) response.meta.pagination.total_pages = 2;
+      return response;
+    });
+    render(<FinanceAccountingWorkspace initialSection="Finance Audit History" permissions={[
+      {module_code:"FR-FIN",resource_code:"report",action:"view"},
+    ]} />);
+    await screen.findByText("record-1");
+    fireEvent.change(screen.getByLabelText("Exact audit action"),{target:{value:"finance.adjustment.posted"}});
+    fireEvent.click(screen.getByText("Filter audit history"));
+    fireEvent.click(await screen.findByRole("button",{name:"Next"}));
+    await screen.findByText("record-2");
+    expect(api.request).toHaveBeenCalledWith(expect.stringContaining("page=2&action=finance.adjustment.posted"));
+  });
+
+  it("refreshes the journal queue after another user submits a payment", async () => {
+    render(<AuthContext.Provider value={auth()}>
+      <FinanceAccountingWorkspace permissions={[
+        {module_code: "FR-FIN", resource_code: "journal_entry", action: "view"},
+        {module_code: "FR-FIN", resource_code: "expense_draft", action: "view"},
+      ]} />
+    </AuthContext.Provider>);
+    await screen.findByText("J-1");
+    fireEvent.click(screen.getByRole("button", {name: "Expense Drafts"}));
+    mockRecords([{...submitted, entry_number: "FE-NEW"}]);
+    fireEvent.click(screen.getByRole("button", {name: "Journals"}));
+    expect(await screen.findByText("FE-NEW")).toBeInTheDocument();
+    expect(screen.queryByText("J-1")).toBeNull();
   });
 
   it("prevents the journal maker from seeing approval or rejection actions", async () => {
@@ -330,7 +368,7 @@ describe("FinanceAccountingWorkspace", () => {
       await screen.findByRole("button", { name: "Accounts Receivable" }),
     );
     expect(
-      await screen.findByRole("heading", { name: "Receivables" }),
+      (await screen.findAllByRole("heading", { name: "Receivables" }))[0],
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(api.request).toHaveBeenCalledWith(
@@ -345,15 +383,20 @@ describe("FinanceAccountingWorkspace", () => {
       await screen.findByRole("button", { name: "Accounts Payable" }),
     );
     expect(
-      await screen.findByRole("heading", {
+      (await screen.findAllByRole("heading", {
         name: "Payables and supplier invoices",
-      }),
+      }))[0],
     ).toBeInTheDocument();
     await waitFor(() =>
       expect(api.request).toHaveBeenCalledWith(
         expect.stringContaining("/finance/subledger/ap/invoices/"),
       ),
     );
+    for (const path of ["ar/accounts/", "ap/suppliers/", "ap/procurement-handoffs/"]) {
+      expect(api.request).not.toHaveBeenCalledWith(
+        expect.stringContaining("/finance/subledger/" + path),
+      );
+    }
   });
 
   it("exposes independent review actions to an authorized different user", async () => {
@@ -457,6 +500,47 @@ describe("FinanceAccountingWorkspace", () => {
         "No posted revenue or expense activity for these filters.",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("reports missing tax policy without displaying zero tax", async () => {
+    render(<FinanceAccountingWorkspace permissions={[
+      {module_code:"FR-FIN",resource_code:"report",action:"view"},
+    ]}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Tax Reporting"}));
+    expect(await screen.findByText("Tax approval required")).toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"Finance Policies"})).toBeNull();
+  });
+
+  it("shows the review record without granting release to a reader", async () => {
+    api.request.mockResolvedValue(success([{id:"req", action:"nominate", status:"approved", applied:false}]));
+    render(<FinanceAccountingWorkspace permissions={[
+      {module_code:"FR-FIN",resource_code:"expense_approval_authority",action:"view"},
+    ]}/>);
+    expect(await screen.findByText(/nominate · approved/i)).toBeInTheDocument();
+    expect(screen.queryByText("Apply approved change")).toBeNull();
+    expect(screen.queryByText("Nominate approver")).toBeNull();
+  });
+
+  it("opens the voucher queue and sends the reviewer's reason without posting", async () => {
+    api.request.mockImplementation(async (path: string) =>
+      success(path === "/finance/vouchers/" ? [{ id: "v1", status: "submitted" }] : []),
+    );
+    render(<FinanceAccountingWorkspace permissions={[
+      { module_code: "FR-FIN", resource_code: "voucher", action: "view" },
+      { module_code: "FR-FIN", resource_code: "voucher_approval", action: "reject" },
+    ]} />);
+    const reject = await screen.findByRole("button", { name: "Reject" });
+    expect(reject).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Rejection reason"), {
+      target: { value: "  Missing receipt  " },
+    });
+    fireEvent.click(reject);
+    await waitFor(() => expect(api.request).toHaveBeenCalledWith(
+      "/finance/vouchers/v1/reject/",
+      { method: "POST", body: JSON.stringify({ reason: "Missing receipt" }) },
+    ));
+    expect(api.request.mock.calls.some(([path]) => path.includes("/post/"))).toBe(false);
   });
 
   it("does not list implemented bank and cost-centre workspaces as unavailable", async () => {

@@ -1,3 +1,4 @@
+import { PayerClearance } from "../billing/PayerClearance";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { Card } from "@/components/ui/card";
@@ -160,6 +161,11 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
           { key: "effective_to", label: "Effective to", type: "date" }, { key: "is_active", label: "Active", type: "checkbox", submitFalse: true },
         ],
       },
+      rowActions: [
+        { label: "Activate scheme", endpointSuffix: "activate/", permissionResource: "scheme_rule", permissionAction: "configure", confirmation: "Activate this hospital-local scheme configuration?", fields: [{ key: "reason", label: "Activation reason" }] },
+        { label: "Suspend scheme", endpointSuffix: "suspend/", permissionResource: "scheme_rule", permissionAction: "configure", confirmation: "Suspend this hospital-local scheme configuration?", fields: [{ key: "reason", label: "Suspension reason" }] },
+        { label: "Retire scheme", endpointSuffix: "retire/", permissionResource: "scheme_rule", permissionAction: "configure", confirmation: "Retire this hospital-local scheme configuration?", fields: [{ key: "reason", label: "Retirement reason" }] },
+      ],
     },
     {
       title: "Treatment packages", pagination: true, permissionResource: "package", endpoint: "/government-schemes/packages/?page_size=50",
@@ -187,6 +193,16 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
           { key: "is_active", label: "Active", type: "checkbox", submitFalse: true },
         ],
       },
+      rowActions: [{
+        label: "Edit package", endpointSuffix: "", method: "PATCH", permissionResource: "package", permissionAction: "configure",
+        confirmation: "Update this hospital-configured treatment package?",
+        fields: [
+          { key: "package_name_en", label: "Package name" },
+          { key: "approved_package_rate", label: "Approved package rate", type: "number" },
+          { key: "default_copay_amount", label: "Default contribution amount", type: "number" },
+          { key: "is_active", label: "Active", type: "checkbox", submitFalse: true },
+        ],
+      }],
     },
     {
       title: "Beneficiary registrations and local evidence review", pagination: true, permissionResource: "beneficiary",
@@ -213,17 +229,31 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
           { key: "external_reference", label: "Observed external reference (if present)" }, { key: "remarks", label: "Evidence notes", type: "textarea" },
         ],
       },
-      rowActions: [{
-        label: "Record local eligibility evidence review", endpointSuffix: "review/", idempotencyHeader: "Idempotency-Key",
-        permissionResource: "beneficiary", permissionAction: "approve",
-        confirmation: "Record a hospital reviewer’s evidence assessment. This cannot confirm government eligibility; external verification remains unavailable.",
-        fields: [
-          { key: "verification_status", label: "Local evidence status", type: "select", required: true, options: [
-            { value: "documented_unverified", label: "Documented, unverified" }, { value: "manual_card_sighted", label: "Physical card/document sighted locally" }, { value: "rejected", label: "Rejected by local review" },
-          ] },
-          { key: "review_notes", label: "Reviewer notes", type: "textarea", required: true },
-        ],
-      }],
+      rowActions: [
+        {
+          label: "Correct beneficiary details", endpointSuffix: "", method: "PATCH",
+          permissionResource: "beneficiary", permissionAction: "update",
+          confirmation: "Update documented beneficiary fields? This creates an audit record and does not verify government eligibility.",
+          fields: [
+            { key: "family_card_number", label: "Family card number" },
+            { key: "household_head_name", label: "Household head name" },
+            { key: "valid_from", label: "Validity start", type: "date" },
+            { key: "valid_to", label: "Validity end", type: "date" },
+            { key: "remarks", label: "Correction notes", type: "textarea" },
+          ],
+        },
+        {
+          label: "Record local eligibility evidence review", endpointSuffix: "review/", idempotencyHeader: "Idempotency-Key",
+          permissionResource: "beneficiary", permissionAction: "approve",
+          confirmation: "Record a hospital reviewer’s evidence assessment. This cannot confirm government eligibility; external verification remains unavailable.",
+          fields: [
+            { key: "verification_status", label: "Local evidence status", type: "select", required: true, options: [
+              { value: "documented_unverified", label: "Documented, unverified" }, { value: "manual_card_sighted", label: "Physical card/document sighted locally" }, { value: "rejected", label: "Rejected by local review" },
+            ] },
+            { key: "review_notes", label: "Reviewer notes", type: "textarea", required: true },
+          ],
+        },
+      ],
     },
     {
       title: "Authorization requests and local decisions", pagination: true, permissionResource: "authorization",
@@ -257,6 +287,10 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
           { key: "approved_amount", label: "Amount supported by approved package", type: "number" },
           { key: "govt_auth_reference", label: "Observed external reference (optional; not verified by this system)" },
           { key: "decision_notes", label: "Decision notes", type: "textarea" },
+        ] },
+        { label: "Correct and resubmit", endpointSuffix: "resubmit/", permissionResource: "authorization", permissionAction: "update", confirmation: "Correct and resubmit this local authorization request?", fields: [
+          { key: "requested_amount", label: "Updated requested amount", type: "number" },
+          { key: "clinical_justification", label: "Updated clinical justification", type: "textarea", required: true },
         ] },
       ],
     },
@@ -326,6 +360,44 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
         { key: "total_patient_contribution_collected", label: "Contribution collected" }, { key: "settlement_amount_semantics", label: "Settlement meaning" },
       ],
     },
+    {
+      title: "External portal request log (GOV-023)", pagination: true, permissionResource: "beneficiary",
+      endpoint: "/government-schemes/external-requests/?page_size=50",
+      queryFields: [{ key: "status", label: "Status filter", type: "select", options: [
+        { value: "pending_interface", label: "Pending interface" },
+        { value: "failed_unavailable", label: "Failed (portal unavailable)" },
+        { value: "reconciled", label: "Locally reconciled" },
+      ] }],
+      queryActionLabel: "Filter external requests",
+      columns: [
+        { key: "patient_uhid", label: "Patient UHID" }, { key: "request_type", label: "Request type" },
+        { key: "status", label: "Status" }, { key: "attempt_count", label: "Attempts" },
+        { key: "last_error_code", label: "Last error" }, { key: "external_reference_id", label: "External reference" },
+      ],
+      rowActions: [{
+        label: "Reconcile locally", endpointSuffix: "reconcile/", permissionResource: "beneficiary", permissionAction: "approve",
+        confirmation: "Record local reconciliation notes for this external attempt. This does not confirm external government eligibility.",
+        fields: [
+          { key: "external_reference_id", label: "Observed external reference" },
+          { key: "reconciliation_notes", label: "Reconciliation notes", type: "textarea", required: true },
+        ],
+      }],
+    },
+    {
+      title: "Scheme financial transactions & settlements (GOV-025)", permissionResource: "claim",
+      endpoint: "/government-schemes/financial-transactions/",
+      queryFields: [{ key: "scheme_info_id", label: "Scheme ID filter (UUID)" }, { key: "status", label: "Claim status filter" }],
+      queryActionLabel: "Load scheme financial transactions",
+      columns: [
+        { key: "claim_number", label: "Claim" }, { key: "scheme_code", label: "Scheme" },
+        { key: "patient_uhid", label: "Patient UHID" }, { key: "invoice_number", label: "Invoice" },
+        { key: "claim_status", label: "Claim status" }, { key: "claimed_amount", label: "Claimed" },
+        { key: "approved_amount", label: "Approved" }, { key: "patient_contribution_collected", label: "Contribution collected" },
+        { key: "settled_amount", label: "Settled" }, { key: "outstanding_receivable", label: "Outstanding receivable" },
+        { key: "settlement_reference", label: "Settlement ref" }, { key: "finance_posting_status", label: "Finance posting" },
+        { key: "reconciliation_exception", label: "Exception / status" },
+      ],
+    },
   ],
   PRO: [
     { title: "Suppliers", permissionResource: "suppliers", endpoint: "/procurement/suppliers/?page_size=50", columns: [{ key: "supplier_code", label: "Supplier" }, { key: "name", label: "Name" }, { key: "status", label: "Status" }] },
@@ -346,8 +418,11 @@ const RESOURCES: Record<ModuleCode, readonly ResourceConfig[]> = {
     { title: "Consultation history", permissionResource: "session", endpoint: "/telemedicine/history/?page_size=50", columns: [{ key: "consultation_number", label: "Consultation" }, { key: "patient_name", label: "Patient" }, { key: "doctor_registration_number", label: "Doctor registration" }, { key: "ended_at", label: "Completed" }] },
   ],
   RUR: [
-    { title: "Health camps", permissionResource: "camp", endpoint: "/rural/camps/?page_size=50", columns: [{ key: "camp_number", label: "Camp" }, { key: "title_en", label: "Title" }, { key: "village_or_locality", label: "Village/locality" }, { key: "scheduled_date", label: "Date" }, { key: "status", label: "Status" }], create: { title: "Schedule a health camp", endpoint: "/rural/camps/", permissionResource: "camp", note: "Camp creation is a live operational record. The API checks department and lead-user authorization.", fields: [{ key: "department_id", label: "Department ID (UUID)", required: true }, { key: "title_en", label: "Camp title", required: true }, { key: "village_or_locality", label: "Village or locality", required: true }, { key: "district", label: "District", required: true }, { key: "scheduled_date", label: "Date", type: "date", required: true }] } },
-    { title: "Referrals", permissionResource: "referral", endpoint: "/rural/referrals/?page_size=50", columns: [{ key: "referral_number", label: "Referral" }, { key: "patient_name", label: "Patient" }, { key: "target_department_name", label: "Referred to" }, { key: "status", label: "Status" }] },
+    { title: "Health camps", permissionResource: "camp", endpoint: "/rural/camps/?page_size=50", columns: [{ key: "camp_number", label: "Camp" }, { key: "title_en", label: "Title" }, { key: "village_or_locality", label: "Village/locality" }, { key: "scheduled_date", label: "Date" }, { key: "status", label: "Status" }], create: { title: "Schedule a health camp", endpoint: "/rural/camps/", permissionResource: "camp", note: "Camp creation is a live operational record. The API checks department and lead-user authorization.", fields: [{ key: "department_id", label: "Department ID (UUID)", required: true }, { key: "title_en", label: "Camp title", required: true }, { key: "village_or_locality", label: "Village or locality", required: true }, { key: "district", label: "District", required: true }, { key: "scheduled_date", label: "Date", type: "date", required: true }] }, rowActions: [
+      { label: "Enroll existing patient", endpointSuffix: "enroll/", idempotencyHeader: "Idempotency-Key", permissionResource: "camp", permissionAction: "create", confirmation: "Enroll this canonical hospital Patient in the selected camp. The backend enforces hospital, department and duplicate-registration rules.", fields: [{ key: "patient_id", label: "Existing Patient", required: true }, { key: "chief_complaint", label: "Screening complaint", type: "textarea" }] },
+      { label: "Update camp status", method: "PATCH", endpointSuffix: "", permissionResource: "camp", permissionAction: "update", confirmation: "Update this camp using the authorized FR-RUR status endpoint.", fields: [{ key: "status", label: "Camp status", type: "select", required: true, options: [{ value: "active", label: "Active" }, { value: "completed", label: "Completed" }, { value: "cancelled", label: "Cancelled" }] }, { key: "notes", label: "Operational notes", type: "textarea" }] },
+    ] },
+    { title: "Referrals", permissionResource: "referral", endpoint: "/rural/referrals/?page_size=50", columns: [{ key: "referral_number", label: "Referral" }, { key: "patient_name", label: "Patient" }, { key: "target_department_name", label: "Referred to" }, { key: "status", label: "Status" }], rowActions: [{ label: "Update referral status", method: "PATCH", endpointSuffix: "", permissionResource: "referral", permissionAction: "update", confirmation: "Record the referral's hospital arrival or outcome. The backend validates referral ownership and department scope.", fields: [{ key: "status", label: "Referral status", type: "select", required: true, options: [{ value: "pending_arrival", label: "Pending hospital arrival" }, { value: "arrived_checked_in", label: "Arrived and checked in" }, { value: "completed", label: "Care completed" }, { value: "lost_to_followup", label: "Lost to follow-up" }, { value: "cancelled", label: "Cancelled" }] }, { key: "outcome_notes", label: "Outcome notes", type: "textarea" }] }] },
     { title: "Concessions", permissionResource: "concession_tag", endpoint: "/rural/concessions/?page_size=50", columns: [{ key: "tag_number", label: "Reference" }, { key: "patient_name", label: "Patient" }, { key: "concession_category", label: "Category" }, { key: "verification_status", label: "Review" }] },
   ],
   MRD: [
@@ -716,6 +791,7 @@ export function OperationalModuleWorkspace({
 
   return (
     <Card className="space-y-4">
+      {(moduleCode as string) === "FR-GOV" && <PayerClearance module="government-schemes"/>}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-lg font-semibold">{activeResource?.title}</h3>

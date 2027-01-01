@@ -1,4 +1,4 @@
-import { apiRequest } from "@/lib/api/client";
+import { apiRequest, apiRequestLive } from "@/lib/api/client";
 import { isMockMode } from "@/services/mock/provider";
 
 export interface PatientPortalProfile {
@@ -29,6 +29,7 @@ export interface PatientPortalProfile {
 export interface PatientPortalAppointment {
   id: string;
   appointment_number: string;
+  doctor_id: string;
   appointment_date: string;
   start_at: string;
   end_at: string;
@@ -43,6 +44,26 @@ export interface PatientPortalAppointment {
   department_name: string;
   doctor_name: string;
   consultation_room_label: string;
+}
+
+export interface MyFirstVisitVerification {
+  id: string;
+  appointment_id: string;
+  appointment_number: string;
+  state: "requested" | "verified" | "rejected";
+  account_owner_confirmed: boolean;
+  account_owner_confirmed_at: string | null;
+}
+
+export async function listMyFirstVisitVerifications() {
+  return apiRequest<MyFirstVisitVerification[]>("/patients/first-visit-verifications/mine/");
+}
+
+export async function confirmMyFirstVisitAccountOwnership(verificationId: string) {
+  return apiRequest<MyFirstVisitVerification>(
+    `/patients/first-visit-verifications/${encodeURIComponent(verificationId)}/confirm-account-ownership/`,
+    { method: "POST", body: JSON.stringify({}) },
+  );
 }
 
 export interface PatientPortalDoctorOption {
@@ -73,6 +94,188 @@ export interface PatientPortalAvailability {
   date_ist: string;
   timezone: string;
   slots: PatientPortalAvailabilitySlot[];
+}
+
+export interface PatientEnrollmentStatus {
+  status: "linked" | "restricted" | "unlinked";
+  access_class: "clinical" | "restricted";
+  clinical_linked: boolean;
+  verified: boolean;
+  grant_active: boolean;
+}
+
+export interface RestrictedPatientDepartment {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface RestrictedPatientDoctor {
+  id: string;
+  display_name: string;
+  department_id: string;
+  department_name: string;
+  specialization_name: string | null;
+}
+
+export interface RestrictedPatientAppointment {
+  id: string;
+  appointment_number: string;
+  doctor_id: string;
+  doctor_name: string;
+  department_name: string;
+  appointment_date: string;
+  start_at: string;
+  end_at: string;
+  status: string;
+  remarks: string;
+  created_at: string;
+  approved_at: string | null;
+}
+
+export interface RestrictedPatientAppointmentCreated {
+  id: string;
+  appointment_number: string;
+  status: string;
+}
+
+export interface PatientPortalRescheduleRequest {
+  id: string;
+  request_number: string;
+  appointment: string;
+  appointment_number: string;
+  patient: string | null;
+  portal_user_id: string | null;
+  requested_doctor: string | null;
+  requested_department: string | null;
+  requested_department_name: string | null;
+  requested_start_at: string;
+  requested_end_at: string;
+  reason: string;
+  status: "pending" | "approved" | "rejected";
+  requested_at: string;
+  decided_at: string | null;
+  decision_remarks: string;
+}
+
+export type RestrictedPatientAvailability = PatientPortalAvailability;
+
+export async function getPatientEnrollmentStatus(): Promise<PatientEnrollmentStatus> {
+  const response = await apiRequestLive<PatientEnrollmentStatus>(
+    "/auth/patient/enrollment-status/",
+  );
+  return response.data;
+}
+
+async function listRestrictedPatientItems<T>(path: string): Promise<PaginatedResult<T>> {
+  const response = await apiRequestLive<T[]>(path);
+  const pagination = response.meta?.pagination as { count?: unknown } | null;
+  return {
+    items: response.data ?? [],
+    totalCount: typeof pagination?.count === "number" ? pagination.count : (response.data?.length ?? 0),
+  };
+}
+
+export function listRestrictedPatientDepartments() {
+  return listRestrictedPatientItems<RestrictedPatientDepartment>(
+    "/appointments/patient/departments/",
+  );
+}
+
+export function listRestrictedPatientDoctors(departmentId?: string) {
+  const query = departmentId ? `?department_id=${encodeURIComponent(departmentId)}` : "";
+  return listRestrictedPatientItems<RestrictedPatientDoctor>(
+    `/appointments/patient/doctors/${query}`,
+  );
+}
+
+export async function getRestrictedPatientAvailability(
+  doctorId: string,
+  dateIst: string,
+  departmentId: string,
+): Promise<RestrictedPatientAvailability> {
+  const query = new URLSearchParams({
+    doctor_id: doctorId,
+    date: dateIst,
+    department_id: departmentId,
+  });
+  const response = await apiRequestLive<RestrictedPatientAvailability>(
+    `/appointments/patient/availability/?${query.toString()}`,
+  );
+  return response.data;
+}
+
+export async function requestRestrictedPatientAppointment(
+  payload: {
+    doctor_id: string;
+    department_id: string;
+    start_at: string;
+    end_at?: string;
+    visit_type?: "new" | "follow_up" | "urgent";
+    remarks?: string;
+    service_code?: string;
+  },
+  idempotencyKey: string,
+): Promise<RestrictedPatientAppointmentCreated> {
+  const response = await apiRequestLive<RestrictedPatientAppointmentCreated>(
+    "/appointments/patient/requests/",
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    },
+  );
+  return response.data;
+}
+
+export function listRestrictedPatientAppointmentStatus() {
+  return listRestrictedPatientItems<RestrictedPatientAppointment>(
+    "/appointments/patient/requests/status/",
+  );
+}
+
+export function listRestrictedPatientRescheduleRequests() {
+  return listRestrictedPatientItems<PatientPortalRescheduleRequest>(
+    "/appointments/patient/reschedule-requests/",
+  );
+}
+
+export async function cancelRestrictedPatientAppointment(
+  appointmentId: string,
+  reason: string,
+  idempotencyKey: string,
+): Promise<RestrictedPatientAppointment> {
+  const response = await apiRequestLive<RestrictedPatientAppointment>(
+    `/appointments/patient/requests/${encodeURIComponent(appointmentId)}/cancel/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ reason }),
+    },
+  );
+  return response.data;
+}
+
+export async function requestRestrictedPatientReschedule(
+  appointmentId: string,
+  payload: {
+    new_doctor_id?: string;
+    new_department_id?: string;
+    new_start_at: string;
+    new_end_at?: string;
+    reason: string;
+  },
+  idempotencyKey: string,
+): Promise<PatientPortalRescheduleRequest> {
+  const response = await apiRequestLive<PatientPortalRescheduleRequest>(
+    `/appointments/patient/requests/${encodeURIComponent(appointmentId)}/reschedule/`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+    },
+  );
+  return response.data;
 }
 
 export interface PatientPortalQueueToken {
@@ -691,6 +894,43 @@ export async function cancelPatientPortalAppointment(
     },
   );
   return res.data;
+}
+
+export function listPatientPortalRescheduleRequests(
+  page = 1,
+  patientContextId?: string,
+) {
+  return listPaginated<PatientPortalRescheduleRequest>(
+    "/patient/reschedule-requests/",
+    page,
+    patientContextId,
+  );
+}
+
+export async function requestPatientPortalReschedule(
+  appointmentId: string,
+  payload: {
+    new_doctor_id?: string;
+    new_department_id?: string;
+    new_start_at: string;
+    new_end_at?: string;
+    reason: string;
+  },
+  idempotencyKey: string,
+  patientContextId?: string,
+): Promise<PatientPortalRescheduleRequest> {
+  const response = await apiRequest<PatientPortalRescheduleRequest>(
+    `/patient/appointments/${encodeURIComponent(appointmentId)}/reschedule/`,
+    {
+      method: "POST",
+      headers: {
+        "Idempotency-Key": idempotencyKey,
+        ...(patientContextId ? { "X-Patient-Context": patientContextId } : {}),
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return response.data;
 }
 
 export function createPatientAppointmentIdempotencyKey(action: string): string {

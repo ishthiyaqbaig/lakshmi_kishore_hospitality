@@ -1,5 +1,5 @@
 from django.conf import settings
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
@@ -11,6 +11,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.views import APIView
 
+from apps.administration.models import HospitalProfile
 from apps.audit.models import AuditEvent, AuditOutcome
 from apps.common.audit import record_audit_event
 from apps.common.exceptions import api_error
@@ -28,10 +29,11 @@ from .models import (
     BreakGlassEligibility,
     BreakGlassEvent,
     BreakGlassPolicy,
+    IdentityType,
+    PatientEnrollmentChallenge,
     Permission,
     PermissionAction,
     Role,
-    RolePermission,
     ScopeType,
     User,
     UserRole,
@@ -39,7 +41,7 @@ from .models import (
     Workspace,
     WorkspaceGrant,
 )
-from .permissions import PortalPermission
+from .permissions import PortalPermission, check_portal_permission
 from .serializers import (
     AdminWorkspaceCatalogSerializer,
     AdminWorkspaceGrantSummarySerializer,
@@ -61,6 +63,15 @@ from .serializers import (
     PasswordResetRequestSerializer,
     PasswordResetVerifyResponseSerializer,
     PasswordResetVerifySerializer,
+    PatientEnrollmentCompleteResponseSerializer,
+    PatientEnrollmentCompleteSerializer,
+    PatientEnrollmentOtpRequestSerializer,
+    PatientEnrollmentOtpResendSerializer,
+    PatientEnrollmentOtpResponseSerializer,
+    PatientEnrollmentOtpVerifiedResponseSerializer,
+    PatientEnrollmentOtpVerifySerializer,
+    PatientPortalActivationResponseSerializer,
+    PatientPortalActivationSerializer,
     PermissionCatalogSerializer,
     PortalSummarySerializer,
     RoleCatalogSerializer,
@@ -75,14 +86,16 @@ from .serializers import (
     WorkspaceGrantSummarySerializer,
     WorkspaceSelectSerializer,
 )
-from .services import scoped_iam_users
 from .services import (
     BreakGlassDisabled,
     BreakGlassEligibilityRequired,
     BreakGlassError,
     LoginError,
     PasswordRecoveryError,
+    PatientEnrollmentError,
+    PatientEnrollmentUnavailable,
     activate_break_glass,
+    activate_patient_portal_account,
     active_grants_for_user,
     admin_revoke_user_role,
     admin_revoke_user_session,
@@ -93,18 +106,35 @@ from .services import (
     authenticate_unified_login,
     break_glass_enabled,
     confirm_password_recovery,
+    create_unlinked_patient_portal_account,
     end_break_glass,
     has_scoped_permission,
     logout_session,
     request_password_recovery,
+    request_patient_enrollment_otp,
+    resend_patient_enrollment_otp,
+    scoped_iam_users,
     select_workspace_grant,
     verify_password_recovery,
+    verify_patient_enrollment_challenge,
 )
+
+
+def _configured_patient_enrollment_hospital():
+    """Use the deployment's configured tenant; never accept one from a client."""
+    code = str(getattr(settings, "NEXTCARE_HOSPITAL_CODE", "")).strip()
+    if not code:
+        return None
+    return HospitalProfile.objects.filter(hospital_code=code, is_active=True).first()
 
 
 def _effective_permissions_for_grant(grant):
     """Return only permission bindings effective for the selected grant scope."""
     if grant is None:
+        return []
+    if grant.access_class == "restricted":
+        # Account-scoped operations use explicit endpoint contracts, never the
+        # R-14 clinical RolePermission catalogue.
         return []
     from .role_policy import grant_bindings
     bindings = grant_bindings(grant)
@@ -339,6 +369,52 @@ class UnifiedLoginView(APIView):
 
 
 @method_decorator(csrf_protect, name="dispatch")
+class PatientPortalActivationView(APIView):
+    """Consume a one-time Reception credential and let the patient choose a password."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    @extend_schema(
+        summary="Activate a verified Patient Portal account",
+        request=PatientPortalActivationSerializer,
+        responses={200: PatientPortalActivationResponseSerializer, 400: dict, 503: dict},
+        tags=["Auth"],
+    )
+    def post(self, request):
+        serializer = PatientPortalActivationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            user = activate_patient_portal_account(
+                activation_credential=serializer.validated_data["activation_credential"],
+                password=serializer.validated_data["password"],
+                request=request,
+            )
+        except PatientEnrollmentUnavailable:
+            return api_error(
+                code="PATIENT_ENROLLMENT_POLICY_UNAVAILABLE",
+                message="Patient account activation is unavailable under the current policy.",
+                status_code=503,
+                request=request,
+                retryable=False,
+            )
+        except PatientEnrollmentError as exc:
+            return api_error(
+                code="PATIENT_PORTAL_ACTIVATION_REJECTED",
+                message=str(exc),
+                status_code=400,
+                request=request,
+                retryable=False,
+            )
+        return api_success(
+            PatientPortalActivationResponseSerializer(
+                {"activated": True, "username": user.username}
+            ).data,
+            request=request,
+        )
+
+
+@method_decorator(csrf_protect, name="dispatch")
 class PasswordResetRequestView(APIView):
     """Start reset without leaking whether the requested account exists."""
 
@@ -507,7 +583,7 @@ class BreakGlassActiveView(APIView):
         if grant is None:
             return api_error(code="BREAK_GLASS_ACCESS_FORBIDDEN", message="An active authorized workspace grant is required.", status_code=403, request=request)
         if grant.workspace.slug == "doctor" and grant.user_role.role.code == "R-03":
-            from .services import has_scoped_permission, break_glass_governance_approved
+            from .services import has_scoped_permission
             eligible = BreakGlassEligibility.objects.filter(user_role=grant.user_role, revoked_at__isnull=True).exists()
             permitted = has_scoped_permission(request.user, grant, module_code="FR-IAM", resource_code="break_glass",
                 action=PermissionAction.ADMINISTER, department_id=grant.user_role.department_id)
@@ -864,6 +940,15 @@ class MeView(APIView):
             active_grant = (
                 active_grants_for_user(request.user).filter(id=active_grant_id).first()
             )
+        if request.user.identity_type == IdentityType.PATIENT:
+            active_grant = check_portal_permission(
+                request,
+                allowed_workspaces=("patient",),
+                allowed_role_codes=("R-14",),
+                restricted_patient_operation="account_profile.view",
+                audit_module_code="FR-IAM",
+                audit_resource_type="PatientAccountProfile",
+            )
         return api_success(
             {
                 "id": str(request.user.id),
@@ -919,6 +1004,222 @@ class MeView(APIView):
         )
 
 
+class PatientEnrollmentOtpRequestView(APIView):
+    """Submit a random OTP to the configured tenant's phone enrollment flow."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    @method_decorator(csrf_protect)
+    @extend_schema(
+        summary="Request a Patient Portal enrollment OTP",
+        request=PatientEnrollmentOtpRequestSerializer,
+        responses={202: PatientEnrollmentOtpResponseSerializer, 400: dict},
+        tags=["Auth"],
+    )
+    def post(self, request):
+        serializer = PatientEnrollmentOtpRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        challenge_id = request_patient_enrollment_otp(
+            request,
+            identifier=serializer.validated_data["phone"],
+            hospital=_configured_patient_enrollment_hospital(),
+        )
+        return api_success(
+            {
+                "challenge_id": challenge_id,
+                "accepted": True,
+                "message": "If enrollment is eligible and delivery is available, a code will be sent.",
+            },
+            request=request,
+            status=202,
+        )
+
+
+class PatientEnrollmentOtpResendView(APIView):
+    """Resend without disclosing whether a phone or challenge is eligible."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    @method_decorator(csrf_protect)
+    @extend_schema(
+        summary="Resend a Patient Portal enrollment OTP",
+        request=PatientEnrollmentOtpResendSerializer,
+        responses={202: PatientEnrollmentOtpResponseSerializer, 400: dict},
+        tags=["Auth"],
+    )
+    def post(self, request):
+        serializer = PatientEnrollmentOtpResendSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        accepted = resend_patient_enrollment_otp(
+            request,
+            challenge_id=serializer.validated_data["challenge_id"],
+            identifier=serializer.validated_data["phone"],
+            hospital=_configured_patient_enrollment_hospital(),
+        )
+        return api_success(
+            {
+                "challenge_id": serializer.validated_data["challenge_id"],
+                "accepted": accepted,
+                "message": "If the request is eligible and delivery is available, a code will be sent.",
+            },
+            request=request,
+            status=202,
+        )
+
+
+class PatientEnrollmentOtpVerifyView(APIView):
+    """Verify the phone challenge without creating an IAM or clinical account."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    @method_decorator(csrf_protect)
+    @extend_schema(
+        summary="Verify a Patient Portal enrollment OTP",
+        request=PatientEnrollmentOtpVerifySerializer,
+        responses={200: PatientEnrollmentOtpVerifiedResponseSerializer, 400: dict},
+        tags=["Auth"],
+    )
+    def post(self, request):
+        serializer = PatientEnrollmentOtpVerifySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            verify_patient_enrollment_challenge(
+                challenge_id=serializer.validated_data["challenge_id"],
+                identifier=serializer.validated_data["phone"],
+                otp=serializer.validated_data["otp"],
+                hospital=_configured_patient_enrollment_hospital(),
+                request=request,
+            )
+        except PatientEnrollmentError:
+            return api_error(
+                code="PATIENT_ENROLLMENT_INVALID",
+                message="The enrollment code is invalid or expired.",
+                status_code=400,
+                request=request,
+            )
+        return api_success(
+            {
+                "challenge_id": serializer.validated_data["challenge_id"],
+                "verified": True,
+            },
+            request=request,
+        )
+
+
+class PatientEnrollmentCompleteView(APIView):
+    """Complete phone verification and restricted IAM grant provisioning."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    @method_decorator(csrf_protect)
+    @extend_schema(
+        summary="Complete Patient Portal account enrollment",
+        request=PatientEnrollmentCompleteSerializer,
+        responses={201: PatientEnrollmentCompleteResponseSerializer, 400: dict, 503: dict},
+        tags=["Auth"],
+    )
+    def post(self, request):
+        serializer = PatientEnrollmentCompleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+        hospital = _configured_patient_enrollment_hospital()
+        if hospital is None:
+            return api_error(
+                code="PATIENT_ENROLLMENT_UNAVAILABLE",
+                message="Patient account enrollment is temporarily unavailable.",
+                status_code=503,
+                request=request,
+            )
+        try:
+            user = create_unlinked_patient_portal_account(
+                challenge_id=values["challenge_id"],
+                identifier=values["phone"],
+                otp=values["otp"],
+                first_name=values["first_name"],
+                last_name=values.get("last_name", ""),
+                password=values["password"],
+                hospital=hospital,
+                request=request,
+            )
+        except PatientEnrollmentUnavailable:
+            return api_error(
+                code="PATIENT_ENROLLMENT_UNAVAILABLE",
+                message="Patient account enrollment is temporarily unavailable.",
+                status_code=503,
+                request=request,
+            )
+        except PatientEnrollmentError:
+            return api_error(
+                code="PATIENT_ENROLLMENT_INVALID",
+                message="The enrollment request could not be completed.",
+                status_code=400,
+                request=request,
+            )
+        return api_success(
+            {
+                "user_id": user.id,
+                "username": user.username,
+                "enrollment_status": "restricted",
+                "workspace_slug": "patient",
+            },
+            request=request,
+            status=201,
+        )
+
+
+class PatientEnrollmentStatusView(APIView):
+    """Return only the authenticated patient's own enrollment/link state."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary="Get the authenticated patient's enrollment and portal-link status",
+        responses={200: dict, 401: dict, 403: dict},
+        tags=["Auth"],
+    )
+    def get(self, request):
+        from apps.patients.models import Patient
+
+        grant = check_portal_permission(
+            request,
+            allowed_workspaces=("patient",),
+            allowed_role_codes=("R-14",),
+            restricted_patient_operation="enrollment_status.view",
+            audit_module_code="FR-IAM",
+            audit_resource_type="PatientEnrollmentStatus",
+        )
+        linked = Patient.objects.filter(portal_user_id=request.user.id).exists()
+        challenge = PatientEnrollmentChallenge.objects.filter(
+            enrolled_user=request.user,
+            **({"hospital_id": grant.hospital_id} if grant.access_class == "restricted" else {}),
+        ).order_by("-created_at").first()
+        status = "linked" if linked else "restricted" if grant.access_class == "restricted" else "unlinked"
+        record_audit_event(
+            request=request,
+            actor_user=request.user,
+            actor_role_code=grant.user_role.role.code,
+            action="iam.patient_enrollment_status_viewed",
+            module_code="FR-IAM",
+            resource_type="PatientEnrollmentStatus",
+            resource_id=request.user.id,
+            outcome=AuditOutcome.SUCCESS,
+        )
+        return api_success(
+            {
+                "status": status,
+                "access_class": grant.access_class,
+                "clinical_linked": linked,
+                "verified": bool(challenge and challenge.verified_at),
+                "grant_active": grant.revoked_at is None,
+            },
+            request=request,
+        )
+
+
 class WorkspaceListView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -929,6 +1230,12 @@ class WorkspaceListView(APIView):
     )
     def get(self, request):
         grants = active_grants_for_user(request.user)
+        if request.user.identity_type == IdentityType.PATIENT:
+            active_session = getattr(request, "auth", None)
+            active_id = getattr(active_session, "active_grant_id", None)
+            current_grant = grants.filter(id=active_id).first() if active_id else None
+            if current_grant and current_grant.access_class == "restricted":
+                grants = grants.filter(id=current_grant.id)
         data = [
             {
                 "grant_id": str(g.id),
@@ -939,6 +1246,8 @@ class WorkspaceListView(APIView):
                 "department_id": (
                     str(g.user_role.department_id) if g.user_role.department_id else None
                 ),
+                "hospital_id": str(g.hospital_id) if g.hospital_id else None,
+                "access_class": g.access_class,
             }
             for g in grants
         ]
@@ -972,6 +1281,8 @@ class WorkspaceSelectView(APIView):
                     if grant.user_role.department_id
                     else None
                 ),
+                "hospital_id": str(grant.hospital_id) if grant.hospital_id else None,
+                "access_class": grant.access_class,
             },
             request=request,
         )
@@ -1222,9 +1533,9 @@ class UserActivityView(IAMAccessAdminAPIView):
     """Redacted activity for a scoped account. Cross-module access requires audit permission."""
 
     def get(self, request, user_id):
+        from apps.administration.services import active_hospital_for_grant
         from apps.audit.models import AuditEvent
         from apps.audit.serializers import AuditEventReadSerializer
-        from apps.administration.services import active_hospital_for_grant
         from apps.iam.services import has_scoped_permission
 
         target = get_object_or_404(scoped_iam_users(request.active_grant), id=user_id)

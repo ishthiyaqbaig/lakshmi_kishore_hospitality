@@ -1085,24 +1085,24 @@ def test_b4_cd02_strict_authorization_and_permission_action_denials():
     assert doc1.post(f"/api/v1/opd/encounters/{enc_id}/complete/", data={}, format="json").status_code == 403
     RolePermission.objects.get_or_create(role=r03, permission=upd_perm, scope_type=ScopeType.DEPARTMENT)
 
-    # Revoked / expired grant -> 403
+    # Revoked / expired grant invalidates the session (401).
     fx["doc1_grant"].revoked_at = timezone.now() - timedelta(seconds=5)
     fx["doc1_grant"].save(update_fields=["revoked_at"])
-    assert doc1.get("/api/v1/opd/worklist/").status_code == 403
-    assert doc1.post(f"/api/v1/opd/encounters/{enc_id}/start/", data={}, format="json").status_code == 403
+    assert doc1.get("/api/v1/opd/worklist/").status_code == 401
+    assert doc1.post(f"/api/v1/opd/encounters/{enc_id}/start/", data={}, format="json").status_code == 401
     fx["doc1_grant"].revoked_at = None
     fx["doc1_grant"].valid_from = timezone.now() - timedelta(hours=2)
     fx["doc1_grant"].valid_until = timezone.now() - timedelta(seconds=5)
     fx["doc1_grant"].save(update_fields=["revoked_at", "valid_from", "valid_until"])
-    assert doc1.post(f"/api/v1/opd/encounters/{enc_id}/start/", data={}, format="json").status_code == 403
+    assert doc1.post(f"/api/v1/opd/encounters/{enc_id}/start/", data={}, format="json").status_code == 401
     fx["doc1_grant"].valid_until = None
     fx["doc1_grant"].save(update_fields=["valid_until"])
 
-    # Inactive UserRole -> 403; Doctor closing future booking still allowed to consult own encounter -> 200
+    # Inactive UserRole -> 401; Doctor closing future booking still allowed to consult own encounter -> 200
     fx["doc1_grant"].user_role.is_active = False
     fx["doc1_grant"].user_role.save(update_fields=["is_active"])
-    assert doc1.get("/api/v1/opd/worklist/").status_code == 403
-    assert doc1.post(f"/api/v1/opd/encounters/{enc_id}/start/", data={}, format="json").status_code == 403
+    assert doc1.get("/api/v1/opd/worklist/").status_code == 401
+    assert doc1.post(f"/api/v1/opd/encounters/{enc_id}/start/", data={}, format="json").status_code == 401
     fx["doc1_grant"].user_role.is_active = True
     fx["doc1_grant"].user_role.save(update_fields=["is_active"])
 

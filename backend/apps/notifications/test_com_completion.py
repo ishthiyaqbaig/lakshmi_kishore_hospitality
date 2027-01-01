@@ -5,8 +5,15 @@ from uuid import uuid4
 import pytest
 from django.test import override_settings
 
-from .adapters import EmailAdapter, FailClosedExternalChannelAdapter, get_external_channel_adapter
-from .com_services import _attempt_external_delivery, _is_suppressed_by_preference, _validate_in_app_template_definition
+from .adapters import (
+    FailClosedExternalChannelAdapter,
+    get_external_channel_adapter,
+)
+from .com_services import (
+    _attempt_external_delivery,
+    _is_suppressed_by_preference,
+    _validate_in_app_template_definition,
+)
 from .models import DeliveryStatus, NotificationPreference
 
 
@@ -42,8 +49,8 @@ def test_template_rejects_attribute_expressions():
 
 @pytest.mark.django_db
 def test_template_versions_and_preview_are_scoped():
-    from .test_fr_com import _setup_com_env
     from .models import NotificationTemplateVersion
+    from .test_fr_com import _setup_com_env
     fx = _setup_com_env()
     client = fx["admin_client"]
     payload = {"template_code": "TEST_COM_HISTORY", "event_type": "apt.confirmed", "language": "en",
@@ -65,9 +72,9 @@ def test_template_versions_and_preview_are_scoped():
 
 @pytest.mark.django_db
 def test_worker_records_attempt_and_does_not_claim_delivery():
-    from .test_fr_com import _setup_com_env
     from .models import CommunicationDispatch
     from .tasks import process_pending_deliveries
+    from .test_fr_com import _setup_com_env
     fx = _setup_com_env()
     NotificationPreference.objects.update_or_create(user=fx["pat_user"], defaults={"email_opt_in": True})
     row = CommunicationDispatch.objects.create(dispatch_number="TEST-WORKER-1", hospital=fx["hospital"],
@@ -87,10 +94,11 @@ def test_worker_records_attempt_and_does_not_claim_delivery():
 
 @pytest.mark.django_db
 def test_announcement_draft_publish_withdraw_and_audit():
-    from .test_fr_com import _setup_com_env, _grant_perm
-    from apps.iam.models import Role, PermissionAction
     from apps.audit.models import AuditEvent
+    from apps.iam.models import PermissionAction, Role
+
     from .models import HospitalAnnouncement
+    from .test_fr_com import _grant_perm, _setup_com_env
     fx = _setup_com_env()
     _grant_perm(Role.objects.get(code="R-01"), "FR-COM", "announcement", PermissionAction.UPDATE)
     client = fx["admin_client"]
@@ -112,10 +120,15 @@ def test_announcement_draft_publish_withdraw_and_audit():
 @pytest.mark.django_db
 @override_settings(NEXTCARE_COM_GATEWAYS={"sms": {"callback_secret": "diagnostic-secret", "provider": "test-gateway"}})
 def test_signed_receipt_rejects_forgery_and_is_idempotent():
-    import hashlib, hmac, json, time
+    import hashlib
+    import hmac
+    import json
+    import time
+
     from rest_framework.test import APIClient
-    from .test_fr_com import _setup_com_env
+
     from .models import CommunicationDispatch
+    from .test_fr_com import _setup_com_env
     fx = _setup_com_env()
     row = CommunicationDispatch.objects.create(dispatch_number="TEST-RECEIPT-1", hospital=fx["hospital"],
         dedup_key="test-receipt", event_type="apt.confirmed", event_key="test-receipt",
@@ -140,10 +153,12 @@ def test_signed_receipt_rejects_forgery_and_is_idempotent():
 @pytest.mark.django_db
 def test_scheduled_delivery_waits_until_due():
     from datetime import timedelta
+
     from django.utils import timezone
-    from .test_fr_com import _setup_com_env
+
     from .models import CommunicationDispatch
     from .tasks import process_pending_deliveries
+    from .test_fr_com import _setup_com_env
     fx = _setup_com_env()
     NotificationPreference.objects.update_or_create(user=fx["pat_user"], defaults={"email_opt_in": True})
     row = CommunicationDispatch.objects.create(dispatch_number="TEST-SCHEDULED-1", hospital=fx["hospital"],
@@ -165,9 +180,10 @@ def test_scheduled_delivery_waits_until_due():
 
 @pytest.mark.django_db
 def test_scoped_reporting_and_export_are_audited():
-    from .test_fr_com import _setup_com_env, _grant_perm
-    from apps.iam.models import Role, PermissionAction
     from apps.audit.models import AuditEvent
+    from apps.iam.models import PermissionAction, Role
+
+    from .test_fr_com import _grant_perm, _setup_com_env
     fx = _setup_com_env()
     client = fx["admin_client"]
     denied = client.post("/api/v1/notifications/reports/export/", {}, format="json")
@@ -184,9 +200,9 @@ def test_scoped_reporting_and_export_are_audited():
 
 @pytest.mark.django_db
 def test_in_app_language_template_is_pinned_on_replay():
-    from .test_fr_com import _setup_com_env
-    from .models import NotificationTemplate, CommunicationDispatch
+    from .models import CommunicationDispatch, NotificationTemplate
     from .services import create_notifications_for_users
+    from .test_fr_com import _setup_com_env
     fx = _setup_com_env()
     user = fx["pat_user"]
     NotificationPreference.objects.update_or_create(user=user, defaults={"preferred_language": "te"})
@@ -208,11 +224,13 @@ def test_in_app_language_template_is_pinned_on_replay():
 
 @pytest.mark.django_db
 def test_revoked_grant_cannot_access_communication():
-    from rest_framework.exceptions import PermissionDenied
-    from .test_fr_com import _setup_com_env
-    from .com_services import resolve_com_actor_context
-    from apps.iam.models import WorkspaceGrant, PermissionAction
     from django.utils import timezone
+    from rest_framework.exceptions import PermissionDenied
+
+    from apps.iam.models import PermissionAction, WorkspaceGrant
+
+    from .com_services import resolve_com_actor_context
+    from .test_fr_com import _setup_com_env
     fx = _setup_com_env()
     user = fx["admin_user"]
     grant = WorkspaceGrant.objects.filter(user_role__user=user, revoked_at__isnull=True).first()

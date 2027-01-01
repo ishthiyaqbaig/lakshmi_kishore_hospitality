@@ -303,6 +303,7 @@ class Command(BaseCommand):
             ("FR-IAM", "roles", PermissionAction.CONFIGURE),
             ("FR-IAM", "permissions", PermissionAction.VIEW),
             ("FR-IAM", "users", PermissionAction.ADMINISTER_ACCESS),
+            ("FR-IAM", "patient_portal_account", PermissionAction.CREATE),
             ("FR-PAT", "patient", PermissionAction.CREATE),
             ("FR-PAT", "patient", PermissionAction.VIEW),
             ("FR-PAT", "patient", PermissionAction.UPDATE),
@@ -629,6 +630,10 @@ class Command(BaseCommand):
             ("FR-COM", "announcement", PermissionAction.VIEW),
             ("FR-COM", "announcement", PermissionAction.CREATE),
             ("FR-COM", "report", PermissionAction.VIEW),
+            ("FR-QLT", "measurement", PermissionAction.VIEW),
+            ("FR-QLT", "measurement", PermissionAction.CREATE),
+            ("FR-QLT", "measurement", PermissionAction.CONFIGURE),
+            ("FR-QLT", "measurement", PermissionAction.APPROVE),
             ("FR-QLT", "category", PermissionAction.VIEW),
             ("FR-QLT", "category", PermissionAction.CONFIGURE),
             ("FR-QLT", "grievance", PermissionAction.VIEW),
@@ -1084,6 +1089,11 @@ class Command(BaseCommand):
             (
                 "R-05",
                 ("FR-PAT", "patient", PermissionAction.UPDATE),
+                ScopeType.HOSPITAL,
+            ),
+            (
+                "R-05",
+                ("FR-IAM", "patient_portal_account", PermissionAction.CREATE),
                 ScopeType.HOSPITAL,
             ),
             (

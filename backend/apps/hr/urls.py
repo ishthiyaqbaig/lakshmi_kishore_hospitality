@@ -9,8 +9,11 @@ from .views import (
     EmployeeDocumentDownloadView,
     EmployeeDocumentListUploadView,
     EmployeeEmergencyContactListCreateView,
+    EmployeeExportCsvView,
+    EmployeeLeaveApproveView,
     EmployeeLeaveRecordListCreateView,
     EmployeeLeaveRecordPatchView,
+    EmployeeLeaveRejectView,
     EmployeeLifecycleListCreateView,
     EmployeeListCreateView,
     EmployeePerformanceListCreateView,
@@ -40,6 +43,7 @@ urlpatterns = [
         name="hr-employment-types",
     ),
     path("employees/", EmployeeListCreateView.as_view(), name="hr-employees"),
+    path("employees/export.csv", EmployeeExportCsvView.as_view(), name="hr-employees-export-csv"),
     path("employees/<uuid:pk>/", EmployeeDetailPatchView.as_view(), name="hr-employee-detail"),
     path(
         "employees/<uuid:employee_id>/lifecycle/",
@@ -85,6 +89,16 @@ urlpatterns = [
         "leave-records/<uuid:pk>/",
         EmployeeLeaveRecordPatchView.as_view(),
         name="hr-leave-record-detail",
+    ),
+    path(
+        "leave-records/<uuid:pk>/approve/",
+        EmployeeLeaveApproveView.as_view(),
+        name="hr-leave-record-approve",
+    ),
+    path(
+        "leave-records/<uuid:pk>/reject/",
+        EmployeeLeaveRejectView.as_view(),
+        name="hr-leave-record-reject",
     ),
     path(
         "employees/<uuid:employee_id>/training/",

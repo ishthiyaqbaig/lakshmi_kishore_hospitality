@@ -427,10 +427,17 @@ describe("TelemedicineWorkspace", () => {
     expect(apiClient.apiRequestLive).toHaveBeenCalledWith("/telemedicine/consents/?patient_id=patient-1&page_size=100");
   });
 
-  it("loads completed Doctor history through the assigned-session API", async () => {
+  it("loads completed and cancelled Doctor history through assigned-session API and excludes active consultations", async () => {
     vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
       if (path === "/telemedicine/sessions/?status=completed&page_size=100")
-        return envelope([{ ...consultation, status: "completed" }]) as never;
+        return envelope([
+          { ...consultation, id: "c-done", consultation_number: "TEL-DONE", status: "completed", ended_at: "2026-12-29T10:30:00Z" },
+        ]) as never;
+      if (path === "/telemedicine/sessions/?status=cancelled&page_size=100")
+        return envelope([
+          { ...consultation, id: "c-canc", consultation_number: "TEL-CANC", status: "cancelled", appointment_start_at: "2026-12-29T11:00:00Z" },
+          { ...consultation, id: "c-actv", consultation_number: "TEL-ACTV", status: "in_session" },
+        ]) as never;
       if (path.startsWith("/telemedicine/sessions/?")) return envelope([]) as never;
       return envelope([]) as never;
     });
@@ -442,9 +449,16 @@ describe("TelemedicineWorkspace", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Telemedicine history" }));
-    expect(await screen.findByText("TEL-001")).toBeInTheDocument();
+    expect(await screen.findByText("TEL-DONE")).toBeInTheDocument();
+    expect(screen.getByText("TEL-CANC")).toBeInTheDocument();
+    expect(screen.getByText("completed")).toBeInTheDocument();
+    expect(screen.getByText("cancelled")).toBeInTheDocument();
+    expect(screen.queryByText("TEL-ACTV")).not.toBeInTheDocument();
     expect(apiClient.apiRequestLive).toHaveBeenCalledWith(
       "/telemedicine/sessions/?status=completed&page_size=100",
+    );
+    expect(apiClient.apiRequestLive).toHaveBeenCalledWith(
+      "/telemedicine/sessions/?status=cancelled&page_size=100",
     );
     expect(apiClient.apiRequestLive).not.toHaveBeenCalledWith(
       "/telemedicine/history/?page_size=100",
@@ -587,13 +601,16 @@ describe("TelemedicineWorkspace", () => {
     );
 
     await screen.findByRole("option", { name: /Synthetic Patient/ });
-    // Staff History without selected patient calls completed sessions list cleanly (avoids 400)
+    // Staff History without selected patient queries completed + cancelled sessions (avoids 400 on /history/)
     fireEvent.click(screen.getByRole("button", { name: "Telemedicine history" }));
-    await waitFor(() =>
+    await waitFor(() => {
       expect(apiClient.apiRequestLive).toHaveBeenCalledWith(
         "/telemedicine/sessions/?status=completed&page_size=100",
-      ),
-    );
+      );
+      expect(apiClient.apiRequestLive).toHaveBeenCalledWith(
+        "/telemedicine/sessions/?status=cancelled&page_size=100",
+      );
+    });
     fireEvent.click(screen.getByRole("button", { name: "Availability & booking" }));
     fireEvent.change(screen.getByLabelText("Patient"), { target: { value: "patient-1" } });
 
@@ -762,5 +779,111 @@ describe("TelemedicineWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ongoing" }));
     expect(screen.getByText("TEL-LIVE")).toBeInTheDocument();
     expect(screen.queryByText("TEL-DONE")).not.toBeInTheDocument();
+  });
+
+  it("shows completed and cancelled Patient and Reception patient-specific history while disabling actions on cancelled consultations", async () => {
+    const cancelledConsultation = {
+      ...consultation,
+      id: "c-canc-1",
+      consultation_number: "TEL-CANC-1",
+      status: "cancelled",
+    };
+    const completedConsultation = {
+      ...consultation,
+      id: "c-done-1",
+      consultation_number: "TEL-DONE-1",
+      status: "completed",
+      ended_at: "2026-12-29T12:00:00Z",
+    };
+    const activeConsultation = {
+      ...consultation,
+      id: "c-conf-1",
+      consultation_number: "TEL-CONF-1",
+      status: "confirmed",
+    };
+
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path === "/patient/doctors/?page_size=100") return envelope([doctor]) as never;
+      if (path === "/telemedicine/history/?page_size=100")
+        return envelope([completedConsultation, cancelledConsultation, activeConsultation]) as never;
+      if (path === `/telemedicine/sessions/${cancelledConsultation.id}/`)
+        return envelope(cancelledConsultation) as never;
+      if (path.startsWith("/telemedicine/sessions/?"))
+        return envelope([cancelledConsultation]) as never;
+      return envelope([]) as never;
+    });
+
+    const { unmount } = render(
+      <TelemedicineWorkspace
+        roleCode="R-14"
+        language="en"
+        effectivePermissions={[permission("booking", "create"), permission("session", "view")]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Telemedicine history" }));
+    expect(await screen.findByText("TEL-DONE-1")).toBeInTheDocument();
+    expect(screen.getByText("TEL-CANC-1")).toBeInTheDocument();
+    expect(screen.queryByText("TEL-CONF-1")).not.toBeInTheDocument();
+    expect(apiClient.apiRequestLive).toHaveBeenCalledWith("/telemedicine/history/?page_size=100");
+    unmount();
+
+    // Reception patient-specific history preserves /telemedicine/history/?patient_id=... and terminal filtering
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path === "/patients/?page_size=100")
+        return envelope([{ id: "patient-1", uhid: "UHID-1", full_name: "Synthetic Patient" }]) as never;
+      if (path === "/appointments/doctors/?available_only=true&page_size=100")
+        return envelope([doctor]) as never;
+      if (path === "/telemedicine/history/?patient_id=patient-1&page_size=100")
+        return envelope([completedConsultation, cancelledConsultation, activeConsultation]) as never;
+      return envelope([]) as never;
+    });
+    const recRender = render(
+      <TelemedicineWorkspace
+        roleCode="R-05"
+        language="en"
+        effectivePermissions={[permission("booking", "view"), permission("booking", "create"), permission("session", "view")]}
+      />,
+    );
+    await screen.findByRole("option", { name: /Synthetic Patient/ });
+    fireEvent.change(screen.getByLabelText("Patient"), { target: { value: "patient-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Telemedicine history" }));
+    expect(await screen.findByText("TEL-DONE-1")).toBeInTheDocument();
+    expect(screen.getByText("TEL-CANC-1")).toBeInTheDocument();
+    expect(screen.queryByText("TEL-CONF-1")).not.toBeInTheDocument();
+    expect(apiClient.apiRequestLive).toHaveBeenCalledWith(
+      "/telemedicine/history/?patient_id=patient-1&page_size=100",
+    );
+    recRender.unmount();
+
+    // Doctor opening a cancelled consultation cannot start, edit clinical fields, or complete it
+    vi.spyOn(apiClient, "apiRequestLive").mockImplementation(async (path) => {
+      if (path === `/telemedicine/sessions/${cancelledConsultation.id}/`)
+        return envelope(cancelledConsultation) as never;
+      if (path.startsWith("/telemedicine/sessions/?"))
+        return envelope([cancelledConsultation]) as never;
+      return envelope([]) as never;
+    });
+    render(
+      <TelemedicineWorkspace
+        roleCode="R-03"
+        language="en"
+        effectivePermissions={[
+          permission("session", "view"),
+          permission("session", "create"),
+          permission("clinical_note", "create"),
+          permission("prescription", "create"),
+          permission("follow_up", "create"),
+          permission("booking", "update"),
+        ]}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /TEL-CANC-1/ }));
+    expect(await screen.findByText("Status: cancelled")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start Telemedicine" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Consultation note")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Follow-up date")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel consultation" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Clinical summary")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Complete consultation" })).toBeDisabled();
   });
 });

@@ -61,6 +61,27 @@ class IdentityStatus(models.TextChoices):
     MERGED = "merged", "Merged"
 
 
+class PatientIdentityVerificationState(models.TextChoices):
+    REQUESTED = "requested", "Requested"
+    VERIFIED = "verified", "Verified"
+    REJECTED = "rejected", "Rejected"
+    REVOKED = "revoked", "Revoked"
+
+
+class FirstVisitVerificationState(models.TextChoices):
+    REQUESTED = "requested", "Requested"
+    VERIFIED = "verified", "Verified"
+    REJECTED = "rejected", "Rejected"
+
+
+class PatientPortalEnrollmentState(models.TextChoices):
+    REQUESTED = "requested", "Requested"
+    ACTIVATION_PENDING = "activation_pending", "Activation Pending"
+    ACTIVE = "active", "Active"
+    DENIED = "denied", "Denied"
+    REVOKED = "revoked", "Revoked"
+
+
 class RegistrationSource(models.TextChoices):
     COUNTER = "counter", "Counter"
     RURAL = "rural", "Rural Outreach"
@@ -263,6 +284,300 @@ class Patient(NonDeletableModelMixin):
 
     def __str__(self) -> str:
         return f"{self.uhid} - {self.full_name or 'Unnamed'}"
+
+
+class PatientIdentityVerificationRequest(NonDeletableModelMixin):
+    """Auditable identity-verification request; policy decides whether it may advance."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    patient = models.ForeignKey(
+        Patient, on_delete=models.PROTECT, related_name="identity_verification_requests"
+    )
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="patient_verification_requests"
+    )
+    state = models.CharField(
+        max_length=16,
+        choices=PatientIdentityVerificationState.choices,
+        default=PatientIdentityVerificationState.REQUESTED,
+        db_index=True,
+    )
+    # Opaque references only. Never place identity documents, OTPs, or credential material here.
+    evidence_references = models.JSONField(default=list, blank=True)
+    idempotency_key_hash = models.CharField(max_length=64)
+    request_fingerprint = models.CharField(max_length=64)
+    decision_idempotency_key_hash = models.CharField(max_length=64, blank=True, default="")
+    decision_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    decision_code = models.CharField(max_length=64, blank=True, default="")
+    policy_version = models.CharField(max_length=80, blank=True, default="")
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="patient_identity_verification_requests",
+    )
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="patient_identity_verification_decisions",
+    )
+    requested_at = models.DateTimeField(default=timezone.now)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "pat_identity_verification_requests"
+        ordering = ["-requested_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "idempotency_key_hash"],
+                name="uq_pat_verify_request_key",
+            ),
+            models.UniqueConstraint(
+                fields=["patient"],
+                condition=Q(state=PatientIdentityVerificationState.REQUESTED),
+                name="uq_pat_verify_pending_patient",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        state=PatientIdentityVerificationState.REQUESTED,
+                        decided_by__isnull=True,
+                        decided_at__isnull=True,
+                        decision_code="",
+                        policy_version="",
+                        decision_idempotency_key_hash="",
+                        decision_fingerprint="",
+                    )
+                    | Q(
+                        state__in=[
+                            PatientIdentityVerificationState.VERIFIED,
+                            PatientIdentityVerificationState.REJECTED,
+                            PatientIdentityVerificationState.REVOKED,
+                        ],
+                        decided_by__isnull=False,
+                        decided_at__isnull=False,
+                        decision_code__gt="",
+                        policy_version__gt="",
+                        decision_idempotency_key_hash__gt="",
+                        decision_fingerprint__gt="",
+                    )
+                ),
+                name="ck_pat_verify_decision_state",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.patient_id and self.hospital_id and self.patient.hospital_id != self.hospital_id:
+            raise ValidationError({"hospital": "Verification hospital must match the patient hospital."})
+        if not isinstance(self.evidence_references, list) or any(
+            not isinstance(reference, str) or not reference.strip()
+            for reference in self.evidence_references
+        ):
+            raise ValidationError({"evidence_references": "Use non-empty opaque reference strings."})
+
+
+class FirstVisitVerificationRequest(NonDeletableModelMixin):
+    """Reception intake for a separately reviewed first-visit identity proof.
+
+    This record never links an IAM account. Account ownership and clinical
+    identity decisions require the configured policy adapter before review.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    appointment = models.ForeignKey(
+        "appointments.Appointment",
+        on_delete=models.PROTECT,
+        related_name="first_visit_verification_requests",
+    )
+    portal_user = models.ForeignKey(
+        "iam.User",
+        on_delete=models.PROTECT,
+        related_name="first_visit_verification_requests",
+    )
+    candidate_patient = models.ForeignKey(
+        Patient,
+        on_delete=models.PROTECT,
+        related_name="first_visit_verification_requests",
+    )
+    hospital = models.ForeignKey(
+        HospitalProfile,
+        on_delete=models.PROTECT,
+        related_name="first_visit_verification_requests",
+    )
+    state = models.CharField(
+        max_length=16,
+        choices=FirstVisitVerificationState.choices,
+        default=FirstVisitVerificationState.REQUESTED,
+        db_index=True,
+    )
+    idempotency_key_hash = models.CharField(max_length=64)
+    request_fingerprint = models.CharField(max_length=64)
+    decision_idempotency_key_hash = models.CharField(max_length=64, blank=True, default="")
+    decision_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    decision_code = models.CharField(max_length=64, blank=True, default="")
+    evidence_references = models.JSONField(default=list, blank=True)
+    policy_version = models.CharField(max_length=80, blank=True, default="")
+    portal_account_owner_confirmed_at = models.DateTimeField(null=True, blank=True)
+    linked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="first_visit_clinical_links_completed",
+    )
+    linked_at = models.DateTimeField(null=True, blank=True)
+    linkage_policy_version = models.CharField(max_length=80, blank=True, default="")
+    linkage_idempotency_key_hash = models.CharField(max_length=64, blank=True, default="")
+    linkage_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="first_visit_verification_requests_initiated",
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="first_visit_verification_requests_reviewed",
+    )
+    requested_at = models.DateTimeField(default=timezone.now)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "pat_first_visit_verification_requests"
+        ordering = ["-requested_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "idempotency_key_hash"],
+                name="uq_pat_first_visit_request_key",
+            ),
+            models.UniqueConstraint(
+                fields=["appointment"],
+                condition=Q(state=FirstVisitVerificationState.REQUESTED),
+                name="uq_pat_first_visit_open_appt",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        state=FirstVisitVerificationState.REQUESTED,
+                        reviewed_by__isnull=True,
+                        reviewed_at__isnull=True,
+                        decision_code="",
+                        policy_version="",
+                        decision_idempotency_key_hash="",
+                        decision_fingerprint="",
+                    )
+                    | Q(
+                        state__in=[
+                            FirstVisitVerificationState.VERIFIED,
+                            FirstVisitVerificationState.REJECTED,
+                        ],
+                        reviewed_by__isnull=False,
+                        reviewed_at__isnull=False,
+                        decision_code__gt="",
+                        policy_version__gt="",
+                        decision_idempotency_key_hash__gt="",
+                        decision_fingerprint__gt="",
+                    )
+                ),
+                name="ck_pat_first_visit_review_state",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        linked_by__isnull=True,
+                        linked_at__isnull=True,
+                        linkage_policy_version="",
+                        linkage_idempotency_key_hash="",
+                        linkage_fingerprint="",
+                    )
+                    | Q(
+                        state=FirstVisitVerificationState.VERIFIED,
+                        linked_by__isnull=False,
+                        linked_at__isnull=False,
+                        linkage_policy_version__gt="",
+                        linkage_idempotency_key_hash__gt="",
+                        linkage_fingerprint__gt="",
+                    )
+                ),
+                name="ck_pat_first_visit_link_state",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.hospital_id and self.candidate_patient_id and self.candidate_patient.hospital_id != self.hospital_id:
+            raise ValidationError({"candidate_patient": "Patient must belong to the request hospital."})
+        if self.hospital_id and self.appointment_id and self.appointment.department.hospital_id != self.hospital_id:
+            raise ValidationError({"appointment": "Appointment must belong to the request hospital."})
+        if self.appointment_id and self.portal_user_id and self.appointment.portal_user_id != self.portal_user_id:
+            raise ValidationError({"portal_user": "Portal account must be the appointment's original account."})
+
+
+class PatientPortalEnrollmentRequest(NonDeletableModelMixin):
+    """Patient Portal enrollment state without provisioning or linking an IAM account."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    patient = models.ForeignKey(
+        Patient, on_delete=models.PROTECT, related_name="portal_enrollment_requests"
+    )
+    hospital = models.ForeignKey(
+        HospitalProfile, on_delete=models.PROTECT, related_name="patient_portal_enrollment_requests"
+    )
+    state = models.CharField(
+        max_length=24,
+        choices=PatientPortalEnrollmentState.choices,
+        default=PatientPortalEnrollmentState.REQUESTED,
+        db_index=True,
+    )
+    idempotency_key_hash = models.CharField(max_length=64)
+    request_fingerprint = models.CharField(max_length=64)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="patient_portal_enrollment_requests",
+    )
+    requested_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "pat_portal_enrollment_requests"
+        ordering = ["-requested_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["hospital", "idempotency_key_hash"],
+                name="uq_pat_enrollment_request_key",
+            ),
+            models.UniqueConstraint(
+                fields=["patient"],
+                condition=Q(
+                    state__in=[
+                        PatientPortalEnrollmentState.REQUESTED,
+                        PatientPortalEnrollmentState.ACTIVATION_PENDING,
+                        PatientPortalEnrollmentState.ACTIVE,
+                    ]
+                ),
+                name="uq_pat_enrollment_open_patient",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.patient_id and self.hospital_id and self.patient.hospital_id != self.hospital_id:
+            raise ValidationError({"hospital": "Enrollment hospital must match the patient hospital."})
+        if self.patient_id and (
+            self.patient.identity_status == IdentityStatus.MERGED
+            or self.patient.merged_into_patient_id is not None
+        ):
+            raise ValidationError({"patient": "Merged patient records cannot be enrolled."})
 
 
 class PatientIdentifier(NonDeletableModelMixin):
@@ -650,7 +965,16 @@ class PatientAppointmentRescheduleRequest(NonDeletableModelMixin):
     patient = models.ForeignKey(
         Patient,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="appointment_reschedule_requests",
+    )
+    portal_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="pre_registration_appointment_reschedule_requests",
     )
     requested_doctor = models.ForeignKey(
         "appointments.DoctorProfile",
@@ -697,6 +1021,11 @@ class PatientAppointmentRescheduleRequest(NonDeletableModelMixin):
         db_table = "patient_appointment_reschedule_requests"
         ordering = ["-requested_at", "-created_at"]
         constraints = [
+            models.CheckConstraint(
+                condition=Q(patient__isnull=False, portal_user__isnull=True)
+                | Q(patient__isnull=True, portal_user__isnull=False),
+                name="ck_pat_apt_resched_exactly_one_owner",
+            ),
             models.UniqueConstraint(
                 fields=["appointment"],
                 condition=Q(status=RescheduleRequestStatus.PENDING),
@@ -711,6 +1040,19 @@ class PatientAppointmentRescheduleRequest(NonDeletableModelMixin):
                 name="ck_pat_apt_resched_reason_nonblank",
             ),
         ]
+
+    def clean(self):
+        super().clean()
+        if bool(self.patient_id) == bool(self.portal_user_id):
+            raise ValidationError("Exactly one Patient or pre-registration Portal account is required.")
+        if self.appointment_id:
+            if self.patient_id is not None and self.appointment.patient_id != self.patient_id:
+                raise ValidationError({"appointment": "Appointment must belong to the selected Patient."})
+            if self.portal_user_id is not None and (
+                self.appointment.portal_user_id != self.portal_user_id
+                or self.appointment.patient_id is not None
+            ):
+                raise ValidationError({"appointment": "Appointment must belong to the selected pre-registration account."})
 
 
 class PatientPortalFeedback(NonDeletableModelMixin):

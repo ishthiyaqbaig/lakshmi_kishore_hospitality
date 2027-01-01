@@ -7,8 +7,11 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.administration.models import Department, HospitalProfile, ServiceCatalog
-from apps.administration.services import create_tariff, scoped_service_catalog, update_tariff
-from apps.iam.test_security_integration import iam_fixture
+from apps.administration.services import (
+    create_tariff,
+    scoped_service_catalog,
+    update_tariff,
+)
 
 
 @pytest.mark.db

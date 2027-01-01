@@ -158,6 +158,7 @@ describe("canonical application routing", () => {
       history.replaceState({}, "", path);
       authenticatedApi();
       render(<App />);
+      expect(await screen.findByRole("heading", { name: "Login" })).toBeInTheDocument();
       expect(await screen.findByRole("link", { name: /Back to/i })).toBeInTheDocument();
       fireEvent.change(await screen.findByLabelText("Email or username"), { target: { value: "testuser" } });
       fireEvent.change(screen.getByLabelText("Password"), { target: { value: "testpass" } });

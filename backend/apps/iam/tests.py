@@ -1,6 +1,13 @@
-from django.test import SimpleTestCase
+from django.db import IntegrityError
+from django.test import SimpleTestCase, TestCase
 
 from .constants import BASELINE_ROLES, V4_PORTALS
+from .models import PatientEnrollmentChallenge, PatientEnrollmentPurpose
+from .services import (
+    PatientEnrollmentError,
+    create_patient_enrollment_challenge,
+    verify_patient_enrollment_challenge,
+)
 
 
 class IamConstantsTests(SimpleTestCase):
@@ -18,15 +25,6 @@ class IamConstantsTests(SimpleTestCase):
         for portal in V4_PORTALS:
             if portal["audience"] != "public":
                 self.assertTrue(portal["requires_grant"])
-from django.db import IntegrityError
-from django.test import TestCase
-
-from .models import PatientEnrollmentChallenge, PatientEnrollmentPurpose
-from .services import (
-    PatientEnrollmentError,
-    create_patient_enrollment_challenge,
-    verify_patient_enrollment_challenge,
-)
 
 
 class PatientEnrollmentChallengeModelTests(TestCase):

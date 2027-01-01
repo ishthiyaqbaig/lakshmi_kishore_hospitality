@@ -43,7 +43,11 @@ def probe_health(hospital_id=None):
         run("worker", worker)
     if hospital_id:
         try:
-            from apps.notifications.adapters import get_external_channel_adapter, FailClosedExternalChannelAdapter, hospital_channel_enabled
+            from apps.notifications.adapters import (
+                FailClosedExternalChannelAdapter,
+                get_external_channel_adapter,
+                hospital_channel_enabled,
+            )
             for channel in ("email", "sms", "whatsapp"):
                 adapter = get_external_channel_adapter(channel)
                 checks["provider_" + channel] = ("disabled" if not hospital_channel_enabled(hospital_id, channel)
@@ -113,23 +117,54 @@ class SystemConfigurationHistoryView(SystemAccess):
     required_permissions = [("FR-SYS", "audit", PermissionAction.VIEW)]
 
     def get(self, request):
-        rows = AuditEvent.objects.filter(module_code="FR-SYS", action="sys.configuration.changed",
-            resource_type="SystemConfiguration").order_by("-event_time")[:100]
-        return api_success([{"id": str(r.id), "time": r.event_time, "actor_id": r.actor_user_id,
-            "reason": r.reason, "before": r.before_snapshot, "after": r.after_snapshot}
-            for r in rows if (r.after_snapshot or {}).get("key") in CONFIG_KEYS], request=request)
+        from django.utils.dateparse import parse_date
+
+        rows = (
+            AuditEvent.objects.select_related("actor_user")
+            .filter(
+                module_code="FR-SYS",
+                action="sys.configuration.changed",
+                resource_type="SystemConfiguration",
+            )
+            .order_by("-event_time")
+        )
+        key_filter = (request.query_params.get("key") or "").strip()
+        date_from = parse_date((request.query_params.get("date_from") or "").strip())
+        date_to = parse_date((request.query_params.get("date_to") or "").strip())
+        if date_from:
+            rows = rows.filter(event_time__date__gte=date_from)
+        if date_to:
+            rows = rows.filter(event_time__date__lte=date_to)
+        return api_success(
+            [
+                {
+                    "id": str(r.id),
+                    "time": r.event_time,
+                    "actor_id": r.actor_user_id,
+                    "actor_username": r.actor_user.username if r.actor_user_id else None,
+                    "reason": r.reason,
+                    "before": r.before_snapshot,
+                    "after": r.after_snapshot,
+                }
+                for r in rows[:100]
+                if (r.after_snapshot or {}).get("key") in CONFIG_KEYS
+                and (not key_filter or (r.after_snapshot or {}).get("key") == key_filter)
+            ],
+            request=request,
+        )
 
 
 class SystemConfigurationRollbackView(SystemAccess):
     required_permissions = [("FR-SYS", "audit", PermissionAction.CONFIGURE)]
 
     def post(self, request):
-        from django.shortcuts import get_object_or_404
         from uuid import UUID
+
+        from django.shortcuts import get_object_or_404
         try:
             event_id = UUID(str(request.data.get("event_id", "")))
         except (ValueError, TypeError):
-            raise serializers.ValidationError({"event_id": "Use a valid event identifier."})
+            raise serializers.ValidationError({"event_id": "Use a valid event identifier."}) from None
         event = get_object_or_404(AuditEvent, id=event_id, module_code="FR-SYS",
             action="sys.configuration.changed", resource_type="SystemConfiguration")
         previous = event.before_snapshot or {}

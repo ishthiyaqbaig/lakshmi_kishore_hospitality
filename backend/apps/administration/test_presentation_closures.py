@@ -1,7 +1,6 @@
 from datetime import timedelta
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -9,14 +8,15 @@ from django.utils import timezone
 from PIL import Image
 from rest_framework.exceptions import ValidationError
 
-from apps.administration.models import HospitalProfile
-from apps.administration.presentation import resolve_presentation, save_version, validate_text
-from apps.administration.presentation_models import DocumentPresentationVersion
 from apps.administration.closure_models import OperationalClosure
+from apps.administration.models import HospitalProfile
+from apps.administration.presentation import (
+    resolve_presentation,
+    save_version,
+)
 from apps.appointments.services import _resolve_schedule_and_slot_window
 from apps.common.pdf import build_hospital_pdf_document
-from apps.iam.models import Permission, RolePermission, PermissionAction, ScopeType
-from apps.iam.test_security_integration import iam_fixture, iam_admin_client
+from apps.iam.models import Permission, PermissionAction, RolePermission, ScopeType
 
 
 def grant_permission(fixture, module, resource, action):
@@ -83,9 +83,10 @@ def test_operational_closure_blocks_booking_and_is_scoped(iam_fixture, iam_admin
     payload = {"department": str(dept.id), "date": day.isoformat(), "reason": "Synthetic closure", "active": True}
     response = iam_admin_client.post("/api/v1/admin/closures/", payload, format="json")
     assert response.status_code == 201
-    from apps.common.exceptions import NextCareApiError
     from datetime import datetime, time
     from zoneinfo import ZoneInfo
+
+    from apps.common.exceptions import NextCareApiError
     start = datetime.combine(day, time(10), tzinfo=ZoneInfo("Asia/Kolkata"))
     with pytest.raises(NextCareApiError) as exc:
         _resolve_schedule_and_slot_window(doctor=None, department=dept, start_at=start, end_at=None, booking_source="counter")

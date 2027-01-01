@@ -47,7 +47,13 @@ from apps.laboratory.models import (
     LabTestCategory,
 )
 from apps.notifications.models import Notification
-from apps.opd.models import Encounter, EncounterStatus, OpdFollowUpPlan
+from apps.opd.models import (
+    CertificateStatus,
+    Encounter,
+    EncounterStatus,
+    OpdFollowUpPlan,
+    OpdMedicalCertificate,
+)
 from apps.patients.models import (
     ConsentStatus,
     IdentityStatus,
@@ -422,6 +428,101 @@ def test_por_models_non_deletable_constraints_serializers_and_self_profile():
     assert patch_data["district"] == "Hyderabad"
     assert patch_data["pin_code"] == "500032"
     assert "portal_user" not in patch_data
+
+
+@pytest.mark.django_db
+def test_patient_certificate_pdf_requires_issued_status_for_self_and_guardian():
+    env = _setup_por_env()
+    now = timezone.now()
+    encounter = Encounter.objects.create(
+        encounter_number=f"ENC-POR-CERT-{uuid.uuid4().hex[:8].upper()}",
+        patient=env["patient_1"],
+        doctor=env["doc_profile_1"],
+        department=env["opd_dept"],
+        status=EncounterStatus.COMPLETED,
+        created_by=env["doc_user_1"],
+    )
+
+    def create_certificate(patient: Patient, suffix: str) -> OpdMedicalCertificate:
+        return OpdMedicalCertificate.objects.create(
+            certificate_number=f"CERT-POR-{suffix}-{uuid.uuid4().hex[:6].upper()}",
+            encounter=encounter,
+            patient=patient,
+            doctor=env["doc_profile_1"],
+            department=env["opd_dept"],
+            valid_from=timezone.localdate(),
+            clinical_remarks="Synthetic certificate for Portal release test.",
+            doctor_name_snapshot=env["doc_profile_1"].display_name,
+            doctor_registration_snapshot=env["doc_profile_1"].registration_number,
+            department_name_snapshot=env["opd_dept"].name,
+            issued_at=now,
+            created_by=env["doc_user_1"],
+        )
+
+    issued_certificate = create_certificate(env["patient_1"], "OWN")
+    own_pdf = env["pat_client"].get(
+        f"/api/v1/patient/certificates/{issued_certificate.id}/pdf/"
+    )
+    assert own_pdf.status_code == 200
+    assert own_pdf["Content-Type"].startswith("application/pdf")
+    assert own_pdf["Cache-Control"] == "private, no-store"
+    assert own_pdf.content.startswith(b"%PDF-")
+
+    other_patient_certificate = create_certificate(env["patient_2"], "OTHER")
+    cross_patient_pdf = env["pat_client"].get(
+        f"/api/v1/patient/certificates/{other_patient_certificate.id}/pdf/"
+    )
+    assert cross_patient_pdf.status_code == 403
+
+    consent = PatientConsent.objects.create(
+        patient=env["patient_1"],
+        consent_type="clinical_records",
+        consent_status=ConsentStatus.GRANTED,
+        captured_by_id=env["rec_user"].id,
+    )
+    PatientPortalDelegation.objects.create(
+        hospital=env["hospital"],
+        patient=env["patient_1"],
+        guardian_user=env["guardian_user"],
+        relationship=PortalDelegationRelationship.PARENT,
+        verification_status=PortalDelegationVerificationStatus.VERIFIED,
+        status=PortalDelegationStatus.ACTIVE,
+        scope_clinical=True,
+        scope_appointments=False,
+        scope_billing=False,
+        consent_record=consent,
+        verified_by=env["rec_user"],
+        verified_at=now,
+        created_by=env["rec_user"],
+    )
+    guardian_pdf = env["guardian_client"].get(
+        f"/api/v1/patient/certificates/{issued_certificate.id}/pdf/",
+        HTTP_X_PATIENT_CONTEXT=str(env["patient_1"].id),
+    )
+    assert guardian_pdf.status_code == 200
+    assert guardian_pdf["Content-Type"].startswith("application/pdf")
+
+    issued_certificate.status = CertificateStatus.CANCELLED
+    issued_certificate.cancelled_at = timezone.now()
+    issued_certificate.cancel_reason = "Synthetic cancellation for release-gate test."
+    issued_certificate.save(
+        update_fields=["status", "cancelled_at", "cancel_reason", "updated_at"]
+    )
+    cancelled_pdf = env["pat_client"].get(
+        f"/api/v1/patient/certificates/{issued_certificate.id}/pdf/"
+    )
+    assert cancelled_pdf.status_code == 403
+    guardian_cancelled_pdf = env["guardian_client"].get(
+        f"/api/v1/patient/certificates/{issued_certificate.id}/pdf/",
+        HTTP_X_PATIENT_CONTEXT=str(env["patient_1"].id),
+    )
+    assert guardian_cancelled_pdf.status_code == 403
+    denied = AuditEvent.objects.filter(
+        action="fr_por.certificate_pdf_denied",
+        outcome=AuditOutcome.DENIED,
+        reason="certificate_not_issued",
+    )
+    assert denied.count() == 2
 
 
 @pytest.mark.django_db

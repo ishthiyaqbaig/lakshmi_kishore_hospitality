@@ -1896,8 +1896,9 @@ def test_rpt_hospital_resolution_fails_closed_when_unscoped_grant_is_ambiguous()
 
 @pytest.mark.django_db
 def test_regional_report_export_uses_hospital_template_for_pdf_and_xlsx():
-    from apps.administration.presentation_models import DocumentPresentationVersion
     from unittest.mock import patch
+
+    from apps.administration.presentation_models import DocumentPresentationVersion
     from apps.common.regional_pdf import render_regional_pdf
     env = _setup_rpt_env()
     client = env["client_for"](env["fin_user"], env["fin_grant"])
@@ -1916,3 +1917,166 @@ def test_regional_report_export_uses_hospital_template_for_pdf_and_xlsx():
     sheet = load_workbook(BytesIO(xlsx.content)).active
     assert sheet.oddHeader.center.text.startswith("Synthetic ")
     assert sheet.oddFooter.center.text == "Synthetic footer"
+
+
+@pytest.mark.django_db
+def test_rpt_doctor_status_and_ordering_filters_and_validation():
+    env = _setup_rpt_env()
+    fx = env["fx"]
+    hosp = env["hosp"]
+    dept1 = fx["dept1"]
+    dept2 = fx["dept2"]
+    doc1 = fx["doc1"]
+    doc2 = fx["doc2"]
+
+    p1 = Patient.objects.create(
+        hospital=hosp,
+        uhid="UHID-FLT-001",
+        first_name="Asha",
+        last_name="Rao",
+        gender="female",
+        date_of_birth=date(1990, 5, 1),
+        phone="+919900010001",
+    )
+    Appointment.objects.create(
+        department=dept1,
+        doctor=doc1,
+        patient=p1,
+        appointment_date=date(2026, 6, 15),
+        start_time=dt_time(10, 0),
+        end_time=dt_time(10, 15),
+        status=AppointmentStatus.COMPLETED,
+    )
+    Appointment.objects.create(
+        department=dept2,
+        doctor=doc2,
+        patient=p1,
+        appointment_date=date(2026, 6, 15),
+        start_time=dt_time(11, 0),
+        end_time=dt_time(11, 15),
+        status=AppointmentStatus.CANCELLED,
+    )
+
+    c_admin = env["client_for"](env["adm_user"], env["adm_grant"])
+    # RPT-038: doctor_id filters before aggregation
+    r_doc1 = c_admin.get(
+        f"/api/v1/reports/appointments/?date_from=2026-06-15&date_to=2026-06-15&doctor_id={doc1.id}"
+    )
+    assert r_doc1.status_code == 200
+    assert _data(r_doc1)["appointments"]["total"] == 1
+
+    # RPT-039: status filters before aggregation & rejects unsupported values
+    r_st = c_admin.get(
+        "/api/v1/reports/appointments/?date_from=2026-06-15&date_to=2026-06-15&status=completed"
+    )
+    assert r_st.status_code == 200
+    assert _data(r_st)["appointments"]["total"] == 1
+
+    r_bad_st = c_admin.get(
+        "/api/v1/reports/appointments/?date_from=2026-06-15&date_to=2026-06-15&status=not_a_real_status"
+    )
+    assert r_bad_st.status_code == 400
+
+    # RPT-041: allowlisted ordering & rejection of arbitrary ORM traversal
+    r_ord = c_admin.get(
+        "/api/v1/reports/patient-drilldown/?date_from=2026-06-01&date_to=2026-06-30&ordering=uhid"
+    )
+    assert r_ord.status_code == 200
+    r_bad_ord = c_admin.get(
+        "/api/v1/reports/patient-drilldown/?date_from=2026-06-01&date_to=2026-06-30&ordering=hospital__id"
+    )
+    assert r_bad_ord.status_code == 400
+
+    # RPT-038: department-scoped user denied cross-department doctor_id
+    c_dept = env["client_for"](env["nur1_user"], env["nur1_grant"])
+    r_cross_dept = c_dept.get(
+        f"/api/v1/reports/appointments/?date_from=2026-06-15&date_to=2026-06-15&doctor_id={doc2.id}"
+    )
+    assert r_cross_dept.status_code == 403
+
+
+@pytest.mark.django_db
+def test_rpt_expense_lifecycle_and_finance_ledger_reporting():
+    from apps.finance.models import (
+        AccountNormalBalance,
+        AccountType,
+        FinanceAccount,
+        FinanceExpenseDraft,
+        FinanceExpenseDraftStatus,
+        FinancialPeriod,
+        FiscalYear,
+        JournalEntry,
+        JournalEntryStatus,
+        JournalLine,
+    )
+
+    env = _setup_rpt_env()
+    hosp = env["hosp"]
+    c_fin = env["client_for"](env["fin_user"], env["fin_grant"])
+
+    FinanceExpenseDraft.objects.create(
+        hospital=hosp,
+        expense_date=date(2026, 6, 15),
+        payee_name="Synthetic Vendor",
+        description="Draft supplies",
+        amount=Decimal("500.00"),
+        status=FinanceExpenseDraftStatus.DRAFT,
+    )
+
+    fy = FiscalYear.objects.create(
+        hospital=hosp,
+        code="FY26",
+        name="FY 2026",
+        start_date=date(2026, 4, 1),
+        end_date=date(2027, 3, 31),
+    )
+    fp = FinancialPeriod.objects.create(
+        hospital=hosp,
+        fiscal_year=fy,
+        code="2026-06",
+        name="June 2026",
+        start_date=date(2026, 6, 1),
+        end_date=date(2026, 6, 30),
+    )
+    exp_acct = FinanceAccount.objects.create(
+        hospital=hosp,
+        code="5001",
+        name="Medical Supplies Expense",
+        account_type=AccountType.EXPENSE,
+        normal_balance=AccountNormalBalance.DEBIT,
+    )
+    cash_acct = FinanceAccount.objects.create(
+        hospital=hosp,
+        code="1001",
+        name="Cash",
+        account_type=AccountType.ASSET,
+        normal_balance=AccountNormalBalance.DEBIT,
+    )
+    je = JournalEntry.objects.create(
+        hospital=hosp,
+        entry_number="JE-RPT-001",
+        period=fp,
+        entry_date=date(2026, 6, 15),
+        description="Posted expense entry",
+        status=JournalEntryStatus.POSTED,
+        total_debit=Decimal("1200.00"),
+        total_credit=Decimal("1200.00"),
+    )
+    JournalLine.objects.create(entry=je, account=exp_acct, debit=Decimal("1200.00"), credit=Decimal("0.00"))
+    JournalLine.objects.create(entry=je, account=cash_acct, debit=Decimal("0.00"), credit=Decimal("1200.00"))
+
+    r_exp = c_fin.get("/api/v1/reports/finance-expenses/?date_from=2026-06-01&date_to=2026-06-30")
+    assert r_exp.status_code == 200
+    exp_data = _data(r_exp)
+    assert exp_data["expense_drafts"]["is_gl_recognized"] is False
+    assert exp_data["lifecycle_summary"]["draft_or_submitted_count"] == 1
+    assert exp_data["lifecycle_summary"]["gl_recognized_amount_inr"] == "1200.00"
+
+    r_fin = c_fin.get("/api/v1/reports/financial-summary/?date_from=2026-06-01&date_to=2026-06-30")
+    assert r_fin.status_code == 200
+    fin_data = _data(r_fin)
+    tb = fin_data["finance_ledger"]["trial_balance"]
+    assert tb["posted_journal_count"] == 1
+    assert tb["is_balanced"] is True
+    assert tb["posted_debit_total_inr"] == "1200.00"
+    assert fin_data["finance_ledger"]["provisional_statements"]["pnl_status"] == "provisional"

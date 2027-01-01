@@ -25,6 +25,7 @@ const SAMPLE_SUMMARY = {
   village: "Tadepalli",
   district: "Guntur",
   identity_status: "unverified",
+  portal_account_linked: false,
   registered_at: "2026-12-05T10:00:00Z",
 };
 
@@ -177,6 +178,12 @@ describe("PatientDirectoryPanel (P01-B-CP02)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /View \/ Edit/i }));
     expect(await screen.findByDisplayValue("Arjun")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Patient Portal account link status" })).toHaveTextContent(
+      "No IAM account is linked to this Patient record.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Verify Patient identity first" }),
+    ).toBeDisabled();
 
     // Validation blocks blank first name before network call
     fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: "   " } });

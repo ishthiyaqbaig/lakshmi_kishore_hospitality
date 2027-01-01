@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from apps.administration.models import Department
+
 from .models import (
     Appointment,
     BookingSource,
@@ -74,6 +76,69 @@ class PublicDoctorDirectorySerializer(serializers.ModelSerializer):
     class Meta:
         model = DoctorProfile
         fields = ["id", "display_name", "department_name", "specialization_name"]
+
+
+class RestrictedPatientDepartmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Department
+        fields = ["id", "code", "name"]
+
+
+class RestrictedPatientDoctorSerializer(serializers.ModelSerializer):
+    display_name = serializers.CharField(read_only=True)
+    department_id = serializers.UUIDField(read_only=True)
+    department_name = serializers.CharField(source="department.name", read_only=True)
+    specialization_name = serializers.CharField(
+        source="specialization.name", read_only=True, allow_null=True
+    )
+
+    class Meta:
+        model = DoctorProfile
+        fields = ["id", "display_name", "department_id", "department_name", "specialization_name"]
+
+
+class PreRegistrationAppointmentRequestSerializer(serializers.Serializer):
+    """A request deliberately excludes patient, account, and hospital ownership fields."""
+
+    doctor_id = serializers.UUIDField()
+    department_id = serializers.UUIDField()
+    start_at = serializers.DateTimeField()
+    end_at = serializers.DateTimeField(required=False, allow_null=True)
+    visit_type = serializers.ChoiceField(
+        choices=VisitType.choices, required=False, default=VisitType.NEW
+    )
+    remarks = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+    service_code = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")
+
+    def validate_remarks(self, value):
+        return (value or "").strip()
+
+    def validate_service_code(self, value):
+        return (value or "").strip()
+
+    def validate(self, attrs):
+        if hasattr(self.initial_data, "keys"):
+            unsupported = sorted(set(self.initial_data.keys()) - set(self.fields.keys()))
+            if unsupported:
+                raise serializers.ValidationError(
+                    {field: ["This field is not accepted."] for field in unsupported}
+                )
+        return attrs
+
+
+class PreRegistrationAppointmentStatusSerializer(serializers.ModelSerializer):
+    doctor_id = serializers.UUIDField(read_only=True)
+    doctor_name = serializers.CharField(source="doctor.display_name", read_only=True)
+    department_name = serializers.CharField(source="department.name", read_only=True)
+
+    class Meta:
+        model = Appointment
+        fields = [
+              "id", "appointment_number", "doctor_id", "doctor_name", "department_name",
+            "appointment_date", "start_at", "end_at", "status", "remarks",
+            "created_at", "approved_at",
+        ]
+        read_only_fields = fields
 
 
 class EligibleStaffUserSerializer(serializers.Serializer):

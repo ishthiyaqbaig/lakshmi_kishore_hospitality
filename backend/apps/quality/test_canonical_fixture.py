@@ -13,21 +13,21 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from .models import (
+    CapaActionType,
+    CapaStatus,
     GrievanceStatus,
     IncidentDomain,
     IncidentStatus,
     InfectionControlRecord,
     InfectionControlStatus,
     InfectionType,
-    CapaActionType,
-    CapaStatus,
+    QualityCapaAction,
     QualityCategoryConfig,
     QualityDomainType,
     QualityGrievance,
     QualityIncident,
-    QualityCapaAction,
-    QualityStatusHistory,
     QualitySeverity,
+    QualityStatusHistory,
 )
 from .tests import _setup_qlt_env
 
@@ -623,7 +623,7 @@ class CanonicalQualityFixtureTests(TestCase):
         self.assertEqual([row["id"] for row in response.json()["data"]], [str(incident.id)])
 
     def test_analytics_without_resource_permission_excludes_records_and_history(self):
-        from apps.iam.models import RolePermission, PermissionAction
+        from apps.iam.models import PermissionAction, RolePermission
         env, incident = self._priority_env()
         self._history(env, incident, "hidden", at=self._ist(5))
         RolePermission.objects.filter(role=env["admin_grant"].user_role.role,

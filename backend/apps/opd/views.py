@@ -9,7 +9,6 @@ from apps.common.queries import paginate_queryset
 from apps.common.responses import api_success
 from apps.iam.models import PermissionAction
 from apps.iam.permissions import record_permission_department
-from .models import Encounter
 
 from .consultation_services import (
     acknowledge_opd_referral,
@@ -29,6 +28,7 @@ from .consultation_services import (
     list_referral_targets,
     upsert_follow_up_plan,
 )
+from .models import Encounter
 from .pdf import render_consultation_summary_pdf, render_medical_certificate_pdf
 from .permissions import OpdEncounterPortalPermission
 from .serializers import (
@@ -417,6 +417,9 @@ class OpdReferralAcknowledgeView(APIView):
 
 class OpdAdmissionRecommendationCollectionView(APIView):
     """List or create inpatient admission recommendation on an assigned OPD Encounter."""
+
+    def get_permission_department_id(self, request):
+        return record_permission_department(request, Encounter, self.kwargs.get("encounter_id"))
 
     permission_classes = [OpdEncounterPortalPermission]
     permission_map = {

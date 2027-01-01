@@ -1,5 +1,17 @@
 from django.urls import path
 
+from .enrollment_views import (
+    ConfirmFirstVisitAccountOwnershipView,
+    FirstVisitClinicalLinkView,
+    FirstVisitVerificationQueueView,
+    FirstVisitVerificationReviewView,
+    FirstVisitVerificationView,
+    MyFirstVisitVerificationQueueView,
+    PatientIdentityVerificationDecisionView,
+    PatientIdentityVerificationRequestView,
+    PatientPortalEnrollmentRequestView,
+    PatientPortalProvisionView,
+)
 from .views import (
     PatientCollectionView,
     PatientConsentCollectionView,
@@ -17,7 +29,47 @@ from .views import (
 )
 
 urlpatterns = [
+    path(
+        "first-visit-verifications/mine/",
+        MyFirstVisitVerificationQueueView.as_view(),
+        name="patients-first-visit-verification-own-queue",
+    ),
+    path(
+        "first-visit-verifications/<str:verification_id>/confirm-account-ownership/",
+        ConfirmFirstVisitAccountOwnershipView.as_view(),
+        name="patients-first-visit-account-ownership-confirm",
+    ),
+    path(
+        "first-visit-verifications/pending/",
+        FirstVisitVerificationQueueView.as_view(),
+        name="patients-first-visit-verification-pending-queue",
+    ),
+    path(
+        "first-visit-appointments/<str:appointment_id>/verification/",
+        FirstVisitVerificationView.as_view(),
+        name="patients-first-visit-verification",
+    ),
+    path(
+        "first-visit-verifications/<str:verification_id>/review/",
+        FirstVisitVerificationReviewView.as_view(),
+        name="patients-first-visit-verification-review",
+    ),
+    path(
+        "first-visit-verifications/<str:verification_id>/link/",
+        FirstVisitClinicalLinkView.as_view(),
+        name="patients-first-visit-clinical-link",
+    ),
     path("", PatientCollectionView.as_view(), name="patients-collection"),
+    path(
+        "enrollments/",
+        PatientPortalEnrollmentRequestView.as_view(),
+        name="patients-portal-enrollment-request",
+    ),
+    path(
+        "enrollments/<uuid:enrollment_request_id>/provision/",
+        PatientPortalProvisionView.as_view(),
+        name="patients-portal-enrollment-provision",
+    ),
     path(
         "duplicate-candidates/",
         PatientDuplicateCandidatesView.as_view(),
@@ -37,6 +89,16 @@ urlpatterns = [
         "<str:patient_id>/",
         PatientDetailView.as_view(),
         name="patients-detail",
+    ),
+    path(
+        "<str:patient_id>/identity-verifications/",
+        PatientIdentityVerificationRequestView.as_view(),
+        name="patients-identity-verification-request",
+    ),
+    path(
+        "<str:patient_id>/identity-verifications/<str:verification_request_id>/decision/",
+        PatientIdentityVerificationDecisionView.as_view(),
+        name="patients-identity-verification-decision",
     ),
     path(
         "<str:patient_id>/portal-reactivate/",

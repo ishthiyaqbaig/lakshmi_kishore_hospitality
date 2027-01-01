@@ -3,7 +3,6 @@ from django.utils import timezone
 
 from apps.audit.health import probe_health
 from apps.audit.models import SystemBackupRun
-from apps.iam.test_security_integration import iam_fixture
 
 
 @pytest.mark.db

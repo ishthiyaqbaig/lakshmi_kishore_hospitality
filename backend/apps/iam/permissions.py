@@ -9,7 +9,11 @@ from apps.audit.models import AuditOutcome
 from apps.common.audit import record_audit_event
 
 from .models import AccountState
-from .services import active_grants_for_user, has_scoped_permission
+from .services import (
+    active_grants_for_user,
+    has_scoped_permission,
+    restricted_patient_operation_allowed,
+)
 
 
 def record_permission_department(request, model, record_id):
@@ -46,6 +50,7 @@ def check_portal_permission(
     department_id=None,
     audit_module_code: str = "FR-IAM",
     audit_resource_type: str = "Workspace",
+    restricted_patient_operation: str | None = None,
 ):
     """Verify active session, active workspace grant, workspace/role bounds, and RBAC."""
     user = getattr(request, "user", None)
@@ -73,6 +78,24 @@ def check_portal_permission(
         raise PermissionDenied("Active workspace grant is missing, expired, or revoked.")
 
     role_code = grant.user_role.role.code
+
+    if grant.access_class == "restricted":
+        operation = restricted_patient_operation
+        if operation is None and audit_module_code == "FR-SYS" and audit_resource_type == "Notification":
+            operation = "notifications.read"
+        if required_permissions or not operation or not restricted_patient_operation_allowed(grant, operation):
+            record_audit_event(
+                request=request,
+                actor_user=user,
+                actor_role_code=role_code,
+                action="auth.permission_denied",
+                module_code=audit_module_code,
+                resource_type=audit_resource_type,
+                resource_id=grant.workspace_id,
+                outcome=AuditOutcome.DENIED,
+                reason="restricted_patient_operation_not_allowed",
+            )
+            raise PermissionDenied("Restricted Patient Portal access does not permit this operation.")
 
     if allowed_workspaces and grant.workspace.slug not in allowed_workspaces:
         record_audit_event(
@@ -180,6 +203,7 @@ class PortalPermission(BasePermission):
             department_id=dept_id,
             audit_module_code=getattr(view, "audit_module_code", "FR-IAM"),
             audit_resource_type=getattr(view, "audit_resource_type", "Workspace"),
+            restricted_patient_operation=getattr(view, "restricted_patient_operation", None),
         )
         return True
 
@@ -192,6 +216,7 @@ def require_portal_permission(
     department_id_getter: Callable | None = None,
     audit_module_code: str = "FR-IAM",
     audit_resource_type: str = "Workspace",
+    restricted_patient_operation: str | None = None,
 ):
     """Decorator enforcing check_portal_permission on DRF or function views."""
 
@@ -208,6 +233,7 @@ def require_portal_permission(
                 department_id=dept_id,
                 audit_module_code=audit_module_code,
                 audit_resource_type=audit_resource_type,
+                restricted_patient_operation=restricted_patient_operation,
             )
             return view_func(*args, **kwargs)
 

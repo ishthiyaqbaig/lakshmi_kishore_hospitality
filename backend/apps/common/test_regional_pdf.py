@@ -1,6 +1,5 @@
 import re
 import unittest
-from pathlib import Path
 
 from apps.common.regional_pdf import FONT_DIR, render_regional_pdf
 

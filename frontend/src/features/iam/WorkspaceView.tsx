@@ -30,6 +30,7 @@ import { MaternityWorkspace } from "@/features/maternity/MaternityWorkspace";
 import { PatientDirectoryPanel } from "@/features/patients/PatientDirectoryPanel";
 import { PatientPortalWorkspace } from "@/features/patients/PatientPortalWorkspace";
 import { PatientRegistrationForm } from "@/features/patients/PatientRegistrationForm";
+import { FirstVisitVerifierQueuePanel } from "@/features/patients/FirstVisitVerifierQueuePanel";
 import { ReceptionOverviewPanel } from "@/features/patients/ReceptionOverviewPanel";
 import { ReceptionEmergencyHandoff } from "@/features/patients/ReceptionEmergencyHandoff";
 import type { PreferredLanguage } from "@/features/patients/types";
@@ -283,6 +284,10 @@ export function WorkspaceView({
       navigate(`/portal/${portal.slug}?${qualityTabSearch(location.search, tab)}`);
       return;
     }
+    if (portal.slug === "doctor" && isModuleRoute && selectedModule?.code === "TEL") {
+      navigate(`/portal/${portal.slug}`);
+      return;
+    }
     navigate(`/portal/${portal.slug}?tab=${encodeURIComponent(tab)}`);
   };
 
@@ -328,6 +333,7 @@ export function WorkspaceView({
       onNavigatePath={(targetPath) => navigate(targetPath)}
       activeModuleCode={isModuleRoute ? selectedModule?.code : undefined}
       activeTab={safeActiveTab}
+      pageTitle={portal.slug === "supply-chain" && safeActiveTab === "Purchase orders" ? "Procurement" : undefined}
       onSelectTab={handleSelectTab}
       additionalTabs={additionalTabs}
       grants={grants}
@@ -370,6 +376,18 @@ export function WorkspaceView({
           activeTab={safeActiveTab}
           language={language}
           onNavigateTab={handleNavigateTab}
+          canReviewFirstVisitIdentity={
+            authorizedGrant?.role_code === "R-01" &&
+            hasPermission("FR-PAT", "identity-verification", "view")
+          }
+          firstVisitVerifierPanel={
+            <FirstVisitVerifierQueuePanel
+              canDecide={
+                authorizedGrant?.role_code === "R-01" &&
+                hasPermission("FR-PAT", "identity-verification", "decide")
+              }
+            />
+          }
         />
       ) : portal.slug === "management" ? (
         <ManagementWorkspace
@@ -397,6 +415,18 @@ export function WorkspaceView({
           language={language}
           externalPatientId={patientProfileId}
           profileOnly
+          canRequestPortalEnrollment={
+            authorizedGrant.role_code === "R-05" &&
+            user.effective_permissions?.some((permission) =>
+              permission.module_code === "FR-PAT" && permission.resource_code === "patient" && permission.action === "update"
+            ) === true
+          }
+          canProvisionPortalAccount={
+            authorizedGrant.role_code === "R-05" &&
+            user.effective_permissions?.some((permission) =>
+              permission.module_code === "FR-IAM" && permission.resource_code === "patient_portal_account" && permission.action === "create"
+            ) === true
+          }
           onCloseProfile={() => navigate("/portal/reception")}
         />
       ) : portal.slug === "reception" && safeActiveTab === "Emergency Intake" ? (
@@ -600,6 +630,18 @@ export function WorkspaceView({
             externalPatientId={selectedPatientId}
             onClearExternalPatient={() => setSelectedPatientId(null)}
             onOpenProfile={(patientId) => navigate(`/portal/reception/patients/${patientId}`)}
+            canRequestPortalEnrollment={
+              authorizedGrant.role_code === "R-05" &&
+              user.effective_permissions?.some((permission) =>
+                permission.module_code === "FR-PAT" && permission.resource_code === "patient" && permission.action === "update"
+              ) === true
+            }
+            canProvisionPortalAccount={
+              authorizedGrant.role_code === "R-05" &&
+              user.effective_permissions?.some((permission) =>
+                permission.module_code === "FR-IAM" && permission.resource_code === "patient_portal_account" && permission.action === "create"
+              ) === true
+            }
           />
         </div>
       ) : portal.slug === "reception" && safeActiveTab === "Appointments" ? (

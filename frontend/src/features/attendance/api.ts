@@ -183,3 +183,44 @@ export function fetchAttendanceReport(params: {
   const query = queryString(params);
   return apiRequest<AttendanceReport>(`/attendance/reports/monthly/?${query}`);
 }
+
+export function checkInAttendance(payload: {
+  employee: string;
+  attendance_date?: string;
+  latitude?: number;
+  longitude?: number;
+  notes?: string;
+}) {
+  return apiRequest<AttendanceRecord>("/attendance/records/check-in/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function checkOutAttendance(
+  id: string,
+  payload: { notes?: string } = {},
+) {
+  return apiRequest<AttendanceRecord>(`/attendance/records/${id}/check-out/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchHolidays(year?: number) {
+  const query = year ? `?year=${year}` : "";
+  return apiRequest<Array<Record<string, unknown>>>(`/attendance/holidays/${query}`);
+}
+
+export function createHoliday(payload: {
+  holiday_date: string;
+  name: string;
+  holiday_type?: string;
+  is_optional?: boolean;
+  notes?: string;
+}) {
+  return apiRequest<Record<string, unknown>>("/attendance/holidays/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}

@@ -45,6 +45,7 @@ from apps.patients.models import (
     PatientGuardian,
     PatientType,
 )
+from apps.patients.serializers import PatientDetailSerializer
 from apps.patients.services import canonical_registration_fingerprint, register_patient
 
 
@@ -286,6 +287,30 @@ def test_patient_model_constraints_and_non_deletable_protection():
     )
     with pytest.raises(ValidationError):
         bad.full_clean()
+
+
+@pytest.mark.django_db
+def test_patient_detail_reports_only_canonical_portal_link_status():
+    fx = _seed_iam_patient_fixtures()
+    patient = Patient.objects.create(
+        hospital=fx["hospital"],
+        uhid="NC-2026-900010",
+        patient_type=PatientType.REGULAR,
+        first_name="Portal Status Synthetic",
+        age_years_estimate=40,
+    )
+
+    unlinked = PatientDetailSerializer(patient).data
+    assert unlinked["portal_account_linked"] is False
+    assert "portal_user" not in unlinked
+    assert "portal_user_id" not in unlinked
+
+    patient.portal_user = fx["pat_user"]
+    patient.save(update_fields=["portal_user"])
+    linked = PatientDetailSerializer(patient).data
+    assert linked["portal_account_linked"] is True
+    assert "portal_user" not in linked
+    assert "portal_user_id" not in linked
 
 
 @pytest.mark.django_db
@@ -608,7 +633,7 @@ def test_api_auth_permissions_header_validation_and_shared_dep_gate():
             outcome=AuditOutcome.DENIED,
         ).exists()
 
-    # 3. Revoked grant -> 403
+    # 3. A revoked grant invalidates the active session -> 401.
     fx["rec_grant"].revoked_at = timezone.now()
     fx["rec_grant"].save(update_fields=["revoked_at"])
     _attach_session(client, fx["rec_user"], fx["rec_grant"])
@@ -618,7 +643,8 @@ def test_api_auth_permissions_header_validation_and_shared_dep_gate():
         format="json",
         HTTP_IDEMPOTENCY_KEY="idem-revoked",
     )
-    assert r_rev.status_code == 403
+    assert r_rev.status_code == 401
+    assert r_rev.json()["error"]["code"] == "AUTHENTICATION_REQUIRED"
     fx["rec_grant"].revoked_at = None
     fx["rec_grant"].save(update_fields=["revoked_at"])
 
