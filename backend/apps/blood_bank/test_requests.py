@@ -369,7 +369,8 @@ def test_blood_bank_queue_authorization_filtering_and_hospital_isolation():
     )
     inactive_ur_grant.user_role.is_active = False
     inactive_ur_grant.user_role.save(update_fields=["is_active"])
-    assert inactive_ur_client.get("/api/v1/blood-bank/requests/").status_code == 403
+    # NextCareSessionAuthentication rejects sessions whose UserRole is inactive (401).
+    assert inactive_ur_client.get("/api/v1/blood-bank/requests/").status_code == 401
 
     # Inactive HospitalProfile attached to UserRole.department denied
     hospital_b.is_active = False
